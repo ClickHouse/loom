@@ -552,14 +552,16 @@ def _stored_class(
       document's (`stricter_class`).
     - A write that sends a live document's text again, with the original it holds,
       another or none, stores the stricter of the two when either is a copied class or
-      the document holds none Loom knows (`copied_of`): kept copied text is never stored
-      under a weaker class, and a write that declares the text copied stores the
-      stricter of that class and the document's, whatever else it sends.
+      the document holds none Loom knows (`copied_of`): kept copied text stays copied,
+      a copied class the document names is never weakened, and a write that declares
+      the text copied stores the stricter of that class and the document's, whatever
+      else it sends.
     - Any other write stores what a sent `derived_from` decides (`_class_of`); without
       one, the document's class when it keeps the document's text and file
       (`_keeps_author`), else the stamp's.
-    Over what those give, a labelled write stores no weaker class than a live document
-    it replaces under the other name of its address holds for the same text
+    Over what those give, a labelled write stores no weaker class than a copied class
+    a live document it replaces under the other name of its address names for the same
+    text, and the text stays copied where that document holds no class Loom knows
     (`KnowledgeUpsertInput._replaced`, which `_labelled` sets; `kept_text_class`)."""
     declared = own = stamp["source_class"]
     live = head if head is not None and head.superseded_at is None else None
@@ -2487,10 +2489,11 @@ async def _labelled(
     address under its own name is refused (`labels.refuse_over_other_side`); a label that
     names a namespace addresses the body to the target's derived shadow (`_apart`, which
     refuses `replaces`), and the label's columns go on the body (`_label_columns`), with
-    the documents judged here (`_replaced`): the write stores no weaker class than one of
-    them holds for the same text (`_stored_class`). They are read before the address's
-    claim, so a write under the other name between that read and the claim is not among
-    them and its class sets no floor."""
+    the documents judged here (`_replaced`): the write stores no weaker class than a
+    copied class one of them names for the same text, and text one of them holds under
+    no class Loom knows stays copied (`_stored_class`). They are read before the
+    address's claim, so a write under the other name between that read and the claim is
+    not among them and its class sets no floor."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person

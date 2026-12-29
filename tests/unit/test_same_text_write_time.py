@@ -587,9 +587,9 @@ def test_a_document_that_stores_no_class_makes_no_kept_text_imported(
     head = _reclassed(store, held)
     other = head.model_copy(update={"namespace": SHADOW, "source_class": other_class})
     pair = Pair(served=head, hidden=(), live=(head, other))
-    asyncio.run(_stored_apart(monkeypatch, pair, TEXT, None, PLAIN))
+    out = asyncio.run(_stored_apart(monkeypatch, pair, TEXT, None, PLAIN))
     stored = store.documents[URI]
-    assert (stored.namespace, stored.content) == ("n", TEXT)
+    assert (out.outcome, stored.namespace, stored.content) == ("published", "n", TEXT)
     assert stored.source_class == stored_class
     chunks = _chunks_of(store, stored.version)
     assert chunks and {c["source_class"] for c in chunks} == {stored_class}

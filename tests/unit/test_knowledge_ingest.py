@@ -2529,8 +2529,10 @@ def test_a_publish_stores_no_name_an_erasure_replaced_after_it_read_the_source(
         ("imported", None, "imported"),
         ("external", None, "external"),
         ("imported", "external", "imported"),
-        # A document that stores no class is read as copied text and stays as stored.
+        # A document that stores no class is read as copied text and stays as stored,
+        # and takes the copied class a job declares.
         ("", None, ""),
+        ("", "external", "external"),
         # Neither class is copied: the job's.
         ("derived", None, "asserted"),
     ],

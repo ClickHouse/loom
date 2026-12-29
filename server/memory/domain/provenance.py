@@ -147,14 +147,15 @@ def stricter_class(declared: str, held: str) -> str:
     unknown = next((c for c in (held, declared) if fenced_class(c) != c), None)
     if unknown is None:
         return strictest_of(declared, held)
-    return copied_of(*(c for c in (declared, held) if c in UNTRUSTED_CLASSES)) or unknown
+    return next((c for c in (declared, held) if c in UNTRUSTED_CLASSES), unknown)
 
 
 def kept_text_class(own: str, held: str) -> str:
     """The class a write that would store `own` stores when its text is the text of a
     live document that holds `held`: the stricter of the two (`stricter_class`) when
     either is a copied class or the document holds none Loom knows (`copied_of`), so
-    kept copied text is never stored under a weaker class; else `own`."""
+    kept copied text stays copied and a copied class the document names is never
+    weakened; else `own`."""
     return stricter_class(own, held) if copied_of(own, held) else own
 
 

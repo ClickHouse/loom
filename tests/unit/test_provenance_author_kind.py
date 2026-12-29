@@ -333,6 +333,7 @@ BUILT_FROM = [{"source_uri": "kb://b.md", "revision": 1}]
         # no copied class leaves it as it is.
         ("", "asserted", "", ""),
         ("", "imported", "imported", "imported"),
+        ("", "external", "external", "external"),
     ],
 )
 @pytest.mark.parametrize("content", ["text", "other"])
