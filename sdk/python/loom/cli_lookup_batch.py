@@ -12,8 +12,8 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
-from loom import _checkout
-from loom.file_catalog import catalog_request
+from loom import _checkout, cli_output
+from loom.file_catalog import catalog_request, from_files
 from loom.file_preview_lines import _display_files
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES, _TOTAL_BYTES, SourceCatalog
@@ -96,7 +96,12 @@ class _Comparison(_Result):
 
 
 async def _inspect(
-    agent: Agent, index: SourceCatalog, texts: Mapping[str, str], question: str, search: bool
+    agent: Agent,
+    index: SourceCatalog,
+    texts: Mapping[str, str],
+    question: str,
+    search: bool,
+    notes: list[str],
 ) -> _Result:
     catalog = index.catalog
     ns, commit = catalog.namespace, catalog.commit
@@ -107,6 +112,8 @@ async def _inspect(
     if not search or " " not in question:
         return _Result("open")
     choice = await agent.code.file_selection(question, namespace=ns, sources=index)
+    notes.extend(cli_output.notes(choice.definition))
+    notes.extend(cli_output.notes(choice.preview))
     shown = _display_files(ns, choice.preview, commit, org=catalog.org) if choice.preview else {}
     if not shown.keys() <= texts.keys():
         return _Result("open", searched=True)
@@ -154,7 +161,7 @@ async def run(
     if checkout is None:
         return _refuse("run inside the indexed Git checkout", 2)
     try:
-        catalog_request(agent.org, namespace, "", args.extension)
+        request = catalog_request(agent.org, namespace, "", args.extension)
     except ValueError as exc:
         return _refuse(str(exc), 2)
     questions = [q.strip() for q in args.target]
@@ -163,17 +170,20 @@ async def run(
     ):
         return _refuse("pass up to 32 questions of 1 to 256 printable characters each", 2)
     commit = checkout.head_sha
-    catalog = await agent.code.file_catalog(
-        namespace=namespace, extension=args.extension, include_links=True
-    )
+    # Keep the reply for its notes when the catalog rejects an incomplete listing.
+    request["include_links"] = True
+    reply = await agent.transport.post("/v1/code.files", request)
+    catalog = from_files(agent.org, namespace, reply, extension=args.extension, include_links=True)
     if not catalog or catalog.commit != commit or not catalog.source_paths:
+        cli_output.print_notes(reply)
         return _refuse("no complete source catalog at HEAD for this scope", NOTHING)
     texts = _sources(checkout.root, commit, catalog.source_paths)
     index = catalog.with_sources(texts, expected_commit=commit)
     if index is None:
         return _refuse("could not verify the committed sources", NOTHING)
+    notes: list[str] = []
     by_question = {
-        q: await _inspect(agent, index, texts, q, args.search_misses)
+        q: await _inspect(agent, index, texts, q, args.search_misses, notes)
         for q in dict.fromkeys(questions)
     }
     results = [by_question[q] for q in questions]
@@ -201,4 +211,5 @@ async def run(
                 if isinstance(result, _Comparison) and result.symbols[j]:
                     suffix += "\t" + ", ".join(result.symbols[j])
                 print(f"\t{path}{suffix}")
+    cli_output.print_note_lines(notes)
     return NOTHING if any(not r.files for r in results) else 0

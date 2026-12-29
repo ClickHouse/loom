@@ -131,6 +131,35 @@ def test_explicit_search_sends_only_unresolved_prose(
     assert "def submit" not in out + json.dumps(catalog.calls)
 
 
+def test_refused_catalog_reports_why_without_searching(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog.catalog["degraded"] = ["missing links"]
+    code, out, err = _run(capsys, "batch", "--search-misses", _QUERY)
+    assert (code, out) == (4, "")
+    assert "degraded: missing links" in err and "no complete source catalog" in err
+    assert [op for op, _ in catalog.calls] == ["code.files"]
+
+
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_search_notes_appear_once_outside_the_results(
+    catalog: _Index, capsys: pytest.CaptureFixture[str], options: tuple[str, ...]
+) -> None:
+    catalog.preview["degraded"] = ["partial matches", "partial matches"]
+    catalog.preview["ignored_args"] = ["extra_field"]
+    _, out, err = _run(capsys, "batch", "--search-misses", *options, _QUERY, _QUERY)
+    assert err.splitlines() == [
+        "not applied by the server: extra_field",
+        "degraded: partial matches",
+    ]
+    assert "partial matches" not in out and "extra_field" not in out
+    if options:
+        assert len(json.loads(out)["results"]) == 2
+    else:
+        assert out.startswith("commit ")
+    assert [op for op, _ in catalog.calls] == ["code.files", "code.search"]
+
+
 @pytest.mark.parametrize("bad", ["revision", "namespace", "stale", "truncated", "size"])
 def test_a_bad_catalog_never_triggers_search(
     catalog: _Index, capsys: pytest.CaptureFixture[str], bad: str
