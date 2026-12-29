@@ -296,8 +296,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "content_masking": (
             "no_content",
             "deletes ended rows from content shards; it writes its run's keys and watermarks, "
-            "a dropped namespace's placement and the org lists' sums, and deletes a dropped "
-            "namespace's org list records, no labelled table",
+            "a dropped namespace's placement and the org lists' sums, and deletes the org list "
+            "records of a dropped namespace, or of a model a namespace stopped serving, no "
+            "labelled table",
         ),
         "content_compaction": (
             "no_content",
