@@ -116,7 +116,7 @@ def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str)
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 271), ("clickhouse", 271), ("lite", 58), ("content", 274)],
+    [("postgres", 271), ("clickhouse", 271), ("lite", 58), ("content", 280)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))

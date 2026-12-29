@@ -75,7 +75,7 @@ jobs:
             timeout: 360
           - profile: clickhouse # 271 minutes
             timeout: 360
-          - profile: content # 274 minutes
+          - profile: content # 280 minutes
             timeout: 360
     timeout-minutes: ${{ matrix.timeout }}
     env:
