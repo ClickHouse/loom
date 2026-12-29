@@ -1366,7 +1366,9 @@ _MINING_LEFT_OUT_ASSIGN = (
     "call, the stored switch."
 )
 # What `update --mining` does first for a rolling source (`_rolling_refusal`).
-_MINING_ROLLING_UPDATE = "A rolling source's warning is printed first, and a terminal asks."
+_MINING_ROLLING_UPDATE = (
+    "A source rolling before the update has its warning printed first, and a terminal asks."
+)
 
 
 def _mining(p: argparse.ArgumentParser, *, then: str) -> None:
@@ -1833,20 +1835,30 @@ def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any])
     if not sent:
         return None
     reason = f"it sets {', '.join(sent)}"
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not _at_terminal():
         print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
         return 2
     print(_LIMIT_TEXT, file=sys.stderr)
     if not jwt_claims(connect(args)[0]):
         print(_SINGLE_USER_TEXT, file=sys.stderr)
+    return None if _agreed(_PROMPT.format(cmd=cmd, reason=reason)) else 1
+
+
+def _at_terminal() -> bool:
+    """Whether a person may answer at a terminal: standard input and output are both one."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _agreed(prompt: str) -> bool:
+    """Whether the person at the terminal answers `prompt` yes; any other answer, or the
+    end of input, prints that nothing was changed (`_DECLINED`)."""
     try:
-        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
+        agreed = input(prompt).strip().lower() in {"y", "yes"}
     except EOFError:
         agreed = False
-    if agreed:
-        return None
-    print(_DECLINED, file=sys.stderr)
-    return 1
+    if not agreed:
+        print(_DECLINED, file=sys.stderr)
+    return agreed
 
 
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
@@ -3647,7 +3659,6 @@ _ROLLING_WARNING = (
     "an org admin attests the terms."
 )
 _ROLLING_QUESTION = "Turn on decision mining? [y/N] "
-_NOTHING_CHANGED = "Nothing was changed."
 # What an update that turned mining on prints before the notice, with channels waiting.
 _TELL_MINING = (
     "Tell each channel's members that a model reads it to find decisions (notice below), "
@@ -4975,10 +4986,12 @@ def _mining_update(args: argparse.Namespace) -> int:
 def _rolling_refusal(args: argparse.Namespace) -> int | None:
     """None when `update --mining` may send. A source whose `knowledge.source.inspect`
     answer says it is rolling and not mined yet (`mining.rolling`, `mining.mine_decisions`)
-    first has the warning printed, then at a terminal is turned on only on a yes: any other
-    answer prints `_NOTHING_CHANGED` and exits 1 with nothing sent. Off a terminal it is
-    sent, the flag being the admin's choice. 1 once the read failed and said why; an
-    answer without the view, an older server's, sends as before."""
+    first has the warning printed, then at a terminal is turned on only on a yes
+    (`_agreed`), else exits 1 with nothing sent. Off a terminal it is sent, the flag being
+    the admin's choice. 1 once the read failed and said why; an answer without the view,
+    an older server's, sends as before. The source is judged as it reads before the
+    update: one that also attests the terms stays rolling when it keeps a window it set,
+    which the answer does not tell apart from the default."""
     if (out := _inspected(args)) is None:
         return 1
     view = out.get("mining")
@@ -4987,16 +5000,9 @@ def _rolling_refusal(args: argparse.Namespace) -> int | None:
     if view.get("mine_decisions") is True:
         return None
     print(_ROLLING_WARNING, file=sys.stderr)
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not _at_terminal():
         return None
-    try:
-        agreed = input(_ROLLING_QUESTION).strip().lower() in {"y", "yes"}
-    except EOFError:
-        agreed = False
-    if agreed:
-        return None
-    print(_NOTHING_CHANGED, file=sys.stderr)
-    return 1
+    return None if _agreed(_ROLLING_QUESTION) else 1
 
 
 def _channel_label(channel: Mapping[str, Any]) -> str:

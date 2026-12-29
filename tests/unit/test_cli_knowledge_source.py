@@ -691,7 +691,7 @@ def test_turning_a_rolling_source_on_warns_before_it_sends_and_asks_at_a_termina
     assert run_source(ROLLING_UPDATE) == 1
     assert [op for op, _ in seen] == ["knowledge.source.inspect"]
     assert asked == [ROLLING_QUESTION]
-    assert capsys.readouterr().err.splitlines() == [ROLLING_WARNING, "Nothing was changed."]
+    assert capsys.readouterr().err.splitlines() == [ROLLING_WARNING, "nothing was changed"]
     for answer, argv in [("y", ROLLING_UPDATE), (None, [*ROLLING_UPDATE, "--mining-budget", "5"])]:
         seen.clear()
         asked = _at_terminal(monkeypatch, answer)

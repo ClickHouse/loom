@@ -60450,7 +60450,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Mine decisions from this source's documents. A rolling source's warning is printed first, and a terminal asks.",
+               "help": "Mine decisions from this source's documents. A source rolling before the update has its warning printed first, and a terminal asks.",
                "metavar": null
               },
               {
