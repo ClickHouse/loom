@@ -623,8 +623,10 @@ async def test_an_admitted_copy_is_noted_for_an_answers_check(
         for uri in ("a", "b"):
             audience_label.note_served_item((MIRROR, f"{uri}#{SOURCE}"), NS, uri)
 
+    plan = _plan(BOUND)
+    plan.listing_starts = {(MIRROR, SOURCE): AT}
     with audience_label.watch_admitted_items() as admitted:
-        assert await _plan(BOUND)._check([], chunks=False) == [every, unserved]
+        assert await plan._check([], chunks=False) == [every, unserved]
         assert admitted == set()
         served()
     assert admitted == {(NS, "a")}

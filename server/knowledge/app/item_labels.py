@@ -40,7 +40,8 @@ async def label_answer(
     document carries none."""
     if output.found:
         output.audience_label = await audience_label.audience_label(org, stored)
-        audience_label.note_served_item((stored, address), output.namespace, output.source_uri)
+        named = output.namespace or "", output.source_uri
+        audience_label.note_served_item((stored, address), *named)
 
 
 def served_by_machine(output: KnowledgeGetOutput) -> bool:

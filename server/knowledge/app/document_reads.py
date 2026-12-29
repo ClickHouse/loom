@@ -1468,8 +1468,7 @@ async def _graph_alone(
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
-    seed = walk.seeds[0]
-    await item_labels.label_answer(input.org, output, seed.namespace, seed.source_uri)
+    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = graph_room(output, input)
