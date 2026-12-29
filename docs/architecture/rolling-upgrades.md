@@ -26544,6 +26544,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       grants, `tests/unit/test_analysis_app.py` checks that N's probe finds a missing
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
+1058. **What an MCP reply fences of a conflict row's people, a review record's two texts
+      and a listing's row that names no class** (no migration, no setting, no wire field;
+      `UNCLASSED_PEOPLE_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` and
+      `STORED_CLASS_UNDER` in `server/memory/domain/prompt_fence.py`). N fences the
+      `decision_maker` and `owner` of a `conflicts.list` row beside any basis and with
+      none; N-1 fences them only beside a basis the row serves. N fences the `before` and
+      `after` of a review record, which `memory.get` and `memory.get_by_id` serve with
+      `include_reviews`, whatever class the row and the record name; N-1 fences them only
+      where one of the two names a copied class. N reads a newest row of `memory.inspect`
+      and an item of `namespace.worklist` that names no class as `imported`, so it fences
+      the row's excerpt, its type and its decision's people; N-1 reads such a row as
+      written in Loom. When N's `live.query` fits its rows to the reply it counts the
+      markers the fence adds to a result row's people field (`may_fence_rows`); N-1
+      counts them only when another column of the rows can be fenced. Both builds serve
+      the same fields and name the same class on each row, and nothing is stored: the
+      fence is applied when the reply is written. So during the upgrade the same call
+      answers with or without those markers by the build that serves it. A rollback needs
+      no step. `tests/unit/test_untrusted_fence.py`, `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_decision_trust_reviews.py`, `tests/unit/test_memory_inspect.py`
+      and `tests/unit/test_namespace_worklist.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
