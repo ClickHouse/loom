@@ -208,10 +208,17 @@ def passing_h1() -> dict[str, Any]:
             for name in gates.HOSTED_ROUNDS
         ],
         "gets_a_second": 3000.0,
-        "burst": {"p99_ms": {c: 500.0 for c in gates.CLASSES}, "to_serve_s": 90.0},
+        "burst": {
+            "p99_ms": {c: 500.0 for c in gates.CLASSES},
+            "searches": {c: 1000 for c in gates.CLASSES},
+            "partial": {c: 10 for c in gates.CLASSES},
+            "to_serve_s": 90.0,
+        },
         "cold_start": {"p99_ms": {c: 1400.0 for c in gates.CLASSES}},
         "spread_p99_ms": 120.0,
         "hedges": {"sent": 10, "same_replica": 1},
+        "partial_answers": 0,
+        "failed_statements": 0,
     }
     results["answers"] = {
         gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300}},
@@ -758,10 +765,28 @@ def test_filtered_rows_at_the_narrowest_take_rung_ls_draws_and_the_narrow_layout
         ("gets_a_second", 2000.0, "GETs a second a replica", "reprice the cold targets"),
         (
             "burst",
-            {"p99_ms": {"one": 700.0, "five": 500.0, "org": 500.0}, "to_serve_s": None},
+            {
+                "p99_ms": {"one": 700.0, "five": 500.0, "org": 500.0},
+                "searches": {c: 1000 for c in gates.CLASSES},
+                "partial": {c: 0 for c in gates.CLASSES},
+                "to_serve_s": None,
+            },
             "one under a burst",
             "raise the search service's floor",
         ),
+        (
+            "burst",
+            {
+                "p99_ms": {c: 500.0 for c in gates.CLASSES},
+                "searches": {c: 1000 for c in gates.CLASSES},
+                "partial": {"one": 0, "five": 11, "org": 0},
+                "to_serve_s": None,
+            },
+            "five under a burst",
+            "raise the search service's floor",
+        ),
+        ("partial_answers", 1, "timed answers whole", "find why a timed search lost a part"),
+        ("failed_statements", 2, "timed answers whole", "find why a timed search lost a part"),
     ],
 )
 def test_h1_latency_fails_each_check_past_its_line(key, value, check, then) -> None:
@@ -782,6 +807,8 @@ def test_h1_latency_records_the_spread_the_hedges_and_a_burst_with_no_replica_ad
 
     checks = {c.name: c for c in _h1_line("latency", results).checks}
 
+    assert checks["one under a burst"].detail == "p99 500 ms against 600, 10 of 1000 partial"
+    assert checks["timed answers whole"].detail == "0 answers lost a part, 0 statements failed"
     assert checks["added replicas serve"].detail == "no replica was added"
     assert checks["org from a cold start"].verdict == "recorded"
     assert checks["hedges"].detail == "1 of 10 on the replica already running"
@@ -794,6 +821,7 @@ def test_h1_latency_records_the_spread_the_hedges_and_a_burst_with_no_replica_ad
 
 def test_h1_latency_takes_a_figure_no_statement_gave_as_not_measured() -> None:
     results = passing_h1()
+    del results["latency"]["partial_answers"]
     results["latency"]["threads"]["32"] = None
     rounds = results["latency"]["rounds"]
     rounds[0]["cold_p99_ms"] = None
@@ -803,6 +831,7 @@ def test_h1_latency_takes_a_figure_no_statement_gave_as_not_measured() -> None:
 
     checks = {c.name: c for c in found.checks}
     assert checks["32 threads"].detail == "not measured"
+    assert checks["timed answers whole"].detail == "not measured"
     assert "speed-up at 32 threads" not in checks
     assert checks[f"round {gates.HOSTED_ROUNDS[0]}"].detail == "not measured"
     heads = checks[f"round {gates.HOSTED_ROUNDS[1]}"]

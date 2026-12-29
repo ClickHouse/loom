@@ -122,6 +122,9 @@ HOSTED_THREADS = (1, 2, 4, 8, 16, 32)
 LEGS = {"H1": ("growth", "filtered", "latency")}
 THREAD_EFFICIENCY = 0.5  # the model's speed-up a thread, which the measured one replaces
 ROUND_SLACK = 2.0  # a keyed round's cold p99 on Cloud within this many times the rig's
+# The share of a burst's answers its p99 leaves above it: a class whose answers lost a part,
+# to its deadline or a failure, past this share has no p99 within its target.
+BURST_TAIL = 0.01
 HOSTED_ROUNDS = ("vectors", "heads", "postings, 1 term", "postings, 3 terms")
 SLICE_REACH = {"H1": 1e8, "H2": 1e9}  # the largest slice the scanned rows' fit reaches
 # The filtered rows: the shares judged, the draws a share needs for its mean's standard
@@ -941,15 +944,25 @@ def _filtered_cell(
 
 
 def hosted_latency(results: Results, model: Model) -> GateResult:
-    """On Cloud: the candidate statement's speed-up at the widest thread count against the
-    model's efficiency, the page's head check against the model's, each keyed round's cold
-    p99 within `ROUND_SLACK` of the rig's, a replica's sustained GET rate, each class's p99
-    while added replicas come in under a burst and the fully cold p99 of a replica with an
-    empty cache; the spread over a namespace's shards and the hedges that landed on the
-    replica already running their statement are recorded."""
+    """On Cloud: every timed search's answer whole and every timed statement run to its
+    end, the candidate statement's speed-up at the widest thread count against the model's
+    efficiency, the page's head check against the model's, each keyed round's cold p99
+    within `ROUND_SLACK` of the rig's, a replica's sustained GET rate, each class's p99
+    while added replicas come in under a burst, beside the answers it left partial, and
+    the fully cold p99 of a replica with an empty cache; the spread over a namespace's
+    shards and the hedges that landed on the replica already running their statement are
+    recorded."""
     section = results.get("latency") or {}
     checks: list[Check] = []
     then: list[str] = []
+    partial, failed = section.get("partial_answers"), section.get("failed_statements")
+    if partial is None or failed is None:
+        checks.append(_missing("timed answers whole"))
+    else:
+        detail = f"{partial} answers lost a part, {failed} statements failed"
+        checks.append(_check("timed answers whole", not partial and not failed, detail))
+        if partial or failed:
+            then.append("find why a timed search lost a part and run the leg again")
     # A thread count whose searches sent no candidate statement has no time: not measured.
     found = (section.get("threads") or {}).items()
     threads = {int(k): float(v) for k, v in found if v is not None}
@@ -1052,9 +1065,10 @@ def _rounds(rounds: Sequence[Mapping[str, Any]], then: list[str]) -> list[Check]
 
 
 def _scaling(section: Mapping[str, Any], then: list[str]) -> list[Check]:
-    """Each class's p99 under a burst, while added replicas come in, within its warm
-    target, and from a replica started with an empty cache within its cold target; the
-    whole org's cold answers are complete or marked incomplete, not timed."""
+    """Each class's p99 under a burst, while added replicas come in, within its warm target,
+    with at most `BURST_TAIL` of its answers partial; and from a replica started with an
+    empty cache within its cold target. The whole org's cold answers are complete or marked
+    incomplete, not timed."""
     out = []
     for key, label in (("burst", "under a burst"), ("cold_start", "from a cold start")):
         found = section.get(key)
@@ -1069,6 +1083,12 @@ def _scaling(section: Mapping[str, Any], then: list[str]) -> list[Check]:
                 out.append(_missing(name))
             elif line is None:
                 out.append(Check(name, "recorded", f"p99 {p99:.0f} ms"))
+            elif key == "burst":
+                partial = found["partial"][cls]
+                searches = found["searches"][cls]
+                ok = p99 <= line and partial <= BURST_TAIL * searches
+                detail = f"p99 {p99:.0f} ms against {line:.0f}, {partial} of {searches} partial"
+                out.append(_check(name, ok, detail))
             else:
                 out.append(_check(name, p99 <= line, f"p99 {p99:.0f} ms against {line:.0f}"))
         if key == "burst":

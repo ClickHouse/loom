@@ -47,11 +47,17 @@ from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
 REACH = 0.99  # the records stop where the mean recall over the queries reaches it
-# Rows a truth statement keeps over its batch of queries, which bounds its memory: the
-# batch is as many queries as fit at the depth asked.
+# A truth statement's batch of queries. Each row of a block is scored against every query of
+# the batch, so the statement's memory grows with its queries times a block's rows; the rows
+# it keeps, a query's depth each, bound its ranking's state.
+TRUTH_QUERIES = 32
 KEPT_ROWS = 1_600_000
 DEPTH_SLACK = 4  # a reader of share f is ranked 4 x 10 / f rows deep
 TRUTH_THREADS = 16
+# The bound of a statement that reads a slice's rows whole, a truth batch or a list count,
+# where the read class's is 30 s: a full batch over the largest H1 slice, about 2.6 x 10^8
+# rows, scores some 10^10 pairs of a row and a query.
+SCAN_S = 6 * 3600.0
 SETTLE_POLL_S = 30.0
 
 
@@ -161,22 +167,24 @@ async def top_rows(
     queries: np.ndarray,
     depth: int,
 ) -> list[Ranked]:
-    """Each query's best `depth` rows of the slice, best first, in batches of queries whose
-    kept rows stay within `KEPT_ROWS`. RuntimeError when a ranked row has no code row in the
-    lists' generation: the slice's training has not settled."""
+    """Each query's best `depth` rows of the slice, best first, in batches of at most
+    `TRUTH_QUERIES` queries whose kept rows stay within `KEPT_ROWS`, each statement bounded
+    by `SCAN_S`. RuntimeError when a ranked row has no code row in the lists' generation:
+    the slice's training has not settled."""
     org_id, ns_id, model = entry.org_id, entry.ns_id, entry.models[0]
     first, last = store.generation_range(lists.generation.generation)
-    batch = max(1, KEPT_ROWS // depth)
+    batch = max(1, min(TRUTH_QUERIES, KEPT_ROWS // depth))
     params = {**_slice(org_id, ns_id, model), "depth": depth, "first": first, "last": last}
     out: list[Ranked] = []
     for start in range(0, len(queries), batch):
         part = queries[start : start + batch]
-        rows = await client.query_all(
-            _TOP_ROWS,
-            params,
-            settings={**store.TRUTH_READ, "max_threads": TRUTH_THREADS},
-            external_data=query_table(part),
-        )
+        with ch.statement_timeout(SCAN_S):
+            rows = await client.query_all(
+                _TOP_ROWS,
+                params,
+                settings={**store.TRUTH_READ, "max_threads": TRUTH_THREADS},
+                external_data=query_table(part),
+            )
         found: list[list[tuple[float, int, int]]] = [[] for _ in part]
         for r in rows:
             found[int(r["qi"])].append((float(r["score"]), int(r["list"]), int(r["group_index"])))
@@ -222,7 +230,9 @@ async def list_rows(
     """Each list's code rows in `generation`, the rows a probe of it scans."""
     first, last = store.generation_range(generation)
     params = {**_slice(org_id, ns_id, model), "first": first, "last": last}
-    return {int(r["list"]): int(r["rows"]) for r in await client.query_all(_LIST_ROWS, params)}
+    with ch.statement_timeout(SCAN_S):
+        rows = await client.query_all(_LIST_ROWS, params)
+    return {int(r["list"]): int(r["rows"]) for r in rows}
 
 
 async def lists_of(

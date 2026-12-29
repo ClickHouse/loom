@@ -13,29 +13,38 @@ over the ladder's namespaces as at rung L (`load.namespace_of`), one in 2,000 of
 namespace-wide; the last namespace deals the others into groups in proportion to its size
 (one a `PER_GROUP` documents), the rest into the corpus's fixed count.
 
+The load writes `--in-flight` batches at once, each batch's namespaces at once, and draws
+and embeds the next batches while those write (`load_corpus`).
+
 The legs (`--leg`, every one by default):
 - growth: as the load passes each checkpoint (the first namespace's rows at 10^5, 10^6,
-  10^7 and 10^8 at H1), the load waits for the slice's training to settle and records the
-  IVF path's records over its own lists (`content_scale_slices`), at every readable row,
-  with the active parts of the slice's partition beside them. The load runs with
-  `content_exhaustive_rows` at 0, so a slice below the exhaustive threshold has lists to
-  measure. The records are the run's points, saved as each is measured, which
-  `content_scale.py growth` fits with the rig's.
+  10^7 and 10^8 at H1), and once more when the whole corpus is in, the load's writes drain,
+  the slice is trained on the rows it holds (`trained_at_rows`), as the rig's lists are
+  trained at each size, and the IVF path's records over its own lists are recorded
+  (`content_scale_slices`), at every readable row, with the active parts of the slice's
+  partition beside them. The load runs with `content_exhaustive_rows` at 0, so a slice
+  below the exhaustive threshold has lists to measure. The records are the run's points,
+  saved as each is measured, which `content_scale.py growth` fits with the rig's.
 - filtered: on the first namespace (groups at a fixed count) and the last (in proportion),
-  at each share of `gates.FILTERED_SHARES`, readers granted groups beside the namespace-wide
-  documents until their rows are within 5% of f, as many draws as the share needs (rung L's
-  count at the narrowest, from the model file); each draw's readable share as the server
-  counts it, and the rows its IVF records scan for recall 0.95.
+  each trained on its rows once the load is in, at each share of `gates.FILTERED_SHARES`,
+  readers granted groups beside the namespace-wide documents until their rows are within 5%
+  of f, as many draws as the share needs (rung L's count at the narrowest, from the model
+  file); each draw's readable share as the server counts it, and the rows its IVF records
+  scan for recall 0.95.
 - latency: whole-org searches at each thread count of `gates.HOSTED_THREADS`; each keyed
   round's GETs and times with the shards' caches dropped and warm, read from every
   replica's query log by the tables each statement reads, the postings ranges from searches
   of one and three terms that lose their vector leg; a replica's GET rate over rounds of
-  cold searches at the I/O pool's width (`cold_gets`); a burst of searches while the search
-  service's replicas are counted; each class fully cold, as a replica just started finds
-  it; and the hedges that landed on the replica already running their statement. The
-  passes whose statements are timed send no hedge, so no duplicate or cancelled loser joins
-  their times; the burst and the cold starts run as the server does, and the hedges are
-  read from them. A search's reader reads every group of the fixed layout.
+  cold searches at the I/O pool's width (`cold_gets`); each class fully cold, as a replica
+  just started finds it; a burst of searches while the search service's replicas are
+  counted; and the hedges that landed on the replica already running their statement. The
+  passes whose statements are timed run with every class's budget raised and send no hedge
+  (`uncut`, `unhedged`), so no statement is cut, duplicated or cancelled; a statement that
+  failed is left out of the times and counted, and so is a search whose answer lost a part.
+  The burst runs as the server does: its p99 is judged beside the answers its deadline cut
+  or a failure left partial, and the hedges are read from it. The leg's searches run on a
+  search client of their own with no slot gate (`ungated`), so this process stands in for
+  the fleet's. A search's reader reads every group of the fixed layout.
 
 The results are saved after the load, each checkpoint and each leg, so a run that fails
 keeps what it measured. On the way out, whether the run ended or failed, it logs its spend,
@@ -60,7 +69,7 @@ import sys
 import time
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -78,26 +87,44 @@ from bench import content_scale_slices as slices
 from bench.content_scale_run import SCOPES, Unchecked, calibrated
 from server.core import ch, content_directory, pg
 from server.embedding import content as content_embedding
-from server.knowledge.app import content_search, window_settings
+from server.knowledge.app import content_search, vector_training, window_settings
+from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import chunking
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.store import vector_codes
 from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 LEGS = gates.LEGS["H1"]
 # The growth slice's rows. The first namespace holds 3 documents in 10, so these are the
 # corpus at about 3.3 x 10^5 to 3.3 x 10^8 chunks: three decades over which the generator's
-# slope is compared with the self-hosted vectors', up to a 10^8-row slice.
+# slope is compared with the self-hosted vectors', up to a 10^8-row slice. The load ends
+# with one more point at the whole corpus; the slope check reads only the sizes both sources
+# were measured at.
 CHECKPOINTS = {"H1": (10**5, 10**6, 10**7, 10**8)}
 FIXED, PROPORTIONAL = load.NAMESPACES[0], load.NAMESPACES[-1]
 FILTERED = {"fixed": FIXED, "proportional": PROPORTIONAL}
 PER_GROUP = 10  # documents a group, in the proportional layout
 REPLICAS_POLL_S = 5.0
 PROGRESS_S = 60.0
+# `content_retrain_growth` while a slice is trained on its rows: one that grew by a row
+# since its training is due, and one trained at the rows it holds is not.
+AT_ITS_ROWS = 1 + 1e-9
+# `content_writer_idle_release_seconds` while the corpus loads and its slices train: a
+# checkpoint measured for hours leaves each writer holding the bucket its next training
+# starts under.
+HOLD_S = 30 * 24 * 3600
+# A timed search's budget and its statements' bound: no stage or statement is cut.
+UNCUT_S = 600.0
+# Coverage reasons of an answer that lost no part: a page short after its refill rounds and
+# a lexical read cut at a namespace's boundary. Every other partial entry is a part the
+# deadline cut or a failure lost.
+CAPPED = frozenset({content_search.PAGE_SHORT, "lexical_capped"})
 CLOUD_API = "https://api.clickhouse.cloud/v1"
 CLOUD_KEY = ("LOOM_LADDER_CLOUD_KEY_ID", "LOOM_LADDER_CLOUD_KEY_SECRET")
 STOP_WAIT_S = 1800.0
-STOP_POLL_S = 15.0
+DELETE_WAIT_S = 1800.0
+STATE_POLL_S = 15.0
 # Each statement's round, by the first table of these it reads.
 ROUNDS = (
     ("vectors", "vectors"),
@@ -156,19 +183,37 @@ def model_of(args: argparse.Namespace) -> gates.Model:
 
 # --- the corpus ---------------------------------------------------------------------------
 @dataclass(frozen=True)
+class Batch:
+    """A batch of the corpus: each document's index and chunks, and `documents`, which
+    gives the documents with their vectors, embedded only when it is awaited."""
+
+    chunks: list[tuple[int, list[str]]]
+    documents: Callable[[], Awaitable[list[corpus.Document]]]
+
+    def rows(self, namespace: str) -> int:
+        """The chunks of the batch's documents that `namespace` holds."""
+        return sum(len(c) for i, c in self.chunks if load.namespace_of(i) == namespace)
+
+
+@dataclass(frozen=True)
 class Source:
-    """The run's documents and its held-out queries: `name` is the vector source its points
-    are fitted under."""
+    """The run's documents, a batch at a time, and its held-out queries: `name` is the
+    vector source its points are fitted under."""
 
     name: str
     queries: list[corpus.Query]
-    batches: Callable[[], AsyncIterator[list[corpus.Document]]]
+    batches: Callable[[], Iterator[Batch]]
+
+
+async def _drawn(docs: list[corpus.Document]) -> list[corpus.Document]:
+    return docs
 
 
 def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> Source:
-    async def batches() -> AsyncIterator[list[corpus.Document]]:
+    def batches() -> Iterator[Batch]:
         for docs in corpus.batches(spec, total, batch):
-            yield docs
+            chunks = [(d.index, list(d.texts)) for d in docs]
+            yield Batch(chunks, functools.partial(_drawn, docs))
 
     return Source(fits.GENERATOR, corpus.queries(spec, count), batches)
 
@@ -200,7 +245,8 @@ async def real_source(
     path: Path, model: str, total: int, count: int, batch: int, concurrency: int
 ) -> Source:
     """The real corpus of `path`: its first `count` documents of distinct first words held
-    out as the queries, then `total` documents embedded a batch at a time."""
+    out as the queries, then `total` documents chunked a batch at a time, each batch's
+    chunks embedded in `concurrency` calls at once when its documents are awaited."""
     embedder = content_embedding.content_embedder(model)
     lines = texts(path)
     queries: list[corpus.Query] = []
@@ -218,20 +264,23 @@ async def real_source(
     if len(queries) < count:
         raise SystemExit(f"{path} holds {len(queries)} documents to hold out, {count} needed")
 
-    async def batches() -> AsyncIterator[list[corpus.Document]]:
+    async def documents(taken: list[tuple[int, list[str]]]) -> list[corpus.Document]:
+        flat = [c for _, chunks in taken for c in chunks]
+        vectors = await embedded(embedder, flat, concurrency)
+        docs, at = [], 0
+        for i, chunks in taken:
+            docs.append(corpus.Document(i, -1, vectors[at : at + len(chunks)], tuple(chunks)))
+            at += len(chunks)
+        return docs
+
+    def batches() -> Iterator[Batch]:
         left = total
         while left:
             taken = [(i, chunk_texts(t, embedder)) for i, t in _take(lines, min(batch, left))]
             if not taken:
                 raise SystemExit(f"{path} ran out with {left:,} documents to load")
-            flat = [c for _, chunks in taken for c in chunks]
-            vectors = await embedded(embedder, flat, concurrency)
-            docs, at = [], 0
-            for i, chunks in taken:
-                docs.append(corpus.Document(i, -1, vectors[at : at + len(chunks)], tuple(chunks)))
-                at += len(chunks)
-            left -= len(docs)
-            yield docs
+            left -= len(taken)
+            yield Batch(taken, functools.partial(documents, taken))
 
     return Source(fits.SELF_HOSTED, queries, batches)
 
@@ -259,9 +308,10 @@ class Run:
     save: Callable[[dict[str, Any]], None] = lambda _: None
     keep: Callable[[Points], None] = lambda _: None
     # Each namespace's chunk rows by access group, and its namespace-wide documents' rows,
-    # as loaded.
+    # as loaded; and its rows that landed.
     group_rows: dict[str, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
     wide_rows: Counter[str] = field(default_factory=Counter)
+    rows: Counter[str] = field(default_factory=Counter)
     points: Points = field(default_factory=list)
     io_pool: int = 0  # the search service's `max_io_thread_pool_size`, for the latency leg
 
@@ -394,12 +444,22 @@ async def _on_stack(
     chosen = legs(args)
     if "latency" in chosen:  # read before the load, which takes days
         run.io_pool = await io_pool_width((await _clients(run))[0])
-    marks = args.checkpoints or CHECKPOINTS["H1"]
-    if "growth" in chosen:
-        with overridden("content_exhaustive_rows", 0):
-            results["loaded"] = await load_corpus(run, marks, lambda n: growth_point(run, n))
-    else:
-        results["loaded"] = await load_corpus(run, (), None)
+    growth = "growth" in chosen
+    marks = (args.checkpoints or CHECKPOINTS["H1"]) if growth else ()
+    exhaustive = overridden("content_exhaustive_rows", 0) if growth else contextlib.nullcontext()
+    with exhaustive, overridden("content_writer_idle_release_seconds", HOLD_S):
+        at_mark = functools.partial(checkpoint, run) if growth else None
+        results["loaded"] = await load_corpus(run, marks, at_mark)
+        # Every slice a later leg reads, trained on its rows while the load's writers hold
+        # their buckets; then the whole corpus's point, unless the last checkpoint already
+        # measured every row.
+        read = {FIXED} if growth else set()
+        if "filtered" in chosen:
+            read |= set(FILTERED.values())
+        if read:
+            await trained_at_rows(run, sorted(read))
+        if growth and (not run.points or run.points[-1][1]["loaded"] < run.rows[FIXED]):
+            await growth_point(run, run.rows[FIXED])
     save(results)
     if "filtered" in chosen:
         results["filtered_rows"] = await filtered(run, np.random.default_rng(args.seed))
@@ -409,26 +469,34 @@ async def _on_stack(
 
 
 async def load_corpus(
-    run: Run, marks: Sequence[int], at_mark: Callable[[int], Any] | None
+    run: Run, marks: Sequence[int], at_mark: Callable[[int], Awaitable[None]] | None
 ) -> dict[str, Any]:
-    """The source's documents written, each into its namespace in its layout's group, a
-    batch at a time; as the first namespace's rows pass each of `marks`, `at_mark` with
-    it, the load waiting. A mark the load never reaches is left out, and said so."""
-    pending = sorted(marks)
+    """The source's documents written, each into its namespace in its layout's group:
+    `--in-flight` batches at once (`load.bounded`), each batch's namespaces at once, the
+    next batch drawn and embedded while those write. Once the batches sent take the first
+    namespace's rows past each of `marks`, the writes in flight drain and `at_mark` runs
+    with the mark, the load waiting. A mark the load never reaches is left out, and said
+    so."""
+    pending = sorted(marks) if at_mark is not None else []
     done, started = load.Loaded(), time.monotonic()
     shown = started
-    rows: Counter[str] = Counter()
-    async for batch in run.source.batches():
+    batches = run.source.batches()
+    sent = 0  # the first namespace's rows in the batches sent
+    ended = False
+
+    async def write(batch: Batch) -> None:
+        nonlocal shown
         by: dict[str, list[corpus.Document]] = defaultdict(list)
-        for d in batch:
+        for d in await batch.documents():
             by[load.namespace_of(d.index)].append(d)
-        for ns, docs in by.items():
-            layout = run.layouts[ns]
-            got = await load.write_batch(run.entries[ns], docs, layout)
+        found = await asyncio.gather(
+            *(load.write_batch(run.entries[ns], docs, run.layouts[ns]) for ns, docs in by.items())
+        )
+        for (ns, docs), got in zip(by.items(), found, strict=True):
             done.add(got)
-            rows[ns] += got.chunks
+            run.rows[ns] += got.chunks
             for d in docs:
-                g = layout.group_of(d.index)
+                g = run.layouts[ns].group_of(d.index)
                 if g is None:
                     run.wide_rows[ns] += len(d.texts)
                 else:
@@ -437,9 +505,23 @@ async def load_corpus(
         if time.monotonic() - shown > PROGRESS_S:
             shown = time.monotonic()
             print(f"loaded {done.documents:,} documents, {done.chunks:,} chunks", flush=True)
-        while pending and at_mark is not None and rows[FIXED] >= pending[0]:
+
+    def writes() -> Iterator[Awaitable[None]]:
+        """The next batches' writes, up to the one that takes the rows sent past the next
+        mark."""
+        nonlocal sent, ended
+        for batch in batches:
+            sent += batch.rows(FIXED)
+            yield write(batch)
+            if pending and sent >= pending[0]:
+                return
+        ended = True
+
+    while not ended:
+        await load.bounded(writes(), run.args.in_flight)
+        while pending and at_mark is not None and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))
-    if pending and at_mark is not None:
+    if pending:
         print(f"checkpoints not reached: {pending}", file=sys.stderr)
     return {k: v for k, v in vars(done).items() if k != "counts"}
 
@@ -462,6 +544,37 @@ async def _lists(run: Run, ns: str) -> tuple[content_directory.Entry, slices.Lis
     return entry, await slices.lists_of(search, entry.org_id, entry.ns_id, model, generation)
 
 
+async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
+    """The slices of `namespaces` trained on the rows they hold, as the rig trains its
+    lists at each size, so where the writer last trained a slice, between 1 and
+    `content_retrain_growth` times its rows ago, leaves no mark on a figure. The load's
+    writes have drained, and each namespace's writer, which holds its bucket through the
+    load (`HOLD_S`), starts a training check of its slice at once, as a batch starts one,
+    with `content_retrain_growth` at `AT_ITS_ROWS`; then each slice's training settles.
+    RuntimeError for a writer that let its bucket go."""
+    _, writer = await _clients(run)
+    with overridden("content_retrain_growth", AT_ITS_ROWS):
+        for ns in namespaces:
+            entry = run.entries[ns]
+            bucket = vector_training.lowest_bucket(entry, run.shard)
+            b = cw.held_bucket(entry.org, entry.namespace, bucket)
+            if b is None:
+                raise RuntimeError(f"the writer of {ns} let its bucket go before its training")
+            b.training_checked = float("-inf")
+            cw._check_training(b, writer)
+        for ns in namespaces:
+            entry = run.entries[ns]
+            await slices.settled(
+                writer, entry.org_id, entry.ns_id, entry.models[0], run.args.training_wait
+            )
+
+
+async def checkpoint(run: Run, n: int) -> None:
+    """The growth point of size `n`, its slice trained on the rows it holds."""
+    await trained_at_rows(run, [FIXED])
+    await growth_point(run, n)
+
+
 async def growth_point(run: Run, n: int) -> None:
     """The first namespace's IVF records at every readable row, as the point of size `n`,
     with the active parts of its partition beside them; the points and the results saved."""
@@ -474,6 +587,7 @@ async def growth_point(run: Run, n: int) -> None:
     meta = {
         "rung": "H1",
         "rows": lists.total,
+        "loaded": run.rows[FIXED],
         "lists": len(lists.centres.lists),
         "trained_rows": lists.generation.rows,
         "parts": await slices.parts(search, entry.ns_id),
@@ -532,13 +646,15 @@ async def filtered(run: Run, rng: np.random.Generator) -> list[dict[str, Any]]:
 @dataclass(frozen=True)
 class Statement:
     """One statement a search sent: the replica that ran it, its round, its wall time, its
-    object-store GETs and when it started, in microseconds."""
+    object-store GETs and when it started, in microseconds; and whether it ended in an
+    exception, so its time is not its work's."""
 
     host: str
     round: str | None
     ms: float
     gets: int
     start_us: int
+    failed: bool = False
 
     @property
     def end_us(self) -> int:
@@ -559,7 +675,8 @@ _STATEMENTS = (
     "SELECT toUInt32(extract(log_comment, {{pattern:String}})) AS search, "
     "hostName() AS host, tables, query_duration_ms AS ms, "
     "ProfileEvents['DiskS3GetObject'] AS gets, "
-    "toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us FROM {log} "
+    "toUnixTimestamp64Micro(query_start_time_microseconds) AS start_us, "
+    "type = 'ExceptionWhileProcessing' AS failed FROM {log} "
     "WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing') "
     "AND is_initial_query AND position(log_comment, {{prefix:String}}) > 0"
 )
@@ -588,6 +705,7 @@ async def statements(client: ch.ContentShardClient, pass_id: str) -> dict[int, l
             float(r["ms"]),
             int(r["gets"]),
             int(r["start_us"]),
+            bool(r["failed"]),
         )
         out[int(r["search"])].append(found)
     return out
@@ -608,42 +726,99 @@ async def drop_caches(run: Run, cache: load.Cache) -> None:
         load.forget_process_caches()
 
 
-async def searched(run: Run, cls: str, text: str, tag: str) -> float:
+def partial_of(answer: content_search.ContentAnswer) -> str | None:
+    """Why `answer` lost a part: the reason of its first partial coverage entry but a cap
+    (`CAPPED`), such as `deadline` or `input_unavailable`; None when it is whole."""
+    return next(
+        (
+            c.reason or c.state
+            for c in answer.coverage
+            if c.state == "partial" and c.reason not in CAPPED
+        ),
+        None,
+    )
+
+
+@dataclass(frozen=True)
+class Answered:
+    """A search's wall time in ms, and why its answer lost a part (`partial_of`)."""
+
+    ms: float
+    partial: str | None = None
+
+
+async def searched(run: Run, cls: str, text: str, tag: str) -> Answered:
     """One complete search of class `cls` under `tag`, read by every group of the fixed
-    layout: its wall time in ms."""
+    layout."""
     started = time.monotonic()
     with ch.query_tag(tag):
-        await content_search.search(
+        answer = await content_search.search(
             load.ORG, list(SCOPES[cls]), text, run.caller, limit=rig.TOP, whole_org=cls == "org"
         )
-    return (time.monotonic() - started) * 1000
+    return Answered((time.monotonic() - started) * 1000, partial_of(answer))
 
 
 @contextlib.contextmanager
 def unhedged() -> Iterator[None]:
     """No statement of this process's searches hedged: a pass whose statements are timed
-    would count a hedge's duplicate and the loser it cancels. The stages' cut-offs keep
-    their own times."""
+    would count a hedge's duplicate and the loser it cancels."""
     with mock.patch.object(content_search, "_percentile", lambda *_: None):
         yield
 
 
+@contextlib.contextmanager
+def uncut() -> Iterator[None]:
+    """Every search class's budget, and its statements' bound, at `UNCUT_S`: a timed pass's
+    statements run to their end, where the class's deadline would cut them, at or below
+    its warm target, and the read class's bound would end them at 30 s."""
+    shapes = (content_search.ONE, content_search.SOME, content_search.ORG)
+    raised = {shape: int(UNCUT_S * 1000) for shape in shapes}
+    with mock.patch.dict(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], raised):
+        with ch.statement_timeout(UNCUT_S):
+            yield
+
+
+@contextlib.asynccontextmanager
+async def ungated(run: Run) -> AsyncIterator[None]:
+    """The searches of this block on a search client of their own with no slot gate and no
+    connection limit (`ch_pool_maxsize` at 0 while the block runs): a round sends all its
+    searches at once, as the fleet's processes would, where the server's client holds a
+    statement past its `ch_pool_maxsize` slots back."""
+    found = await content_directory.get_shard(run.shard)
+    warehouse = await content_directory.get_warehouse(found.warehouse)
+    with overridden("ch_pool_maxsize", 0):
+        client = ch.ContentShardClient(*content_directory.search_route(found, warehouse))
+        await client.connect_once()
+
+        async def search_client(shard: int) -> ch.ContentShardClient:
+            return client
+
+        try:
+            with mock.patch.object(content_directory, "search_client", search_client):
+                yield
+        finally:
+            await client.disconnect()
+
+
 @dataclass(frozen=True)
 class Timed:
+    """A search's wall time, its statements and why its answer lost a part."""
+
     ms: float
     statements: list[Statement]
+    partial: str | None = None
 
 
 async def timed(run: Run, cls: str, texts: Sequence[str], cache: load.Cache) -> list[Timed]:
     """Each of `texts` searched once in `cache`'s state, with its statements."""
     pass_id = uuid.uuid4().hex
-    times = []
+    answers = []
     for i, text in enumerate(texts):
         await drop_caches(run, cache)
-        times.append(await searched(run, cls, text, tag_of(pass_id, i)))
+        answers.append(await searched(run, cls, text, tag_of(pass_id, i)))
     search, _ = await _clients(run)
     found = await statements(search, pass_id)
-    return [Timed(ms, found.get(i, [])) for i, ms in enumerate(times)]
+    return [Timed(a.ms, found.get(i, []), a.partial) for i, a in enumerate(answers)]
 
 
 def _q(values: Sequence[float], q: float) -> float | None:
@@ -651,7 +826,9 @@ def _q(values: Sequence[float], q: float) -> float | None:
 
 
 def of_round(found: Sequence[Timed], name: str) -> list[Statement]:
-    return [s for t in found for s in t.statements if s.round == name]
+    """The statements of round `name` that ran to their end: a failed one's time is not
+    its work's."""
+    return [s for t in found for s in t.statements if s.round == name and not s.failed]
 
 
 def summary(name: str, cold: Sequence[Statement], warm: Sequence[Statement]) -> dict[str, Any]:
@@ -692,61 +869,75 @@ def busiest_rate(found: Mapping[int, Sequence[Statement]], seconds: float) -> fl
 async def latency(run: Run) -> dict[str, Any]:
     """The latency leg (the module docstring), on the first `--latency-queries` queries."""
     texts = [q.text for q in run.source.queries[: run.args.latency_queries]]
-    with load.generator_embeds(run.source.queries):
-        with unhedged():
-            out = await statement_times(run, texts)
-            out["gets_a_second"] = await cold_gets(run, texts)
-            out["io_pool_width"] = run.io_pool
-        out["burst"], during = await burst(run, texts)
-        cold_start = {cls: await timed(run, cls, texts, load.Cache.COLD) for cls in gates.CLASSES}
+    async with ungated(run):
+        with load.generator_embeds(run.source.queries):
+            # The burst runs last: each cold start forgets this process's answer and stage
+            # times, so the uncut passes' times set none of its hedges or cut-offs.
+            with unhedged(), uncut():
+                out, found = await statement_times(run, texts)
+                out["gets_a_second"], partial = await cold_gets(run, texts)
+                out["io_pool_width"] = run.io_pool
+                cold_start = {
+                    cls: await timed(run, cls, texts, load.Cache.COLD) for cls in gates.CLASSES
+                }
+            out["burst"], during = await burst(run, texts)
     out["cold_start"] = {"p99_ms": {c: _q([t.ms for t in f], 0.99) for c, f in cold_start.items()}}
-    hedged = [*during, *(t for f in cold_start.values() for t in f)]
-    out["hedges"] = hedges([t.statements for t in hedged])
+    found += [t for f in cold_start.values() for t in f]
+    out["partial_answers"] = partial + sum(t.partial is not None for t in found)
+    out["failed_statements"] = sum(s.failed for t in found for s in t.statements)
+    out["hedges"] = hedges(during)
     return out
 
 
-async def statement_times(run: Run, texts: Sequence[str]) -> dict[str, Any]:
+async def statement_times(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any], list[Timed]]:
     """After a pass that leaves the caches warm: the candidate statement's p50 at each
     thread count, each keyed round's statements cold and warm, the head check's p50 and the
-    candidate statement's p99 over the shards."""
+    candidate statement's p99 over the shards; and every search it timed."""
     out: dict[str, Any] = {"threads": {}}
-    await timed(run, "org", texts, load.Cache.WARM)
+    ran: list[Timed] = []
+
+    async def timed_pass(cls: str, found: Sequence[str], cache: load.Cache) -> list[Timed]:
+        answers = await timed(run, cls, found, cache)
+        ran.extend(answers)
+        return answers
+
+    await timed_pass("org", texts, load.Cache.WARM)
     for threads in gates.HOSTED_THREADS:
         with overridden("content_candidate_threads", threads):
-            found = await timed(run, "org", texts, load.Cache.WARM)
+            found = await timed_pass("org", texts, load.Cache.WARM)
         out["threads"][str(threads)] = _q([s.ms for s in of_round(found, "candidates")], 0.5)
-    cold = await timed(run, "one", texts, load.Cache.COLD_DATA)
-    warm = await timed(run, "one", texts, load.Cache.WARM)
+    cold = await timed_pass("one", texts, load.Cache.COLD_DATA)
+    warm = await timed_pass("one", texts, load.Cache.WARM)
     rounds = [summary(n, of_round(cold, n), of_round(warm, n)) for n in ("vectors", "heads")]
     for terms, label in ((1, "postings, 1 term"), (3, "postings, 3 terms")):
         # A text no query holds loses its vector leg, so the candidate statement reads the
         # postings ranges alone.
         lexical = [" ".join(t.split()[:terms]) for t in texts if len(t.split()) > terms]
-        cold_l = await timed(run, "one", lexical, load.Cache.COLD_DATA)
-        warm_l = await timed(run, "one", lexical, load.Cache.WARM)
+        cold_l = await timed_pass("one", lexical, load.Cache.COLD_DATA)
+        warm_l = await timed_pass("one", lexical, load.Cache.WARM)
         rounds.append(
             summary(label, of_round(cold_l, "candidates"), of_round(warm_l, "candidates"))
         )
     out["rounds"] = rounds
     out["head_check_ms"] = _q([s.ms for s in of_round(warm, "heads")], 0.5)
     out["spread_p99_ms"] = _q([s.ms for s in of_round(warm, "candidates")], 0.99)
-    return out
+    return out, ran
 
 
-async def cold_gets(run: Run, texts: Sequence[str]) -> float | None:
+async def cold_gets(run: Run, texts: Sequence[str]) -> tuple[float | None, int]:
     """A replica's object-store GETs a second over cold searches at the I/O pool's width
     (`Run.io_pool`): rounds of that many whole-org searches at once, the shards' caches
     dropped before each, for `--burst-seconds`; the busiest replica's GETs over the rounds'
-    own time, the drops left out."""
+    own time, the drops left out; and the searches whose answer lost a part."""
     search, _ = await _clients(run)
     width = run.io_pool
     pass_id = uuid.uuid4().hex
     deadline = time.monotonic() + run.args.burst_seconds
-    seconds, sent = 0.0, 0
+    seconds, sent, partial = 0.0, 0, 0
     while time.monotonic() < deadline:
         await drop_caches(run, load.Cache.COLD_DATA)
         started = time.monotonic()
-        await asyncio.gather(
+        answers = await asyncio.gather(
             *(
                 searched(run, "org", texts[(sent + i) % len(texts)], tag_of(pass_id, sent + i))
                 for i in range(width)
@@ -754,7 +945,8 @@ async def cold_gets(run: Run, texts: Sequence[str]) -> float | None:
         )
         seconds += time.monotonic() - started
         sent += width
-    return busiest_rate(await statements(search, pass_id), seconds)
+        partial += sum(a.partial is not None for a in answers)
+    return busiest_rate(await statements(search, pass_id), seconds), partial
 
 
 async def replicas(client: ch.ContentShardClient) -> int:
@@ -762,17 +954,17 @@ async def replicas(client: ch.ContentShardClient) -> int:
     return int(row["n"])
 
 
-async def burst(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any], list[Timed]]:
+async def burst(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any], list[list[Statement]]]:
     """`--burst-concurrency` searches at once for `--burst-seconds`, every class in turn,
     after the shards' caches are dropped, with the search service's replicas counted: each
-    class's p99, how long added replicas took to serve, and the searches with their
-    statements."""
+    class's p99, searches and answers that lost a part, how long added replicas took to
+    serve, and each search's statements."""
     search, _ = await _clients(run)
     await drop_caches(run, load.Cache.COLD_DATA)
     pass_id = uuid.uuid4().hex
     start_count, started = await replicas(search), time.monotonic()
     deadline = started + run.args.burst_seconds
-    done: list[tuple[str, float]] = []
+    done: list[tuple[str, Answered]] = []
     added: float | None = None
 
     async def searcher(first: int) -> None:
@@ -791,17 +983,24 @@ async def burst(run: Run, texts: Sequence[str]) -> tuple[dict[str, Any], list[Ti
 
     await asyncio.gather(counter(), *(searcher(i) for i in range(run.args.burst_concurrency)))
     found = await statements(search, pass_id)
-    p99 = {c: _q([ms for k, ms in done if k == c], 0.99) for c in gates.CLASSES}
-    return {"p99_ms": p99, "to_serve_s": added}, [Timed(0.0, f) for f in found.values()]
+    section: dict[str, Any] = {"p99_ms": {}, "searches": {}, "partial": {}, "to_serve_s": added}
+    for c in gates.CLASSES:
+        answers = [a for k, a in done if k == c]
+        section["p99_ms"][c] = _q([a.ms for a in answers], 0.99)
+        section["searches"][c] = len(answers)
+        section["partial"][c] = sum(a.partial is not None for a in answers)
+    return section, list(found.values())
 
 
 # --- the services -------------------------------------------------------------------------
 async def drop_services(
     org: str, services: Sequence[str], transport: httpx.AsyncBaseTransport | None = None
 ) -> list[str]:
-    """Each of `services` stopped, then deleted through the ClickHouse Cloud API, the last
-    named first: Cloud deletes a warehouse's first service only once its others are gone,
-    so a delete it refused is tried again while the others' go. The ids left standing."""
+    """Each of `services` stopped, then deleted through the ClickHouse Cloud API one at a
+    time, the last named first, each gone before the next is deleted: Cloud deletes a
+    service after the call answers and a warehouse's first service only once its others
+    are gone, so a delete it refused is tried again once another is gone. The ids left
+    standing."""
     left = []
     auth = (os.environ.get(CLOUD_KEY[0], ""), os.environ.get(CLOUD_KEY[1], ""))
     async with httpx.AsyncClient(
@@ -820,7 +1019,7 @@ async def drop_services(
             refused: dict[str, Exception] = {}
             for service in pending:
                 try:
-                    (await http.delete(f"/services/{service}")).raise_for_status()
+                    await _delete(http, service)
                     print(f"dropped service {service}", file=sys.stderr)
                 except Exception as e:  # noqa: BLE001 — tried again once another is gone
                     refused[service] = e
@@ -835,15 +1034,29 @@ async def drop_services(
 
 async def _stop(http: httpx.AsyncClient, service: str) -> None:
     (await http.patch(f"/services/{service}/state", json={"command": "stop"})).raise_for_status()
-    deadline = time.monotonic() + STOP_WAIT_S
+    await _until(http, service, "stopped", STOP_WAIT_S)
+
+
+async def _delete(http: httpx.AsyncClient, service: str) -> None:
+    """`service` deleted and gone: Cloud terminates it after the call answers."""
+    (await http.delete(f"/services/{service}")).raise_for_status()
+    await _until(http, service, "terminated", DELETE_WAIT_S)
+
+
+async def _until(http: httpx.AsyncClient, service: str, state: str, wait_s: float) -> None:
+    """Until `service` is in `state`, read every `STATE_POLL_S`, a service the API no
+    longer finds being `terminated`; TimeoutError past `wait_s`."""
+    deadline = time.monotonic() + wait_s
     while True:
         r = await http.get(f"/services/{service}")
+        if r.status_code == httpx.codes.NOT_FOUND and state == "terminated":
+            return
         r.raise_for_status()
-        if r.json()["result"]["state"] == "stopped":
+        if r.json()["result"]["state"] == state:
             return
         if time.monotonic() > deadline:
-            raise TimeoutError(f"service {service} did not stop in {STOP_WAIT_S:.0f} s")
-        await asyncio.sleep(STOP_POLL_S)
+            raise TimeoutError(f"service {service} was not {state} in {wait_s:.0f} s")
+        await asyncio.sleep(STATE_POLL_S)
 
 
 def drop_refusal(results: Mapping[str, Any]) -> str | None:

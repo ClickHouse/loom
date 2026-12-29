@@ -1,6 +1,7 @@
-"""bench/content_scale_slices.py: the truth ranked in batches of queries within the kept
-rows, the queries sent as a table that reads back as their float32 values, read around the
-cache, and refused when a query ranks short; a reader's top 10 taken from the ranking by its
+"""bench/content_scale_slices.py: the truth ranked in batches capped by their queries and
+their kept rows, each statement bounded for a full scan, the queries sent as a table that
+reads back as their float32 values, read around the cache, and refused when a query ranks
+short; a reader's top 10 taken from the ranking by its
 groups; the slice's fine and coarse lists read; each query's probe order under its best
 coarse lists; the records the rig's over the slice's own lists; and the wait for a slice's
 training to settle. Fakes stand in for the shard: no server."""
@@ -17,7 +18,7 @@ import pytest
 
 from bench import content_scale_rig as rig
 from bench import content_scale_slices as slices
-from server.core import content_directory
+from server.core import ch, content_directory
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.vector_lists import COARSE, FINE, Generation
@@ -29,13 +30,15 @@ GENERATION = Generation(MODEL, 1, True, datetime(2026, 1, 1), rows=40, lists=3)
 
 
 class FakeShard:
-    """A shard client whose statements `answer` answers, each one kept with its settings
-    and its tables; a table of queries is passed to `answer` read back as `qs`."""
+    """A shard client whose statements `answer` answers, each one kept with its settings,
+    its tables and the statement bound it ran under; a table of queries is passed to
+    `answer` read back as `qs`."""
 
     def __init__(self, answer: Callable[[str, dict[str, Any]], list[dict[str, Any]]]) -> None:
         self.answer = answer
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
         self.tables: list[Any] = []
+        self.bounds: list[float] = []
 
     async def query_all(
         self,
@@ -46,6 +49,7 @@ class FakeShard:
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), settings))
         self.tables.append(external_data)
+        self.bounds.append(ch.class_timeout_s(ch.statement_class(sql)))
         given = dict(params or {})
         if external_data is not None:
             given["qs"] = _read_back(external_data)
@@ -105,8 +109,12 @@ def test_a_reader_is_ranked_four_times_its_top_over_its_share() -> None:
     assert slices.depth_for(10.0) == rig.TOP
 
 
-async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows(monkeypatch) -> None:
-    monkeypatch.setattr(slices, "KEPT_ROWS", 4)
+@pytest.mark.parametrize(("queries_cap", "kept"), [(100, 4), (2, 1000)])
+async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows_and_the_query_cap(
+    monkeypatch, queries_cap, kept
+) -> None:
+    monkeypatch.setattr(slices, "TRUTH_QUERIES", queries_cap)
+    monkeypatch.setattr(slices, "KEPT_ROWS", kept)
     first, last = store.generation_range(GENERATION.generation)
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -121,7 +129,10 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows(monkeypatc
 
     found = await slices.top_rows(shard, _entry(), _lists({first: 2, first + 1: 2}), queries, 2)
 
+    # Two queries a batch, by the kept rows at depth 2 or by the cap.
     assert [len(_read_back(t)) for t in shard.tables] == [2, 2, 1]
+    # Each statement scans the slice whole, past the read class's bound.
+    assert shard.bounds == [slices.SCAN_S] * 3
     for sql, params, run in shard.calls:
         assert sql == slices._TOP_ROWS
         assert params == {
@@ -136,6 +147,28 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows(monkeypatc
     assert [r.scores.tolist() for r in found] == [[q, q - 1] for q in range(5)]
     assert all(r.lists.tolist() == [first, first + 1] for r in found)
     assert all(r.groups.tolist() == [0, 1] for r in found)
+
+
+@pytest.mark.parametrize("depth", [rig.TOP, slices.depth_for(0.001)])
+async def test_a_truth_batch_holds_a_few_dozen_queries_at_any_depth(depth) -> None:
+    first, _ = store.generation_range(GENERATION.generation)
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"qi": qi, "score": -float(r), "list": first, "group_index": 0}
+            for qi in range(len(params["qs"]))
+            for r in range(rig.TOP)
+        ]
+
+    shard = FakeShard(answer)
+    queries = np.zeros((100, 2), dtype=np.float32)
+
+    await slices.top_rows(shard, _entry(), _lists({first: rig.TOP}), queries, depth)
+
+    sizes = [len(_read_back(t)) for t in shard.tables]
+    assert sum(sizes) == 100
+    assert max(sizes) <= slices.TRUTH_QUERIES <= 40
+    assert max(sizes) * depth <= slices.KEPT_ROWS
 
 
 def test_the_queries_table_reads_back_as_their_float32_values() -> None:
@@ -166,8 +199,12 @@ async def test_lists_hold_each_fine_lists_coarse_list_and_rows() -> None:
         assert "content:ladder_list_rows" in sql
         return [{"list": first, "rows": 5}, {"list": first + 2, "rows": 11}]
 
-    lists = await slices.lists_of(FakeShard(answer), 7, 9, MODEL, GENERATION)
+    shard = FakeShard(answer)
+    lists = await slices.lists_of(shard, 7, 9, MODEL, GENERATION)
 
+    # The list count reads the slice's code rows whole, past the read class's bound.
+    [count] = [i for i, (sql, _, _) in enumerate(shard.calls) if "ladder_list_rows" in sql]
+    assert shard.bounds[count] == slices.SCAN_S
     assert lists.centres.lists.tolist() == [first, first + 1, first + 2]
     assert lists.coarse.lists.tolist() == [first, first + 1]
     assert lists.parents.tolist() == [1, 0, 1]

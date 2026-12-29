@@ -446,7 +446,12 @@ def parser() -> argparse.ArgumentParser:
         default=200,
         help="documents a write holds, all of one namespace, split over its writer buckets",
     )
-    s.add_argument("--in-flight", type=int, default=8, help="writes run at once")
+    s.add_argument(
+        "--in-flight",
+        type=int,
+        default=8,
+        help="writes run at once: of one namespace at rung L, of a batch's namespaces at H1",
+    )
     s.add_argument(
         "--resume",
         action="store_true",
@@ -469,7 +474,9 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--checkpoints", type=_checkpoints, help="the growth slice's rows, a,b,...")
     h.add_argument("--model", help="the model file: rung L's draw count at f = 0.001")
     h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
-    h.add_argument("--embed-concurrency", type=int, default=8)
+    h.add_argument(
+        "--embed-concurrency", type=int, default=8, help="embedding calls at once a batch"
+    )
     h.add_argument("--latency-queries", type=int, default=40)
     h.add_argument("--burst-concurrency", type=int, default=64)
     h.add_argument("--burst-seconds", type=float, default=300.0)

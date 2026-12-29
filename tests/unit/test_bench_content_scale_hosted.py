@@ -1,13 +1,16 @@
 """bench/content_scale_hosted.py: rung H1 refused without what its spend, its services'
-drop, its corpus and its filtered draws need, the corpus loaded with the load waiting at
-each checkpoint and the namespace-wide rows counted apart, each namespace's documents and
-groups as the deal gives them, the real corpus's held-out queries and batches, the
-filtered draws over one ranking and one probe order a layout, each statement's round as
-the query log names its tables, the hedges, the latency figures the gate lines read with
-the timed passes unhedged, the GET rate at the I/O pool's width, the burst, and the
-services stopped then deleted last named first, a refused delete tried again, on the way
-out whether the run ended or failed, or kept and dropped later. Fakes stand in for the
-services: no server and no spend."""
+drop, its corpus and its filtered draws need; the corpus loaded in flight, a batch's
+namespaces at once and the next batch embedded while the writes run, drained at each
+checkpoint and the namespace-wide rows counted apart; each slice a leg reads trained on
+its rows, and the whole corpus's point; each namespace's documents and groups as the deal
+gives them; the real corpus's held-out queries and batches; the filtered draws over one
+ranking and one probe order a layout; each statement's round as the query log names its
+tables, and its failure; the hedges; the latency figures the gate lines read with the
+timed passes unhedged and uncut, their partial answers and failed statements counted, on a
+search client with no slot gate; the GET rate at the I/O pool's width; the burst's partial
+answers; and the services stopped then deleted last named first, each gone before the
+next, a refused delete tried again, on the way out whether the run ended or failed, or
+kept and dropped later. Fakes stand in for the services: no server and no spend."""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import json
 from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import asdict
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,12 +35,16 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_slices as slices
-from server.core import ch, pg
+from server.core import ch, content_directory, pg
+from server.core.read_envelope import LegCoverage
 from server.embedding import content as content_embedding
-from server.knowledge.app import content_search
-from server.knowledge.domain.vector_lists import SliceStats
+from server.knowledge.app import content_search, vector_training
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain import vector_lists
+from server.knowledge.domain.vector_lists import Generation, SliceStats
 from server.knowledge.store import vector_codes
 from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.test_bench_content_scale_gates import passing_model
 
@@ -57,15 +65,20 @@ def cloud_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _run(**args: Any) -> hosted.Run:
     queries = corpus.queries(SPEC, 3)
-
-    async def batches() -> AsyncIterator[list[corpus.Document]]:
-        for docs in corpus.batches(SPEC, 40, 8):
-            yield docs
-
-    defaults = {"latency_queries": 3, "burst_seconds": 0.1, "burst_concurrency": 3}
+    source = hosted.generator_source(SPEC, 40, 3, 8)
+    assert [q.index for q in source.queries] == [q.index for q in queries]
+    defaults = {
+        "latency_queries": 3,
+        "burst_seconds": 0.1,
+        "burst_concurrency": 3,
+        "in_flight": 2,
+        "training_wait": 60.0,
+    }
     namespace = SimpleNamespace(**{**defaults, **args})
-    entries: Any = {ns: SimpleNamespace(ns_id=i, org_id=1) for i, ns in enumerate(load.NAMESPACES)}
-    source = hosted.Source(fits.GENERATOR, queries, batches)
+    entries: Any = {
+        ns: SimpleNamespace(ns_id=i, org_id=1, org="o", namespace=ns, models=("m",))
+        for i, ns in enumerate(load.NAMESPACES)
+    }
     model = gates.Model(narrowest_draws=2)
     return hosted.Run(namespace, 1, entries, hosted.layouts(40), source, model, io_pool=4)
 
@@ -119,9 +132,66 @@ def test_every_leg_runs_unless_some_are_named() -> None:
 
 
 # --- the corpus ---------------------------------------------------------------------------
-async def test_the_load_waits_at_each_checkpoint_and_counts_namespace_wide_rows_apart(
-    monkeypatch, capsys
-) -> None:
+def _sources(rows: list[list[tuple[int, int]]]) -> tuple[hosted.Source, list[str]]:
+    """A source of batches of documents (index, chunks) whose documents are drawn when
+    awaited, and the log of each draw's start and end."""
+    log: list[str] = []
+
+    def batch(n: int, part: list[tuple[int, int]]) -> hosted.Batch:
+        chunks = [(i, [f"d{i} c{c}" for c in range(k)]) for i, k in part]
+
+        async def documents() -> list[corpus.Document]:
+            log.append(f"draw {n}")
+            await asyncio.sleep(0)
+            log.append(f"drawn {n}")
+            vectors = np.zeros((1, 2), dtype=np.float32)
+            return [corpus.Document(i, -1, vectors, tuple(c)) for i, c in chunks]
+
+        return hosted.Batch(chunks, documents)
+
+    def batches() -> Any:
+        for n, part in enumerate(rows):
+            log.append(f"batch {n}")
+            yield batch(n, part)
+
+    return hosted.Source(fits.GENERATOR, [], batches), log
+
+
+async def test_the_load_writes_in_flight_and_drains_at_each_checkpoint(monkeypatch) -> None:
+    # Documents 0, 1 and 2 of each ten go to the first namespace (`load.DEAL`).
+    run = _run(in_flight=2)
+    run.source, log = _sources([[(0, 3), (3, 1)], [(1, 3), (4, 1)], [(2, 3)], [(10, 3)]])
+    running: list[str] = []
+    most = [0]
+
+    async def write_batch(entry, docs, layout):
+        running.append(entry.namespace)
+        most[0] = max(most[0], len(running))
+        log.append(f"write {entry.namespace} {[d.index for d in docs]}")
+        await asyncio.sleep(0)
+        running.remove(entry.namespace)
+        return load.Loaded(documents=len(docs), chunks=sum(len(d.texts) for d in docs))
+
+    async def at_mark(n: int) -> None:
+        assert not running  # the writes in flight drained
+        log.append(f"mark {n} at {run.rows[hosted.FIXED]}")
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+
+    loaded = await hosted.load_corpus(run, (6, 100), at_mark)
+
+    assert loaded["documents"] == 6 and loaded["chunks"] == 14
+    assert run.rows[hosted.FIXED] == 12 and run.rows[load.namespace_of(3)] == 1
+    # Two batches, each over its two namespaces at once, while the next is drawn; the
+    # second takes the rows sent past 6, so no batch follows before the mark.
+    assert most[0] == 4
+    mark = log.index("mark 6 at 6")
+    assert log[:mark].count("batch 2") == 0
+    assert log.index("draw 1") < log.index(f"write {hosted.FIXED} [0]")
+    assert [line for line in log if line.startswith("mark")] == ["mark 6 at 6"]
+
+
+async def test_the_load_names_the_checkpoints_it_never_reached(monkeypatch, capsys) -> None:
     async def write_batch(entry, docs, layout):
         return load.Loaded(documents=len(docs), chunks=sum(len(d.texts) for d in docs))
 
@@ -144,6 +214,9 @@ async def test_the_load_waits_at_each_checkpoint_and_counts_namespace_wide_rows_
     assert all(rows >= n for n, rows in seen)
     assert "checkpoints not reached: [1000000000]" in capsys.readouterr().err
     assert sum(run.wide_rows.values()) > 0
+    assert run.rows[hosted.FIXED] == sum(
+        len(d.texts) for d in docs[::10] + docs[1::10] + docs[2::10]
+    )
     for ns in load.NAMESPACES:
         mine = [d for d in docs if load.namespace_of(d.index) == ns]
         want: Counter[int] = Counter()
@@ -202,9 +275,18 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
         (3, "iota kappa lambda mu nu xi"),
     ]
     assert np.allclose(np.linalg.norm(source.queries[0].vector), 1.0)
-    batches = [b async for b in source.batches()]
-    assert [[d.index for d in b] for b in batches] == [[4, 6], [7]]
-    first = batches[0][0]
+    calls = len(embedder.calls)
+    batches = list(source.batches())
+    # Chunked as each batch is drawn, embedded only when its documents are awaited.
+    assert [b.chunks for b in batches] == [
+        [(4, ["first loaded document"]), (6, ["second loaded document"])],
+        [(7, ["third loaded document"])],
+    ]
+    assert batches[0].rows(load.namespace_of(4)) == 1 and batches[0].rows(hosted.FIXED) == 0
+    assert len(embedder.calls) == calls
+    docs = await batches[0].documents()
+    assert [d.index for d in docs] == [4, 6]
+    first = docs[0]
     assert first.texts == ("first loaded document",)
     assert first.vectors.shape == (1, 8)
     want = corpus.unit(np.asarray([unit_vector("first loaded document", 8)], dtype=np.float32))
@@ -212,7 +294,7 @@ async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
 
     with pytest.raises(SystemExit, match="ran out with 1 documents"):
         source = await hosted.real_source(path, "m", total=4, count=2, batch=3, concurrency=1)
-        [b async for b in source.batches()]
+        list(source.batches())
     with pytest.raises(SystemExit, match="holds 5 documents to hold out, 6 needed"):
         await hosted.real_source(path, "m", total=1, count=6, batch=1, concurrency=1)
 
@@ -292,6 +374,125 @@ async def test_filtered_draws_take_each_shares_count_and_read_the_servers_share(
     ]
 
 
+# --- the slices trained at their rows -----------------------------------------------------
+@pytest.mark.parametrize("trained", [1, 10**5, 26 * 10**7])
+def test_a_slice_is_due_at_its_rows_once_it_grew_by_a_row(trained) -> None:
+    done = Generation("m", 1, True, datetime(2026, 1, 1), rows=trained, lists=3)
+
+    def due(rows: int) -> bool:
+        return vector_lists.due(rows, done, exhaustive_rows=0, growth=hosted.AT_ITS_ROWS)
+
+    assert due(trained + 1)
+    assert not due(trained)
+
+
+async def test_each_slice_is_trained_on_its_rows_by_the_writer_that_holds_it(monkeypatch) -> None:
+    run = _run()
+    buckets = {ns: SimpleNamespace(training_checked=5.0) for ns in hosted.FILTERED.values()}
+    log: list[tuple[Any, ...]] = []
+
+    async def clients(run_: Any) -> Any:
+        return "search", "writer"
+
+    def held(org: str, namespace: str, bucket: int) -> Any:
+        assert (org, bucket) == ("o", 0)
+        return buckets.get(namespace)
+
+    def check(b: Any, shard: Any) -> None:
+        log.append(("check", b, shard, b.training_checked, settings.content_retrain_growth))
+
+    async def settled(client, org_id, ns_id, model, wait_s):
+        log.append(("settled", client, ns_id, model, wait_s, settings.content_retrain_growth))
+
+    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(cw, "held_bucket", held)
+    monkeypatch.setattr(cw, "_check_training", check)
+    monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
+    monkeypatch.setattr(slices, "settled", settled)
+    before = settings.content_retrain_growth
+
+    await hosted.trained_at_rows(run, [hosted.FIXED, hosted.PROPORTIONAL])
+
+    # Every check starts at once, as a batch starts one, before any slice is waited on.
+    at = hosted.AT_ITS_ROWS
+    inf = float("-inf")
+    assert log == [
+        ("check", buckets[hosted.FIXED], "writer", inf, at),
+        ("check", buckets[hosted.PROPORTIONAL], "writer", inf, at),
+        ("settled", "writer", 0, "m", 60.0, at),
+        ("settled", "writer", 7, "m", 60.0, at),
+    ]
+    assert settings.content_retrain_growth == before
+    del buckets[hosted.PROPORTIONAL]
+    with pytest.raises(RuntimeError, match="the writer of ns7 let its bucket go"):
+        await hosted.trained_at_rows(run, [hosted.FIXED, hosted.PROPORTIONAL])
+    assert settings.content_retrain_growth == before
+
+
+@pytest.mark.parametrize(("final", "points"), [(80, [5, 50, 80]), (51, [5, 50])])
+async def test_the_run_trains_the_slices_its_legs_read_and_measures_the_whole_corpus(
+    monkeypatch, final, points
+) -> None:
+    log: list[tuple[Any, ...]] = []
+    entries = _run().entries
+
+    async def place(shard: int) -> Any:
+        return entries
+
+    async def real_source(path, model, total, count, batch, concurrency):
+        return hosted.Source(fits.SELF_HOSTED, [], lambda: iter(()))
+
+    async def load_corpus(run, marks, at_mark):
+        idle = settings.content_writer_idle_release_seconds
+        log.append(("load", tuple(marks), settings.content_exhaustive_rows, idle))
+        for n in marks:
+            run.rows[hosted.FIXED] = n + 1
+            await at_mark(n)
+        run.rows[hosted.FIXED] = final
+        return {"documents": 100}
+
+    async def trained_at_rows(run, namespaces):
+        log.append(("trained", list(namespaces), settings.content_writer_idle_release_seconds))
+
+    async def growth_point(run, n):
+        log.append(("point", n, settings.content_exhaustive_rows))
+        run.points.append((None, {"loaded": run.rows[hosted.FIXED]}))
+
+    async def filtered(run, rng):
+        log.append(("filtered", settings.content_writer_idle_release_seconds))
+        return []
+
+    monkeypatch.setattr(load, "place", place)
+    monkeypatch.setattr(hosted, "real_source", real_source)
+    monkeypatch.setattr(hosted, "load_corpus", load_corpus)
+    monkeypatch.setattr(hosted, "trained_at_rows", trained_at_rows)
+    monkeypatch.setattr(hosted, "growth_point", growth_point)
+    monkeypatch.setattr(hosted, "filtered", filtered)
+    exhaustive = settings.content_exhaustive_rows
+    idle = settings.content_writer_idle_release_seconds
+    legs = ["--leg", "growth", "--leg", "filtered", "--checkpoints", "5,50"]
+    args = _args(*READY, "--texts", "c.jsonl", "--documents", "100", *legs)
+    results: dict[str, Any] = {}
+
+    await hosted._on_stack(args, 3, results, lambda _: None, lambda _: None)
+
+    # The writers hold their buckets through the load and the trainings, not after.
+    fixed, both, held = [hosted.FIXED], sorted(hosted.FILTERED.values()), hosted.HOLD_S
+    want: list[tuple[Any, ...]] = [("load", (5, 50), 0, held)]
+    for n in (5, 50):
+        want += [("trained", fixed, held), ("point", n, 0)]
+    want.append(("trained", both, held))
+    want += [("point", n, 0) for n in points[2:]]
+    assert log == [*want, ("filtered", idle)]
+    assert settings.content_exhaustive_rows == exhaustive
+
+    log.clear()
+    await hosted._on_stack(
+        _args(*READY, "--texts", "c.jsonl", "--leg", "filtered"), 3, {}, list, list
+    )
+    assert log == [("load", (), exhaustive, held), ("trained", both, held), ("filtered", idle)]
+
+
 # --- latency ------------------------------------------------------------------------------
 def _statement(host: str, round_: str | None, start_us: int, ms: float = 10.0, gets: int = 1):
     return hosted.Statement(host, round_, ms, gets, start_us)
@@ -335,10 +536,10 @@ async def test_a_passs_statements_are_read_from_every_replica_by_its_tag(monkeyp
 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             run["sql"], run["params"] = sql, params
-            row = {"host": "r1", "ms": 12, "gets": 3, "start_us": 100}
+            row = {"host": "r1", "ms": 12, "gets": 3, "start_us": 100, "failed": 0}
             return [
                 {**row, "search": 0, "tables": ["d.vectors"]},
-                {**row, "search": 0, "tables": ["d.postings"]},
+                {**row, "search": 0, "tables": ["d.postings"], "failed": 1},
                 {**row, "search": 2, "tables": ["d.heads"], "host": "r2"},
             ]
 
@@ -346,6 +547,7 @@ async def test_a_passs_statements_are_read_from_every_replica_by_its_tag(monkeyp
 
     assert run["flush"] == "SYSTEM FLUSH LOGS ON CLUSTER 'ladder'"
     assert "clusterAllReplicas('ladder', system.query_log)" in run["sql"]
+    assert "type = 'ExceptionWhileProcessing' AS failed" in run["sql"]
     assert run["params"] == {
         "prefix": "content-ladder:p1:",
         "pattern": "content-ladder:p1:([0-9]+)",
@@ -354,10 +556,14 @@ async def test_a_passs_statements_are_read_from_every_replica_by_its_tag(monkeyp
     assert found == {
         0: [
             _statement("r1", "vectors", 100, 12.0, 3),
-            _statement("r1", "candidates", 100, 12.0, 3),
+            hosted.Statement("r1", "candidates", 12.0, 3, 100, failed=True),
         ],
         2: [_statement("r2", "heads", 100, 12.0, 3)],
     }
+    # A failed statement's time is left out of its round's.
+    timed = [hosted.Timed(0.0, found[0])]
+    assert hosted.of_round(timed, "candidates") == []
+    assert hosted.of_round(timed, "vectors") == found[0][:1]
 
 
 async def test_the_io_pool_width_is_read_from_the_search_services_settings() -> None:
@@ -369,66 +575,185 @@ async def test_the_io_pool_width_is_read_from_the_search_services_settings() -> 
     assert await hosted.io_pool_width(Client()) == 100
 
 
-async def test_the_latency_leg_times_unhedged_passes_and_reads_hedges_where_they_run(
+def _answer(*coverage: tuple[str, str | None]) -> content_search.ContentAnswer:
+    entries = [
+        LegCoverage(leg="knowledge", state=state, reason=reason) for state, reason in coverage
+    ]
+    return content_search.ContentAnswer([], entries, 1, 1)
+
+
+def test_an_answer_lost_a_part_unless_its_partial_entries_are_caps() -> None:
+    assert hosted.partial_of(_answer()) is None
+    assert hosted.partial_of(_answer(("partial", content_search.PAGE_SHORT))) is None
+    assert hosted.partial_of(_answer(("partial", "lexical_capped"))) is None
+    assert hosted.partial_of(_answer(("partial", "deadline"))) == "deadline"
+    lost = _answer(("partial", "namespace_unavailable"), ("partial", "input_unavailable"))
+    assert hosted.partial_of(lost) == "namespace_unavailable"
+
+
+async def test_a_search_returns_its_time_and_whether_its_answer_lost_a_part(monkeypatch) -> None:
+    run = _run()
+    seen: dict[str, Any] = {}
+
+    async def search(org, namespaces, text, caller, *, limit, whole_org):
+        seen.update(org=org, text=text, whole_org=whole_org, tag=ch.current_query_tag())
+        return _answer(("partial", "deadline"))
+
+    monkeypatch.setattr(content_search, "search", search)
+
+    found = await hosted.searched(run, "org", "a b", "content-ladder:p:1")
+
+    assert found.partial == "deadline" and found.ms >= 0
+    assert seen == {
+        "org": load.ORG,
+        "text": "a b",
+        "whole_org": True,
+        "tag": "content-ladder:p:1",
+    }
+
+
+async def test_an_uncut_pass_raises_every_class_budget_and_its_statements_bound() -> None:
+    budgets = OP_SHAPE_BUDGETS_P99_MS[content_search.OP]
+    before = dict(budgets)
+    shapes = (content_search.ONE, content_search.SOME, content_search.ORG)
+
+    with hosted.uncut():
+        for shape in shapes:
+            assert content_search.budget_s(shape) == hosted.UNCUT_S
+        assert ch.class_timeout_s("read") == hosted.UNCUT_S
+
+    assert budgets == before
+    assert all(content_search.budget_s(shape) < 1.0 for shape in shapes)
+    assert ch.class_timeout_s("read") == settings.ch_timeout_read_s
+
+
+async def test_the_legs_searches_run_on_a_client_with_no_slot_gate(monkeypatch) -> None:
+    run = _run()
+    built: list[Any] = []
+
+    class Client:
+        def __init__(self, host: str, port: int, database: str) -> None:
+            self.route = (host, port, database)
+            self.pool = settings.ch_pool_maxsize
+            self.closed = False
+            built.append(self)
+
+        async def connect_once(self) -> None:
+            assert settings.ch_pool_maxsize == 0
+
+        async def disconnect(self) -> None:
+            self.closed = True
+
+    async def get_shard(shard: int) -> Any:
+        assert shard == run.shard
+        return SimpleNamespace(warehouse="w")
+
+    async def get_warehouse(name: str) -> Any:
+        return name
+
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
+    monkeypatch.setattr(content_directory, "get_warehouse", get_warehouse)
+    monkeypatch.setattr(content_directory, "search_route", lambda s, w: ("h", 9000, "d"))
+    monkeypatch.setattr(ch, "ContentShardClient", Client)
+    served = content_directory.search_client
+    pool = settings.ch_pool_maxsize
+
+    async with hosted.ungated(run):
+        [client] = built
+        assert (client.route, client.pool) == (("h", 9000, "d"), 0)
+        assert await content_directory.search_client(run.shard) is client
+
+    assert client.closed
+    assert content_directory.search_client is served
+    assert settings.ch_pool_maxsize == pool
+
+
+async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from_the_burst(
     monkeypatch,
 ) -> None:
     run = _run()
     hedging = content_search._percentile
-    passes: list[tuple[str, tuple[str, ...], load.Cache, int, bool]] = []
+    budget = content_search.budget_s(content_search.ORG)
+    passes: list[tuple[str, tuple[str, ...], load.Cache, int, bool, bool]] = []
+
+    def state() -> tuple[bool, bool]:
+        return (
+            content_search._percentile is hedging,
+            content_search.budget_s(content_search.ORG) == budget,
+        )
 
     async def timed(run_, cls, texts, cache):
-        hedged = content_search._percentile is hedging
-        passes.append((cls, tuple(texts), cache, settings.content_candidate_threads, hedged))
+        passes.append((cls, tuple(texts), cache, settings.content_candidate_threads, *state()))
         start = 0
         out = []
-        for _ in texts:
+        for i, _ in enumerate(texts):
             found = [_statement("r1", name, start) for name in ("vectors", "heads", "candidates")]
-            # A hedge of the candidate statement on another replica.
-            out.append(hosted.Timed(50.0, [*found, _statement("r2", "candidates", start + 1)]))
+            # A failed statement, and the first search's answer lost a part.
+            found.append(hosted.Statement("r1", "candidates", 9.0, 0, start, failed=True))
+            out.append(hosted.Timed(50.0, found, "deadline" if i == 0 else None))
             start += 100_000
         return out
 
-    seen: dict[str, bool] = {}
+    seen: dict[str, tuple[bool, bool]] = {}
 
     async def cold_gets(run_, texts):
-        seen["cold_gets"] = content_search._percentile is hedging
-        return 3000.0
+        seen["cold_gets"] = state()
+        return 3000.0, 2
 
     async def burst(run_, texts):
-        seen["burst"] = content_search._percentile is hedging
+        seen["burst"] = state()
         hedge = [_statement("a", "candidates", 0), _statement("a", "candidates", 1)]
-        return {"p99_ms": {c: 100.0 for c in gates.CLASSES}, "to_serve_s": 30.0}, [
-            hosted.Timed(0.0, hedge)
-        ]
+        section = {
+            "p99_ms": {c: 100.0 for c in gates.CLASSES},
+            "searches": {c: 100 for c in gates.CLASSES},
+            "partial": {c: 0 for c in gates.CLASSES},
+            "to_serve_s": 30.0,
+        }
+        return section, [hedge]
+
+    @contextlib.asynccontextmanager
+    async def ungated(run_: Any) -> AsyncIterator[None]:
+        seen["ungated"] = (True, True)
+        yield
 
     monkeypatch.setattr(hosted, "timed", timed)
     monkeypatch.setattr(hosted, "cold_gets", cold_gets)
     monkeypatch.setattr(hosted, "burst", burst)
+    monkeypatch.setattr(hosted, "ungated", ungated)
     before = settings.content_candidate_threads
 
     found = await hosted.latency(run)
 
-    threads = [t for _, _, _, t, _ in passes[1:7]]
+    threads = [p[3] for p in passes[1:7]]
     assert threads == list(gates.HOSTED_THREADS)
     assert settings.content_candidate_threads == before
     assert content_search._percentile is hedging
+    assert content_search.budget_s(content_search.ORG) == budget
     cold_start = passes[-len(gates.CLASSES) :]
     assert [p[2] for p in cold_start] == [load.Cache.COLD] * len(gates.CLASSES)
-    assert all(p[4] for p in cold_start)  # a replica just started hedges as the server does
-    assert not any(p[4] for p in passes[: -len(gates.CLASSES)])
-    assert seen == {"cold_gets": False, "burst": True}
+    # Every timed pass, the cold starts too, runs unhedged and uncut; the burst as the
+    # server does.
+    assert not any(p[4] or p[5] for p in passes)
+    assert seen == {"ungated": (True, True), "cold_gets": (False, False), "burst": (True, True)}
     texts = tuple(q.text for q in run.source.queries)
     lexical = [p for p in passes if p[1] != texts]
     assert {len(t.split()) for p in lexical for t in p[1]} == {1, 3}
     assert {p[2] for p in passes} == set(load.Cache)
     assert [r["round"] for r in found["rounds"]] == list(gates.HOSTED_ROUNDS)
-    # The hedges of the burst and the cold starts alone: none of the timed passes'.
-    assert found["hedges"] == {"sent": 1 + len(gates.CLASSES) * len(texts), "same_replica": 1}
+    # The failed statements are left out of the times, and counted with the lost answers.
+    searches = sum(len(p[1]) for p in passes)
+    assert found["failed_statements"] == searches
+    assert found["partial_answers"] == len(passes) + 2
+    assert found["threads"]["1"] == 10.0
+    # The hedges of the burst alone.
+    assert found["hedges"] == {"sent": 1, "same_replica": 1}
     assert (found["gets_a_second"], found["io_pool_width"]) == (3000.0, 4)
     model = gates.Model.from_json(passing_model())
     line = gates.hosted_latency({"latency": found}, model)
+    checks = {c.name: c for c in line.checks}
     assert not [c for c in line.checks if c.detail == "not measured"]
-    assert "GETs a second a replica at 4 I/O threads" in {c.name for c in line.checks}
+    assert "GETs a second a replica at 4 I/O threads" in checks
+    assert checks["timed answers whole"].verdict == "fail"
 
 
 async def test_the_get_rate_comes_from_cold_rounds_at_the_io_pools_width(monkeypatch) -> None:
@@ -449,7 +774,8 @@ async def test_the_get_rate_comes_from_cold_rounds_at_the_io_pools_width(monkeyp
         in_flight[0] -= 1
         searched.append((text, tag))
         clock[0] += 0.01
-        return 100.0
+        # A shard failed in one search of the second round.
+        return hosted.Answered(100.0, "input_unavailable" if len(searched) == 6 else None)
 
     async def statements(client, pass_id):
         assert {tag.rsplit(":", 1)[0] for _, tag in searched} == {f"content-ladder:{pass_id}"}
@@ -467,16 +793,17 @@ async def test_the_get_rate_comes_from_cold_rounds_at_the_io_pools_width(monkeyp
     monkeypatch.setattr(hosted, "statements", statements)
     monkeypatch.setattr(hosted, "_clients", clients)
 
-    rate = await hosted.cold_gets(run, ["a", "b", "c"])
+    rate, partial = await hosted.cold_gets(run, ["a", "b", "c"])
 
     # Two rounds of 4 searches at once before the deadline, 0.04 s of searching each.
     assert drops == [load.Cache.COLD_DATA] * 2
     assert in_flight[1] == 4
     assert [text for text, _ in searched] == ["a", "b", "c", "a", "b", "c", "a", "b"]
     assert rate == pytest.approx(12 / 0.08)
+    assert partial == 1
 
 
-async def test_a_burst_counts_its_replicas_and_returns_its_searches(monkeypatch) -> None:
+async def test_a_burst_counts_its_replicas_and_its_partial_answers(monkeypatch) -> None:
     run = _run()
     clock = [0.0]
     counts = iter([2, 2, 3])
@@ -486,7 +813,7 @@ async def test_a_burst_counts_its_replicas_and_returns_its_searches(monkeypatch)
         searched.append((cls, tag))
         clock[0] += 0.02
         await asyncio.sleep(0)
-        return 100.0 + 10 * len(searched)
+        return hosted.Answered(100.0 + 10 * len(searched), "deadline" if cls == "org" else None)
 
     async def replicas(client) -> int:
         clock[0] += 0.001
@@ -518,8 +845,11 @@ async def test_a_burst_counts_its_replicas_and_returns_its_searches(monkeypatch)
     assert section["to_serve_s"] == pytest.approx(0.062 - started, abs=0.03)
     assert set(section["p99_ms"]) == set(gates.CLASSES)
     assert {cls for cls, _ in searched} == set(gates.CLASSES)
+    by = Counter(cls for cls, _ in searched)
+    assert section["searches"] == {c: by[c] for c in gates.CLASSES}
+    assert section["partial"] == {"one": 0, "five": 0, "org": by["org"]}
     assert len({tag.rsplit(":", 1)[0] for _, tag in searched}) == 1
-    assert [len(t.statements) for t in found] == [1, 2]
+    assert [len(f) for f in found] == [1, 2]
 
 
 # --- the services -------------------------------------------------------------------------
@@ -529,11 +859,16 @@ def _cloud(
     seen: list[tuple[str, str]],
     primary: str | None = None,
     undeletable: frozenset[str] = frozenset(),
+    terminating: int = 2,
 ):
     """The Cloud API: `failing` services answer 500, `undeletable` ones answer 500 to a
-    delete, and `primary` refuses its delete while another service of the warehouse
-    stands."""
-    standing = set(states)
+    delete, and `primary` refuses its delete while another service of the warehouse is
+    not yet gone. A deleted service reads `terminating` `terminating` times, then is not
+    found."""
+    gone_after: dict[str, int] = {}
+
+    def gone(service: str) -> bool:
+        return gone_after.get(service, 1) <= 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1/organizations/org-1/services/")
@@ -546,14 +881,19 @@ def _cloud(
             assert json.loads(request.content) == {"command": "stop"}
             return httpx.Response(200, json={"result": {}})
         if request.method == "GET":
+            if service in gone_after:
+                if gone(service):
+                    return httpx.Response(404, json={"error": "not found"})
+                gone_after[service] -= 1
+                return httpx.Response(200, json={"result": {"state": "terminating"}})
             left = states[service]
             state = left.pop(0) if len(left) > 1 else left[0]
             return httpx.Response(200, json={"result": {"state": state}})
         if service in undeletable:
             return httpx.Response(500, json={"error": "down"})
-        if service == primary and standing - {service}:
+        if service == primary and any(not gone(s) for s in states if s != service):
             return httpx.Response(409, json={"error": "delete the other services first"})
-        standing.discard(service)
+        gone_after[service] = terminating
         return httpx.Response(200, json={"result": {}})
 
     return httpx.MockTransport(handler)
@@ -561,7 +901,7 @@ def _cloud(
 
 @pytest.mark.usefixtures("cloud_key")
 async def test_each_service_is_stopped_then_deleted_last_named_first(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(hosted, "STOP_POLL_S", 0.0)
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
     seen: list[tuple[str, str]] = []
     states = {"svc-w": ["stopping", "stopping", "stopped"], "svc-s": ["stopped"]}
     transport = _cloud(states, {"svc-x"}, seen, primary="svc-w")
@@ -569,6 +909,7 @@ async def test_each_service_is_stopped_then_deleted_last_named_first(monkeypatch
     left = await hosted.drop_services("org-1", ["svc-w", "svc-x", "svc-s"], transport)
 
     assert left == ["svc-x"]
+    # Each delete waits for its service to be gone, so the primary's comes after.
     assert seen == [
         ("PATCH", "svc-w/state"),
         ("GET", "svc-w"),
@@ -578,14 +919,20 @@ async def test_each_service_is_stopped_then_deleted_last_named_first(monkeypatch
         ("PATCH", "svc-s/state"),
         ("GET", "svc-s"),
         ("DELETE", "svc-s"),
+        ("GET", "svc-s"),
+        ("GET", "svc-s"),
+        ("GET", "svc-s"),
         ("DELETE", "svc-w"),
+        ("GET", "svc-w"),
+        ("GET", "svc-w"),
+        ("GET", "svc-w"),
     ]
     assert "service svc-x: HTTPStatusError" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("cloud_key")
 async def test_a_primary_named_last_is_deleted_once_the_others_are_gone(monkeypatch) -> None:
-    monkeypatch.setattr(hosted, "STOP_POLL_S", 0.0)
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
     seen: list[tuple[str, str]] = []
     states = {"svc-r": ["stopped"], "svc-q": ["stopped"], "svc-p": ["stopped"]}
     transport = _cloud(states, set(), seen, primary="svc-p")
@@ -598,8 +945,27 @@ async def test_a_primary_named_last_is_deleted_once_the_others_are_gone(monkeypa
 
 
 @pytest.mark.usefixtures("cloud_key")
+async def test_a_delete_that_never_finishes_is_left_and_its_primary_with_it(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
+    monkeypatch.setattr(hosted, "DELETE_WAIT_S", -1.0)
+    seen: list[tuple[str, str]] = []
+    states = {"svc-p": ["stopped"], "svc-q": ["stopped"]}
+    # svc-q's delete is taken, but it stays terminating past the wait: svc-p waits on it.
+    transport = _cloud(states, set(), seen, primary="svc-p", terminating=10**6)
+
+    left = await hosted.drop_services("org-1", ["svc-p", "svc-q"], transport)
+
+    assert sorted(left) == ["svc-p", "svc-q"]
+    err = capsys.readouterr().err
+    assert "service svc-q: TimeoutError: service svc-q was not terminated" in err
+    assert "service svc-p: HTTPStatusError" in err
+
+
+@pytest.mark.usefixtures("cloud_key")
 async def test_deletes_refused_with_no_progress_are_left(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(hosted, "STOP_POLL_S", 0.0)
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
     seen: list[tuple[str, str]] = []
     states = {"svc-p": ["stopped"], "svc-q": ["stopped"]}
     # svc-q stops, then fails its delete: svc-p waits on it.
@@ -615,7 +981,7 @@ async def test_deletes_refused_with_no_progress_are_left(monkeypatch, capsys) ->
 
 @pytest.mark.usefixtures("cloud_key")
 async def test_a_service_that_never_stops_is_left_and_not_deleted(monkeypatch) -> None:
-    monkeypatch.setattr(hosted, "STOP_POLL_S", 0.0)
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
     monkeypatch.setattr(hosted, "STOP_WAIT_S", -1.0)
     seen: list[tuple[str, str]] = []
 

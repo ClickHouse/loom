@@ -2391,10 +2391,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
 # The leakage suite and the rung's other suites run on the kept services here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
     --results bench/out/content_scale/h1.json
+# The generator's run, on services and a Postgres directory of its own (a fresh
+# LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
     --rig bench/out/content_scale/rig.json --leg growth \
-    --writer <insert-host:port> --search <search-host:port> --approve-spend \
-    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --writer <generator-insert-host:port> --search <generator-search-host:port> \
+    --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
+    --service <generator-search-id> --hourly-usd <usd> \
     --out bench/out/content_scale/h1-generator.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
     --points bench/out/content_scale/h1.npz \
@@ -2413,36 +2416,45 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   generator the rig checked (`--corpus generator --rig rig.json`, with `--leg growth` for
   the slope check); a generator that failed its check is refused. The first `--queries`
   documents of distinct first words are held out as the queries. Documents are dealt over
-  the namespaces as at rung `L`.
+  the namespaces as at rung `L`. The load writes `--in-flight` batches at once, each
+  batch's namespaces at once, and embeds the next batches while those write, in
+  `--embed-concurrency` calls a batch.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
-  rows by default), the load waits for the slice's training to settle and records the
-  IVF path's recall and rows scanned over the slice's own lists, probing the fine lists
-  under each query's best coarse lists as the server does, with the active parts of the
-  slice's partition beside them. The truth is the exact int8 top 10 of each query, ranked
-  on the search service in one scan of the slice's vectors a batch of queries, the queries
-  sent as a table in the request's body. The load runs with `content_exhaustive_rows` at
-  0, so a small slice has lists to measure. The records go to the run's `.npz`, which the
-  `growth` command fits with the rig's, pools the generator only if the rig's check
-  passed, and compares the generator's slope against the self-hosted vectors' over the
-  checkpoints.
+  rows by default), and once more when the whole corpus is in, the load's writes drain,
+  the slice is trained on the rows it holds, as the rig trains its lists at each size, and
+  the run records the IVF path's recall and rows scanned over the slice's own lists,
+  probing the fine lists under each query's best coarse lists as the server does, with the
+  active parts of the slice's partition beside them. The truth is the exact int8 top 10 of
+  each query, ranked on the search service in one scan of the slice's vectors a batch of
+  at most 32 queries, the queries sent as a table in the request's body. The load runs
+  with `content_exhaustive_rows` at 0, so a small slice has lists to measure. The records
+  go to the run's `.npz`, which the `growth` command fits with the rig's, pools the
+  generator only if the rig's check passed, and compares the generator's slope against
+  the self-hosted vectors' over the checkpoints.
 - `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
-  10 documents), readers granted groups at each share from 0.3 to 0.001, as many draws as
-  the share needs, rung `L`'s count at 0.001 from the model file; each draw's readable
-  share as the server counts it, and the rows its records scan for recall 0.95.
+  10 documents), each trained on its rows once the load is in, readers granted groups at
+  each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
+  0.001 from the model file; each draw's readable share as the server counts it, and the
+  rows its records scan for recall 0.95.
 - `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
   times with the shards' caches dropped and warm, read from every replica's query log by
   the tables each statement reads; a replica's GET rate over rounds of cold searches as
   wide as the search service's `max_io_thread_pool_size`, the caches dropped before each
-  round, for `--burst-seconds`; a burst of searches while the search service's replicas
-  are counted (`--burst-concurrency`, `--burst-seconds`); each class fully cold; and the
-  hedges that landed on the replica already running their statement. The passes whose
-  statements are timed send no hedge; the burst and the cold starts run as the server
-  does, and the hedges are read from them.
+  round, for `--burst-seconds`; each class fully cold; a burst of searches while the
+  search service's replicas are counted (`--burst-concurrency`, `--burst-seconds`); and
+  the hedges that landed on the replica already running their statement. The passes whose
+  statements are timed raise every class's budget and send no hedge, so no statement is
+  cut, duplicated or cancelled; a failed statement is left out of the times, and the gate
+  fails on it and on a timed answer that lost a part. The burst runs as the server does:
+  each class's p99 is judged beside the share of its answers left partial, and the hedges
+  are read from it. The leg's searches run on a search client of their own with no slot
+  gate, so the one process stands in for a fleet's.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
-  it logs its spend and stops its services, then deletes them in the reverse of the order
-  `--service` names them, since Cloud deletes a warehouse's first service only once its
-  others are gone; a delete it refuses is tried again after the others. A service left
+  it logs its spend and stops its services, then deletes them one at a time in the
+  reverse of the order `--service` names them, each gone before the next, since Cloud
+  deletes a service after the call answers and a warehouse's first service only once its
+  others are gone; a delete it refuses is tried again once another is gone. A service left
   standing is named. With `--keep-services` it keeps them instead, so the leakage suite,
   the fault gate's cases that act on the ClickHouse service and the other gates that need
   the loaded rung run on them; `drop` then stops and deletes them and adds the hours they

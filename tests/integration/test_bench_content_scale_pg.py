@@ -14,16 +14,20 @@ landing every document and vector. And a slice trained by its writer read as run
 one (`bench/content_scale_slices.py`): its lists and their rows, each query's ranking by the
 server's int8 score with the queries sent as a table larger than a form field holds, each
 reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
-documents the reader reads, and its records over its own lists."""
+documents the reader reads, and its records over its own lists; and a slice grown since its
+training, short of the retraining growth, trained by its writer on the rows it holds at the
+harness's call (`hosted.trained_at_rows`)."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from bench import content_scale_corpus as corpus
+from bench import content_scale_fit as fits
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
@@ -253,3 +257,41 @@ async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_
         assert records is not None
         assert records[:, 1, -1].max() <= lists.total
         assert records[:, 0, -1].mean() >= slices.REACH
+
+
+async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-retrain")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    monkeypatch.setattr(settings, "content_exhaustive_rows", 0)
+    monkeypatch.setattr(settings, "content_list_rows", 8)
+    monkeypatch.setattr(settings, "content_list_min_rows", 2)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+    monkeypatch.setattr(slices, "SETTLE_POLL_S", 0.1)
+    # No batch starts a check: the test trains the first half, then the harness the whole.
+    check = cw._check_training
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
+    spec = corpus.Spec(seed=5, dims=load.width(entry), topics=8, words=20)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    await load.write_batch(entry, docs[: DOCUMENTS // 2], layout)
+    await _train(entry)
+    await load.write_batch(entry, docs[DOCUMENTS // 2 :], layout)
+    monkeypatch.setattr(cw, "_check_training", check)
+
+    shard = entry.shard_of_bucket(0)
+    writer = await content_directory.writer_client(shard)
+    model = entry.models[0]
+    before = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+    rows = sum(len(d.texts) for d in docs)
+    # Grown short of `content_retrain_growth` times its rows: the writer trains it no more.
+    assert before.rows < rows
+    source = hosted.Source(fits.GENERATOR, [], lambda: iter(()))
+    harness = hosted.Run(SimpleNamespace(training_wait=120.0), shard, {"n": entry}, {}, source)
+
+    await hosted.trained_at_rows(harness, ["n"])
+
+    after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
+    assert after.generation > before.generation
+    assert after.rows == rows
