@@ -105,6 +105,15 @@ def unstorable_key(identity: Mapping[str, Any], block_key: str) -> bool:
     return pg.unstorable_key(_key(identity, block_key))
 
 
+def refuse_unstorable_content(content: str) -> None:
+    """ValidationError (422) for block content Postgres cannot store. `write` makes the
+    check before its row; a write that stores elsewhere before its row makes it there."""
+    if pg.unstorable(content):
+        raise ValidationError(
+            "content holds a NUL character or a lone surrogate, which Postgres cannot store"
+        )
+
+
 def _key(identity: Mapping[str, Any], block_key: str) -> list[str]:
     return [str(identity[c]) for c in IDENTITY] + [block_key]
 
@@ -153,10 +162,7 @@ async def write[T](
             gone = [n for n in names if n not in decided.spared]
             await conn.execute(_DELETE, *_identity_args(identity, gone), block_key)
             return decided
-        if pg.unstorable(row["content"]):
-            raise ValidationError(
-                "content holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+        refuse_unstorable_content(row["content"])
         home = str(row["namespace"])
         if unstorable_key({**identity, "namespace": home}, block_key):
             # The caller checked the key under the namespace: this is the shadow's, longer.

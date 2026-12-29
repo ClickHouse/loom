@@ -172,19 +172,39 @@ _SEARCH_SCOPE = re.compile(
 )
 
 
+# "The record does not include a stamp" reports a result and limits nothing. The noun opens
+# its clause, and it is neither the reply nor the search, whose content can be limited.
+_NOT_A_SYMPTOM = (
+    r"you|that|which|to|answers?|repl(?:y|ies)|responses?|results?|search(?:es)?|suggestions?|"
+    r"previews?|lists?|shortlists?|outputs?|summar(?:y|ies)|explanations?|requests?|questions?|"
+    r"scopes?|tasks?|reviews?|files?"
+)
+_REPORTED_LACK = re.compile(
+    r"((?:^|(?<=[.!?;] )|(?<=, but ))(?:the|my|our|some|an?) "
+    rf"(?:(?!(?:{_NOT_A_SYMPTOM})\b)[a-z-]+ ){{1,3}})"
+    r"(?:does|did|do)(?: not|n['’]t) (?=(?:include|show|list|mention)\b)",
+    re.I,
+)
+
+
+def _limited(context: str) -> bool:
+    # The subject stays, so a word in it that sets a limit still does.
+    return _LIMITED.search(_REPORTED_LACK.sub(r"\1", context)) is not None
+
+
 def restricted_report(query: str) -> bool:
     """A live preview must honor the same explicit limits as local ranking."""
     asks = list(_ASK.finditer(query))
     if not asks:
         return False
     context = query[: asks[0].start(1)].strip()
-    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _LIMITED.search(context)))
+    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _limited(context)))
 
 
 def _observed(context: str) -> bool:
     if not context:
         return True
-    if len(context.split()) < 4 or _DIRECTIVE.search(context) or _LIMITED.search(context):
+    if len(context.split()) < 4 or _DIRECTIVE.search(context) or _limited(context):
         return False
     # Keep first-person symptom descriptions. An arbitrary gerund may
     # instead narrow the search ("without opening the second file").

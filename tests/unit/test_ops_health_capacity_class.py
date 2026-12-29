@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.core import capacity_class as cc
+from server.core import pg
 from server.core.vectors.index.classes import sized_tables
 from server.insights.api.models_ops import OpsHealthInput
 from server.insights.app import ops as ops_mod
@@ -74,6 +75,31 @@ def test_a_failed_read_fails_the_check_and_the_other_checks_still_run(
     assert check.status == "fail" and "system.parts away" not in check.detail
     assert "system.parts" in check.repair
     assert {"clickhouse_parts", "workers", "memory_text_indexes"} <= {c.name for c in out.checks}
+
+
+@pytest.mark.parametrize("unanswered", ["clickhouse", "postgres"])
+def test_a_failed_read_says_what_to_check_under_either_authority(
+    monkeypatch: pytest.MonkeyPatch, unanswered: str
+) -> None:
+    """Fails when the failing check's repair leaves out a store its reading needs: the two
+    ClickHouse tables of the statement, or Postgres, which under its authority names the
+    orgs owing the registry a delivery before the statement is sent."""
+    ch = _CH(error=RuntimeError("system.parts away") if unanswered == "clickhouse" else None)
+    if unanswered == "postgres":
+
+        async def away(sql: str, *args: Any) -> Any:
+            raise RuntimeError("postgres away")
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", away)
+    check = asyncio.run(ops_mod._capacity_class_check(ch))
+    assert check.status == "fail"
+    assert check.repair == (
+        "check SELECT on system.parts and loom.namespaces, and under the Postgres authority "
+        "that Postgres answers"
+    )
+    # A Postgres that does not answer fails the check before the statement is sent.
+    assert len(ch.reads) == (1 if unanswered == "clickhouse" else 0)
 
 
 def test_no_class_admitted_is_ok_with_every_mark_not_admitted(

@@ -1146,6 +1146,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
         # shard's database, none of which carries a projection.
         ("server/knowledge/store/content_vectors.py", ""): 4,
+        # The queue rows a content shard's embedding drain settled, a module constant
+        # `settle` sends through `_each_row`, on `embed_queue`, a table of the shard's
+        # database, which carries no projection.
+        ("server/knowledge/store/embed_queue.py", ""): 1,
         # The bitmap rows a deleted access group's index left, a statement
         # `rebuild_bitmaps` builds for its holders, on `access_principal_groups`, a table
         # of the shard's database, which carries no projection.

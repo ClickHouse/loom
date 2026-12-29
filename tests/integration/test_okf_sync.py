@@ -1938,3 +1938,41 @@ def test_without_a_token_the_single_user_manages_the_namespace_a_first_write_reg
         "namespace.restore",
         {"target_namespace": ns, "payload": snapshot, "overwrite": True},
     )
+
+
+def test_two_pinned_imports_keep_both_users_through_a_bundle(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """Two users restore the same chunk at one index with different links. Both copies
+    must survive the namespace export and the import of its files on another target."""
+    url = control_plane_url
+    ns = f"okf-users-{uuid.uuid4().hex[:6]}"
+    bundle = tmp_path / "bundle"
+    users = ("alice", "bob")
+    for user in users:
+        token = mint_test_token(
+            org=SRC_ORG, namespaces=[ns], subject=f"writer-{user}", read_user_id=user
+        )
+        chunk = {
+            "session_id": "shared",
+            "content": "The lighthouse flashes every ten seconds.",
+            "user_id": "source",
+            "memory_keys": ["common", f"note-{user}"],
+        }
+        wrote = _op(
+            url,
+            token,
+            SRC_ORG,
+            "memory.import_evidence",
+            {"namespace": ns, "agent": "bot", "chunks": [chunk]},
+        )
+        assert (wrote["chunks_written"], wrote["links_written"]) == (1, 2)
+    reader = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="reader")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="writer")
+    _loom(url, reader, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
+    assert len(list((bundle / "evidence").rglob("*.md"))) == 2
+    _loom(url, writer, "import", str(bundle), "--org", DST_ORG, "--namespace", ns)
+    page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
+    assert [(c["user_id"], c["memory_keys"]) for c in page["chunks"]] == [
+        (u, ["common", f"note-{u}"]) for u in users
+    ]

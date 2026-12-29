@@ -38,6 +38,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     EXTRACTOR_ROWS_SQL,
+    ORPHANED_CAUSE,
     PR_ADDRESS_PATTERN,
     LineageEdge,
     MemoryKey,
@@ -1166,6 +1167,8 @@ HAVING
                AND ((row_live = 1 AND NOT settled)
                     OR (row_live = 0 AND live = 1
                         AND changed_at > now64(3) - INTERVAL 14 DAY))) > 0
+       -- the orphaned purge's mark, own or earlier, whatever the head
+    OR countIf(state = 'retired' AND cause = {{orphaned:String}}) > 0
 ORDER BY fresh DESC, sipHash64(memory_key, {{rotation:UInt64}})
 LIMIT {{limit:UInt32}}
 SETTINGS join_use_nulls = 0"""
@@ -1199,9 +1202,10 @@ async def candidates(
     ch: _CHClient | None = None,
 ) -> list[Candidate]:
     """The namespace's decision keys the cascade has work for, keys with a fresh gone
-    document first, the rest in an order `rotation` re-seeds, at most `limit`. A missing
-    document reads gone, except a PR's description (`decision_causes.is_pr_description`),
-    and a missing head reads as none."""
+    document first, the rest in an order `rotation` re-seeds, at most `limit`: a key the
+    orphaned purge marked is selected on every pass until its edges read `deleted`. A
+    missing document reads gone, except a PR's description
+    (`decision_causes.is_pr_description`), and a missing head reads as none."""
     rows = await (ch or _default_client()).query_all(
         _CANDIDATES,
         {
@@ -1210,6 +1214,7 @@ async def candidates(
             "doc_nss": sorted(set(doc_namespaces)),
             "privacy": list(PRIVACY_CAUSES),
             "decidable": list(DECIDABLE_STATUSES),
+            "orphaned": ORPHANED_CAUSE,
             "pr": PR_ADDRESS_PATTERN,
             "rotation": rotation,
             "limit": limit,

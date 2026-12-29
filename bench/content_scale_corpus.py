@@ -19,9 +19,10 @@ count as evidence.
 
 The corpus's documents are dealt (`Layout`): one in `WIDE_EVERY` is namespace-wide, which
 every reader of its namespace reads and the term statistics count, and the rest go into a
-fixed number of access groups, as the rigs dealt them. A reader of share f reads the
-namespace-wide documents and is granted whole groups until the rows it reads are within
-`SHARE_TOLERANCE` of f of the namespaces' (`grant`).
+fixed number of access groups, as the rigs dealt them, or one a `PER_GROUP` documents
+(`proportional_layout`). A reader of share f reads the namespace-wide documents and is
+granted whole groups until the rows it reads are within `SHARE_TOLERANCE` of f of the
+namespaces' (`grant`).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ GRANT_ATTEMPTS = 100
 # (0.001), so every reader holds them and still has groups to grant, and the term
 # statistics, which count namespace-wide documents alone, are not empty.
 WIDE_EVERY = 2000
+PER_GROUP = 10  # documents a group, in the proportional layout
 
 
 @dataclass(frozen=True)
@@ -248,6 +250,12 @@ class Layout:
         if (mixed >> 32) % self.wide_every == 0:
             return None
         return mixed % self.groups
+
+
+def proportional_layout(documents: int) -> Layout:
+    """`documents` dealt into one group a `PER_GROUP` of them, as rung H1's last namespace
+    deals them."""
+    return Layout(documents, fixed_groups=max(1, -(-documents // PER_GROUP)))
 
 
 _MASK = (1 << 64) - 1

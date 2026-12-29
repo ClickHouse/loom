@@ -233,6 +233,7 @@ class ParkedRef(TypedDict, total=False):
     span_at: list[float]  # knowledge: a narrowed hit's `_SPAN_FIELDS`
     ranked_by: str  # knowledge: what ordered the hit in a ranked answer
     siblings_folded: int  # knowledge: the chunks of its section folded into the hit
+    link_score: float  # knowledge: the relative weight of a linked passage
     glossary_name: str  # knowledge: the definition's name that brought the hit in
     alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
     why: str  # knowledge: why an alternate folded into its hit
@@ -527,6 +528,8 @@ def _shown(hit: Any) -> ParkedRef:
         shown["ranked_by"] = str(ranked_by)
     if folded := _field(hit, "siblings_folded"):
         shown["siblings_folded"] = int(folded)
+    if (score := _field(hit, "link_score")) is not None:
+        shown["link_score"] = float(score)
     if glossary_name := _field(hit, "glossary_name"):
         shown["glossary_name"] = str(glossary_name)
     if span := _span(hit):

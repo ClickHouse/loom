@@ -1006,6 +1006,10 @@
               "body",
               "options"
             ],
+            "purge_orphaned": [
+              "body",
+              "options"
+            ],
             "record": [
               "body",
               "options"
@@ -2628,6 +2632,14 @@
               "options"
             ],
             "model_calls": [
+              "body",
+              "options"
+            ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
               "body",
               "options"
             ],

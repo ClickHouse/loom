@@ -5,8 +5,9 @@ one against a deployment of each memory authority, passed on its reference shape
 bounds it admits, the SLOs it publishes, and the state of a deployment against the class
 a platform admin declared for it (`capacity_class`).
 Pure: no I/O. `READING_SQL` is the one statement text that reads a deployment's size,
-shared by `ops.health`, `loom doctor --capacity` and the state gauges; the ops store reads
-the namespaces of an org owing the registry a delivery from the Postgres head in its place.
+shared by `ops.health`, `loom doctor --capacity` and the state gauges; under the
+Postgres authority the ops store takes from the head the active namespaces of an org
+owing the registry a delivery, in place of the org's mirror rows.
 
 The threshold report projects a scope's latency and CPU from its share of its method
 threshold, linearly from `TARGETS`: a scope at its threshold is projected at them.

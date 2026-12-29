@@ -39,6 +39,12 @@ a `user_id` erasure erases what the person wrote, and a source's documents are t
 worker's. The sync skips a source whose namespace is inactive; the cleanup of a stopped
 source runs whatever its namespace's state.
 
+Under the Postgres authority, a source in a content namespace waits while its org's
+embedding or extraction backlog passes its bound, each of its turns holds one of its org's
+turn slots, and a Drive folder source reads Drive's change list in place of its listing
+([backpressure](content-shards.md#backpressure),
+[change feeds](content-shards.md#change-feeds)).
+
 A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
@@ -2974,7 +2980,11 @@ can read:
 - A mirrored source's probe answers reachability, the number of items checked and codes,
   never a count, a sample of titles or a summary that names a file, since it lists as
   the owner or as crawled people; which items were checked goes only to a connected
-  source's owner and a platform admin.
+  source's owner and a platform admin. Of a connected Drive source's audio and video,
+  its add's dry run and its owner's check answer only the transcription `route`, when
+  it is `none` (no transcriber takes them) or `unpriced` (the files a remote route with
+  no price takes are not transcribed), with nothing counted
+  ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
   and depend only on source-level conditions, so a held-back code reads as a clean sync.
@@ -3154,6 +3164,24 @@ the redirect URI registered with the store is built from it, never from a reques
   receive `{"connected": true}` as JSON. Both responses disable caching, carry
   `Referrer-Policy: no-referrer`, vary on `Accept`, and clear the browser binding cookie.
   The dashboard URL carries no code, state, token or caller-supplied return address.
+  When the provider refuses the consent (an `error` in its redirect), the callback spends
+  the `state`, exchanges nothing and stores nothing. It keeps the refusal as a reason a
+  person reads (`provider_refusal` in `server/knowledge/domain/connected_accounts.py`):
+  the `error` when it is a code of RFC 6749 section 4.1.2.1 or OpenID Connect Core
+  section 3.1.2.6, else `other`, and the `error_description` on one line, every Unicode
+  category C or Z character (control, format, surrogate, private-use, unassigned,
+  separator) a space, cut to 200 characters, and dropped when it repeats the callback's
+  state, code or browser binding. An `error_uri` is not kept. A browser is redirected to
+  `/settings/connected-accounts?kind=<kind>` with the reason in a cookie of that path
+  (`loom_connection_refusal`: two minutes, `SameSite=Lax`, `Secure` under an HTTPS
+  redirect URI, readable by the page), which the page's list reads, clears once mounted,
+  and shows on the provider's row as text. The reason never rides the page's address, so a link cannot put text on the page,
+  and no access log or referrer carries it. Another client is answered 422
+  `CONNECTION_UNAVAILABLE` with `reason: provider_refused`, `provider_error` and
+  `provider_error_description`. The reason is not kept on the connection row:
+  `loom.connected_accounts` has no column for it, and a provider's description can name
+  the account's address, which the row seals, so keeping it would take a sealed column
+  under `loom secrets reseal` and in the disconnect's residue check for a notice.
 - Scopes, the narrowest each store has:
   - `gdrive`: `https://www.googleapis.com/auth/drive.readonly`, `openid` and `email`
     (which the token answer spells `https://www.googleapis.com/auth/userinfo.email`).
@@ -5430,8 +5458,10 @@ a source stored collection-wide that holds its own credential and whose kind's
 tracker source with no private container excepted), and for a source assigned to a
 worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
 or carries mail. A dry run answers what it exposes (read through the source's credential
-for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots
-its items name and the copies it stores, `exposure.stored_exposure`), its readers
+for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's
+mailboxes, each with the member count its worker last reported complete and the threads
+it holds, `mail_access.exposure`; else the roots its items name and the copies it
+stores, `exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
 collections above it as `sharing.reach_map` reads them, each group expanded through its
 members, a grant whose role ranks no read left out, a grant to `everyone` read as every
@@ -5516,17 +5546,21 @@ acknowledgement its readers outgrew. An add starts its index first.
 
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
-name). An assignment that does registers again, as a new one would, and its preview
-states the acknowledgement the row is stored with until a person sends the hash, from
-the same decision (`assigned_sources._asks`). An update that does (a native source's
-item change, a chat source's channels) stamps the source due in the same row
-(`regrown`), since an update takes no acknowledgement beside another change. Removing
-roots keeps the acknowledgement. Every such stamp, a registration's and a grant's too,
-goes through `stored_due`: once every live process keeps acknowledgements it stores
-`ack_due_at` now, which withholds the source at once; before that it stores no deadline
-and drops the acknowledgement the source outgrew, since one held with no deadline reads
-`ok`, so no replica withholds a source an older one serves, and the first stamp pass
-after the mark gives it the grace deadline.
+name, or a mail source's mailboxes before and after the change). An assignment that does
+registers again, as a new one would, and its preview states the acknowledgement the row
+is stored with until a person sends the hash, from the same decision
+(`assigned_sources._asks`). An update that does (a native source's item change, a chat
+source's channels) stamps the source due in the same row (`regrown`), since an update
+takes no acknowledgement beside another change; a card edit that adds a mailbox stamps
+it under the same lease, before its card write (`stamp_mailboxes`), so a card write that
+fails after the stamp leaves the source stamped, and its answer's `applied` names the
+stamp. Removing roots keeps the acknowledgement. Every such stamp, a registration's and
+a grant's too, goes through `stored_due`: once every live process keeps acknowledgements
+it stores `ack_due_at` now, which withholds the source at once, so a card edit that adds
+a mailbox hides the source from every reader until a person renews the acknowledgement;
+before that it stores no deadline and drops the acknowledgement the source outgrew,
+since one held with no deadline reads `ok`, so no replica withholds a source an older
+one serves, and the first stamp pass after the mark gives it the grace deadline.
 
 `access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
 alone, whether a collection-wide source takes an acknowledgement and where it stands:

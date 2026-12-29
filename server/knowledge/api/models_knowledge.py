@@ -495,6 +495,14 @@ class DecisionChangeOut(BaseModel):
     readable: bool
 
 
+class LinkAlert(BaseModel):
+    """Another hit in this search supersedes or contradicts this hit."""
+
+    relation: Literal["supersedes", "contradicts"]
+    # The other hit's evidence ref.
+    ref: str
+
+
 class _SearchHit(Evidence):
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -504,6 +512,10 @@ class _SearchHit(Evidence):
         if self.since is None:
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
+        if self.link_score is None:
+            data.pop("link_score", None)
+        if not self.link_alerts:
+            data.pop("link_alerts", None)
         if not self.glossary_name:
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
         if not self.hidden_spans:
@@ -620,6 +632,10 @@ class _SearchHit(Evidence):
     # With `glossary`: the name of the query's definition this passage holds, which
     # brought it in after the ordinary hits; absent on an ordinary hit.
     glossary_name: str = ""
+    # Only on a passage added by link_graph. Orders the added passages among themselves.
+    link_score: float | None = None
+    # Explicit relations from other returned documents to this hit.
+    link_alerts: list[LinkAlert] = Field(default_factory=list)
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # The passages of the hit's document that reads leave out (comments, hidden markup,
@@ -953,6 +969,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` are refused
     # with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Add passages one link from the hits and flag explicit replacements and conflicts.
+    link_graph: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Experimental: also return, after the hits, passages that hold another name of a
     # governed definition the query names (docs/features/knowledge.md). Default off.
     glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -1046,6 +1064,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
         "live_sources": (
             "The connected-source search; search.query asks connected sources with live."
         ),
+        "link_graph": "Ranks neighbors of the document hits on the knowledge.search page.",
         "glossary": "A block of definitions after the hits, which a fused answer has no place for.",
         "glossary_namespaces": "The namespaces the glossary compares.",
         "include_hidden": "A person's HTTP-only option, refused to agents and over MCP.",
@@ -1059,6 +1078,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
         if len(set(named)) != len(named):
             raise ValueError("live_sources names a source more than once")
         return v
+
+    @model_validator(mode="after")
+    def _links_need_current_relevance(self) -> KnowledgeSearchInput:
+        if self.link_graph and (self.known_as_of is not None or self.order == "recent"):
+            raise ValueError("link_graph requires a present-time search ordered by relevance")
+        return self
 
     @model_validator(mode="after")
     def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:

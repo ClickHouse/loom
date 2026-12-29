@@ -780,19 +780,29 @@ one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your 
 sources that use that connection and retire their imported copies, so add the sources
 again after reconnecting. A connection that is stored but cannot be used now shows as Not
 usable and offers Disconnect, and Reconnect where the provider is configured, since
-connecting again replaces it the same way. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+connecting again replaces it the same way. When the provider refuses the consent (you or
+an admin declined, the app is not allowed in your workspace, or the provider does not
+allow the access Loom asks for), the page returns to that provider's row and says
+`<Provider> refused the connection: <reason>`: the provider's own description, when it
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. The reason shows once, on that return, until you leave the page or a refresh
+finds the provider newly connected (a refused reconnect keeps it beside the Connected
+status): Loom does not store it, so a reload no longer shows it. Connections belong to
+your signed-in account in the current organization, independently of the namespace
+selected in the dashboard. The deployment must have that provider's OAuth application
+configured. Only a single sign-on sign-in can connect accounts: a connection holds a
+credential to another service, a password sign-in is a one-year token with no revocable
+sign-in session, and a minted token is no sign-in at all. With either, the page says to
+sign out and sign in with single sign-on, or, where the sign-in page offers none, to ask
+an admin to set it up as [single sign-on](../operations/sso.md) describes.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
 page without OAuth parameters. API clients receive the JSON callback result unless
-their HTTP `Accept` header prefers `text/html` over `application/json`.
+their HTTP `Accept` header prefers `text/html` over `application/json`. A consent the
+provider refused answers them 422 `CONNECTION_UNAVAILABLE` with
+`reason: provider_refused` and the provider's reason
+([errors](../reference/errors.md#common-errors-and-what-to-do)).
 
 `loom connect google`, `loom connect notion` and `loom connect linear` print the
 server's dashboard link for your account. They use the session from `loom login`;
@@ -3445,7 +3455,19 @@ Catalogue → Composite reads → **Add from file**, which refuses a file whose 
 another than the open one: **Check** sends the dry run and lists each part's check, and
 **Save** stores the version. The section lists each approved composite read to every
 reader of the namespace, and each pending version to its admins with **Approve** and
-**Discard this version**; an approved one has **Remove**.
+**Discard this version**; an approved one has **Remove**. The pending versions and these
+actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
+own answer (it did not name `include_pending` in `applied`) took the caller as the
+namespace's admin. The two differ for a platform admin who lacks the admin role on the
+namespace, such as a restricted namespace without their admin grant: the Catalogue counts
+every platform admin as the namespace's admin, while the list serves pending versions, and
+the composite ops act, only for a caller with the admin role there. The section then says
+"Changing composite reads needs the admin role on this namespace, which this read did not
+find for you.", and shows even when the list is empty. When the Catalogue's read ignored
+`lint` and no source's card is on the tab, the tab says "This read did not confirm you as
+an admin of this namespace, so the admin actions are hidden. Refresh to ask again."; with a
+source's card, it says that lint findings show only to an admin. Each of these lines says
+"collection" in a collection, and the section's never shows beside the tab's.
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -4176,11 +4198,14 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does not
 read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`,
 and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
-read or store a value this build does not write. A list carries the note once, for at
-least one of its mirrored sources: `knowledge.source.inspect` of a source says whether its
-`off` is the choice it stores. A change of the option over controls that cannot be read or
-do not decode is refused 409 `PRECONDITION_FAILED` (`retention_unreadable`) and writes
-nothing: a stored value this build does not write is changed by a build that reads it.
+read or store a disclosure value this build does not write. A list carries the note once,
+for at least one of its mirrored sources: `knowledge.source.inspect` of a source says
+whether its `off` is the choice it stores. A change of the option over controls that
+cannot be read, or that store a disclosure value this build does not write, is refused 409
+`PRECONDITION_FAILED` (`retention_unreadable`) and writes nothing: such a value is changed
+by a build that reads it. Over a row whose other controls do not decode, allowing
+disclosure is refused the same way, and `off` is stored with every other column of the row
+as it is, since `off` restricts whatever they hold.
 
 #### A shared page store's paths
 
@@ -6059,8 +6084,20 @@ controls. A source whose documents are never mined (a person's connected account
 mirrored or observed rolling Drive source) takes no default, stores off and refuses `true`
 (`BAD_CONFIG`). A native rolling Drive source defaults off whatever its origin, with reason
 `rolling`: its decisions are removed with its window, so turning it on is an admin's act.
-The setting is live (`loom settings set knowledge_mine_decisions_default_origins
-meeting,chat`), and changing it changes no stored source.
+A source assigned to a worker subject has a window once its terms in force bound its
+copies (the contract its worker declared, tightened by the card's terms), which its first
+assignment may not know yet: from then on a switch no admin set, its origin's default
+included, mines nothing and reads off with reason `rolling`, until an admin sets it:
+`mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
+when its default stored it on. A mirrored one under such a window mines nothing whatever
+its switch, its mining view says why in `not_mined`, and turning it on is refused
+(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
+namespace's mirror, where the window's purge removes none of them. Decisions it mined
+there before a window bounded its copies stay: once a copy is purged, the decision cascade
+hands each to an item of the list that still cites it, or keeps it with no governing item.
+The setting is live (`loom settings set
+knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
+source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -7292,7 +7329,13 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
   and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
-  would without it. A connected source answers none.
+  would without it. A connected source's probe lists as its owner and answers no count
+  of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
+  so its media are never counted: its dry run and its owner's check answer `transcription`
+  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
+  remote route with no price takes are not transcribed), with no file counted and 0
+  hours, and none on any other route. An administrator's check of another person's connected source
+  answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.
@@ -8868,8 +8911,9 @@ copies and lists the others in `alternates`, in rank order, each with its `ref`,
 answer's [read receipts](../architecture/read-receipts.md) name each alternate's passage
 beside the hit's. When its text is the text of
 the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
-`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
-a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
+`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`). A [linked passage](#following-links-from-search-results)
+keeps `ranked_by: "link_graph"` and its `link_score` even when the text is identical.
+A hit with different text keeps its own ranking so `matched_by` describes the text served. `search.query`'s
 similarity floor keeps a hit when one of its copies clears it. The answer's
 `dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
 when none has one. A reply a reply budget cuts in its hits leaves the count out, and the
@@ -8962,9 +9006,9 @@ never rechecked.
   `coverage.complete` does not change.
 - **Copies.** The other copies in a hit's `alternates` are served as last synced: they
   are not rechecked and not named.
-- **Glossary.** The pass that `glossary` runs rechecks nothing; its passages are named
-  as above. It adds no passage of an item a recheck found revoked, and a passage it adds
-  lists no copy of one in its `alternates`.
+- **Glossary and linked passages.** The extra passes for `glossary` and `link_graph` make
+  no further live checks. Their passages are named as above. Neither pass adds an item
+  a recheck found revoked or lists a copy of one in `alternates`.
 - **Coverage.** `coverage.rechecked` is the `n` served, whatever the rechecks found.
 - **Paging.** Under `order: "recent"`, once a recheck left a hit out, `next_cursor`
   continues from the last row of the page it serves, a copy listed in a served hit's
@@ -9746,6 +9790,49 @@ with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count
 at another time names in `ignored_args` what it does not read), and the `audience` the
 answer was served for. An answer whose `fields` leave out `content` covers the whole span
 in one page, and a `cut.next` carries the call's `fields`.
+
+### Following links from search results
+
+With `link_graph: true`, `knowledge.search` can return a passage from a linked document
+even when it uses none of the query's words. For example, a search for a project's code
+name can find the project page and the plan it links to.
+
+```bash
+loom call knowledge.search query="heliotrope" search_mode=lexical link_graph:=true top_k:=8
+```
+
+The option is experimental and off by default. It takes one step from the results of a
+present-time search ordered by relevance. It follows local Markdown links from current
+parses, readable replacements and strong item links. The search applies the same document
+filters and access checks to the linked passages. As with the glossary, `match: "all"`
+applies to the ordinary results only. A linked passage need not repeat the query words,
+but it must still match `contains` if set. The search reuses the query vector to choose
+passages. A further link from one of those passages adds no result.
+
+When the linked addresses exceed `search_top_k_max`, the search reports
+`link_graph_cut` in `degraded`. It gives typed links priority and fills the remaining
+places with Markdown addresses in result order. With only Markdown links, it keeps
+the nearest passages. Above `knowledge_links_traverse_max_nodes`, it skips the extra
+search and reports the same warning.
+
+At most a quarter of `top_k` slots, rounded down with a minimum of one, can go to linked
+passages. The first result, the results that led to a chosen passage, glossary passages
+and matches on words, literal text or exact keys keep their places. If no slot is
+available, the search adds nothing. Each added hit has `ranked_by: "link_graph"` and a
+`link_score` for comparing it with the other additions. A higher result lends more
+weight, several documents pointing to the same passage strengthen it, and links from
+that document to many other documents in the readable result set reduce its score.
+Replacements and explicit contradictions carry more weight than corroboration,
+extensions or ordinary references.
+
+With `dedupe: true`, a replacement and the hit it replaces fold as other copies do.
+Only hits still on the page can raise an alert.
+
+When another returned document replaces a hit or explicitly contradicts it, the hit's
+`link_alerts` names the relation (`supersedes` or `contradicts`) and the other hit's
+`ref`. A short reply budget can omit alerts before dropping hits. The words of a
+Markdown link alone cannot raise an alert. To list linked items under each hit without
+changing which hits rank, use `expand.links`.
 
 ### Matching the namespace's glossary
 

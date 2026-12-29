@@ -664,6 +664,34 @@
   },
   {
     "cli": "sdk",
+    "words": ["review", "purge-orphaned"],
+    "ops": ["decision.purge_orphaned"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["review", "purge-orphaned", "--namespace", "eng", "--json"],
+    "more_examples": [
+      [
+        "review",
+        "purge-orphaned",
+        "--namespace",
+        "eng",
+        "--sha256",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--apply",
+        "--json"
+      ]
+    ],
+    "answers": {
+      "decision.purge_orphaned": {
+        "count": 1,
+        "capped": false,
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "queued": 1
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["sources", "catalog"],
     "ops": ["knowledge.catalog"],
     "json": true,

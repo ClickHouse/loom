@@ -7,9 +7,11 @@ with the decision settings and under sequential consistency, so a read sees ever
 acknowledged batch inserted. The writer sends its inserts inside its lease
 (`rmt_carry.under_lease`); the recount sends its `term_df` corrections through `insert`
 too, under its own attempt check (`ch.checked_attempts`), so both `term_df` writers send
-the same settings. No insert names `ins_time`, which the server sets. Binary columns are
-read as hex or base64, which every client hands back alike, each under a name of its own:
-an alias that took the column's name would stand for it in the WHERE clause too.
+the same settings. No insert names `ins_time`, which the server sets, but `embed_queue`'s:
+its key holds when the writer queued a chunk, so a retried or replayed insert names the same
+rows. Binary columns are read as hex or base64, which every client hands back alike, each
+under a name of its own: an alias that took the column's name would stand for it in the
+WHERE clause too.
 """
 
 from __future__ import annotations
