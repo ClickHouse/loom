@@ -735,7 +735,8 @@ async def stored_says(src: KnowledgeSource) -> CardSays:
 
 async def _assigned_card(src: KnowledgeSource) -> catalog_store.CardRow | None:
     """The stored card of `src` when it is a source assigned to a worker read
-    collection-wide; None for any other source. A card that cannot be read raises."""
+    collection-wide; None for any other source, or when it has no card. A card that
+    cannot be read raises."""
     if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
         return None
     from server.knowledge.app import catalog_admin  # it imports the sources module

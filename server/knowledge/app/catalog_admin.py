@@ -860,7 +860,7 @@ async def update_card(
         )
         applied: list[Applied] = []
         if ctx.mail is not None:
-            # Stamped before the card names the mailbox (`stamp_mailboxes`).
+            # Before the card write: `stamp_mailboxes` says why.
             applied = await collection_wide_ack.stamp_mailboxes(
                 live, ctx.mail.before, ctx.mail.after
             )
