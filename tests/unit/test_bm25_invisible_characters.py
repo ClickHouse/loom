@@ -21,7 +21,12 @@ def test_joined_words_ignore_invisible_characters(char: str) -> None:
     assert set(joined) <= set(bm25.query_tokens(text, min_len=3))
 
 
-def test_zero_width_space_marks_a_thai_word_boundary() -> None:
-    text = "ตา\u200bกลม"
-    assert bm25.query_tokens(text, min_len=3) == ["ตา", "กลม"]
-    assert bm25.joined_words(text, min_len=3) == ["ตา", "กลม"]
+@pytest.mark.parametrize(
+    ("left", "right"), [("ตา", "กลม"), ("ភាសា", "ខ្មែរ"), ("ພາສາ", "ລາວ"), ("မြန်မာ", "စာ")]
+)
+def test_zero_width_space_marks_a_word_boundary(left: str, right: str) -> None:
+    text = f"{left}\u200b{right}"
+    assert bm25.query_tokens(text, min_len=3) == [left, right]
+    assert bm25.joined_words(text, min_len=3) == [left, right]
+    # Session search uses splitByNonAlpha, which keeps the whole run.
+    assert bm25.run_tokens(text, min_len=3) == [text]
