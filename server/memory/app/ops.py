@@ -16,7 +16,6 @@ from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
 from server.core.naming import named
-from server.core.principals import subject_in
 from server.embedding.documents import document_vectors
 from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
@@ -707,19 +706,6 @@ async def link_edge(*rows: dict[str, Any]) -> None:
     await get_client().insert("loom.operator_edges", list(rows), settings=batched_insert_settings())
 
 
-def edge_author(org: str) -> str:
-    """Who the calling token is in `org` (`subject_in`: an operator from another org is
-    `platform:<subject>`, never the member who shares its handle), which an edge it writes
-    there names as its author; "" for a caller with no auth context."""
-    from server.auth.context import current_auth
-
-    try:
-        auth = current_auth()
-    except Exception:  # noqa: BLE001 — background callers (workers, CLI) have no auth context
-        return ""
-    return subject_in(auth, org) if auth and auth.subject else ""
-
-
 def edge_row(
     input: MemoryLinkInput, from_key: str, to_key: str, relation: str, author: str
 ) -> dict[str, Any]:
@@ -765,6 +751,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     hypothesis it points at (`kind_status.recompute`), once every replica keeps it, and a
     re-link of a live one keeps its `declared_at`; an outcome edge from an experiment
     whose readable rows are all planned is refused."""
+    from server.auth.context import caller_in
     from server.memory.app import kind_status, upstream_settle
     from server.memory.app.kind_records import kinds_open
     from server.memory.domain.edge_relations import canonical_edge
@@ -811,7 +798,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
             raise ValidationError(
                 PLANNED_HAS_OUTCOME, reason="planned_has_outcome", field="relation"
             )
-    row = edge_row(input, from_key, to_key, relation, edge_author(input.org))
+    row = edge_row(input, from_key, to_key, relation, caller_in(input.org))
     out = MemoryLinkOutput(
         linked=not input.tombstone,
         from_key=from_key,

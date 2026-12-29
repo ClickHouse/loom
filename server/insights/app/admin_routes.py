@@ -35,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
+from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, sent_name_refusal
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -169,16 +169,16 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     return info
 
 
-def _admin_actor(info: AuthInfo | None, org: str = "") -> str:
-    """The actor an admin route records: the verified subject, as it is in `org` for a
-    route on one org's rows (`subject_in`: an operator from another org is
-    `platform:<subject>`), or with auth off the single user's."""
+def _admin_actor(info: AuthInfo | None, org: str) -> str:
+    """The actor an admin route records on a row of `org`: the verified subject as it is
+    in `org` (`subject_in`), its own subject on a deployment-wide row (`org` is `-`), or
+    with auth off the single user's."""
     from server.auth.single_user import single_user_subject
     from server.core.principals import subject_in
 
     if info is None:
         return single_user_subject() or "dev-admin"
-    return subject_in(info, org) if org else info.subject
+    return info.subject if org == SENTINEL else subject_in(info, org)
 
 
 async def _platform_setting_refusal(request: Request, needed: Role) -> str:
@@ -1222,7 +1222,7 @@ async def admin_settings_set(
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=_admin_actor(info),
+        actor=_admin_actor(info, SENTINEL),  # a setting is the deployment's, no org's
     )
     return SettingSetOutput(
         ok=True,
@@ -1984,7 +1984,7 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
             "security_canary.run",
             org=org,
             namespace="-",
-            actor=_admin_actor(info),
+            actor=_admin_actor(info, org),
             subject={"round_id": round_id},
         )
     return CanaryRunOutput(
@@ -2029,7 +2029,7 @@ async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
     if not org:
         raise PreconditionFailedError(_CANARY_ORG_UNSET, reason="canary_org_unset")
     set_current_auth(info)  # the erasures check the caller
-    actor = _admin_actor(info)
+    actor = _admin_actor(info, org)
     try:
         out = await security_canary.remove(org, actor)
     except security_canary.RoundRunning:

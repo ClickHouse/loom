@@ -236,8 +236,7 @@ def request_run() -> str:
 
 def claims_of(auth: AuthInfo) -> Claims:
     """What the writer rule reads of a request's token, its subject as it is in the org of
-    the request's reach (`subject_in`: an operator in another org is `platform:<subject>`,
-    so its runs are no family of the member who shares its handle)."""
+    the request's reach (`subject_in`)."""
     return Claims(
         subject=subject_in(auth, reach.org_of(auth)) if auth.subject else "",
         token_id=str(auth.token_id or ""),

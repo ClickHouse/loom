@@ -821,8 +821,7 @@ def own_procedures(matches: list[_ProcedureMatch], org: str) -> list[_ProcedureM
     """The matches the caller wrote in `org`. A pack injects procedures as steps to follow,
     so a teammate's procedure in a shared namespace is never auto-injected; procedure.match
     still finds it on request. Ownership is by principal: the caller's subject or, for a
-    delegated token, its creator, each as the caller is in `org` (an operator from another
-    org is `platform:<subject>`, never the member who shares its handle). Without an
+    delegated token, its creator, each as the caller is in `org` (`subject_in`). Without an
     authenticated caller (auth off) all of them."""
     from server.auth.context import current_auth
 

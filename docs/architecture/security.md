@@ -675,14 +675,16 @@ gave it, audited in the org.
   is made for it (`private_notes.why_not`). The rows it writes, the sources it registers,
   its attestations and locks, its read receipts and exposure ledger, the consents it ends or
   sets there as an org-wide admin, and its audit rows, an op's own row on either transport
-  included (`transport._common.op_audit_actor`), name it as their actor or person. The
-  self-service ops act as it (`namespace.resolve_subject`), and an op that matches its
-  caller against a subject a row names, such as a task's poster or the subject that assigned
-  a source, matches it, never the member (`tasks.common._caller_subject`). It creates
-  nothing there: the creator of a namespace, a collection, a repository or a tracker source
-  administers it, so `namespace.register` of a new name, `namespace.restore`,
-  `collection.create`, `code.repo.add` and `tracker.source.add` refuse it before any write,
-  and `code.repo.add` before it reads the remote (`registration.refuse_platform_creator`).
+  included (`transport._common.op_audit_actor`), name it as their actor or person, as does
+  the user either transport publishes for a call that names none, which the call's spans,
+  model calls and read receipts read. The self-service ops act as it
+  (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
+  names, such as a task's poster or the subject that assigned a source, matches it, never
+  the member (`tasks.common._caller_subject`). It creates nothing there: the creator of a
+  namespace, a collection, a repository or a tracker source administers it, so
+  `namespace.register` of a new name, `namespace.restore`, `collection.create`,
+  `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
+  before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
   straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
   read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a

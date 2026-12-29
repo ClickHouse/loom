@@ -1050,9 +1050,9 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     # its receipts name that person (`_person`).
     if unmapped_person.person():
         return False
-    # The transports record a request that names no user as the token's subject; one that
-    # names another user, the member who shares an operator's handle included, files its
-    # receipts under that user (`_read_as`).
+    # The transports record a request that names no user as the token's subject as it is
+    # in the org (`op_audit_actor`); one that names another user, the member who shares an
+    # operator's handle included, files its receipts under that user (`_read_as`).
     named_user = named(admitted_identity().get("user_id"))
     if auth is None:
         return named_user is None
@@ -1286,10 +1286,10 @@ def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) ->
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
         return "", ""
-    # A transport traces a request that names no user under the token's subject. That is
-    # `actor` on the receipt: a read made as no end user says so. A request that names
-    # the token's own subject as its user, on an op whose input has no `user_id`, is
-    # filed under `-` too: the two are one string when the receipt is built.
+    # A transport traces a request that names no user under the token's subject as it is
+    # in the org. That is `actor` on the receipt: a read made as no end user says so. A
+    # request that names the token's own subject as its user, on an op whose input has no
+    # `user_id`, is filed under `-` too: the two are one string when the receipt is built.
     traced_user = named(named_to_transport.get("user_id"))
     user_id = (
         named(getattr(input, "user_id", None))

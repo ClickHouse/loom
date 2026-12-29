@@ -44,12 +44,10 @@ ANONYMOUS_ACTOR = "anonymous"
 
 
 def op_audit_actor(auth: AuthInfo | None, org: str) -> str:
-    """The actor of an op's own audit row in `org`: who the token is there (`subject_in`,
-    so an operator from another org is `platform:<subject>`, never the member who shares
-    its handle), its own subject on a row of no org (`-`); with no token, the one user of
-    a single-user server only this machine reaches (`you`,
-    `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
-    and copies name it; else `ANONYMOUS_ACTOR`."""
+    """The actor of an op's own audit row in `org`: who the token is there (`subject_in`),
+    its own subject on a row of no org (`-`); with no token, the one user of a single-user
+    server only this machine reaches (`you`, `server.auth.single_user.single_user_subject`),
+    as the audit rows of its decisions and copies name it; else `ANONYMOUS_ACTOR`."""
     if auth is not None:
         return auth.subject if org == SENTINEL else subject_in(auth, org)
     return single_user_subject() or ANONYMOUS_ACTOR

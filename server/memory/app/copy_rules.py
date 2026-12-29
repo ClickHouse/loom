@@ -688,9 +688,8 @@ def conditions_sha256(stored: Mapping[str, Any]) -> str:
 
 def _rule_person(org: str) -> str:
     """The person who saves or runs a rule in `org`: who a person's token is there
-    (`subject_in`: an operator from another org is `platform:<subject>`, never the member
-    who shares its handle), else the single user of a single-user server only this
-    machine reaches; '' for neither."""
+    (`subject_in`), else the single user of a single-user server only this machine
+    reaches; '' for neither."""
     owner = person()
     return subject_in(owner, org) if owner is not None else single_user_subject()
 

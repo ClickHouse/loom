@@ -45,6 +45,13 @@ def current_auth() -> AuthInfo | None:
     return current_auth_var.get()
 
 
+def caller_in(org: str) -> str:
+    """Who the request's token is in `org` (`subject_in`), as the rows it writes there name
+    it; '' with no token or one that names no subject."""
+    auth = current_auth()
+    return subject_in(auth, org) if auth is not None and auth.subject else ""
+
+
 def current_caller() -> tuple[str, str | None]:
     """(subject, org) of the current principal; auth-off gives ("", None)."""
     auth = current_auth()

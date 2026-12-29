@@ -104,9 +104,7 @@ def poster_reader(subject: str) -> str:
 def identities() -> tuple[str, ...] | None:
     """The identities a question's readers name the current request by: those it holds a
     kept line by (`labels.line_holders`) and its token subject as it is in the request's
-    org (`poster_reader`, `subject_in`: an operator in another org polls what it asked as
-    `platform:<subject>`, never what a member who shares its handle asked); None with auth
-    off, when every row is read."""
+    org (`poster_reader`, `subject_in`); None with auth off, when every row is read."""
     held = labels.line_holders()
     if held is None:
         return None

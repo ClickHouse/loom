@@ -580,8 +580,7 @@ def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
     """The org admin of `org` managing its group consents, on a token they use themselves:
     no bot reading as a person, no token another minted for them, no impersonation and no
     service account. 403 otherwise. With auth off there is no caller to check. Named as
-    they are in `org` (`subject_in`), so an operator from another org records its consents
-    as `platform:<subject>`, never as the member who shares its handle."""
+    they are in `org` (`subject_in`)."""
     org_admin.one_org(org)
     if auth is None:
         if settings.auth_actually_required():

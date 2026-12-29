@@ -56,7 +56,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth.context import current_auth
+from server.auth.context import caller_in
 from server.core import lease_writes, leases, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
@@ -67,7 +67,6 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.principals import subject_in
 from server.knowledge.api.models_schema_checks import (
     SchemaCheckCounts,
     SchemaCheckFinding,
@@ -746,10 +745,10 @@ async def _write(
 
 
 def _callers(org: str) -> set[str]:
-    """Who the caller is in `org` (`subject_in`), whose user erasure refuses the write
+    """The caller as it is in `org` (`caller_in`), whose user erasure refuses the write
     too."""
-    auth = current_auth()
-    return {subject_in(auth, org)} if auth is not None and auth.subject else set()
+    caller = caller_in(org)
+    return {caller} if caller else set()
 
 
 def _item(

@@ -40,7 +40,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from server.auth import context
-from server.core import principals
 from server.core.hosts import is_loopback_host
 
 # Whether the request in flight came over the HTTP op transport from a loopback peer.
@@ -137,10 +136,8 @@ def single_user_person() -> str:
 
 
 def acting_subject(org: str) -> str:
-    """The caller's subject in `org`: the token's as it acts there (`principals.subject_in`:
-    a platform admin in another org is `platform:<subject>`), else `single_user_subject()`;
-    '' for neither."""
-    auth = context.current_auth()
-    if auth is not None:
-        return principals.subject_in(auth, org) if auth.subject else ""
+    """The caller's subject in `org`: the token's as it acts there (`context.caller_in`),
+    else `single_user_subject()`; '' for neither."""
+    if context.current_auth() is not None:
+        return context.caller_in(org)
     return single_user_subject()

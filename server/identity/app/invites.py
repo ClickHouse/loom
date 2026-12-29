@@ -125,8 +125,7 @@ def _role(value: str) -> GrantRoleStr | None:
 
 def mail_maker(org: str) -> str:
     """Whose admin an invitation in `org` stands on, and whom any email is counted against:
-    a delegated token's creator, else the caller, as it is in `org` (`in_org`: an operator
-    from another org is `platform:<subject>`, never the member who shares its handle)."""
+    a delegated token's creator, else the caller, as it is in `org` (`in_org`)."""
     from server.auth.context import current_auth
 
     auth = current_auth()
