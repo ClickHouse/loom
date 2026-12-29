@@ -20,6 +20,6 @@ async def run_pass() -> dict[str, Any]:
 
 
 async def first_pass_due() -> bool:
-    """Always: a daily pass would otherwise wait up to a day after boot, and a pass with no
-    mark reads only each shard's small `pass_marks`."""
+    """Always: a namespace marked after a lost count write is recounted at boot, not up to
+    a day later, and a pass with no mark reads only each shard's small `pass_marks`."""
     return True

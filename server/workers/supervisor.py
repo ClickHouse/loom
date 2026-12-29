@@ -684,7 +684,8 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
 
 async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
     """The worker's last pass and last success in this deployment family, one read. A
-    workers pod's sharded worker reads this pod's: each pod runs its own entries."""
+    workers pod's sharded worker reads this pod's last pass, when it has one: each pod
+    runs its own entries."""
     from server.observability.instance import instance_label
 
     family = status_store.label_family(instance_label())
@@ -692,11 +693,9 @@ async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
         return await status_store.last_passes(spec.name, family, this_host=_runs_sharded(spec))
 
 
-# A worker whose last pass (`_last_passes`) is known runs its first pass when that pass's
-# interval ends, so a restart does not move it; the plain interval counts, not an idle,
-# behind or failed-leg wait the last pass chose. A phase its name picks within this spread
-# is added on top, so the workers a boot finds due do not all start in one tick.
-# not a setting: docs/reference/workers.md states the 300 s spread
+# The span of the name phase added to a due time, so the workers a boot finds due do not
+# start in one tick.
+# not a setting: any few minutes keep them apart, so there is nothing to tune
 DUE_SPREAD_SECONDS = 300.0
 
 
@@ -705,6 +704,7 @@ def _delay_until_due(spec: WorkerSpec, stagger: float, last: datetime) -> tuple[
     its trigger. The delay is the time left until `last` plus the interval (none once that
     has passed, at most one interval whatever a skewed clock wrote), plus the phase its
     name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The
+    plain interval counts, not an idle, behind or failed-leg wait the last pass chose. The
     trigger is `overdue` when the pass was already due, else `interval`."""
     interval = float(spec.interval_seconds)
     now = time.time()

@@ -20,6 +20,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 DAY = 86400.0
+DAY_OLD = datetime(2026, 3, 1, 9)
 WEEK = 7 * DAY
 # Any instant: the supervisor reads it from the test's clock.
 NOW = 1_800_000_000.0
@@ -217,7 +218,12 @@ _PASSES = [
     ("w", "deploy:workers:blue", "loom-workers-1:9", "ok", "2026-03-02 07:00:00"),
     ("w", "iso:bench-7", "loom-workers-1:3", "ok", "2026-03-02 11:00:00"),
     ("cut", "deploy:workers:green", "loom-workers-0:7", "cancelled", "2026-03-02 10:00:00"),
+    # Each other status ends a pass; only `ok` and `idle` succeed.
+    ("failed", "deploy:workers:green", "loom-workers-0:7", "failed", "2026-03-02 06:00:00"),
+    ("partial", "deploy:workers:green", "loom-workers-0:7", "partial", "2026-03-02 06:00:00"),
+    ("idle", "deploy:workers:green", "loom-workers-0:7", "idle", "2026-03-02 06:00:00"),
 ]
+_ZERO = "1970-01-01 00:00:00.000"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -237,14 +243,45 @@ def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
         f"FROM values('w String, l String, p String, s String, t DateTime64(3)', {rows})",
     ]
 
-    def last(worker: str, host: str = "") -> tuple[str, str]:
+    def last(worker: str, host: str = "") -> tuple[str, str, str]:
         params = {"worker": worker, "family": "deploy:workers:", "host": host}
         (row,) = run(setup, status_store.LAST_PASSES_SQL, params)
-        return row["finished"], row["succeeded"]
+        return row["host_finished"], row["finished"], row["succeeded"]
 
-    assert last("w") == ("2026-03-02 09:00:00.000", "2026-03-02 08:00:00.000")
-    assert last("w", "loom-workers-1:") == ("2026-03-02 07:00:00.000", "2026-03-02 07:00:00.000")
-    assert last("cut") == ("1970-01-01 00:00:00.000", "1970-01-01 00:00:00.000")
+    nine, eight = "2026-03-02 09:00:00.000", "2026-03-02 08:00:00.000"
+    assert last("w") == (nine, nine, eight)
+    assert last("w", "loom-workers-1:") == ("2026-03-02 07:00:00.000", nine, eight)
+    # A host with no pass of its own, such as a container renamed at each deploy.
+    assert last("w", "a1b2c3d4e5f6:") == (_ZERO, nine, eight)
+    assert last("cut") == (_ZERO, _ZERO, _ZERO)
+    six = "2026-03-02 06:00:00.000"
+    assert [last(w) for w in ("failed", "partial", "idle")] == [
+        (six, six, _ZERO),
+        (six, six, _ZERO),
+        (six, six, six),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host_finished", "finished"),
+    [(datetime(2026, 3, 2, 7), datetime(2026, 3, 2, 7)), (datetime(1970, 1, 1), DAY_OLD)],
+    ids=["this-host", "family"],
+)
+@pytest.mark.asyncio
+async def test_a_host_with_no_pass_of_its_own_takes_the_familys(
+    host_finished: datetime, finished: datetime
+) -> None:
+    """Fails when a sharded worker on a host with no pass recorded, such as a container
+    whose host name changes at each deploy, reads no last pass and so waits its crc32
+    stagger, or when a host with its own pass takes the family's instead."""
+
+    class _CH:
+        async def query_one(self, *_: object) -> dict[str, datetime]:
+            row = {"host_finished": host_finished, "finished": DAY_OLD, "succeeded": DAY_OLD}
+            return row
+
+    got = await status_store.last_passes("w", "deploy:workers:", this_host=True, ch=_CH())
+    assert got == (finished.replace(tzinfo=UTC), DAY_OLD.replace(tzinfo=UTC))
 
 
 @pytest.mark.asyncio

@@ -547,18 +547,19 @@ async def latest_rows(
     return out
 
 
-# When this worker last finished a pass, and last finished one that ended ok or idle, in
-# this process's deployment family (every colour of `deploy:workers:*`, never an iso or a
-# bench server's rows), and on the host `host` names ('' for any; `process` is
-# `hostname:pid`): a restart does not restart a long interval, and the worker's success
-# age starts at its last success. A pass the process stopped mid-way (`cancelled`) is not
-# a finished one: the next pass is due from the one before it.
+# When this worker last finished a pass, on the host `host` names ('' for any; `process`
+# is `hostname:pid`) and in the whole family, and last finished one that ended ok or idle,
+# in this process's deployment family (every colour of `deploy:workers:*`, never an iso or
+# a bench server's rows): a restart does not restart a long interval, and the worker's
+# success age starts at its last success. A pass the process stopped mid-way (`cancelled`)
+# is not a finished one: the next pass is due from the one before it.
 LAST_PASSES_SQL = f"""
-SELECT maxIf(pass_finished, status != 'cancelled') AS finished,
+SELECT maxIf(pass_finished, status != 'cancelled' AND startsWith(process, {{host:String}}))
+           AS host_finished,
+       maxIf(pass_finished, status != 'cancelled') AS finished,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
-  AND startsWith(process, {{host:String}})
 """
 
 
@@ -588,9 +589,10 @@ async def last_passes(
     worker: str, family: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
 ) -> LastPasses:
     """When `worker` last finished a pass in `family` that a stop did not cut, and one that
-    ended ok or idle, in one read, with `this_host` among this host's passes only; each
-    None when there is none, both when the store cannot answer (the caller then keeps the
-    stagger and counts the success age from its own start)."""
+    ended ok or idle, in one read; each None when there is none, both when the store cannot
+    answer (the caller then keeps the stagger and counts the success age from its own
+    start). With `this_host`, the last pass is this host's, or the family's when this host
+    has none (a container whose host name changes at each deploy, a pod a scale-up added)."""
     params = {"worker": worker, "family": family, "host": _this_host() if this_host else ""}
     try:
         client = ch if ch is not None else _client()
@@ -600,7 +602,8 @@ async def last_passes(
         log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
         return LastPasses(None, None)
     row = row or {}
-    return LastPasses(_finished(row.get("finished")), _finished(row.get("succeeded")))
+    finished = _finished(row.get("host_finished")) or _finished(row.get("finished"))
+    return LastPasses(finished, _finished(row.get("succeeded")))
 
 
 def _finished(value: Any) -> datetime | None:
