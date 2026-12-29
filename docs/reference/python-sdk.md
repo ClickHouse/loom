@@ -970,12 +970,14 @@ SDK's, which writes such numbers differently. The blocking twin is
   cost money. The range, and the fact that `count_documents` and `filter_documents`
   read the whole store while retrieval is capped at 100 chunk candidates, are in
   [Haystack](../features/integrations/frameworks.md#haystack).
-- `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
-  `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
-  `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`
-  with `passages`, `sources`, `scores` and `metadata`, and `as_tool()` hands the
-  search to `dspy.ReAct`; install the `[dspy]` extra. A call needs a `SyncAgent`,
-  `acall` takes either agent.
+- `loom.integrations.dspy.LoomKnowledgeRetriever(agent)`,
+  `LoomMemoryRetriever(agent, user_id=...)` and `LoomCodeRetriever(agent)` are DSPy
+  retrievers over `knowledge.search`, `memory.search` and `code.search`: calling one
+  returns a `dspy.Prediction` with `passages`, `sources`, `scores` and `metadata`, and
+  `as_tool()` hands the search to `dspy.ReAct`. `LoomSaveLesson(agent).as_tool()` saves
+  one lesson with `memory.set`. Install the `[dspy]` extra. A call needs a `SyncAgent`,
+  `acall` takes either agent. The code retriever sends a blank org and no namespace, so
+  ClickHouse Loom fills the deployment's code namespace.
 - `loom.integrations.openai_agents.loom_tools(agent, user_id=...)` returns
   `AgentTools` as OpenAI Agents SDK `FunctionTool`s, and
   `LoomSession(agent, session_id, user_id=...)` is its `Session`, the history kept as
