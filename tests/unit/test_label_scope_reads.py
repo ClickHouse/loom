@@ -139,6 +139,11 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_ORPHANED = (
+    "the decisions of a collection's mirror whose governing item resolves to none, so no "
+    "list admits anyone to them: counted, read to the first, their ids hashed for the purge "
+    "and its keys read again before the mark, for an admin of the collection, never a value"
+)
 _MOVE = (
     "a decision's move between the stores of its collection, which copies every version, "
     "record, search document and chunk of its key with its labels, whoever may read them, "
@@ -1266,6 +1271,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _MOVE,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     "server.memory.store.records:any_decision_record": (
         "whether a mirror holds a decision record, which only says whether its decisions are "
         "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "

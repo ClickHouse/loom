@@ -1841,6 +1841,12 @@ type DecisionPrecedentsInput = wire.DecisionPrecedentsInput
 // DecisionPrecedentsOutput is the response from decision.precedents.
 type DecisionPrecedentsOutput = wire.DecisionPrecedentsOutput
 
+// DecisionPurgeOrphanedInput is the request to decision.purge_orphaned.
+type DecisionPurgeOrphanedInput = wire.DecisionPurgeOrphanedInput
+
+// DecisionPurgeOrphanedOutput is the response from decision.purge_orphaned.
+type DecisionPurgeOrphanedOutput = wire.DecisionPurgeOrphanedOutput
+
 // DecisionQuoteHit is a model used by Loom operations.
 type DecisionQuoteHit = wire.DecisionQuoteHit
 
@@ -10419,6 +10425,19 @@ func (s DecisionService) Precedents(ctx context.Context, query string, opts ...O
 	return callOperation[DecisionPrecedentsOutput](s.client, ctx, "decision.precedents", in)
 }
 
+// PurgeOrphaned calls decision.purge_orphaned.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) PurgeOrphaned(ctx context.Context, opts ...Option[DecisionPurgeOrphanedInput]) (*DecisionPurgeOrphanedOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionPurgeOrphanedOutput](s.client, ctx, "decision.purge_orphaned", in)
+}
+
 // Record calls decision.record.
 func (s DecisionService) Record(ctx context.Context, in DecisionRecordInput) (*DecisionRecordOutput, error) {
 	if in.Agent == "" {
@@ -17083,6 +17102,7 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.outcome":                       {idempotent: false, readOnly: false, replays: true},
 	"decision.pr_block":                      {idempotent: true, readOnly: true, replays: true},
 	"decision.precedents":                    {idempotent: true, readOnly: true, replays: true},
+	"decision.purge_orphaned":                {idempotent: false, readOnly: false, replays: true},
 	"decision.record":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},

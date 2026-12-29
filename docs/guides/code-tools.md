@@ -243,12 +243,19 @@ elsewhere. Inspect both files before answering. A missing link, a tie or
 an ineligible preview returns `None`. The suggestion leaves `shortlist`
 and the server response unchanged.
 
-For one question, `choice.candidate_lines(question, sources=index,
+For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+A quoted message can score higher than the code that produces it. When
+that happens, the comparison can reserve a slot for the strongest match
+in code. For two related questions, it can also show alternatives if
+there is no supported caller and target pair. The candidates must contain
+a distinct term from each question. A single search hit that leads or
+ties for the strongest passage keeps its place.
 
 When every hit is a test, the comparison requires a single strongest
 passage with a code match. One test must share its base name with that

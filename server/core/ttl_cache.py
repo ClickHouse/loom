@@ -265,6 +265,7 @@ CACHE_NAMES = frozenset(
         "knowledge.screen_terms",
         "knowledge.shadow_clusters",
         "knowledge.shadow_copy",
+        "knowledge.single_mirrors",
         "knowledge.slack_member_directories",
         "knowledge.slack_member_identities",
         "knowledge.slack_people",

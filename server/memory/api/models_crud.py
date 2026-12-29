@@ -356,6 +356,10 @@ class MemoryGetOutput(
     # The caller's own namespace, on a private note of theirs that answers for a key the
     # namespace asked holds no row of; left out of any other answer.
     namespace: str = Field(default="", exclude_if=operator.not_)
+    # `per_item` on a decision mined from a per-item source of the namespace asked: only
+    # the people the list of the item it governs from admits read it. Left out of any
+    # other answer.
+    access: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and what it may leave out: the past-time block on an answer
     # to a request that sent a time field, else the memory read and what the request's
     # audience withheld. Absent from an entry of a bulk read.
@@ -1466,6 +1470,15 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     limit: int = Field(default=100, ge=1, le=1000)
     # Page offset for paginated browsing (recency sort). Rows [offset, offset+limit).
     offset: int = Field(default=0, ge=0)
+    # With `include_per_item: true`, where a recency list of the present folds the
+    # namespace's per-item decisions in, newest first, beside the namespace's own rows: ''
+    # on a first page, then the `next_mirror_cursor` of the page before, sent with the same
+    # filters by the same caller. Unset folds none in: in a namespace with per-item
+    # sources, the answer then names `mirror_cursor` in `applied` with reason
+    # `per_item_not_folded`. Without the option, a list whose `applied` counts the per-item
+    # content it leaves out counts the decisions from the same place. Ignored by any other
+    # list.
+    mirror_cursor: str | None = Field(default=None, max_length=4096)
     # The two counts (`total`, `today`) and the
     # namespace version, no rows — for a caller that shows a number (the
     # Setup page's namespace total). Hidden from the MCP listing.
@@ -1635,6 +1648,10 @@ class _MemoryListEntry(
         return _project_fields(data, self._projection)
 
     memory_key: str
+    # `per_item` on a decision mined from a per-item source of the namespace: only the
+    # people the list of the item it governs from admits read it. Left out on every other
+    # entry.
+    access: str = Field(default="", exclude_if=operator.not_)
     # The row's id, as memory.get answers it: what knowledge.list `deleted_only` names in
     # `decisions_restorable_ids`. "" where the list does not read it (a list at another
     # time that serves no value).
@@ -1770,8 +1787,16 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # row or a row's listed version was gone before its value was read. Such a row's key
     # was written again, or erased, while the page was read.
     rows_read: int = 0
+    # With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the
+    # namespace's per-item decisions in from, beside its `offset`. A page whose read of
+    # them stopped at its size and holds one you are admitted to is cut before the
+    # namespace's rows older than the last one read, so it may hold fewer entries than
+    # `limit` with `truncated` true. Left out when the list folds none in.
+    next_mirror_cursor: str | None = Field(default=None, exclude_if=lambda c: c is None)
     # Total rows matching this scope (ignores `limit`), so callers can show
-    # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts.
+    # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. It counts the
+    # namespace's own rows: a per-item decision a page folds in with `mirror_cursor` is
+    # not among them.
     total: int = 0
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
@@ -1925,6 +1950,10 @@ class MemoryGetByIdOutput(
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""
+    # `per_item` on a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names its collection. Left
+    # out of any other answer.
+    access: str = Field(default="", exclude_if=operator.not_)
     agent: str = ""
     user_id: str = ""
     session_id: str = ""
