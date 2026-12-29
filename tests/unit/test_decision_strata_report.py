@@ -1481,12 +1481,14 @@ async def test_per_item_items_count_in_caller_counted_only_while_a_figure_counts
 async def test_a_decision_a_move_holds_in_both_stores_counts_once_as_the_namespaces(
     world: World,
 ) -> None:
-    """Fails when a decision a widening copied into the namespace, whose copy in the
-    mirror waits for the move's purge, counts twice in a report's answer to an admin the
-    item's list admits, once from each store, or counts as the mirror's: the answer would
-    say it added a per-item decision the namespace holds for every reader, and its people
-    figures would read the mirror's copy. The namespace's copy is the one kept, as a draw
-    takes it; the stored figures read neither, as they count no per-item item."""
+    """A report whose checks admitted a per-item copy before a widening's switch was
+    stored (no list admits it after), read while the move holds the copy's decision in
+    both stores: copied into the namespace, the mirror's copy waiting for the purge. Fails
+    when that decision counts twice in the answer, once from each store, or counts as the
+    mirror's: the answer would say it added a per-item decision the namespace holds for
+    every reader, and its people figures would read the mirror's copy. The namespace's
+    copy is the one kept, as a draw takes it; the stored figures read neither, as they
+    count no per-item item."""
     world.mirror = MIRROR
     text = "Ship it. Bo owns it."
     at = text.index("Bo")
@@ -1501,7 +1503,9 @@ async def test_a_decision_a_move_holds_in_both_stores_counts_once_as_the_namespa
     world.copies = {(MIRROR, COPY)}
     # The move keeps the key and memory id, and the copied edge keeps the mirror's
     # document. Each copy states another owner here, so the owner figure shows which one
-    # counts.
+    # counts. `ds.match` breaks a tie by mined id, and the mirror's id sorts first: read
+    # twice, the mirror's copy would pair and the namespace's be a split.
+    assert f"{MIRROR}/" < f"{NS}/", "the mirror's copy pairs first when both are read"
     key, quotes = "decision:k1~0123456789abcdef", ((MIRROR, COPY, 2, 6),)
     world.mined += [
         MinedOn(NS, key, quotes, owner="Bo", memory_id="m-k1"),
@@ -1696,10 +1700,15 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
 async def test_a_moved_decision_read_from_both_stores_counts_once_through_the_reads(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through the reads themselves. Fails when the namespace's read of the edges on the
-    labelled documents, which takes the admitted per-item document too and so finds the
-    edge a move copied there, and the mirror's read both count the decision: the answer
-    would add it as a per-item decision though the namespace holds it."""
+    """Through the reads themselves, for a report whose checks admitted the copy before
+    the switch was stored, read while the move holds its decision in both stores. Fails
+    when the namespace's read of the edges on the labelled documents, which takes the
+    admitted per-item document too and so finds the edge the move copied there, and the
+    mirror's read both count the decision: the answer would add it as a per-item decision
+    though the namespace holds it."""
+    # `ds.match` breaks a tie by mined id, and the mirror's id sorts first: read twice,
+    # the mirror's copy would pair, and `caller_counted` would count it as added.
+    assert f"{MIRROR}/" < f"{NS}/", "the mirror's copy pairs first when both are read"
     _per_item_task(world)
     _real_checks(
         monkeypatch, governing=GOVERNING, opened={(MIRROR, COPY), (MIRROR, GOVERNING)}, moved=True
@@ -2494,6 +2503,20 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     # Asserted is not stated: the maker is left out.
     assert (k1.maker, k1.owner, str(k1.due)) == ("", "Bo", "2027-05-01")
     assert k1.carries_label, "the extractor's record carries a label: a stored report leaves it out"
+
+
+def test_not_held_drops_the_mirror_decisions_the_namespace_holds_under_their_key_and_id() -> None:
+    """Fails when a mirror decision the namespace's read keeps under the same key and
+    memory id is kept, or when one is dropped for its key alone: another memory id at the
+    key is another incarnation, which the draw keeps apart too."""
+    quotes = ((MIRROR, COPY, 2, 6),)
+    own = [MinedOn(NS, "decision:k1", quotes, memory_id="m-k1")]
+    moved = MinedOn(MIRROR, "decision:k1", quotes, memory_id="m-k1")
+    other = MinedOn(MIRROR, "decision:k2", quotes, memory_id="m-k2")
+    earlier = MinedOn(MIRROR, "decision:k1", quotes, memory_id="m-old")
+    assert decision_sample.not_held(own, [moved, other]) == [other]
+    assert decision_sample.not_held(own, [earlier]) == [earlier], "another incarnation"
+    assert decision_sample.not_held([], [moved, other]) == [moved, other]
 
 
 async def test_the_edge_read_binds_a_form_field_of_items_at_a_time() -> None:
