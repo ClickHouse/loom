@@ -1156,7 +1156,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(line()).toHaveTextContent("Access inherited from Research. Public access stays on the parent.");
     expect(line()).toHaveTextContent("2 people granted here");
     expect(hint()).toHaveTextContent(
-      "People and groups with access to the parent collection get the same access here.",
+      "People and groups with access to the parent collection get the same access here. Existing collections may have additional readers.",
     );
     expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
     expect(await axeViolations(dialog)).toEqual([]);

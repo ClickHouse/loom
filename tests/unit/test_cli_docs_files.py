@@ -1461,6 +1461,7 @@ def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]
                 "worker": {"mode": "selected_refresh", "status": "denied"},
             },
             {"name": "inbox", "kind": "mcp", "worker": {"mode": "live"}},
+            {"name": "tickets", "kind": "mcp", "worker": {"mode": "live", "status": "unavailable"}},
             {"name": "hidden", "kind": "mcp", "worker": {"mode": "snapshot", "status": None}},
         ],
         "enabled": True,
@@ -1476,6 +1477,7 @@ def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]
         "assigned\tmcp\tfailed",
         "manual\tmcp\tdenied",
         "inbox\tmcp\tlive",
+        "tickets\tmcp\tunavailable",
         "hidden\tmcp\t-",
     ]
     assert "loom docs ls" in err and "--org acme" in err and err.endswith(NOTES)

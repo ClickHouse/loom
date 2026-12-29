@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -177,6 +177,7 @@ function FolderPreview({
   place: string;
   label: (path: string) => string;
 }) {
+  const readersId = useId();
   const made = plans.filter((p) => !p.existing).length;
   // At the top level only the dropped folders sit there; the folders inside them nest.
   const tops = plans.filter((p) => !p.existing && !p.parentPath).length;
@@ -189,12 +190,21 @@ function FolderPreview({
           ? `Creates ${made} collection${made === 1 ? "" : "s"}${where}:`
           : `Adds the files to collections already ${place || "at the top level"}:`}
       </p>
-      <ul aria-label="Collections the folders go to" className="space-y-0.5 text-text-muted">
+      <ul
+        aria-label="Collections the folders go to"
+        aria-describedby={place ? readersId : undefined}
+        className="space-y-0.5 text-text-muted"
+      >
         {shown.map((p) => (
           <li key={p.path}>{previewLine(p, label)}</li>
         ))}
         {plans.length > PREVIEW_LINES && <li>{`and ${plans.length - PREVIEW_LINES} more`}</li>}
       </ul>
+      {place && (
+        <p id={readersId} className="text-xs text-text-muted">
+          {newCollectionReaders(true, "", isAuthDisabled())}
+        </p>
+      )}
     </div>
   );
 }

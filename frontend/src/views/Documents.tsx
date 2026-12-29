@@ -534,6 +534,7 @@ export function Documents() {
     whoami?.org === identity.org &&
     (shown ? shown.role === "writer" || shown.role === "admin" : canCallPage("knowledge.source.add", roleRead.role));
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
+  const [historySlot, setHistorySlot] = useState<HTMLSpanElement | null>(null);
   const sourcesOpen = useUrlParam("sources") === "open";
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
   const seesGaps = shown ? shown.role === "admin" : canCallPage("knowledge.gaps.list", roleRead.role);
@@ -2452,14 +2453,8 @@ export function Documents() {
     </>
   );
 
-  const queryHistory = seesGaps && !resolving && !all && (
-    <QueryHistorySources
-      key={`${identity.org}/${identity.namespace}`}
-      org={identity.org}
-      namespace={identity.namespace}
-      panel={sourcesPanel}
-    />
-  );
+  const showHistory = seesGaps && !resolving && !all;
+  const historyToggle = showHistory && <span className="contents" ref={setHistorySlot} />;
   const listSkeleton = (
     <LoadingSkeleton label="Loading documents">
       <div className="space-y-2">
@@ -2639,13 +2634,21 @@ export function Documents() {
                 onClick={toggleChecks}
               />
             )}
-            {phone && queryHistory}
+            {phone && historyToggle}
             {share.button}
-            {!emptyLibrary && !resolving && !repository && (
-              <Unavailable reason={writeReason}>
-                {phone && headerCollection ? (
-                  <IconButton type="primary" icon="plus" label="Add document" onClick={() => setAddOpen(true)} />
-                ) : (
+            {!emptyLibrary &&
+              !resolving &&
+              !repository &&
+              (phone && headerCollection ? (
+                <GatedIconButton
+                  type="primary"
+                  icon="plus"
+                  label="Add document"
+                  reason={writeReason}
+                  onClick={() => setAddOpen(true)}
+                />
+              ) : (
+                <Unavailable reason={writeReason}>
                   <Button
                     type="primary"
                     htmlType="button"
@@ -2655,9 +2658,8 @@ export function Documents() {
                   >
                     {phone ? "Add" : "Add document"}
                   </Button>
-                )}
-              </Unavailable>
-            )}
+                </Unavailable>
+              ))}
           </>
         }
       />
@@ -2688,7 +2690,7 @@ export function Documents() {
         {/* Its negative margin keeps the line the height of its text. */}
         {!phone && (
           <span className="-my-1 ml-auto flex flex-wrap items-center gap-x-2">
-            {queryHistory}
+            {historyToggle}
             {datesButton}
             {filterMenu}
             {deletedButton}
@@ -2728,6 +2730,15 @@ export function Documents() {
         <NoSourcesPanel line={all ? NO_SOURCES.all : shown?.personal ? NO_SOURCES.personal : NO_SOURCES.repository} />
       )}
       <div ref={setSourcesPanel} />
+      {/* Only the toggle moves on resize. The form and any pending save stay mounted. */}
+      {showHistory && (
+        <QueryHistorySources
+          key={`${identity.org}/${identity.namespace}`}
+          org={identity.org}
+          namespace={identity.namespace}
+          toggleHost={historySlot}
+        />
+      )}
 
       {/* The search, the sort and the count, in the one bar that stays at the top as the list
           scrolls, in every state: nothing moves when the rows land. A tag picked from a row

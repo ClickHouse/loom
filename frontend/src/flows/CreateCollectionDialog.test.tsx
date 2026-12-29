@@ -112,7 +112,7 @@ describe("CreateCollectionDialog", () => {
     cleanup();
     mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "People and groups with access to the parent collection get the same access here.",
+      "People and groups with access to the parent collection get the same access here. Existing collections may have additional readers.",
     );
   });
 

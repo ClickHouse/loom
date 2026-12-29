@@ -997,10 +997,12 @@ async def run_sources(args: argparse.Namespace, agent: Agent) -> int:
                 worker = source.get("worker")
                 if source.get("paused"):
                     status = CLI_TEXT["cli.sources.paused"]
-                elif worker and worker.get("mode") == "live":
-                    status = CLI_TEXT["cli.sources.live"]
+                elif worker:
+                    status = worker.get("status") or (
+                        CLI_TEXT["cli.sources.live"] if worker.get("mode") == "live" else "-"
+                    )
                 else:
-                    status = (worker or source.get("sync") or {}).get("status") or "-"
+                    status = (source.get("sync") or {}).get("status") or "-"
                 print("\t".join(_escaped(v) for v in (source["name"], source["kind"], status)))
         else:
             warn("cli.sources.empty", namespace=agent.namespace)

@@ -275,7 +275,7 @@ describe("LibraryTree", () => {
     tree({ current: "col-eng" });
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection in Engineering" })).toHaveAccessibleDescription(
-      "People and groups with access to the parent collection get the same access here.",
+      "People and groups with access to the parent collection get the same access here. Existing collections may have additional readers.",
     );
   });
 

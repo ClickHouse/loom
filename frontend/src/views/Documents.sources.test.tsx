@@ -103,7 +103,7 @@ describe("Library sources", () => {
   });
 
   it.each([false, true])(
-    "keeps query history beside the tools and portals its focused panel (phone=%s)",
+    "keeps the query history toggle beside the tools and focuses its panel (phone=%s)",
     async (phone) => {
       vi.stubGlobal("matchMedia", (query: string) => ({
         matches: phone && query === PHONE_QUERY,
@@ -134,6 +134,36 @@ describe("Library sources", () => {
       expect(toggle).toHaveFocus();
     },
   );
+
+  it("keeps a query history draft and its focus when the phone layout changes", async () => {
+    let phone = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return phone && query === PHONE_QUERY;
+      },
+      addEventListener: (_: string, update: () => void) => listeners.add(update),
+      removeEventListener: (_: string, update: () => void) => listeners.delete(update),
+    }));
+    show("admin");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Query history" }));
+    await user.click(await screen.findByRole("button", { name: "Connect query history" }));
+    const input = screen.getByLabelText("Source name");
+    await user.type(input, "Warehouse");
+    for (const next of [false, true]) {
+      act(() => {
+        phone = next;
+        for (const update of [...listeners]) update();
+      });
+      expect(screen.getByLabelText("Source name")).toHaveValue("Warehouse");
+      expect(input).toHaveFocus();
+      const toggle = screen.getByRole("button", { name: "Query history" });
+      expect(!!toggle.closest("[data-page-header]")).toBe(next);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    }
+    expect(listQueryHistory).toHaveBeenCalledTimes(1);
+  });
 
   it("lists the namespace's sources and offers Add to its admins", async () => {
     show("admin");
