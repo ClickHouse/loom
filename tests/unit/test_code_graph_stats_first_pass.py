@@ -1,6 +1,6 @@
 """A weekly pass runs first when its table is empty. The
 supervisor asks the worker whether its output is missing or stale before
-applying the boot stagger; code_graph_stats answers from its
+applying the boot wait; code_graph_stats answers from its
 three target tables; code.index_status says what the stats table holds."""
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def test_a_namespace_with_everything_written_and_fresh_is_not_due() -> None:
 
 
 def test_a_namespace_without_live_files_is_never_due() -> None:
-    # the pass would return at once on it; the stagger is the right wait
+    # the pass would return at once on it; the boot wait is the right wait
     assert _due(_state(files=False, ranks=False, test_map=False, symbol_stats_rows=0)) == ""
 
 
@@ -137,7 +137,7 @@ async def _run_supervised(spec: WorkerSpec, wait_s: float) -> None:
     await asyncio.wait_for(task, timeout=2)
 
 
-async def test_a_due_worker_runs_its_first_pass_before_the_stagger() -> None:
+async def test_a_due_worker_runs_its_first_pass_before_the_boot_wait() -> None:
     calls = {"n": 0}
 
     async def _pass() -> None:
@@ -147,12 +147,12 @@ async def test_a_due_worker_runs_its_first_pass_before_the_stagger() -> None:
         return True
 
     spec = WorkerSpec("code_graph_stats", 3600, _pass, first_pass_due=_due)
-    assert sup.first_pass_delay(spec) > 60  # the stagger alone would hold it for minutes
+    assert sup.boot_stagger(spec) > 60  # the stagger alone would hold it for minutes
     await _run_supervised(spec, 0.1)
     assert calls["n"] == 1
 
 
-async def test_a_worker_that_is_not_due_keeps_the_stagger() -> None:
+async def test_a_worker_that_is_not_due_keeps_the_boot_wait() -> None:
     calls = {"n": 0}
 
     async def _pass() -> None:
