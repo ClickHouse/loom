@@ -1649,8 +1649,8 @@ async def _released_page(namespace: str, record: Removal) -> hold_release.LegRes
 
 async def _hold_release_source_row(client: _SettingsRecorder) -> None:
     """The row of the source a group of free records names, as the release leg reads it:
-    one statement at sequential consistency. With no row a cause that has an evaluator
-    for one kind alone keeps its record, and nothing is written."""
+    one statement at sequential consistency. With no row a cause whose evaluators are
+    each registered for one kind keeps its record, and nothing is written."""
     result = await _released_page("a", _free_record("store_deleted"))
     assert (result.kept, result.released, result.cancelled) == (1, 0, 0)
     assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", 1, 0)]
