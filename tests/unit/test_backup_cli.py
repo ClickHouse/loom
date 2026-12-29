@@ -157,7 +157,7 @@ class _CH:
                 for name in params["tables"]
                 if re.sub(r"^_restore_[0-9a-f]{12}_", "", name) in self.lacking
             ]
-        if sql == quorum_parts.READ_SQL:
+        if sql == quorum_parts.DEFINITIONS_SQL:
             own = "SETTINGS remove_empty_parts = 0"
             return [
                 {"name": name, "engine_full": f"MergeTree {own if shown in self.keeping else ''}"}
@@ -1732,13 +1732,15 @@ def test_a_table_of_quorum_inserts_takes_what_its_backup_says_of_empty_parts(
 ) -> None:
     """The restore's migrate turns `remove_empty_parts` off on self-hosted replicas, where a
     backup taken before that step lacks it; a target that is not such a deployment lacks it
-    where the backup has it. A table that agrees with its copy gets no statement."""
+    where the backup has it. A table that agrees with its copy gets no statement, and one
+    whose TTL no retention setting sets keeps its own."""
     ch = offline.ch
 
     async def existing(ch: Any) -> dict[str, str]:
         return {**ENGINES, "loom.audit_keys": "MergeTree", "loom.code_repos": "MergeTree"}
 
     monkeypatch.setattr(backup, "_existing_tables", existing)
+    ch.ttls = {"audit_keys": "created_at + toIntervalDay(30)"}
     ch.keeping = {"code_repos", "copy of code_repos"}
     ch.keeping.add("copy of audit_keys" if backed_up else "audit_keys")
     assert backup.restore_groups([("governance", _path("governance", 10))], apply=True) == 0
@@ -1748,6 +1750,7 @@ def test_a_table_of_quorum_inserts_takes_what_its_backup_says_of_empty_parts(
     shown = _shown(ch.sent)
     alters = [s for s in shown if "remove_empty_parts" in s]
     assert alters == [f"ALTER TABLE loom.audit_keys {change}"]
+    assert not [s for s in shown if " MODIFY TTL " in s]
     restores = [i for i, s in enumerate(shown) if s.startswith("RESTORE ")]
     assert restores[0] < shown.index(alters[0]) < restores[1]
 
@@ -1800,7 +1803,8 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             f"'loom-restore-{group}-<id>-structure', structure_only = 1 ASYNC, {coded}",
             "would exchange each table a migration sets the block-number columns on for its "
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
-            "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), give "
+            "other table whose TTL the retention settings set the TTL its copy carries (ALTER "
+            "TABLE <table> MODIFY TTL <ttl>), give "
             "each table of sequential quorum inserts its copy's remove_empty_parts (ALTER TABLE "
             "<table> MODIFY SETTING or RESET SETTING), then send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "

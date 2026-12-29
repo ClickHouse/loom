@@ -88,7 +88,7 @@ class _CH:
         self.fail: Exception | None = None
 
     def query(self, sql: str, parameters: Any = None, **_: Any) -> Any:
-        assert sql == step.ENGINES_SQL
+        assert sql == step.KEEPING_SQL
         assert parameters == {"db": "loom", "tables": list(step.TABLES)}
         return type("Result", (), {"result_rows": list(self.engines.items())})()
 
@@ -152,7 +152,7 @@ def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None
     ]
     found = run(
         setup,
-        step.ENGINES_SQL.replace("system.tables", "loom.tables"),
+        step.KEEPING_SQL.replace("system.tables", "loom.tables"),
         {"db": "loom", "tables": list(step.TABLES)},
     )
     assert [r["name"] for r in found] == [

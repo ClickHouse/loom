@@ -18,12 +18,13 @@ org whose rows it wrote leaves the table unreadable until an operator repairs it
 
 `apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
 of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such
-name. A run that is not dry sends one `ALTER` for each table without the setting and nothing
-on a rerun; a dry run prints the statements. A native backup's restore gives each table what
-it had in the backup first (`take_from`), and the `loom migrate` it ends with turns the
-setting off again. `RESTORE` compares the settings of a table in their order too, so the
-setting is kept the last one: a file that sets another on one of these tables would otherwise
-leave an upgraded source and a new restore target with the two in different orders.
+name. A run that is not dry sends one `ALTER` for each table that lacks the setting or has
+another setting after it, and nothing on a rerun; a dry run prints the statements. A native
+backup's restore gives each table what it had in the backup first (`take_from`), and the
+`loom migrate` it ends with turns the setting off again. `RESTORE` compares the settings of
+a table in their order too, so the setting is kept the last one: a file that sets another on
+one of these tables would otherwise leave an upgraded source and a new restore target with
+the two in different orders.
 """
 
 from __future__ import annotations
@@ -55,14 +56,16 @@ _SETTING = "remove_empty_parts"
 _RESET = f"RESET SETTING {_SETTING}"
 _MODIFY = f"MODIFY SETTING {_SETTING} = {{}}"
 
-ENGINES_SQL = (
+# The replicated tables among the named ones that are to keep their empty parts.
+KEEPING_SQL = (
     "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
     "AND name IN {tables:Array(String)} AND startsWith(engine, 'Replicated') "
     "AND NOT match(partition_key, '\\\\borg\\\\b') ORDER BY name"
 )
 
 
-READ_SQL = (
+# The named tables, whatever their engine: a restore's, and the copies of their definitions.
+DEFINITIONS_SQL = (
     "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
     "AND name IN {tables:Array(String)}"
 )
@@ -73,7 +76,9 @@ async def take_from(ch: Any, copies: Mapping[str, str]) -> None:
     the setting its copy has, or none: a backup taken before `apply` ran holds these tables
     without it, one taken after with it, and `RESTORE` refuses a table that differs."""
     names = {t: t.removeprefix("loom.") for t in (*copies, *copies.values())}
-    rows = await ch.query_all(READ_SQL, params={"db": database(), "tables": sorted(names.values())})
+    rows = await ch.query_all(
+        DEFINITIONS_SQL, params={"db": database(), "tables": sorted(names.values())}
+    )
     own = {f"loom.{r['name']}": own_setting(str(r["engine_full"]), _SETTING) for r in rows}
     for table, copy in copies.items():
         if own.get(table) != (kept := own.get(copy)):
@@ -92,7 +97,7 @@ def statement(table: str, *, reset: bool = False) -> str:
 def pending(ch: Any) -> list[str]:
     """The `ALTER` of each replicated table of `TABLES` that still removes empty parts, or
     has another setting after this one."""
-    rows = ch.query(ENGINES_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
+    rows = ch.query(KEEPING_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
     return [
         statement(str(name), reset=own_setting(str(full), _SETTING) is not None)
         for name, full in rows
