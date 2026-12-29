@@ -1896,13 +1896,15 @@ From this release a grant to `public` serves only while its org's public grants 
 ([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
 starts off: migration 521 adds `loom.org_public_grants`, and an org with no row is off.
 After the upgrade, each grant to `public`, on a collection or in a repository's audience
-grants, stays stored but opens nothing on this build, and a new one is refused 403
-`public_grants_off`, until an org admin turns the switch on. A replica of the previous
-build reads no switch: it serves every public grant, and accepts a new one, which opens
-nothing on this build while the switch is off. The switch takes effect everywhere once
-no such replica serves. Before upgrading, the second statement in [the reserved subject
-`public`](#the-reserved-subject-public) lists the collections granted to `public`, and
-this one the repositories whose stored audience grants name it:
+grants, stays stored but opens nothing on this build until an org admin turns the switch
+on. Meanwhile a new one sent through an op is refused 403 `public_grants_off`, and one an
+operator entry sets is stored and opens nothing either. A replica of the previous build
+reads no switch: it serves every public grant, and accepts a new one, which opens nothing
+on this build while the switch is off. The switch takes effect everywhere once no such
+replica serves. Before upgrading, the second statement in [the reserved subject
+`public`](#the-reserved-subject-public) lists the collections granted to `public`; this
+statement, run in ClickHouse under either memory authority, lists the repositories whose
+stored audience grants name it:
 
 ```sql
 SELECT org, namespace, audience_grants
