@@ -912,21 +912,22 @@ _EVIDENCE = (
 
 
 async def mirrored_registrations(
-    org: str, namespaces: Sequence[str], *, mappings: bool = False
+    org: str, namespaces: Sequence[str], *, mappings: bool = False, observed: bool = False
 ) -> list[dict[str, Any]]:
-    """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
-    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
-    stored options."""
+    """The active mirrored rows of `namespaces`, and with `observed` the observed ones: the
+    native ones and every worker row, with its access, kinds, config, worker subject,
+    `discover_org_wide`, `recheck_after_s` and `group_evidence`, which the caller filters
+    (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
+    access = "access IN ('mirrored', 'observed')" if observed else "access = 'mirrored'"
     found = await pg.fetch(
-        "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
-        "source_id, owner_subject, worker_subject, config_json, "
+        "SELECT namespace, name, kind, source_kind, credential_mode, access, source_id::text "
+        "AS source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
         f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
-        "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
+        f"AND namespace = ANY($2::text[]) AND active AND {access} "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
         sorted(set(names)),

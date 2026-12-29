@@ -15,6 +15,7 @@ import random
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import asyncpg
 import pytest
@@ -58,6 +59,8 @@ class Shards:
 
 # The test ClickHouse's other name, the pooled warehouse's search service.
 _LOOPBACK = {"127.0.0.1": "localhost", "localhost": "127.0.0.1"}
+# A namespace's term counts, by term: its chunks, postings and crossings.
+TermCounts = dict[int, tuple[int, int, list[Any]]]
 
 
 @contextlib.asynccontextmanager
@@ -144,6 +147,58 @@ async def settle_term_changes(shard_ids: Sequence[int]) -> None:
         )
         for row in recent:
             await term_stats_store.drop_hour(c, term_stats_store.Hour(str(row["p"]), row["start"]))
+
+
+@contextlib.asynccontextmanager
+async def term_changes_unmerged(c: ch.ContentShardClient) -> AsyncIterator[None]:
+    """No merge of the shard's `term_changes` runs inside, so a second row of a key stays."""
+    await c.execute("SYSTEM STOP MERGES term_changes")
+    try:
+        yield
+    finally:
+        await c.execute("SYSTEM START MERGES term_changes")
+
+
+async def term_changes(c: ch.ContentShardClient, org_id: int, ns_id: int) -> set[tuple[int, int]]:
+    """The namespace's `term_changes` rows, as each term with its rows in one hour: a set,
+    so a term changed in two hours, once in each, still reads (term, 1)."""
+    rows = await c.query_all(
+        "SELECT term, count() AS n FROM term_changes "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY hour, term",
+        {"org_id": org_id, "ns_id": ns_id},
+    )
+    return {(int(r["term"]), int(r["n"])) for r in rows}
+
+
+def _by_term(rows: list[dict[str, Any]]) -> TermCounts:
+    return {
+        int(r["term"]): (int(r["chunks"]), int(r["postings"]), [tuple(x) for x in r["crossings"]])
+        for r in rows
+    }
+
+
+async def shard_term_counts(c: ch.ContentShardClient, org_id: int, ns_id: int) -> TermCounts:
+    """The shard's `term_df` counts of the namespace (`stats_sql`), less the terms it no
+    longer counts, which the cell's term statistics hold as deleted."""
+    from server.knowledge.store.content_postings import stats_sql
+
+    rows = await c.query_all(
+        stats_sql("org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"),
+        {"org_id": org_id, "ns_id": ns_id},
+    )
+    return _by_term([r for r in rows if (int(r["chunks"]), int(r["postings"])) != (0, 0)])
+
+
+async def term_stats(org_id: int, ns_id: int, shard: int) -> TermCounts:
+    """The cell's term statistics of the namespace's slice on `shard`."""
+    from server.knowledge.store.content_term_stats import TABLE
+
+    rows = await ch.get_client().query_all(
+        f"SELECT term, chunks, postings, crossings FROM {TABLE} FINAL "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND shard = {shard:UInt64}",
+        {"org_id": org_id, "ns_id": ns_id, "shard": shard},
+    )
+    return _by_term(rows)
 
 
 async def refresh_term_stats(shard_ids: Sequence[int]) -> None:

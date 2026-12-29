@@ -407,17 +407,18 @@ A document's shard is the one its writer bucket names: `content_directory.doc_bu
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
 `shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads the versions it
 is asked for in one statement on each shard that holds them, the shards concurrently: the
-segments of each version, each row once, joined with the version's newest head row and with
-the number of distinct chunks of the version the shard holds, all read by their keys, the
-number from the key columns alone. It then reads the source keys those heads name in one
-Postgres statement. Versions whose keys pass what one form field carries take as many
-statements as their keys need (`ch_params.chunks`). A read of the preview alone takes chunk
-0 and the segments that start within the first `PREVIEW_BYTES` characters: a character takes
-at least one byte, so they hold the preview's bytes. A version the shard does not hold,
-whose newest head holds no wrapped key, whose source key was deleted, or whose rows are not
-each of its chunks once from 0 is left out, and its caller answers it as missing, so one
-version a write left short does not fail the rest of a page. A preview read leaves such a
-version out too: the number covers the rows it does not open. A wrapped key or a segment
+segments of each version, each row once, since every copy of a row holds the same bytes
+([content writers](content-writers.md#the-batch), step 4), joined with the version's newest
+head row and with the number of distinct chunks of the version the shard holds, all read by
+their keys, the number from the key columns alone. It then reads the source keys those heads
+name in one Postgres statement. Versions whose keys pass what one form field carries take as
+many statements as their keys need (`ch_params.chunks`). A read of the preview alone takes
+chunk 0 and the segments that start within the first `PREVIEW_BYTES` characters: a character
+takes at least one byte, so they hold the preview's bytes. A version the shard does not
+hold, whose newest head holds no wrapped key, whose source key was deleted, or whose rows
+are not each of its chunks once from 0 is left out, and its caller answers it as missing, so
+one version a write left short does not fail the rest of a page. A preview read leaves such
+a version out too: the number covers the rows it does not open. A wrapped key or a segment
 that does not open is an internal error. `text_at` answers the text and its preview only; a
 content namespace's description, hidden-text columns and change note are not read here.
 
@@ -549,8 +550,12 @@ id either way.
 
 Each shard's materialized view on `term_df` writes every term an insert counts into
 `term_changes`, by the hour the insert landed in, so the recount and a move's rebuild feed
-it as a writer does. The `content_term_stats` worker runs under the Postgres authority every
-`knowledge_content_term_stats_interval_seconds`
+it as a writer does. Each `term_df` insert goes through `shard_writes.insert`, which pins
+`deduplicate_blocks_in_dependent_materialized_views = 1` (`mirrored_insert_settings`), so a
+retried delta adds no `term_changes` row twice within an hour, whatever the server's profile
+or `compatibility` level says. A retry in a later hour adds its terms to that hour, which
+the refresh reads again and writes with the same counts. The `content_term_stats` worker
+runs under the Postgres authority every `knowledge_content_term_stats_interval_seconds`
 (`server/knowledge/app/content_term_stats.py`), on each shard's writer service ([warehouse
 services](content-directory.md#warehouse-services)), since it carries and drops the hours
 its reads decide. A pass takes the shards in rounds, each shard's turn its oldest hour that
@@ -661,13 +666,20 @@ Each pass starts after the namespace the previous pass ended on, so a namespace 
 for one pass does not keep the others waiting. A step starts only while the time left after
 the settle wait covers twice the longest step so far, and its statements end within half of
 that time; a heavy term is read within its step, so the pass's length bounds the largest
-one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
-with the next namespace. A pass that runs out of time in a first walk is followed by the
-next no later than `knowledge_content_recount_behind_interval_seconds` after it, even when a
-statement in it failed, as long as it moved a walk past a step. A walk through held steps
-does not bring the next pass sooner, and a pass reads such walks only after every first
-walk, since under steady writes a sooner read would hold their steps again. Any other pass
-with a failed statement, such as one whose every read or insert failed, is retried after
+one. A namespace's plan, the read of its `term_df` sums and corpus postings that cuts its
+ranges, is sent under the same rule and gets the same half, and each statement of a step's
+check gets half of what the pass has left when it is sent; neither gets less than the read
+class's `ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows
+with a namespace is not cut at that bound in every pass, one that overruns its half fails
+its namespace and leaves the pass time for the others, and one sent late in a pass ends no
+sooner than it would outside one. A statement that fails stops that namespace's sweep for
+the pass, and the pass goes on with the next namespace. A pass that runs out of time in a
+first walk is followed by the next no later than
+`knowledge_content_recount_behind_interval_seconds` after it, even when a statement in it
+failed, as long as it moved a walk past a step. A walk through held steps does not bring the
+next pass sooner, and a pass reads such walks only after every first walk, since under
+steady writes a sooner read would hold their steps again. Any other pass with a failed
+statement, such as one whose every read or insert failed, is retried after
 `worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
 interval. Each pass reports the corrections it held back (`held`), the steps it held
 (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).

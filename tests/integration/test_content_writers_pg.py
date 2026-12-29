@@ -7,28 +7,31 @@ next; a release writes the epoch's closing record and leaves the row released, w
 next take starts on at once under synchronous durability, in a new epoch; a live row refuses
 another holder's take; a lease lost before the head's re-check answers outcome_unknown; a
 batch whose heads did not land is closed by its holder, or by the next take after its holder
-died, with `withdrawn` heads the document's head never reads, and a take whose predecessor's
-log expired marks the recount; a take ends a newest epoch that holds no row with a closing
-row; a write forwarded through the listener lands, and a handover on request stops the
-holder until the hand-back; an idle lease is released; the lease sweep keeps writer rows; a
-vector the embedder returned lands while its version is live and is dropped once it ended;
-and a change of bucket count takes every lease of the namespace, by a handover that waits
-for a take still running and from a write that won the row after the change read it, after
-which each bucket starts above the namespace's epochs, closes the epoch of a holder that
-stopped unheard, and leaves a bucket a smaller count dropped untaken, even by a take that
-read the count before the change. A returned vector lands with its code row, in its nearest
-list of the slice's newest complete generation, and with bitmap rows that count it, which
-the batch log carries and its code row not, and which a replay codes again; a narrowing, a
-widening and a restore code the version's stored vectors again under its group's index, and
-a `hidden_visible` head codes nothing; a batch whose heads did not land leaves its landed
+died, with `withdrawn` heads the document's head never reads, and a write retried after it
+seals a version of its own past the withdrawn one; a take whose predecessor's log expired
+marks the recount; a take ends a newest epoch that holds no row with a closing row; a write
+forwarded through the listener lands, and a handover on request stops the holder until the
+hand-back; an idle lease is released; the lease sweep keeps writer rows; a vector the
+embedder returned lands while its version is live and is dropped once it ended; and a change
+of bucket count takes every lease of the namespace, by a handover that waits for a take
+still running and from a write that won the row after the change read it, after which each
+bucket starts above the namespace's epochs, closes the epoch of a holder that stopped
+unheard, and leaves a bucket a smaller count dropped untaken, even by a take that read the
+count before the change. A returned vector lands with its code row, in its nearest list of
+the slice's newest complete generation, and with bitmap rows that count it, which the batch
+log carries and its code row not, and which a replay codes again; a narrowing, a widening
+and a restore code the version's stored vectors again under its group's index, and a
+`hidden_visible` head codes nothing; a batch whose heads did not land leaves its landed
 versions their code rows, and its close codes a narrowing again under the kept head's group;
 the bitmap rebuild after a group's deletion leaves no row holding its index, for more
 holders than one form field carries too; and the read of a version's vectors selects only
-the part holding it."""
+the part holding it. A logged batch's `term_df` deltas sent again under their tokens count
+once, in `term_df` and in each hour of `term_changes`, on any server profile."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import time
 from collections.abc import AsyncIterator
@@ -46,7 +49,7 @@ from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.app import content_vectors, writer_client, writer_listener
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain import vector_lists
+from server.knowledge.domain import segments, vector_lists
 from server.knowledge.domain.access_groups import (
     GROUP_ZERO,
     NIL_SOURCE,
@@ -61,17 +64,30 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
+from server.knowledge.domain.content_postings import CORPUS_TERM
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups as group_store
-from server.knowledge.store import batch_logs, shard_writes
+from server.knowledge.store import batch_logs, shard_segments, shard_writes
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import clear_mark, marks
 from server.settings import settings
-from tests.integration._content_shards import Shards, own_shards
-from tests.integration._resources import unique_org
+from tests.integration._content_shards import (
+    Shards,
+    own_shards,
+    refresh_term_stats,
+    shard_term_counts,
+    term_changes,
+    term_changes_unmerged,
+    term_stats,
+)
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -186,6 +202,42 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     stale = _write(entry, "quarterly numbers went sideways", Read(version, head.head_version))
     assert await cw.write(entry.org, entry.namespace, 0, [stale]) == [cb.Refusal.MOVED]
     assert len(await _logs(entry)) == 2 and b.batch == 2
+
+
+async def test_a_batch_sent_again_under_its_logged_tokens_counts_its_terms_once(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A logged batch's `term_df` deltas sent again under their logged tokens, through the
+    writer's leased insert, leave `term_df` as it was and `term_changes` with each term once
+    an hour: on the server's default profile, and at a `compatibility` level whose default
+    for the view's deduplication is 0. The term statistics then hold the first counts."""
+    entry = await _namespace(shards, "cw-resend")
+    shard_id = entry.shard_of_bucket(0)
+    shard = await content_directory.writer_client(shard_id)
+    async with term_changes_unmerged(shard):
+        written = _write(entry, "quarterly numbers went up and up")
+        assert await cw.write(entry.org, entry.namespace, 0, [written]) == [None]
+        [log] = await _logs(entry)
+        deltas: dict[str, list[dict[str, Any]]] = {}
+        for row in cb.rows_of(log.payload)["term_df"]:
+            deltas.setdefault(row.pop(cb.TERM_DF_TOKEN), []).append(row)
+        terms = {int(r["term"]) for rows in deltas.values() for r in rows}
+        first = await shard_term_counts(shard, entry.org_id, entry.ns_id)
+        assert set(first) == terms and CORPUS_TERM in terms
+        for level in (None, LEVEL_WITH_THE_VIEW_SETTING_OFF):
+            profile = f"compatibility {level}" if level else "the default profile"
+            with monkeypatch.context() as m:
+                if level:
+                    add_insert_settings(shard, m, {"compatibility": level})
+                with cw._sending(_bucket(entry)):
+                    for token, rows in deltas.items():
+                        await shard_writes.insert(shard, "term_df", rows, token)
+            assert await shard_term_counts(shard, entry.org_id, entry.ns_id) == first, profile
+            assert await term_changes(shard, entry.org_id, entry.ns_id) == {
+                (t, 1) for t in terms
+            }, profile
+    await refresh_term_stats([shard_id])
+    assert await term_stats(entry.org_id, entry.ns_id, shard_id) == first
 
 
 async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> None:
@@ -347,14 +399,15 @@ async def test_the_lease_sweep_keeps_writer_rows(shards: Shards) -> None:
     assert await pg.fetchval("SELECT count(*) FROM loom.leases WHERE name = $1", other) == 0
 
 
-def _failing_head_insert(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The next head insert fails, after its batch's rows landed."""
+def _failing_insert(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """The next insert into table `failing` fails; the batch's inserts sent before it or
+    beside it land."""
     real = shard_writes.insert
     armed = [True]
 
     async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
-        if table == "heads" and armed and armed.pop():
-            raise RuntimeError("the head insert failed")
+        if table == failing and armed and armed.pop():
+            raise RuntimeError(f"the {table} insert failed")
         await real(c, table, rows, token)
 
     monkeypatch.setattr(shard_writes, "insert", insert)
@@ -367,7 +420,7 @@ async def _failed_update(
     version's head, and the update's content version."""
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
     [head] = await _heads(entry)
-    _failing_head_insert(monkeypatch)
+    _failing_insert(monkeypatch, "heads")
     update = _write(entry, "second", Read(head.content_version, head.head_version))
     # A failed head insert may have landed: the write answers outcome_unknown.
     with pytest.raises(cw.OutcomeUnknown):
@@ -409,6 +462,37 @@ async def test_the_holder_closes_its_own_batch_whose_heads_did_not_land(
     ]
     assert [h["state"] for h in cb.rows_of(logs[2].payload)["heads"]] == ["withdrawn"]
     assert await _marked(entry)
+
+
+async def test_a_retried_write_seals_a_version_of_its_own_past_the_one_it_withdrew(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cw-retry")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    # The writer's clock stepped back behind the first version, so a version over it takes
+    # the first one's content version plus one.
+    behind = functools.partial(cb.version_past, now_ns=head.content_version - 10**9)
+    monkeypatch.setattr(cb, "version_past", behind)
+    # The postings insert fails once the segments landed: no head is sent.
+    _failing_insert(monkeypatch, "postings")
+    update = _write(entry, "second", Read(head.content_version, head.head_version))
+    with pytest.raises(RuntimeError):
+        await cw.write(entry.org, entry.namespace, 0, [update])
+    failed = head.content_version + 1
+    assert await _rows(entry, "segments", failed) == 1
+    # The retry closes that batch with a withdrawn head, then writes the update again.
+    assert await cw.write(entry.org, entry.namespace, 0, [update]) == [None]
+    heads = await _heads(entry)
+    assert {h.content_version: h.state for h in heads} == {
+        head.content_version: "superseded",
+        failed: "withdrawn",
+        failed + 1: "live",
+    }
+    # Each version's chunk holds one seal, and the live version reads whole.
+    assert [await _rows(entry, "segments", v) for v in (failed, failed + 1)] == [1, 1]
+    read = await shard_segments.segments_at(entry.org, entry.namespace, {URI: (failed + 1, False)})
+    assert segments.join(read[URI]) == "second"
 
 
 async def test_a_take_after_its_holders_died_closes_the_batch_they_left(
@@ -754,7 +838,7 @@ async def test_a_bucket_change_closes_the_epoch_of_a_holder_that_stopped_unheard
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entry = await _namespace(shards, "cw-unheard")
-    _failing_head_insert(monkeypatch)
+    _failing_insert(monkeypatch, "heads")
     with pytest.raises(cw.OutcomeUnknown):
         await cw.write(entry.org, entry.namespace, 0, [_write(entry, "never committed")])
     # Its holder stops without a word: the row expires, and no handover is answered.
@@ -1125,7 +1209,7 @@ async def test_a_batch_whose_heads_did_not_land_leaves_landed_versions_their_cod
     org, namespace = entry.org, entry.namespace
     assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
     [head] = await _heads(entry)
-    _failing_head_insert(monkeypatch)
+    _failing_insert(monkeypatch, "heads")
     other = "doc://never-committed"
     found = await asyncio.gather(
         cw.write(org, namespace, 0, [_write(entry, "never", uri=other)], sync=False),
@@ -1155,7 +1239,7 @@ async def test_the_close_of_a_narrowing_that_did_not_land_codes_it_under_its_hea
     assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
     [coded] = await _codes(entry)
 
-    _failing_head_insert(monkeypatch)
+    _failing_insert(monkeypatch, "heads")
     narrow = _narrow(entry)
     over = Read(version, head.head_version)
     change = Entry(URI, Op.METADATA, over=over, content_version=version, group=narrow)

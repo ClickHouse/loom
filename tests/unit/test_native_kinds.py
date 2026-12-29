@@ -87,8 +87,8 @@ def test_a_spec_states_every_capability_word(kind: str) -> None:
 @pytest.mark.parametrize("kind", sorted(set(KINDS) - {"recording"}))
 def test_a_held_word_is_one_the_source_contract_declares(kind: str) -> None:
     """Fails when a spec holds a word the source contract does not declare for its kind,
-    or leaves one out (`recording`, for which it declares none, states what its reader
-    does)."""
+    or leaves one out (`recording` declares the word its participants audience needs, which
+    its spec leaves out because a namespace audience's copies need none)."""
     words = SPECS[kind].capabilities
     assert {w for w, s in words.items() if s in ("Y", "P")} == source_contract.NATIVE_WORDS[kind]
     partial = source_contract.PARTIAL_WORDS.get(kind, frozenset())

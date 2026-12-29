@@ -44,6 +44,7 @@ from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfil
 from server.knowledge.domain.source_rules import parse_rule
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    OBSERVED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     source_tag,
@@ -959,6 +960,17 @@ async def test_a_source_that_cannot_reread_reads_no_binding(
     registry["issues"] = replace(_source(), **change)
     assert await _verify(_item()) == FreshUnavailable(reason="no_binding")
     assert upstream.calls == 0
+
+
+async def test_an_observed_copy_reads_no_binding_and_its_upstream_is_asked_nothing(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a copy of an observed source is read again upstream: no credential of
+    the source reads as its presenters, so a recheck of it gets no answer and names it."""
+    registry["issues"] = replace(_source(), access=OBSERVED_ACCESS)
+    item = _item(mirrored=True, source_id=SOURCE_ID, copy_namespace=MIRROR)
+    assert await _verify(item) == FreshUnavailable(reason="no_binding")
+    assert (upstream.calls, rows) == (0, [])
 
 
 async def test_a_paused_source_reads_unavailable_and_its_upstream_is_asked_nothing(

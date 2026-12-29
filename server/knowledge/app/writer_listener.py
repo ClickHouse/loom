@@ -94,7 +94,7 @@ async def _held[T](
     except content_writer.NotHolder:
         return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
     except Exception as e:  # noqa: BLE001 — the sender reads this answer as an outcome unknown
-        log.warning("the writer listener could not answer a forward: %s", type(e).__name__)
+        log.warning("the writer listener could not answer a forward: %s: %s", type(e).__name__, e)
         return _refused(500, "INTERNAL_ERROR", "the namespace's writer failed")
 
 
@@ -130,7 +130,7 @@ async def _hand_over(request: Request) -> JSONResponse:
     try:
         handed = await content_writer.hand_over(name, holder, nonce, address)
     except Exception as e:  # noqa: BLE001 — the operation reads an error as no token
-        log.warning("the writer listener could not hand a lease over: %s", type(e).__name__)
+        log.warning("the writer listener could not hand a lease over: %s: %s", type(e).__name__, e)
         return _refused(500, "INTERNAL_ERROR", "the bucket's writer could not stop")
     if handed is None:
         return JSONResponse({"token": None})
@@ -192,7 +192,7 @@ class Listener:
         try:
             await asyncio.wait_for(self.task, self.STOP_S)
         except Exception as e:  # noqa: BLE001 — a listener that will not stop must not hold up shutdown
-            log.warning("the writer listener did not stop cleanly: %s", type(e).__name__)
+            log.warning("the writer listener did not stop cleanly: %s: %s", type(e).__name__, e)
 
 
 async def start(client: ch.CHClient) -> Listener:
