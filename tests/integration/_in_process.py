@@ -51,6 +51,7 @@ async def application(
     live source may name, and the ops in `without` have no HTTP route, as on a server that
     predates them."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.assistant.app import tools as assistant_tools
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
@@ -71,6 +72,8 @@ async def application(
         app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
+        # An answer's tools call this server, not one an earlier test attached.
+        monkeypatch.setattr(assistant_tools, "_app", app)
         yield app
     set_current_auth(None)
 

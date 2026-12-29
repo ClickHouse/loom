@@ -360,6 +360,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
     "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
     "knowledge.source.list_org": "an org admin's list of the org's sources: it names no namespace",
+    "knowledge.source.consolidate": "asks for org_admin, and its handler checks each namespace",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
@@ -2339,8 +2340,17 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
                 assert r.status_code in (200, 404), (who, r.status_code, r.text[:300])
             for r in told:
                 assert r.status_code < 500, (who, r.status_code, r.text[:300])
-            for r in (*searched, *told):
-                leaked = [s for s in hidden if s in r.text]
+            # A read by address repeats the address it was asked for, and is otherwise the
+            # read of an address no document holds.
+            *searched, got = searched
+            nobody = f"{copy.public_uri}-nobody"
+            absent = await _post_in_process(
+                client, token, "knowledge.get", {**at, "source_uri": nobody}
+            )
+            read = got.text.replace(copy.public_uri, "<asked>")
+            assert read == absent.text.replace(nobody, "<asked>"), (who, read[:300])
+            for text in (read, *(r.text for r in (*searched, *told))):
+                leaked = [s for s in hidden if s in text]
                 assert not leaked, (who, leaked)
             assert not documents(told[-1]), (who, told[-1].text[:300])
 

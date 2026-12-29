@@ -57,6 +57,7 @@ from server.identity.api.models_org_identity import OrgSetIdentitySourceInput
 from server.identity.api.models_org_ontology import OrgRegisterOntologyInput
 from server.insights.api.models_compliance import ComplianceExportInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
@@ -70,6 +71,7 @@ from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_publish import MemoryPublishRequestInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
+from server.memory.api.models_working_memory import WorkingMemoryCompactInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -241,6 +243,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
     # canary value is content from outside Loom (memory.set takes the same model).
     MemorySetInput: {"labels": []},
+    # working_memory.compact names the slice it archives one way of three, so its
+    # model accepts the body and the answer is its refusal of a bounded token.
+    WorkingMemoryCompactInput: {"keep_tail_chars": 0},
     # memory.suggest_change names its memory one way: V's fact by its id, for which W's token
     # gets the answer for an id no row holds (`_reads_as_missing`).
     SuggestChangeInput: {"memory_key": None},
@@ -259,6 +264,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
     # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
     OrgRegisterOntologyInput: {"entity": None},
+    # knowledge.source.presenter_set names its source by a UUID; the gate refuses it before
+    # the source is read.
+    KnowledgeSourcePresenterSetInput: {"source_id": str(uuid.uuid4())},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
     KnowledgeSourceWorkerPutInput: {
@@ -1029,6 +1037,15 @@ def _person_only_refusal(response: httpx.Response) -> bool:
     return (detail.get("code"), detail.get("reason")) == ("AUTH_INSUFFICIENT", "person_only")
 
 
+def _compaction_refusal(response: httpx.Response) -> bool:
+    """Whether `response` is the exact 403 working_memory.compact gives a token that reads
+    below the namespace, which could not read the archived text back."""
+    return response.status_code == 403 and response.json()["detail"].get("message") == (
+        "Working memory compaction requires a namespace-scoped token to recover "
+        "archived text with context.fetch."
+    )
+
+
 def _reads_as_missing(
     base: str, token: str, op: str, body: dict[str, Any], answer: httpx.Response
 ) -> bool:
@@ -1046,9 +1063,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and by id), a
     versioned delete at its exact agent, session and version, and an if_match probe at each
     of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
-    lock), an append's exact unsupported authority refusal, or a change request decision's
-    exact person-only refusal; a suggested change to V's fact is answered as one to an id no
-    row holds. Each of V's rows and its usage counters read back unchanged afterwards."""
+    lock), an append's exact unsupported authority refusal, a change request decision's exact
+    person-only refusal, or a compaction's exact refusal of a bounded token; a suggested
+    change to V's fact is answered as one to an id no row holds. Each of V's rows and its
+    usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     ids = list(seed.memory_ids_v)
 
@@ -1126,8 +1144,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             unbuildable.append(op.name)
             continue
         walked.add(op.name)
-        refused = authority_refusal or (
-            op.name == "memory.change_request_decide" and _person_only_refusal(r)
+        refused = (
+            authority_refusal
+            or (op.name == "memory.change_request_decide" and _person_only_refusal(r))
+            or (op.name == "working_memory.compact" and _compaction_refusal(r))
         )
         if not refused and r.status_code not in {200, 404, 409, 423}:
             bad[op.name] = r.status_code
