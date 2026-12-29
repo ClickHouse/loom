@@ -137,10 +137,11 @@ _PREVIEW_NEEDED: Final = (
     "a consolidation needs the preview_sha256 of its dry run "
     "(knowledge.source.consolidate with dry_run=true)"
 )
-# Not settings: the readiness a survivor shows before it takes the tenant's copies, how
-# many times its items are stored across the tenant's registrations kept without a
-# reason, and how far past its bound its permission clock runs.
+# The readiness a survivor shows before it takes the tenant's copies.
+# not a setting: how many times its items are stored across the tenant's registrations
+# kept without a reason, a rule the op's reference states
 COPIES_PER_ITEM_MAX: Final = 1.05
+# not a setting: how far past its bound its permission clock runs, stated there too
 LAG_MISSED_S: Final = 7 * 86_400
 # not a setting: the copies one page of the confirm's map reads
 _PAGE: Final = 1000
@@ -152,9 +153,10 @@ _DRY_RUN_PAGE: Final = 2000
 _LABELLED_ROWS_MAX: Final = 1000
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _AT_ONCE: Final = 8
-# The lease one tenant's consolidation holds: renewed while it runs, so its TTL bounds
-# only how long a dead holder keeps it.
+# not a setting: the lease one tenant's consolidation holds is renewed while it runs, so
+# its TTL bounds only how long a dead holder keeps it
 _LEASE_TTL_S: Final = 60.0
+# not a setting: how long a confirm waits for another's lease before a retryable refusal
 _LEASE_WAIT_S: Final = 5.0
 
 Outcome = Literal["retire", "extend", "keep"]
