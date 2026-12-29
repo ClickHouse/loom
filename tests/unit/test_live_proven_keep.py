@@ -536,14 +536,14 @@ def _as_clickhouse_serves(value: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_the_record_of_a_statement_with_no_literal_is_offered_as_clickhouse_serves_it(
+def test_the_record_of_a_statement_with_no_parameter_is_offered_as_clickhouse_serves_it(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A statement with no literal is kept with no parameter and an empty `example`, and
-    a ClickHouse read serves an object without its empty objects. Fails when the record
-    as that read serves it is no proven query to a refusal's offer or to the read of a
-    shape's newest record, so that neither lists it."""
-    _keep(_cited("SELECT sku, count() AS n FROM shop.orders GROUP BY sku"))
+    """A statement whose one literal shapes it is kept with no parameter and an empty
+    `example`, and a ClickHouse read serves an object without its empty objects. Fails
+    when the record as that read serves it is no proven query to a refusal's offer or to
+    the read of a shape's newest record, so that neither lists it."""
+    _keep(_cited("SELECT sku, count() AS n FROM shop.orders GROUP BY sku LIMIT 10"))
     [write] = world.writes
     assert (write.value["params"], write.value["example"]) == ([], {})
     served = _as_clickhouse_serves(write.value)
