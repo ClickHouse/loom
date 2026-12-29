@@ -285,8 +285,8 @@ async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhous
 ) -> None:
     """The read of the chunk versions runs on clickhouse-local over the production tables.
     A version of the slice's address below its version floor is named once, whichever of
-    the three tables holds a row of it, the vector copies alone too; a version at the
-    floor, another address, another namespace and another org are not."""
+    the three tables holds a row of it, the coded copies alone too; a copy at the floor,
+    of another address, of another namespace or of another org names no version."""
     kept = KeptCH(
         tmp_path,
         ddl("chunks"),
@@ -311,7 +311,7 @@ async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhous
         "loom.chunks",
         [
             {**_version("a.md", 102), "chunk_idx": 0, "content": "text"},
-            # no vector copy and no retirement of this version
+            # no coded copy and no retirement of this version
             {**_version("a.md", 103), "chunk_idx": 0, "content": "text"},
         ],
     )
@@ -319,7 +319,7 @@ async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhous
         "loom.chunk_supersessions",
         [
             {**_version("a.md", 102), "superseded_at": REMOVED},
-            # no chunk row and no vector copy of this version
+            # no chunk row and no coded copy of this version
             {**_version("a.md", 99), "superseded_at": REMOVED},
         ],
     )
