@@ -244,12 +244,13 @@ async def _capacity_reading(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import pg
     from server.insights.store import ops
 
-    # A lagging org drops out of the mirror count even if it has no active row left.
-    lagging = c["registry"] != "current"
+    # Under the Postgres authority: no org owes a delivery (`current`), or one does and
+    # leaves the mirror count, with no active row on the head (`empty`) or with one.
+    owing = [] if c["registry"] == "current" else [{"org": ORG}]
     rows = [{"active": True}] if c["registry"] == "active" else []
     with (
-        patch.object(pg, "enabled", return_value=lagging),
-        patch.object(pg, "fetch", side_effect=[[{"org": ORG}], rows]),
+        patch.object(pg, "enabled", return_value=True),
+        patch.object(pg, "fetch", side_effect=[owing, rows]),
     ):
         await ops.capacity_class_reading(ch=ch)
 

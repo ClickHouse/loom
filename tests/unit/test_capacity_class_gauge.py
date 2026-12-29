@@ -1,6 +1,7 @@
 """The capacity class share: the state probe, while a class is declared, and the ops store
-read the deployment's size through the one shared statement, and the gauge observes the
-share of the class `capacity_class` names, nothing with none."""
+read the deployment's size through the one shared statement, the ops store counting an org
+that owes the registry a delivery from the head, and the gauge observes the share of the
+class `capacity_class` names, nothing with none."""
 
 from __future__ import annotations
 
@@ -105,11 +106,11 @@ async def test_the_ops_store_reads_the_same_statement(own_code_table: list[str])
 @pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_capacity_counts_a_lagging_org_from_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fetch(sql: str, orgs: list[str]) -> list[dict[str, Any]]:
+    async def fetch(sql: str, bound: list[str]) -> list[dict[str, Any]]:
         if "loom.mirror_deliveries" in sql:
-            assert orgs == ["loom.namespaces"]
+            assert bound == ["loom.namespaces"]
             return [{"org": "lagging"}]
-        assert "FROM loom.namespaces" in sql and orgs == ["lagging"]
+        assert "FROM loom.namespaces" in sql and bound == ["lagging"]
         return [{"active": True}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

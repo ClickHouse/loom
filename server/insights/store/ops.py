@@ -46,9 +46,13 @@ async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str
 
 async def capacity_class_reading(*, ch: _CHClient | None = None) -> capacity_class.Observed:
     """The deployment's vector rows, document rows and namespaces, from part metadata and
-    the namespaces table (`capacity_class.READING_SQL`): no tenant row's content is read."""
+    the namespaces table (`capacity_class.READING_SQL`): no tenant row's content is read.
+    Under the Postgres authority the active namespaces of an org owing the registry a
+    delivery come from the head."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"loom_db": database(), "vector_tables": list(sized_tables())}
+    # An org owing a delivery is counted from the head: read as an undeclared mirror read,
+    # the count would wait on every org's deliveries and fail the check when one stays owed.
     with pg_registry.patching(("active",), "active") as registry:
         source = await registry.source(params)
         sql = capacity_class.READING_SQL.replace("loom.namespaces FINAL", source)
