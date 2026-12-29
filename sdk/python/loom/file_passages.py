@@ -173,9 +173,10 @@ _SEARCH_SCOPE = re.compile(
 
 
 # "The record does not include a stamp" reports a result and limits nothing. The noun opens
-# its sentence, and it is neither the reply nor the search, whose content can be limited.
+# its clause, and it is neither the reply nor the search, whose content can be limited.
 _REPORTED_LACK = re.compile(
-    r"(?:^|(?<=[.!?;] ))(?:the|my|our|some|an?) (?:(?!(?:you|that|which|to)\b)[a-z-]+ ){0,2}"
+    r"(?:^|(?<=[.!?;] )|(?<=, but ))(?:the|my|our|some|an?) "
+    r"(?:(?!(?:you|that|which|to)\b)[a-z-]+ ){0,2}"
     r"(?!(?:answer|repl(?:y|ie)|response|result|search(?:e)?|suggestion|preview|list)s?\b)"
     r"[a-z-]+ (?:does|did|do)(?: not|n['’]t) (?=(?:include|show|list|mention)\b)",
     re.I,
