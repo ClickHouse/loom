@@ -32,6 +32,50 @@ _INDIRECT = (
 )
 
 
+def _uses(value: ast.expr, live: set[str]) -> bool:
+    """Follow simple value arguments and method receivers, never the callee name."""
+    match value:
+        case ast.Name(key):
+            return key in live
+        case ast.Call(fn, args, []):
+            return (
+                isinstance(fn, ast.Attribute)
+                and _uses(fn.value, live)
+                or any(_uses(a, live) for a in args)
+            )
+        case ast.List(items) | ast.Tuple(items):
+            return any(_uses(a, live) for a in items)
+    return False
+
+
+def _flow(steps: list[ast.stmt], live: set[str]) -> set[str]:
+    """Keep only dependencies shared by all ordinary branches."""
+    for step in steps:
+        match step:
+            case ast.If(body=body, orelse=other):
+                live = _flow(body, live.copy()) & _flow(other, live.copy())
+            case ast.Try(body=body, handlers=handlers, orelse=[], finalbody=[]) if all(
+                isinstance(h.body[-1], ast.Raise) for h in handlers
+            ):
+                live = _flow(body, live)
+            case ast.Assign([target], value):
+                items = target.elts if isinstance(target, ast.Tuple) else [target]
+                keys = {v.id for v in items if isinstance(v, ast.Name)}
+                depends = _uses(value, live)
+                live -= keys
+                if depends and len(keys) == len(items):
+                    live.update(keys)
+            case ast.Expr() | ast.Return() | ast.Raise():
+                pass
+            case _:
+                live.difference_update(
+                    n.id
+                    for n in ast.walk(step)
+                    if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+                )
+    return live
+
+
 def _assignment(fn: ast.FunctionDef, report: str, left: set[str]) -> str:
     # Earlier paths can return without transforming the field. Follow only
     # the last two statements, with no intervening code or second use.
@@ -46,15 +90,23 @@ def _assignment(fn: ast.FunctionDef, report: str, left: set[str]) -> str:
                 and field in report.lower().split()
                 and field in fn.name.split("_")
                 and left.intersection(_parts(fn.name)) - set(_parts(field))
-                and (
-                    isinstance(arg, ast.Name)
-                    or isinstance(arg, ast.Call)
-                    and (
-                        isinstance(arg.func, ast.Attribute)
-                        and isinstance(arg.func.value, ast.Name)
-                        or any(isinstance(n, ast.Name) for a in arg.args for n in ast.walk(a))
+                and any(a.arg == field for a in fn.args.args[1:])
+                and not any(
+                    isinstance(
+                        n,
+                        (
+                            ast.NamedExpr,
+                            ast.Global,
+                            ast.Nonlocal,
+                            ast.Import,
+                            ast.ImportFrom,
+                            *_INDIRECT,
+                        ),
                     )
+                    for step in fn.body
+                    for n in ast.walk(step)
                 )
+                and _uses(arg, _flow(fn.body[:-2], {field}))
                 and names["self"] == 1
                 and not names[target]
             ):
@@ -101,6 +153,9 @@ def _returns(fn: ast.FunctionDef, helper: str, left: set[str]) -> bool:
                 and not bound[helper]
                 and not bound[outer]
                 and bool(left.intersection(_parts(outer)))
+                and left
+                <= set(_parts(outer))
+                | set(_parts("apply use perform run final last pass step phase"))
                 and all(k.arg for k in keys)
                 and all(
                     isinstance(v, (ast.Name, ast.Constant))
@@ -110,32 +165,49 @@ def _returns(fn: ast.FunctionDef, helper: str, left: set[str]) -> bool:
     return False
 
 
-def _decision(fn: ast.FunctionDef, words: set[str]) -> bool:
-    # A term shared by the observation and second question must appear
-    # both in the helper's description and in its executable logic.
-    words &= set(_parts(ast.get_docstring(fn, clean=False) or ""))
-    if not words or not (param := _input(fn)):
+def _decision(fn: ast.FunctionDef, words: set[str], second: str) -> bool:
+    # Require both an object and an action. An error message can refer to
+    # the right item even when the user asks for a different transformation.
+    clause = re.fullmatch(
+        r"(?:what|which|how) (?:determines|decides|controls) which "
+        r"([a-z]+) (?:are|is|get|gets) ([a-z]+)",
+        second,
+        re.I,
+    )
+    if not clause or not (param := _input(fn)):
         return False
-    last = fn.body[-1]
-    if not isinstance(last, ast.Return) or not isinstance(last.value, ast.Call):
+    verbs = set(_parts(fn.name))
+    if verbs & set(_parts("unquote unescape")):
+        verbs.update(_parts("decode"))
+    if not verbs.intersection(_parts(clause[2])):
         return False
-    # Only credit a decision about the object that reaches the return.
-    # A diagnostic in an unrelated branch can also repeat the docstring.
-    names = _bindings(fn, namespace_only=True)
-    values = {param}
-    for step in fn.body[:-1]:
-        match step:
-            case ast.Assign([ast.Name(name)], ast.Call(ast.Attribute(ast.Name(obj), _), _, _)):
-                if obj == param and names[name] == 1:
-                    values.add(name)
-    if not any(isinstance(a, ast.Name) and a.id in values for a in last.value.args):
+    words &= set(_parts(clause[1])) & set(_parts(ast.get_docstring(fn, clean=False) or ""))
+    if not words:
+        return False
+    # The conditional write must change a value used by the final return.
+    match fn.body[-1]:
+        case ast.Return(ast.Call(_, [ast.Name(result)], [])):
+            pass
+        case _:
+            return False
+    if _bindings(fn, namespace_only=True)[result] != 1 or not any(
+        isinstance(step, ast.Assign)
+        and len(step.targets) == 1
+        and isinstance(step.targets[0], ast.Name)
+        and step.targets[0].id == result
+        and _uses(step.value, {param})
+        for step in fn.body[:-1]
+    ):
         return False
     branch = supported = False
     for node in ast.walk(fn):
         if isinstance(node, ast.Name):
             supported |= bool(words.intersection(_parts(node.id)))
         if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
-            branch = True
+            for step in node.body:
+                match step:
+                    case ast.Assign([ast.Subscript(ast.Name(base), _)], _) if base == result:
+                        branch = True
         if isinstance(node, ast.Raise):
             supported |= any(
                 isinstance(n, ast.Constant)
@@ -187,7 +259,7 @@ def _connected(
         len(functions) == 2
         and not _bindings(other)["*"]
         and _returns(functions[name], helper.name, left - set(_parts(caller.name)))
-        and _decision(functions[helper.name], right & set(_parts(report)))
+        and _decision(functions[helper.name], right & set(_parts(report)), second)
     )
 
 
