@@ -8,6 +8,13 @@ A table's `rule` names how its copy differs from a plain one: `staged`, a view's
 target, moves into place by partition so the target's views do not fire again. The other
 rules are not carried by this build, so `plan` and `precopy` refuse an org with rows
 there, naming the table.
+
+Removal (`loom cell move remove`) empties the source of X's rows in every table of a
+copied class, refresh targets included, whose appending refreshes fold only newer source
+rows and so never remove X's, in the `drained`, `coord` and `cache` tables, which no
+reader of X there is served, and in a graph build's staging tables (`REMOVED_STAGING`),
+which no build of X clears there again; the source keeps `kept`, `cell`, `scim` and
+`registry` tables and ClickHouse's erasure ledgers (`KEPT_AT_SOURCE`) to their own expiry.
 """
 
 from __future__ import annotations
@@ -590,4 +597,45 @@ def cleared(store: Mapping[str, Table]) -> list[str]:
         name
         for name, t in store.items()
         if t.klass in COPIED and not t.parent and t.finder == BY_ORG and t.rule != MIRROR
+    )
+
+
+# Removed at the source as well as the copied classes: nothing of X there is served.
+REMOVED = frozenset({"drained", "coord", "cache"})
+# Rebuilt tables also removed at the source: a graph build's staging tables hold copies of
+# X's vectors, and no build of X's namespaces runs there again to clear them.
+REMOVED_STAGING = frozenset(
+    name for name, t in CLICKHOUSE.items() if t.klass == "rebuilt" and name.endswith("_staging")
+)
+# Copied tables the source keeps after removal: ClickHouse's erasure ledgers, which expire
+# by their own TTL and record what C1 erased of X while it served X.
+KEPT_AT_SOURCE = frozenset(
+    {"loom.erasure_requests", "loom.erasure_reversals", "loom.speaker_erasure_items"}
+)
+# Deleted last by removal, once every other table is empty of X: what the source's own
+# erasures of X recorded.
+LEDGER = "erasure_ledger"
+
+
+def removed(store: Mapping[str, Table]) -> list[str]:
+    """The tables removal empties of X at the source, found by org, a cascading child left
+    to its parent's delete and the Postgres ledger to removal's last step."""
+    return sorted(
+        name
+        for name, t in store.items()
+        if (t.klass in COPIED or t.klass in REMOVED or name in REMOVED_STAGING)
+        and not t.parent
+        and t.finder == BY_ORG
+        and name not in KEPT_AT_SOURCE
+        and name != LEDGER
+    )
+
+
+def refused(store: Mapping[str, Table]) -> list[str]:
+    """The tables whose rows of X stop a move at `plan`, found by org: removal deletes
+    nothing there, and its proof reads that X still holds none."""
+    return sorted(
+        name
+        for name, t in store.items()
+        if t.klass == "refused" and not t.parent and t.finder == BY_ORG
     )

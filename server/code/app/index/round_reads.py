@@ -33,10 +33,15 @@ A Python file's class hierarchy (`ingest_edges._py_class_bases`) climbs `inherit
 level at a time; the prefetch reads each level for every file of the round at once
 (`_prefetch_class_bases`), each class once.
 
-With `embedding_model` the prefetch also reads the round's chunk index, the chunk index,
-contract rows, registration rows and file rows of the paths it did not parse
-(`parse_for_round` gives none for a file the ingest stops at before parsing; `ingest_file`
-reads those rows for the ones it tombstones), and with `reuse_from` the vectors that
+The prefetch also reads the contract facts, registration facts and file rows that
+`tombstone_file` reads, for the paths the round's parse left out (`parse_for_round` gives
+none for a file the ingest refuses, or keeps for its declarations, before parsing) and,
+outside an edges-only round, those no parser reads (`parse_for_ingest` gives no parse). A
+refused path or one no parser reads that holds none of those rows sends no statement of its
+own but its chunk read, which the round answers only with `embedding_model`.
+
+With `embedding_model` the prefetch also reads the round's chunk index (an edges-only
+round's only for the paths its parse left out), and with `reuse_from` the vectors that
 namespace holds for the round's paths with no live chunk yet, up to
 `code_ingest_round_write_rows` of them; a larger round reads them per file.
 
@@ -375,7 +380,7 @@ class RoundReads:
         edge_stage: bool = True,
     ) -> None:
         """Parse the round's files (skipping what `ingest_file` would refuse before parsing)
-        and run the round-wide reads: edges, symbols, call misses and guards, facets, with
+        and run the round-wide reads: the live rows (`_read_live_rows`), with
         `embedding_model` the chunk rows (`_prefetch_chunk_rows`), and with `edge_stage` the
         class hierarchies (`_prefetch_class_bases`) and the names of the files' SQL lanes
         (`sql_lanes`). A round whose unchanged files run no edge stage (a heal scoped
@@ -411,7 +416,11 @@ class RoundReads:
             self.sql_lanes[path] = lane
             names |= lane.names
         paths = list(sources)
-        await self._read_live_rows(paths, edges_only=edges_only)
+        # the paths whose rows `tombstone_file` may read
+        retired = [p for p in paths if p not in self.parsed]
+        if not edges_only:
+            retired += [p for p, (pf, _) in self.parsed.items() if pf is None]
+        await self._read_live_rows(paths, edges_only=edges_only, retired=retired)
         if embedding_model:
             await self._prefetch_chunk_rows(
                 paths, embedding_model, edges_only=edges_only, reuse_from=reuse_from
@@ -508,7 +517,8 @@ class RoundReads:
         ships any. Never raises: a read that fails leaves the per-file read."""
         if not paths:
             return
-        await self._read_live_rows(paths, edges_only=False)
+        # the contract and file reads below cover every path
+        await self._read_live_rows(paths, edges_only=False, retired=[])
         self._contracts = await self._round_read("live_contracts_for_paths", paths)
         await self._prefetch_registrations(retired)
         self._files = await self._round_read("live_files_for_paths", paths)
@@ -516,28 +526,31 @@ class RoundReads:
         for path, rows in index.items():
             self._chunk_index.setdefault((path, embedding_model), rows)
 
-    async def _read_live_rows(self, paths: list[str], *, edges_only: bool) -> None:
-        """The round-wide reads of the live rows each path's key-diffs compare with:
-        edges, symbols, declined sites, caller guards and facets, and the contract and
-        registration facts of the parsed paths that can state one (`is_contract_path`,
-        `FACT_LANGS`) unless the round is edges-only, whose files reconcile none."""
+    async def _read_live_rows(
+        self, paths: list[str], *, edges_only: bool, retired: list[str]
+    ) -> None:
+        """The round-wide reads of the live rows each path's key-diffs compare with: edges,
+        symbols, declined sites, caller guards and facets, and outside an edges-only round
+        the contract and registration facts of the parsed paths that can state one
+        (`is_contract_path`, `FACT_LANGS`). The contract facts, registration facts and file
+        rows of the `retired` paths, which `tombstone_file` reads, come with them."""
         self._edges = await self._round_read("live_edges_for_paths", paths, self._tier)
         self._symbols = await self._round_read("live_symbols_for_paths", paths, self._tier)
         self._misses = await self._round_read("live_call_misses_for_paths", paths)
         self._guards = await self._round_read("live_call_guards_for_paths", paths)
         self._facets = await self._round_read("live_facets_for_paths", paths)
-        if edges_only:
-            return
-        contract_paths = [
-            p
-            for p, (pf, _) in self.parsed.items()
-            if pf is not None and is_contract_path(p, pf.lang)
-        ]
+        contract_paths, fact_paths = list(retired), list(retired)
+        if not edges_only:
+            parsed = [(p, pf) for p, (pf, _) in self.parsed.items() if pf is not None]
+            contract_paths += [p for p, pf in parsed if is_contract_path(p, pf.lang)]
+            fact_paths += [p for p, pf in parsed if pf.lang in FACT_LANGS]
         if contract_paths:
-            self._contracts = await self._round_read("live_contracts_for_paths", contract_paths)
-        await self._prefetch_registrations(
-            [p for p, (pf, _) in self.parsed.items() if pf is not None and pf.lang in FACT_LANGS]
-        )
+            self._contracts.update(
+                await self._round_read("live_contracts_for_paths", contract_paths)
+            )
+        await self._prefetch_registrations(fact_paths)
+        if retired:
+            self._files.update(await self._round_read("live_files_for_paths", retired))
 
     async def _prefetch_registrations(self, paths: list[str]) -> None:
         from server.settings import settings
@@ -550,22 +563,17 @@ class RoundReads:
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str
     ) -> None:
-        """The chunk index each file's content-addressed reconcile compares on, the
-        contract, registration and file rows of the paths the round did not parse
-        (`parse_for_round` gave none), and the vectors `reuse_from` holds for the paths
-        with no live chunk yet (every chunk of those is new, so each would ask). An
-        edges-only round reads no chunk index but an unparsed path's, which `ingest_file`
+        """The chunk index each file's content-addressed reconcile compares on, and the
+        vectors `reuse_from` holds for the paths with no live chunk yet (every chunk of
+        those is new, so each would ask). An edges-only round reads no chunk index but that
+        of a path the round did not parse (`parse_for_round` gave none), which `ingest_file`
         reads for one it tombstones."""
-        unparsed = [p for p in paths if p not in self.parsed]
-        indexed = unparsed if edges_only else paths
+        refused = [p for p in paths if p not in self.parsed]
+        indexed = refused if edges_only else paths
         if indexed:
             index = await self._round_read("live_chunk_index_for_paths", indexed, model)
             for path, rows in index.items():
                 self._chunk_index.setdefault((path, model), rows)
-        if unparsed:
-            self._contracts.update(await self._round_read("live_contracts_for_paths", unparsed))
-            await self._prefetch_registrations(unparsed)
-            self._files = await self._round_read("live_files_for_paths", unparsed)
         fresh = [p for p in self.parsed if self._chunk_index.get((p, model), None) == []]
         if edges_only or not fresh or not reuse_from or reuse_from == self._ns:
             return

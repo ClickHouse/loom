@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.domain.observed import PresenterState, presenter_set_id
 from server.knowledge.store import presenters as store
 from tests.unit.ch_fake import RecordingCH
@@ -516,3 +517,25 @@ def test_the_set_read_tests_each_set_for_the_reader_and_reads_no_member() -> Non
     for empty in (([], ["a" * 32], ["ann"]), (["acl-one"], [], ["ann"]), (["acl-one"], ["a"], [])):
         assert asyncio.run(store.sets_naming(ORG, *empty, ch=client)) == set()  # type: ignore[arg-type]
     assert len(client.calls) == 1
+
+
+def test_the_sets_holding_read_cuts_both_lists_to_a_field_each() -> None:
+    """Fails when the set ids or the spellings of a dry run are bound whole: past one form
+    field's worth ClickHouse refuses the statement ('Field value too long'), and the dry
+    run of a source with thousands of distinct presenter sets answers an error."""
+    client = _Client([{"set_id": "a" * 32, "named": ["ann@example.com"]}])
+    ids = [f"{i:032x}" for i in range(5_000)]
+    spellings = [f"person-{i:05d}@example.com" for i in range(3_000)]
+    found = asyncio.run(
+        store.sets_holding(ORG, "acl-one", ids, spellings, ch=client)  # type: ignore[arg-type]
+    )
+    assert found == {"a" * 32: {"ann@example.com"}}
+    sent = [params for _kind, _sql, params in client.calls]
+    id_parts = list(dict.fromkeys(tuple(p["ids"]) for p in sent))
+    named_parts = list(dict.fromkeys(tuple(p["spellings"]) for p in sent))
+    assert len(id_parts) > 1 and len(named_parts) > 1
+    assert len(sent) == len(id_parts) * len(named_parts)
+    assert [i for part in id_parts for i in part] == ids
+    assert [s for part in named_parts for s in part] == spellings
+    for part in (*id_parts, *named_parts):
+        assert sum(map(ch_params.rendered_width, part)) <= ch_params.FIELD_BYTES

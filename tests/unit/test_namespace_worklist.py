@@ -256,6 +256,7 @@ FIXED_ORDER = [
     "channel_pending_notice",
     "channel_proposed",
     "observed_waiting",
+    "accountable_person_needed",
     "question",
     "correction",
     "labelled_output",
@@ -1366,6 +1367,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "channel_pending_notice",
         "channel_proposed",
         "observed_waiting",
+        "accountable_person_needed",
         "question",
         "correction",
         "labelled_output",
@@ -1485,6 +1487,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
         ("observed_waiting", 0),
+        ("accountable_person_needed", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -1677,6 +1680,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
         ("observed_waiting", 0),
+        ("accountable_person_needed", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -2158,6 +2162,12 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             },
             {"kind": "channel_proposed", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "observed_waiting", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "accountable_person_needed",
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            },
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
             {
                 "kind": "kept_person_inactive",
@@ -2185,6 +2195,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "channel_pending_notice",
         "channel_proposed",
         "observed_waiting",
+        "accountable_person_needed",
         "kept_person_inactive",
     ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
@@ -2229,6 +2240,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "channel_pending_notice",
         "channel_proposed",
         "observed_waiting",
+        "accountable_person_needed",
         "kept_person_inactive",
     ]
     # The kinds of memory rows are listed to every reader of the namespace, but the
@@ -2300,6 +2312,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # An observed source's waiting presenters are its admins' to list, and a
         # cadence an admin sets admits them.
         "observed_waiting": ("admin", "knowledge.source.update", "admin", 1),
+        # A binding whose accountable person left is its admins' to list and to rebind.
+        "accountable_person_needed": ("admin", "knowledge.source.update", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
         # A possibly stale vocabulary term is its admins' to read and to confirm, as only
@@ -2348,6 +2362,11 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert "channel_proposed" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["observed_waiting"] is knowledge_worklist.observed_waiting
     assert "observed_waiting" in worklist_app.ANY_CALLER
+    assert (
+        worklist_app.LISTERS["accountable_person_needed"]
+        is knowledge_worklist.accountable_people_needed
+    )
+    assert "accountable_person_needed" in worklist_app.ANY_CALLER
     # Nor the entity suggestions' read.
     assert (
         worklist_app.LISTERS["entity_suggestion"]
@@ -2880,6 +2899,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         }
 
     assert asyncio.run(scenario()) == {
+        "accountable_person_needed": 0,
         "answer_report": 1,
         "channel_pending_notice": 1,
         "channel_proposed": 1,
@@ -3221,6 +3241,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
         ("observed_waiting", 0),
+        ("accountable_person_needed", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -3401,6 +3422,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "channel_pending_notice",
         "channel_proposed",
         "observed_waiting",
+        "accountable_person_needed",
         "question",
         "correction",
         "labelled_output",

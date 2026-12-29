@@ -695,7 +695,7 @@ class _Flipped(_Router):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("state", "steps"), [("flipping", ["flipping", "flip"]), ("flipped", ["org", "_moved"])]
+    ("state", "steps"), [("flipping", ["flipping", "flip"]), ("flipped", ["org", "moved"])]
 )
 async def test_a_rerun_past_the_routers_flip_runs_none_of_the_copys_checks(
     monkeypatch: pytest.MonkeyPatch, state: str, steps: list[str]
@@ -709,7 +709,7 @@ async def test_a_rerun_past_the_routers_flip_runs_none_of_the_copys_checks(
     taken = {"move_id": MOVE.move_id, "state": state}
     monkeypatch.setattr(cell_move, "claim", _step(done, "claim", taken))
     monkeypatch.setattr(apply, "flip", _step(done, "flip", {"state": "flipped"}))
-    monkeypatch.setattr(apply, "_moved", _step(done, "_moved"))
+    monkeypatch.setattr(apply, "moved", _step(done, "moved"))
 
     answer = await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert answer["state"] == "flipped"
@@ -728,7 +728,7 @@ async def test_a_refusal_after_the_routers_flip_exits_as_unfinished(
 
     run = _run()
     run.directory = _Earlier()  # type: ignore[assignment]
-    for name in ("require_sealed", "write_registry", "_raise_task_seq", "_move_in", "_moved"):
+    for name in ("require_sealed", "write_registry", "raise_task_seq", "move_in", "moved"):
         monkeypatch.setattr(apply, name, _step([], name))
     monkeypatch.setattr(apply, "switch", _step([], "switch", True))
     with pytest.raises(cell_move.Unfinished, match="no such path"):
@@ -770,8 +770,8 @@ async def test_a_database_name_that_is_no_plain_identifier_is_quoted(
         ),
     )
     await apply.open_work(run)
-    await apply._raise_task_seq(run)
-    await apply._move_in(run)
+    await apply.raise_task_seq(run.cells, run.org)
+    await apply.move_in(run.cells, run.ident)
     named = ["`loom-eu-1`.erasure_requests", "`loom-eu-2`.task_events", "`loom-eu-2`.audit_log"]
     assert [n in sql for n, sql in zip(named, log, strict=True)] == [True, True, True]
 
@@ -887,9 +887,9 @@ async def test_c1s_row_after_the_flip_is_moved_or_the_run_stops() -> None:
         run.cells = _cells_of(source_pg=_Rows(row, []))
         if stops:
             with pytest.raises(cell_move.Blocked, match="C1 may serve"):
-                await apply._moved(run, "x.eu-2.test")
+                await apply.moved(run.cells, run.ident, "x.eu-2.test")
         else:
-            await apply._moved(run, "x.eu-2.test")
+            await apply.moved(run.cells, run.ident, "x.eu-2.test")
 
 
 @pytest.mark.asyncio
@@ -898,7 +898,7 @@ async def test_the_registry_write_takes_the_seq_lock_before_c2s_row_lock() -> No
     run = _run()
     row = {"state": "held", "move_id": MOVE.move_id, "owner": MOVE.owner}
     run.cells = _cells_of(target_pg=_Rows(row, log))
-    await apply.write_registry(run, {})
+    await apply.write_registry(run.cells, run.ident, {})
     assert log == ["SELECT pg_advisory_xact_lock($1)", "SELECT state, move_id, owner"]
 
 
@@ -921,7 +921,7 @@ async def test_the_write_pause_stops_at_c2s_switch(monkeypatch: pytest.MonkeyPat
             return {"state": "flipped"}
 
     run.directory = _Directory()  # type: ignore[assignment]
-    for name in ("require_sealed", "write_registry", "_raise_task_seq", "_move_in", "_moved"):
+    for name in ("require_sealed", "write_registry", "raise_task_seq", "move_in", "moved"):
         monkeypatch.setattr(apply, name, _at(name))
     monkeypatch.setattr(apply, "switch", _at("switch", True))
     assert await apply.flip(run, {"org_row": {}, "peer_host": "h"}) == {
@@ -931,11 +931,11 @@ async def test_the_write_pause_stops_at_c2s_switch(monkeypatch: pytest.MonkeyPat
     assert seen == [
         ("require_sealed", False),
         ("write_registry", False),
-        ("_raise_task_seq", False),
+        ("raise_task_seq", False),
         ("switch", False),
-        ("_move_in", True),
+        ("move_in", True),
         ("flipped", True),
-        ("_moved", True),
+        ("moved", True),
     ]
 
 

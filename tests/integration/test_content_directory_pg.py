@@ -5,9 +5,10 @@ rollback leaves neither; `place` picks a dedicated shard first and refuses anoth
 draws ids that carry the cell's number and never come back, and refuses ids a shard holds;
 a released lease row is taken over; a shard's writes reach its database on the warehouse's
 writer service and its searches on its search service, one service for both in a
-single-service warehouse, and a change of the warehouse's row moves them; the reader's rule
-on `placement` rows (moved, dropping, restoring) and a move's target check; and a process
-with no listener hears another's change within the fence."""
+single-service warehouse, and a change of the warehouse's row moves them; a warehouse's
+search replica bounds; the reader's rule on `placement` rows (moved, dropping, restoring)
+and a move's target check; and a process with no listener hears another's change within
+the fence."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import os
 import sys
 from collections.abc import AsyncIterator
 
+import asyncpg
 import pytest
 
 from server.core import (
@@ -32,7 +34,7 @@ from server.core.content_directory import NamespaceNotPlaced, ShardRefused
 from server.core.errors import ErasureRunningError
 from server.knowledge.store import pg_knowledge_mirrors
 from server.settings import settings
-from tests.integration._content_shards import Shards, own_shards
+from tests.integration._content_shards import SEARCH_REPLICAS, Shards, own_shards
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -282,6 +284,32 @@ async def test_a_shards_writes_reach_its_writer_service_and_its_searches_its_sea
         warehouse = await content_directory.get_warehouse(found.warehouse)
         assert content_directory.writer_route(found, warehouse)[:2] == _host_port(replaced)
         assert content_directory.search_route(found, warehouse)[:2] == _host_port(shards.search)
+
+
+async def test_a_warehouse_row_holds_its_search_replicas_and_refuses_inverted_bounds(
+    shards: Shards,
+) -> None:
+    a, _ = shards.pooled
+    pooled = await content_directory.get_warehouse((await content_directory.get_shard(a)).warehouse)
+    dedicated = await content_directory.get_warehouse(
+        (await content_directory.get_shard(shards.dedicated)).warehouse
+    )
+    assert (pooled.search_replicas, dedicated.search_replicas) == (SEARCH_REPLICAS, (1, 1))
+    # The table refuses what `register_warehouse` refuses, whatever writes the row.
+    for least, most in ((0, 4), (3, 2)):
+        with pytest.raises(asyncpg.CheckViolationError):
+            await shards.fetch(
+                "UPDATE loom.content_warehouses SET search_replicas_min = $2, "
+                "search_replicas_max = $3 WHERE warehouse = $1",
+                pooled.name,
+                least,
+                most,
+            )
+    with pytest.raises(ShardRefused, match="replicas"):
+        async with content_directory.writing() as w:
+            await content_directory.register_warehouse(
+                w, f"{pooled.name}-x", shards.writer, shards.search, search_replicas=(3, 2)
+            )
 
 
 async def test_a_reader_behind_the_shard_reads_again_once_then_refuses(shards: Shards) -> None:

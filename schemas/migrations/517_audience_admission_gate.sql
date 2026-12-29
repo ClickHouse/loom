@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- keeps a source's audience admission (the bots enrolled on it and the group audiences each
+-- is bound to) in the source's stored options (`AUDIENCE_ADMISSION_MIGRATION` in
+-- server/knowledge/domain/audience_admission.py). An enrolment is stored only once every
+-- live process runs this version (`machines.fleet_at`): an older build's rewrite of a
+-- source row drops the key, and it admits no per-item item under any audience.

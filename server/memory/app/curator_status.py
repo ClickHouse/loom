@@ -36,23 +36,25 @@ for review, each with the question it answers and the passage it quotes
 ClickHouse holds every revision the namespace committed
 (`pg_validation.published_reads`); past that wait, or with Postgres down, the call
 answers that 503. No model is called and nothing is written. A process
-computes `CALLS_AT_ONCE` calls at once, so the calls together hold a part of its
-ClickHouse pool and a call past them waits its turn. The transport admits a namespace
-admin with a whole-namespace read scope before any read here
-(docs/architecture/curator.md)."""
+computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
+calls together hold a part of its ClickHouse pool and a call past them waits its turn.
+The transport admits a namespace admin with a whole-namespace read scope before any read
+here (docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
@@ -158,15 +160,28 @@ class _Pin:
 # three ask for more than that pool holds, so a statement past it waits and is refused
 # once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
 # call that raises gives its turn back while the statements gathered beside the failed
-# one still run.
+# one still run. The turns keep the tenant reserve: under one, an org computes one call
+# at a time.
 CALLS_AT_ONCE = 2  # not a setting: one call's width against the default pool sets it
-_computing = asyncio.Semaphore(CALLS_AT_ONCE)
+_computing = TenantPool(lambda: CALLS_AT_ONCE)
+
+
+@contextlib.asynccontextmanager
+async def _turn() -> AsyncIterator[None]:
+    """One of the process's `CALLS_AT_ONCE` turns for the caller's tenant key, waited
+    for until one the key may take is free. The turns keep the tenant reserve."""
+    turns, key = _computing, current_key()
+    await turns.enter(None, key)
+    try:
+        yield
+    finally:
+        turns.give(key)
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
     # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
     # no part of the pool.
-    async with pg_validation.published_reads(input.org, [input.namespace]), _computing:
+    async with pg_validation.published_reads(input.org, [input.namespace]), _turn():
         return await _status(input)
 
 

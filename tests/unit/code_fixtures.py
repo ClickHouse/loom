@@ -11,6 +11,10 @@ from typing import Any
 
 from server.code.domain.index.repos import RepoConfig
 
+# A script `node` runs, which no parser reads: no extension, a shebang naming no indexed
+# language, and bash does not parse it (`lang_detect.shell_by_content`).
+NODE_SCRIPT = b"#!/usr/bin/env node\nimport('../lib/shim.mjs').then((s) => s.main('grep'));\n"
+
 
 def git_config(env: dict[str, str]) -> dict[str, str]:
     """The `-c key=value` pairs an environment hands git (`GIT_CONFIG_KEY_i`)."""
