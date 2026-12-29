@@ -718,6 +718,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_policy:PolicyRuleOut.effect": "enum",
     "server.identity.api.models_policy:PolicyRuleOut.unjudged_actions": "config",
     "server.identity.api.models_policy:PolicySetOutput.change": "server_text",
+    "server.identity.api.models_public_grants:OrgPublicGrantsOutput.updated_by": "id",
     "server.identity.api.models_skills:SkillFetchSubject.consumer": "id",
     "server.identity.api.models_skills:SkillFetchSubject.transport": "enum",
     "server.identity.api.models_skills:SkillFileEntry.sha256": "hash",

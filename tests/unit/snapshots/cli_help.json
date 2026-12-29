@@ -3740,8 +3740,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "positional arguments: {rules,never-save,screen-terms} rules show, set and clear the extraction rules never-save list, add, remove and sweep never-save patterns screen-terms list and set the outbound screen's terms and detector actions",
   "options: -h, --help show this help message and exit"
  ],
@@ -3760,8 +3760,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "positional arguments: {show,set,clear} show the rules an org or a namespace runs under set replace a scope's rules with the text of a file clear remove a scope's rules",
   "options: -h, --help show this help message and exit"
  ],
@@ -3780,8 +3780,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --namespace NS read what this namespace runs under (default: the org's rules)"
  ],
  "loom guardrails rules set": [
@@ -3799,8 +3799,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --scope {org,namespace} org: the rules every namespace follows; namespace: the ones --namespace adds --namespace NS the namespace of --scope namespace --from FILE the file that holds the rules, as UTF-8 text; - reads standard input --apply replace the scope's rules (default: dry run) --dry-run read the scope's rules and print the change, change nothing (the default)"
  ],
  "loom guardrails rules clear": [
@@ -3818,8 +3818,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --scope {org,namespace} org: the rules every namespace follows; namespace: the ones --namespace adds --namespace NS the namespace of --scope namespace --apply remove the scope's rules (default: dry run) --dry-run read the scope's rules and print what --apply would remove, change nothing (the default)"
  ],
  "loom guardrails never-save": [
@@ -3837,8 +3837,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "positional arguments: {list,add,remove,sweep} list the patterns that apply to a namespace, newest first add refuse the writes whose value matches a pattern remove remove a pattern sweep delete the stored memories a pattern matches",
   "options: -h, --help show this help message and exit"
  ],
@@ -3857,8 +3857,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --namespace NS the namespace the patterns apply to --scope {namespace,org,global} list only the patterns of this scope (default: every pattern that applies)"
  ],
  "loom guardrails never-save add": [
@@ -3876,8 +3876,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "positional arguments: PATTERN the text to refuse, sent as typed",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --namespace NS the namespace the patterns apply to --type {substring,regex} substring: plain text; regex: an RE2 expression --reason TEXT why the pattern exists, stored and listed --scope {namespace,org,global} where the pattern applies (default: namespace)"
  ],
@@ -3896,8 +3896,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "positional arguments: PATTERN_ID the pattern's id, as list prints it",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --namespace NS the namespace the patterns apply to --apply remove the pattern (default: dry run) --dry-run read the pattern and print what --apply would remove, change nothing (the default)"
  ],
@@ -3916,8 +3916,8 @@
   "Exit 0 when a read or a dry run was printed, also an empty one, when a write was made and when a sweep finished, also one that matched nothing or left more to delete. Exit 1 when the server refused the call or the call failed, when a dry run found no pattern with the id, when nothing was removed and when a sweep did not finish. Exit 2 for a usage error, before any request.",
   "Two things have no flag here and are sent with `loom call`. A pattern that must not sit in the shell history, or that starts with `-`, is read from a file:",
   "loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team",
-  "The org's switch for model calls is read and set with:",
-  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=...",
+  "The org's switches for model calls and for public grants are read and set with:",
+  "loom call org.model_calls loom call org.set_model_calls enabled=false reason=... loom call org.public_grants loom call org.set_public_grants enabled=true reason=...",
   "positional arguments: PATTERN_ID the pattern's id, as list prints it",
   "options: -h, --help show this help message and exit --json print the operation's answer; for a dry run, what it read --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --namespace NS the namespace the patterns apply to --apply delete the stored memories the pattern matches (default: dry run) --dry-run read the pattern and print where --apply would delete, delete nothing (the default)"
  ],

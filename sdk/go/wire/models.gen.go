@@ -25710,6 +25710,29 @@ type OrgPlanRow struct {
 	ReachLines  *[]string                            `json:"reach_lines,omitempty"`
 }
 
+// OrgPublicGrantsInput is the request to org.public_grants.
+type OrgPublicGrantsInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgPublicGrantsOutput is the response from org.public_grants.
+type OrgPublicGrantsOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Audience     Optional[string]   `json:"audience,omitempty"`
+	Org          string             `json:"org"`
+	Enabled      bool               `json:"enabled"`
+	Reason       *string            `json:"reason,omitempty"`
+	UpdatedBy    *string            `json:"updated_by,omitempty"`
+	UpdatedAt    Optional[string]   `json:"updated_at,omitempty"`
+	Collections  Optional[int64]    `json:"collections,omitempty"`
+	Repositories Optional[int64]    `json:"repositories,omitempty"`
+}
+
 // OrgRegisterOntologyInput is the request to org.register_ontology.
 type OrgRegisterOntologyInput struct {
 	Audience       Optional[string]                `json:"audience,omitempty"`
@@ -25866,6 +25889,18 @@ type OrgSetModelCallsInput struct {
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = OrgModelCallsOutput
+
+// OrgSetPublicGrantsInput is the request to org.set_public_grants.
+type OrgSetPublicGrantsInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Enabled        bool             `json:"enabled"`
+	Reason         *string          `json:"reason,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgSetPublicGrantsOutput is the response from org.set_public_grants.
+type OrgSetPublicGrantsOutput = OrgPublicGrantsOutput
 
 // OrgSetRetentionInput is the request to org.set_retention.
 type OrgSetRetentionInput struct {

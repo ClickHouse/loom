@@ -1,0 +1,333 @@
+"""The org switch for grants to `public` (`org.set_public_grants`, `org.public_grants`,
+`server.core.public_grants`): off for an org with no row. While it is off the public
+principal's grants stay stored and open nothing, a repository's `public` audience grant
+serves no one, and a switch that cannot be read counts as off; turning it on serves them
+again. Only an org admin reads or sets it, and turning it on takes the org-wide view a
+public grant takes. Fake stores."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.auth import authz, sharing
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.code.app import repo_audience
+from server.core import ch, grant_cache, public_grants
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.core.principals import PUBLIC
+from server.identity.api import ops_public_grants
+from server.identity.api.models_public_grants import (
+    OrgPublicGrantsInput,
+    OrgSetPublicGrantsInput,
+)
+from server.identity.app import org_public_grants
+from server.identity.store import org_public_grants as repo
+from server.operations.base import Role
+from tests.unit.schema_ddl import column_names
+
+ORG = "acme"
+
+
+class _Switches:
+    """loom.org_public_grants and loom.acl_versions as the switch writes and reads them."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.watermarks: list[dict[str, Any]] = []
+        self.reads: list[tuple[bool, bool]] = []
+        self.down = False
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        if table == "loom.acl_versions":
+            self.watermarks.extend(rows)
+            return
+        assert table == public_grants.TABLE
+        self.rows.extend(dict(r) for r in rows)
+
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> dict[str, Any] | None:
+        assert "FROM loom.org_public_grants FINAL WHERE org = {org:String}" in sql
+        self.reads.append((ch.sequential_reads_var.get(), ch.decision_reads_var.get()))
+        if self.down:
+            raise RuntimeError("ClickHouse client not connected")
+        mine = [r for r in self.rows if r["org"] == (params or {})["org"]]
+        return dict(max(mine, key=lambda r: r["version"])) if mine else None
+
+
+@pytest.fixture
+def switches(monkeypatch: pytest.MonkeyPatch) -> _Switches:
+    table = _Switches()
+    monkeypatch.setattr(repo, "_default_client", lambda: table)
+    monkeypatch.setattr(ch, "get_client", lambda: table)
+    return table
+
+
+@pytest.fixture
+def signed_out() -> Iterator[None]:
+    yield
+    set_current_auth(None)
+
+
+def _as(subject: str, *roles: Role, org: str = ORG) -> None:
+    set_current_auth(
+        AuthInfo(subject=subject, org=org, namespaces=(), roles=roles, is_service_account=False)
+    )
+
+
+async def _set(enabled: bool, reason: str = "") -> Any:
+    return await org_public_grants.handle_org_set_public_grants(
+        OrgSetPublicGrantsInput(org=ORG, enabled=enabled, reason=reason)
+    )
+
+
+async def _read() -> Any:
+    return await org_public_grants.handle_org_public_grants(OrgPublicGrantsInput(org=ORG))
+
+
+def _public_holds(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int]) -> None:
+    """The public principal's grants as stored: `ranks` by collection."""
+
+    async def read(org: str, subject: str) -> grant_cache.GrantMap:
+        if subject == PUBLIC:
+            return grant_cache.GrantMap(ranks=dict(ranks), spellings=frozenset({PUBLIC}))
+        return grant_cache.GrantMap(ranks={})
+
+    monkeypatch.setattr(grant_cache, "_read", read)
+
+
+def _tree(monkeypatch: pytest.MonkeyPatch, parent: dict[str, str]) -> None:
+    async def load_tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent=dict(parent))
+
+    monkeypatch.setattr(sharing, "load_tree", load_tree)
+
+
+async def test_an_org_with_no_row_is_off(switches: _Switches) -> None:
+    assert await public_grants.serves(ORG) is False
+    with pytest.raises(AuthInsufficientError) as e:
+        await public_grants.require_on(ORG)
+    assert (e.value.status_code, e.value.to_detail()["reason"]) == (403, "public_grants_off")
+    read = await _read()
+    assert (read.org, read.enabled, read.reason, read.updated_by, read.updated_at) == (
+        ORG,
+        False,
+        "",
+        "",
+        None,
+    )
+
+
+async def test_a_setting_is_written_whole_and_read_back(switches: _Switches) -> None:
+    """Fails when the row builder leaves out a column of the table (a re-insert would land
+    its default over the stored value), or when the read does not answer the row written."""
+    out = await _set(True, "partner handbook")
+    (row,) = switches.rows
+    assert sorted(row) == sorted(column_names("org_public_grants"))
+    assert (row["org"], row["enabled"], row["reason"], row["updated_by"]) == (
+        ORG,
+        1,
+        "partner handbook",
+        "admin",
+    )
+    assert row["updated_at"].tzinfo is None and row["version"] > 0
+    read = await _read()
+    for got in (out, read):
+        assert (got.org, got.enabled, got.reason, got.updated_by, got.updated_at) == (
+            ORG,
+            True,
+            "partner handbook",
+            "admin",
+            row["updated_at"],
+        )
+    stored = await repo.get(ORG)
+    assert stored is not None
+    assert {k: stored[k] for k in ("enabled", "reason", "updated_by", "updated_at")} == {
+        k: row[k] for k in ("enabled", "reason", "updated_by", "updated_at")
+    }
+    # the op reads a setting just made on any replica, sequentially
+    assert switches.reads == [(True, False), (False, False)]
+
+
+async def test_a_change_is_served_at_once_here_and_announced_to_every_process(
+    switches: _Switches,
+) -> None:
+    """Fails when a process keeps serving the switch it held before its own change, or
+    moves no watermark that tells every other process to drop it."""
+    assert await public_grants.serves(ORG) is False
+    await _set(True)
+    assert await public_grants.serves(ORG) is True
+    await _set(False)
+    assert await public_grants.serves(ORG) is False
+    assert [(w["org"], w["kind"]) for w in switches.watermarks] == [
+        (ORG, grant_cache.PUBLIC_GRANTS)
+    ] * 2
+
+
+async def test_the_switch_is_read_as_a_decision(switches: _Switches) -> None:
+    """Fails when the read that decides whether public grants serve, or whether one may be
+    made, runs on a replica that may lag, or with the query condition cache on."""
+    await public_grants.serves(ORG)
+    with pytest.raises(AuthInsufficientError):
+        await public_grants.require_on(ORG)
+    assert switches.reads == [(True, True), (True, True)]
+
+
+async def test_a_switch_that_cannot_be_read_counts_as_off_and_is_read_again(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a switch that cannot be read serves the public's grants, is kept as off
+    once it can be read again, or lets a grant to `public` be made."""
+    await _set(True)
+    grant_cache.clear()
+    _public_holds(monkeypatch, {"col-docs": 1})
+    switches.down = True
+    assert await public_grants.serves(ORG) is False
+    assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {}
+    with pytest.raises(BackendUnavailableError) as e:
+        await public_grants.require_on(ORG)
+    assert e.value.to_detail()["retryable"] is True
+    switches.down = False
+    assert await public_grants.serves(ORG) is True
+    assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {"col-docs": 1}
+
+
+@pytest.mark.sharing_loads
+async def test_a_stored_public_grant_serves_nothing_while_off_and_again_once_on(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a collection granted to `public` is read under the public audience while
+    the org's public grants are off, when the grant is no longer stored, or when it does
+    not serve again once they are turned on."""
+    _tree(monkeypatch, {"col-docs": "", "col-team": ""})
+    _public_holds(monkeypatch, {"col-docs": 1})
+    assert await sharing.audience_collections(ORG, [PUBLIC]) == set()
+    off = await grant_cache.grant_map(ORG, PUBLIC)
+    assert (off.ranks, off.held) == ({}, (PUBLIC,))
+    assert (await grant_cache.held_map(ORG, PUBLIC)).ranks == {"col-docs": 1}
+    await _set(True)
+    assert await sharing.audience_collections(ORG, [PUBLIC]) == {"col-docs"}
+    await _set(False)
+    assert await sharing.audience_collections(ORG, [PUBLIC]) == set()
+    # the grant itself is never touched: only the switch's rows were written
+    assert {w["kind"] for w in switches.watermarks} == {grant_cache.PUBLIC_GRANTS}
+
+
+async def test_a_repository_granted_to_public_serves_no_one_while_off(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a repository whose audience grants name `public` is served to an audience
+    while the org's public grants are off, when the other grants asked with it stop
+    serving, or when it is not counted as what the switch withholds."""
+    asked: list[frozenset[str]] = []
+
+    async def granted(org: str, wanted: frozenset[str]) -> frozenset[str]:
+        asked.append(wanted)
+        return frozenset({"repo-" + g.split(":")[-1] for g in wanted})
+
+    monkeypatch.setattr(repo_audience, "_granted", granted)
+    assert await repo_audience.granted_namespaces(ORG, [PUBLIC]) == frozenset()
+    assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
+    assert await repo_audience.public_namespaces(ORG) == {"repo-public"}
+    await _set(True)
+    assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {
+        "repo-eng",
+        "repo-public",
+    }
+    # the switch's answer counts the repositories granted to `public` too
+    assert asked == [
+        frozenset({"group:eng"}),
+        frozenset({PUBLIC}),
+        frozenset({PUBLIC}),
+        frozenset({"group:eng", PUBLIC}),
+    ]
+
+
+@pytest.mark.sharing_loads
+async def test_the_read_counts_the_collections_and_repositories_granted_to_public(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the count takes a revoked grant, a grant on a collection no longer in the
+    tree, or a repository not granted to `public`, or follows the switch: it says what the
+    switch withholds while off."""
+    _tree(monkeypatch, {"col-docs": "", "col-faq": "col-docs", "col-team": ""})
+    _public_holds(monkeypatch, {"col-docs": 1, "col-faq": 1, "col-team": 0, "col-gone": 1})
+
+    async def public_namespaces(org: str) -> frozenset[str]:
+        return frozenset({"repo-site"})
+
+    monkeypatch.setattr(repo_audience, "public_namespaces", public_namespaces)
+    read = await _read()
+    assert (read.enabled, read.collections, read.repositories) == (False, 2, 1)
+    assert ((await _set(True)).collections, (await _set(False)).repositories) == (2, 1)
+
+
+async def test_a_count_that_cannot_be_read_is_left_out(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(org: str) -> frozenset[str]:
+        raise BackendUnavailableError("the repositories' audience grants could not be read")
+
+    monkeypatch.setattr(repo_audience, "public_namespaces", unread)
+    read = await _read()
+    assert (read.enabled, read.collections, read.repositories) == (False, 0, None)
+
+
+def test_only_an_org_admin_of_the_org_reads_or_sets_it() -> None:
+    from server.auth.authz import check_authorized
+
+    other = AuthInfo(
+        subject="ops@beta.example",
+        org="beta",
+        namespaces=(),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    lead = AuthInfo(
+        subject="lead@acme.example",
+        org=ORG,
+        namespaces=("team",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    for op in ops_public_grants.OPERATIONS:
+        assert (op.required_role, op.skip_namespace_authz) == (Role.ORG_ADMIN, True)
+        for caller in (other, lead):
+            with pytest.raises(PermissionError):
+                asyncio.run(check_authorized(caller, op.required_role, ORG, None))
+    assert ops_public_grants.org_set_public_grants.audit is True
+
+
+async def test_turning_it_on_takes_the_org_wide_view_and_off_any_org_admin(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch, signed_out: None
+) -> None:
+    """Fails when an org admin on a scoped or delegated token turns public grants on, which
+    serves every public grant of the org (making one takes the org-wide view), or cannot
+    turn them off."""
+    wide = {"value": False}
+    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: wide["value"])
+    _as("ops@acme.example", Role.ORG_ADMIN)
+    with pytest.raises(AuthInsufficientError, match="org admin signed in themselves"):
+        await _set(True)
+    assert switches.rows == []
+    off = await _set(False, "audit")
+    assert (off.enabled, off.updated_by) == (False, "ops@acme.example")
+    wide["value"] = True
+    assert (await _set(True)).enabled is True
+    assert [r["enabled"] for r in switches.rows] == [0, 1]
+
+
+@pytest.mark.parametrize("org", ["", "-", "*", " acme"])
+async def test_a_value_that_names_no_org_is_refused(org: str, switches: _Switches) -> None:
+    from server.core.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="org must name one org"):
+        await org_public_grants.handle_org_set_public_grants(
+            OrgSetPublicGrantsInput(org=org, enabled=True)
+        )
+    assert switches.rows == []

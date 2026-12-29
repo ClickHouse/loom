@@ -575,6 +575,7 @@ OpName = Literal[
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.public_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -582,6 +583,7 @@ OpName = Literal[
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.set_retention",
     "org.sso.delete",
     "org.sso.get",
@@ -1219,6 +1221,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.public_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -1226,6 +1229,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.set_retention",
     "org.sso.delete",
     "org.sso.get",
@@ -7613,6 +7617,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.public_grants": OpSpec(
+        "org.public_grants",
+        "OrgPublicGrantsInput",
+        "OrgPublicGrantsBody",
+        "OrgPublicGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
     "org.register_ontology": OpSpec(
         "org.register_ontology",
         "OrgRegisterOntologyInput",
@@ -7695,6 +7711,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_public_grants": OpSpec(
+        "org.set_public_grants",
+        "OrgSetPublicGrantsInput",
+        "OrgSetPublicGrantsBody",
+        "OrgPublicGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
         True,
         False,
     ),
@@ -10152,9 +10180,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "org.list_ontology": {"reply_offset": "", "audience": "audience"},
     "org.model_calls": {"audience": "audience"},
     "org.plan_ontology": {"audience": "audience"},
+    "org.public_grants": {"audience": "audience"},
     "org.register_ontology": {"audience": "audience"},
     "org.set_inherited_ontology": {"audience": "audience"},
     "org.set_model_calls": {"audience": "audience"},
+    "org.set_public_grants": {"audience": "audience"},
     "policy.check": {"reply_offset": ""},
     "policy.decisions": {"reply_offset": ""},
     "policy.list": {"reply_offset": "", "audience": "audience"},
@@ -10601,6 +10631,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_org_list_ontology": "org.list_ontology",
     "loom_org_model_calls": "org.model_calls",
     "loom_org_plan_ontology": "org.plan_ontology",
+    "loom_org_public_grants": "org.public_grants",
     "loom_org_register_ontology": "org.register_ontology",
     "loom_org_retention": "org.retention",
     "loom_org_set_inherited_ontology": "org.set_inherited_ontology",
@@ -47876,6 +47907,29 @@ class OrgPlanOntologyOutput(TypedDict, total=False):
     reach: NotRequired[Optional["Reach"]]
 
 
+class OrgPublicGrantsInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgPublicGrantsBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgPublicGrantsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    enabled: Required[bool]
+    reason: NotRequired[str]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+    collections: NotRequired[Optional[int]]
+    repositories: NotRequired[Optional[int]]
+
+
 class OrgRegisterOntologyInput(TypedDict, total=False):
     "Register an org term every namespace of the org inherits, or change one (status"
 
@@ -48083,6 +48137,22 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetPublicGrantsInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    enabled: Required[bool]
+    reason: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetPublicGrantsBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    enabled: Required[bool]
+    reason: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

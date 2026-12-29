@@ -599,6 +599,7 @@ def test_should_autoregister_is_write_shaped_and_skips_the_operator_planes() -> 
         "extraction_policy.set",
         "extraction_policy.clear",
         "org.set_model_calls",
+        "org.set_public_grants",
         "namespace.register",
         "namespace.delete",
         "code.reindex",

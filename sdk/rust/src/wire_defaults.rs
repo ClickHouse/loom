@@ -24024,6 +24024,24 @@ fn default_org_plan_ontology_output_version() -> Option<String> {
 fn default_org_plan_ontology_output_reach() -> Option<Reach> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_public_grants_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_public_grants_output_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_public_grants_output_updated_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_public_grants_output_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_public_grants_output_collections() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_public_grants_output_repositories() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_register_ontology_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

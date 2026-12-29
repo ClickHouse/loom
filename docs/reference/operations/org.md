@@ -469,6 +469,29 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
 | `reach` | `Reach \| None` | Where the plan reaches, over every row; null when no row changes a term. |
 
+## `org.public_grants`
+
+The org's current setting, off when it was never set, with the collections and repositories its public grants open while it is on.
+
+`POST /v1/org.public_grants` · MCP `loom_org_public_grants` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `enabled` | `bool` | Whether the org's grants to `public` open anything; false when it was never set. |
+| `reason` | `str` | The note given with the last change; "" when none. |
+| `updated_by` | `str` | Who made the last change; "" when it was never set. |
+| `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
+| `collections` | `int \| None` | The org's collections that hold a live grant to `public`: anyone a reply goes to reads them while the switch is on. |
+| `repositories` | `int \| None` | The org's repositories whose audience grants name `public`: served to anyone a reply goes to while the switch is on. |
+
 ## `org.register_ontology`
 
 Register an org term every namespace of the org inherits, or change one (status `tombstoned` retires it everywhere it is followed); a namespace may follow, copy or hide it.
@@ -646,6 +669,31 @@ Switch the org's model calls off or on.
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set; while off, when it was switched off, whatever else changed since. |
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
+
+## `org.set_public_grants`
+
+Turn the org's public grants on or off.
+
+`POST /v1/org.set_public_grants` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `enabled` | `bool` | required | True turns the org's public grants on; false turns them off, which keeps every public grant stored and serves none. |
+| `reason` | `str` | `''` | A note on why, kept with the setting; at most 500 characters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `enabled` | `bool` | Whether the org's grants to `public` open anything; false when it was never set. |
+| `reason` | `str` | The note given with the last change; "" when none. |
+| `updated_by` | `str` | Who made the last change; "" when it was never set. |
+| `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
+| `collections` | `int \| None` | The org's collections that hold a live grant to `public`: anyone a reply goes to reads them while the switch is on. |
+| `repositories` | `int \| None` | The org's repositories whose audience grants name `public`: served to anyone a reply goes to while the switch is on. |
 
 ## `org.set_retention`
 

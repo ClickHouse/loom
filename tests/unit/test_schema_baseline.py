@@ -648,6 +648,7 @@ def test_the_journal_files() -> None:
         "516_memory_shadow_clusters_gate.sql",
         "517_audience_admission_gate.sql",
         "518_memory_chunk_class.sql",
+        "520_org_public_grants.sql",
     ]
 
 

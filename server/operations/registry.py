@@ -43,6 +43,7 @@ from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
 from server.identity.api import ops_policy as policy
+from server.identity.api import ops_public_grants as public_grants
 from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
@@ -192,6 +193,7 @@ _OPERATION_MODULES = (
     org_admin,
     org_admins,
     model_calls,
+    public_grants,
     org_ontology,
     org_retention,
     org_identity,
