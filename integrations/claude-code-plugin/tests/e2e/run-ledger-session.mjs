@@ -187,8 +187,8 @@ function parseArgs(argv) {
   return { branch: "fix/f1", toolset: "coding", origin: ORIGIN, work: "", pr: "7", ...out };
 }
 
-/** Logs each request as it arrives and forwards it to `target` unchanged; with
- *  `every`, each request keeps its answer. */
+/** Logs each request as it arrives and forwards it to `target` with session protection
+ *  declared; with `every`, each request keeps its answer. */
 async function recorder(target, every = false) {
   const requests = [];
   let inFlight = 0;
@@ -203,6 +203,9 @@ async function recorder(target, every = false) {
       entry.body = body.toString("utf8");
       const headers = { ...req.headers };
       for (const h of ["host", "connection", "content-length", "transfer-encoding", "keep-alive"]) delete headers[h];
+      // The hooks declare no session protection, and a server that holds a mirror takes
+      // session content only from a client that does: the driver declares for them.
+      headers["x-loom-session-protection"] = "v1";
       try {
         const r = await fetch(new URL(req.url, target), {
           method: req.method,
@@ -372,7 +375,12 @@ async function main() {
   const ask = async (op, body, headers = {}) => {
     const r = await fetch(new URL(`/v1/${op}`, opts.server), {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+        "x-loom-session-protection": "v1",
+        ...headers,
+      },
       body: JSON.stringify({ org: opts.org, namespace: opts.namespace, ...body }),
     });
     return r.ok ? await r.json() : {};
