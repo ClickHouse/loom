@@ -1,6 +1,7 @@
 """loom.runtime_overrides: limits and settings an operator sets at runtime through
 `/v1/admin/ratelimit.set`, `/v1/admin/budget.set`, `/v1/admin/settings.set`,
-`/v1/admin/tenant_quota.set` and `/v1/admin/tenant_inflight.set`.
+`/v1/admin/tenant_quota.set`, `/v1/admin/tenant_inflight.set` and
+`/v1/admin/content_embedding.set`.
 
 The admin route writes the row, then applies it in its own process; every
 process re-reads the table every `runtime_overrides_refresh_seconds`, so an
@@ -45,6 +46,9 @@ TENANT_QUOTA = "tenant.quota"
 # key (org,) → {"per_process": int}: an org's in-flight request cap per process
 # (server.core.tenant_slots)
 TENANT_INFLIGHT = "tenant.inflight"
+# key (org,) → the org's content embedding controls: its share weight, daily token budget
+# and embedding cap (server.core.embed_controls)
+CONTENT_EMBEDDING = "content.embedding"
 
 Snapshot = dict[str, dict[tuple[str, ...], Any]]
 # (kind, key) → the version of its stored row, a cleared key's included.

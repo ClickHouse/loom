@@ -167,6 +167,27 @@ async def project(
     return _recording_answer(rs, probe, read, route, backend)
 
 
+async def unserved(
+    src: KnowledgeSource, probe: source_probes.Probe
+) -> KnowledgeSourceTranscription | None:
+    """What the dry run or the owner's check of a connected source that transcribes
+    (`media_sources.transcribes`) is told of its media. Its probe lists as its owner and so
+    answers no count of what it lists
+    (docs/architecture/document-sources.md#access-follows-the-source): the route alone,
+    read as `project` reads it within what is left of the probe's bound, when it is `none`
+    (no transcriber takes the media) or `unpriced` (a remote route with no price takes some
+    of them, which are not transcribed), with nothing counted; None for any other route and
+    past the bound."""
+    try:
+        async with asyncio.timeout_at(probe.deadline):
+            route = (await _route(src))[0]
+    except TimeoutError:
+        return None
+    if route not in ("none", "unpriced"):
+        return None
+    return _answer(_Read(), route, "", backfill_s=0.0, fits=True)
+
+
 def _drive_answer(
     src: KnowledgeSource, read: _Read, route: Route, backend: str
 ) -> KnowledgeSourceTranscription:
@@ -552,4 +573,5 @@ __all__ = [
     "PROJECTION_FILES",
     "Route",
     "project",
+    "unserved",
 ]

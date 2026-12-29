@@ -2016,7 +2016,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     async def _copied(record: str) -> None:
         return None
 
-    async def _sync() -> source_sync.PassResult:
+    async def _sync(**_: Any) -> source_sync.PassResult:
         return source_sync.PassResult()
 
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
@@ -2076,7 +2076,7 @@ def test_under_postgres_a_failed_follow_read_does_not_fail_the_pass(
     from server.knowledge.workers import source_sync as sync_worker
     from server.observability import otel_probes
 
-    async def _sync() -> source_sync.PassResult:
+    async def _sync(**_: Any) -> source_sync.PassResult:
         return source_sync.PassResult()
 
     async def _away(record: str) -> None:

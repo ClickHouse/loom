@@ -399,6 +399,36 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("content-writer",),
         owner="content-writers",
     ),
+    # The embedding drain's shard leases and its worker, whose cases (cases.PLAN) land with
+    # the content profile; the worker also steps the model switches under a lease.
+    Mechanism(
+        name="content embedding drain",
+        protects=(
+            "one process drains a shard's queue at a time, and a vector reaches its writer only"
+            " for a version whose head is still live"
+        ),
+        code=("server/knowledge/app/embed_drain.py",),
+        tests=(),
+        cases={},
+        leases=("content-drain", "content-model-switch"),
+        workers=("content_embed_drain",),
+        owner="ingest-pipeline-at-scale",
+    ),
+    # A content namespace's source sync: its turns' pause on the org's backlog and its org's
+    # turn slots, whose cases (cases.PLAN) land with the content profile.
+    Mechanism(
+        name="content source sync",
+        protects=(
+            "an org's sync turns wait while its embedding or extraction backlog passes its"
+            " bound, losing no change, and a killed turn's slot frees when its lease lapses"
+        ),
+        code=("server/knowledge/app/content_sync.py",),
+        tests=(),
+        cases={},
+        leases=("content-turn-slot",),
+        workers=("knowledge_source_sync", "knowledge_source_requests"),
+        owner="ingest-pipeline-at-scale",
+    ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(
         Mechanism(

@@ -304,6 +304,43 @@ async def test_a_source_the_caller_cannot_read_serves_no_title_address_or_link(
     )
 
 
+async def test_a_per_item_decision_names_only_its_sources_in_the_item_it_governs_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the history of a per-item decision, read in its mirror, names a source in
+    another item of its lineage by title, address, link, speaker or place in a recording,
+    or reads that item's document: its check admitted the caller to the item it governs
+    from alone."""
+    only = _record("v1", "Use the stream", said=T0, at=T0, status="active")
+    edges = [
+        _edge("item.md", said=T0, quotes=(_quote("Ben"),)),
+        _edge("other.md", said=T0 + timedelta(hours=1), quotes=(_quote("Cy"),)),
+    ]
+    facts = {
+        ("team", "item.md"): _facts("item.md", "Storage review"),
+        ("team", "other.md"): _facts("other.md", "Other review"),
+    }
+    reads = _Reads(monkeypatch, [only], edges, facts=facts)
+    history = await decision_history.versions(
+        "acme", "team", KEY, [_row(300)], _guard(), item="item.md"
+    )
+    ((item, other),) = [v.lineage for v in history.versions]
+    assert reads.cited == {"team": {"item.md"}}
+    assert (item.source_title, item.address, item.speaker, item.offset_ms) == (
+        "Storage review",
+        "item.md",
+        "Ben",
+        65_000,
+    )
+    assert (other.source_title, other.address, other.link, other.speaker) == ("", "", "", "")
+    assert (other.offset_ms, other.recording_file) == (None, 0)
+    assert (other.origin, other.said_at, other.stance) == (
+        "meeting",
+        T0 + timedelta(hours=1),
+        "states",
+    )
+
+
 async def test_a_source_serves_the_recording_file_its_offset_counts_from(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -514,7 +551,7 @@ async def test_a_high_decisions_served_statements_are_audited_past_the_page(
     monkeypatch.setattr("server.memory.store.high_memory_ids", high)
     monkeypatch.setattr(curation._audit, "emit_many", emit_many)
     asked = MemoryHistoryInput(org="acme", namespace="team", agent="a", memory_key=KEY)
-    await curation._audit_high_history(asked, page, _guard(), decided)
+    await curation._audit_high_history(asked, page, _guard(), decided, "team")
     label = {"namespace": "team~derived", "input_namespaces": [], "label_set_id": 7}
     named = {
         "memory_key": KEY,
@@ -534,7 +571,7 @@ async def test_a_high_decisions_served_statements_are_audited_past_the_page(
         return set()
 
     monkeypatch.setattr("server.memory.store.high_memory_ids", plain)
-    await curation._audit_high_history(asked, page, _guard(), decided)
+    await curation._audit_high_history(asked, page, _guard(), decided, "team")
     assert emitted == []
 
 
@@ -639,7 +676,7 @@ async def test_a_high_decision_written_again_is_audited_under_its_current_life(
     monkeypatch.setattr("server.memory.store.high_memory_ids", plain)
     monkeypatch.setattr(curation._audit, "emit_many", emit_many)
     asked = MemoryHistoryInput(org="acme", namespace="team", agent="a", memory_key=KEY)
-    await curation._audit_high_history(asked, page, guard, decided)
+    await curation._audit_high_history(asked, page, guard, decided, "team")
     named = {"memory_key": KEY, "memory_id": reborn, audit_label.FIELD: []}
     assert emitted == [
         {**named, "version": 400},
@@ -745,7 +782,7 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
 
     asked: list[str] = []
 
-    async def versions(org: str, namespace: str, key: str, *_a: Any) -> Any:
+    async def versions(org: str, namespace: str, key: str, *_a: Any, **_k: Any) -> Any:
         asked.append(key)
         return decision_history.NO_HISTORY
 

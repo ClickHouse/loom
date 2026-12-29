@@ -65,6 +65,9 @@ DISCUSSION_DECISION = "discussion_decision"
 # The kind of the open decisions whose owner's account was deactivated or removed
 # (`server.memory.app.decision_owners`): one entry a person and namespace.
 DECISION_OWNER_INACTIVE = "decision_owner_inactive"
+# The kind of a collection's per-item decisions no list admits anyone to
+# (`server.memory.app.decision_orphans`): one entry a collection, its count on the entry.
+DECISION_ORPHANED = "decision_orphaned"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
@@ -332,6 +335,19 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         # Listed to the role that settles it: a reader below it is not shown who left.
         listing_role="writer",
+    ),
+    Kind(
+        kind=DECISION_ORPHANED,
+        reason=(
+            "Per-item decisions of the collection can't be served to anyone: the item they "
+            "came from is no longer listed. An admin of the collection deletes them with "
+            "decision.purge_orphaned, or each is served again once its item is listed. One "
+            "entry per collection, its count of them on the entry; it names no decision."
+        ),
+        settle_op="decision.purge_orphaned",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
     ),
     Kind(
         kind="proposal",
@@ -899,8 +915,9 @@ class Entry:
     open_drafts: tuple[OpenDraft, ...] | None = None
     # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
     # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
-    # on the person's first entry, the rows kept for the person; None under every other
-    # kind and on the person's other entries.
+    # on the person's first entry, the rows kept for the person; under `DECISION_ORPHANED`,
+    # the collection's orphaned decisions, a floor when `state` is `capped`; None under every
+    # other kind and on the person's other entries.
     open_count: int | None = None
 
 

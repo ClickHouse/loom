@@ -115,6 +115,13 @@ USER_KEYS_SUBQ = (
 )
 USER_PARENT_KEYS = f"(namespace, memory_key) IN {USER_KEYS_SUBQ}"
 PARENT_KEYS_IN = "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
+
+
+# A user-bound restore can carry links to keys the target has never held.
+def chunk_source_user(parent_keys: str) -> str:
+    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parent_keys}))"
+
+
 # loom.memory_chunks names its parent `parent_memory_key`; same pair, same
 # reason. A chunk carries its writer's `user_id`, which reaches the chunks no
 # parent key names (a conversation's transcript chunks). Users of one namespace
@@ -646,7 +653,8 @@ EVENT_USER_FORMS = (
 # A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
 # for them: its `subject` is a spelling that names the user and nobody else (`naming`),
 # in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
-# no subject that starts with `user:` is matched by the list.
+# no subject that starts with `user:` is matched by the list. The newest-call row of
+# such a subject is matched by the same term.
 EVENT_SUBJECT_USER = (
     f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
 )

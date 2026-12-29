@@ -32,6 +32,7 @@ _QUERY = "how does handler reach writer"
 _ORDER = ["handler", "noise", "writer"]
 _CHAIN = ["handler", "validate", "convert", "serialize", "writer"]
 _ROUTE = ["handler", "writer", "convert", "validate", "serialize"]
+_EIGHT = ["handler", "writer", "validate", "render", "parse", "submit", "archive", "flush"]
 
 
 def _row(name: str, path: str = "") -> dict[str, Any]:
@@ -138,8 +139,10 @@ async def _run(
     method: str = "support",
     query: str = _QUERY,
     prefix: str = "",
+    rows: list[dict[str, Any]] | None = None,
 ) -> list[CodeUnit]:
-    rows = [_row(s) for s in _ORDER]
+    if rows is None:
+        rows = [_row(s) for s in _ORDER]
     return await graph.rank_connected(
         repo,
         "org",
@@ -679,6 +682,48 @@ async def test_failed_edge_read_cancels_its_peer_before_returning(monkeypatch) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+@pytest.mark.parametrize("ninth", ["notify", "notify_client"])
+async def test_a_ninth_eligible_seed_marks_the_same_walk_partial(method: str, ninth: str) -> None:
+    rows = [_row(name) for name in (*_EIGHT, "Other::handler", "writerFactory", "noise")]
+    rows.append(_row("notify", "tests/test_client.py") | {"chunk_id": "test-notify"})
+    query = " ".join([*_EIGHT, "notify"])
+    for clipped in (False, True):
+        if clipped:
+            rows.append(_row(ninth))
+        repo, st = _Repo(), _state()
+        units = await _run(repo, st, query=query, method=method, rows=rows)
+        assert repo.calls == [_EIGHT] * 2 + [["check"]] * 2
+        assert [u.symbol for u in units[:9]] == [*_EIGHT, "check"]
+        assert st.work["connectivity_seeds"] == 8 and st.work[f"connectivity_{method}"] == 1
+        assert not st.work.get("connectivity_sampled")
+        assert st.result.partial == clipped
+        if clipped:
+            assert st.work["connectivity_partial"] == 1
+            assert st.result.partial_reason == "connectivity: seed limit"
+            assert st.result.epistemic == "partial"
+
+
+@pytest.mark.asyncio
+async def test_the_seed_limit_does_not_hide_sampling_or_a_failed_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(globals(), "_ORDER", [*_EIGHT, "notify"])
+    query = " ".join(_ORDER)
+    repo, st = _Repo(), _state()
+    repo.sites.extend(_site(f"a{i}", "handler") for i in range(20))
+    repo.sites.extend(_site("handler", f"b{i}") for i in range(20))
+    await _run(repo, st, query=query)
+    assert st.result.partial_reason == "connectivity: seed limit, neighbors sampled"
+    assert st.work["connectivity_sampled"] == 1
+
+    repo.failure = OSError()
+    failed = _state()
+    assert [u.symbol for u in await _run(repo, failed, query=query)] == _ORDER
+    assert failed.result.partial_reason == "connectivity: unavailable"
+
+
+@pytest.mark.asyncio
 async def test_named_functions_start_the_walk_even_when_partial_matches_rank_first(monkeypatch):
     repo = _Repo()
     repo.sites = [_site("handler", "join"), _site("join", "writer")]
@@ -701,7 +746,7 @@ def test_whole_name_keeps_an_independent_term_that_shares_a_subtoken(query, exac
     units = [unit_from_chunk(_row(name)) for name in (partial, exact)]
     ids = {unit.unit_id: unit.symbol for unit in units}
     for terms in (f"{query} {exact}", f"{exact} {query}"):
-        seeds, _ = graph._roots(terms, units, ids, lambda _: True)
+        seeds, _, _ = graph._roots(terms, units, ids, lambda _: True)
         assert list(seeds) == [exact, partial]
 
 
@@ -722,7 +767,7 @@ def test_a_full_phrase_keeps_one_eligible_type_in_the_head_without_starting_a_wa
     rows.append(_row("DeepRecord"))
     units = [unit_from_chunk(row | {"kind": "class_skeleton"}) for row in rows]
     ids = {row["chunk_id"]: row["symbol_ids"][0] for row in rows if "Ambiguous" not in row["scope"]}
-    seeds, exact = graph._roots(
+    seeds, exact, _ = graph._roots(
         f"where is {phrase} in the data for the model and deep record",
         units,
         ids,
@@ -745,7 +790,7 @@ def test_only_a_selected_whole_function_name_gets_a_reserved_slot():
     ids = {
         row["chunk_id"]: row["symbol_ids"][0] for row in rows if row["scope"] != "Unknown::content"
     }
-    seeds, exact = graph._roots(
+    seeds, exact, _ = graph._roots(
         "how does content reach decode", units, ids, lambda path: path.startswith("src/")
     )
     assert list(seeds) == ["Envelope::content", "decode_body"]
@@ -786,9 +831,9 @@ def test_a_stopword_alone_cannot_connect_an_unrelated_partial_match(phrase):
     names = ["read_headers", f"build_{phrase}", "parse_encoding"]
     units = [unit_from_chunk(_row(name)) for name in names]
     ids = {unit.unit_id: name for unit, name in zip(units, names, strict=True)}
-    seeds, _ = graph._roots(f"headers {phrase} encoding", units, ids, lambda _: True)
+    seeds, _, _ = graph._roots(f"headers {phrase} encoding", units, ids, lambda _: True)
     assert list(seeds) == ["read_headers", "parse_encoding"]
-    seeds, exact = graph._roots(f"headers {names[1]}", units, ids, lambda _: True)
+    seeds, exact, _ = graph._roots(f"headers {names[1]}", units, ids, lambda _: True)
     assert list(seeds) == [names[1], "read_headers"]
     assert exact == {units[1].unit_id}
 
@@ -805,7 +850,7 @@ def test_a_stopword_alone_cannot_connect_an_unrelated_partial_match(phrase):
 def test_skeletons_share_a_slot_and_the_literal_spelling_wins(first, second, query, expected):
     units = [unit_from_chunk(_row(name) | {"kind": "class_skeleton"}) for name in (first, second)]
     ids = {unit.unit_id: unit.symbol for unit in units}
-    _, exact = graph._roots(query, units, ids, lambda _: True)
+    _, exact, _ = graph._roots(query, units, ids, lambda _: True)
     assert exact == {f"chunk-{expected}"}
 
 
@@ -814,11 +859,11 @@ def test_another_partial_match_needs_a_word_the_first_function_did_not_cover(phr
     names = ["get_encoding_from_headers", "default_headers", "adapter_for", "cookies_for_session"]
     units = [unit_from_chunk(_row(name)) for name in names]
     ids = {unit.unit_id: unit.symbol for unit in units}
-    seeds, _ = graph._roots(phrase, units, ids, lambda _: True)
+    seeds, _, _ = graph._roots(phrase, units, ids, lambda _: True)
     assert list(seeds) == names[:1]
-    seeds, _ = graph._roots(f"{phrase} in session", units, ids, lambda _: True)
+    seeds, _, _ = graph._roots(f"{phrase} in session", units, ids, lambda _: True)
     assert list(seeds) == [names[0], names[-1]]
-    seeds, _ = graph._roots(f"{phrase} and default_headers", units, ids, lambda _: True)
+    seeds, _, _ = graph._roots(f"{phrase} and default_headers", units, ids, lambda _: True)
     assert list(seeds) == [names[1], names[0]]
 
 
@@ -827,7 +872,7 @@ def test_partial_seeds_cannot_reuse_a_part_shared_by_two_query_identifiers():
     units = [unit_from_chunk(_row(name)) for name in names]
     ids = {unit.unit_id: unit.symbol for unit in units}
     for count in (2, 3):
-        seeds, _ = graph._roots("read_headers write_headers", units[:count], ids, lambda _: True)
+        seeds, _, _ = graph._roots("read_headers write_headers", units[:count], ids, lambda _: True)
         assert list(seeds) == names[:count:2]
 
 
@@ -835,11 +880,11 @@ def test_partial_seeds_fill_only_missing_allowed_concepts():
     names = ["handlerFactory", "writerFactory", "handler", "writer"]
     units = [unit_from_chunk(_row(name)) for name in names]
     ids = {unit.unit_id: unit.symbol for unit in units}
-    seeds, _ = graph._roots(_QUERY, units, ids, lambda path: path != "src/handler.py")
+    seeds, _, _ = graph._roots(_QUERY, units, ids, lambda path: path != "src/handler.py")
     assert list(seeds) == ["writer", "handlerFactory"]
-    seeds, _ = graph._roots("handlerFactory", units, ids, lambda _: True)
+    seeds, _, _ = graph._roots("handlerFactory", units, ids, lambda _: True)
     assert list(seeds) == ["handlerFactory"]
-    seeds, _ = graph._roots(_QUERY, units[:2], ids, lambda _: True)
+    seeds, _, _ = graph._roots(_QUERY, units[:2], ids, lambda _: True)
     assert list(seeds) == names[:2]
 
 
@@ -997,21 +1042,25 @@ def test_connectivity_bypasses_the_memo_and_binds_the_cursor(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capped", [True, False])
+@pytest.mark.parametrize("gap", ["edge limit", "seed limit", ""])
 async def test_cursor_keeps_graph_gap_or_helper_fan_in(
-    monkeypatch: pytest.MonkeyPatch, capped: bool
+    monkeypatch: pytest.MonkeyPatch, gap: str
 ) -> None:
     monkeypatch.setattr(settings, "code_search_cursor_enabled", True)
     monkeypatch.setattr(settings, "code_trace_log_enabled", False)
     put = Mock()
     monkeypatch.setattr(search_cursor, "put_pool", put)
     repo, st = _Repo(), _state()
-    if capped:
+    query = _QUERY
+    if gap == "edge limit":
         repo.sites.extend(_site("handler", f"target{i}") for i in range(32))
-    st.result.pool = await _run(repo, st)
+    elif gap == "seed limit":
+        monkeypatch.setitem(globals(), "_ORDER", [*_EIGHT, "notify"])
+        query = " ".join(_ORDER)
+    st.result.pool = await _run(repo, st, query=query)
     st.result.units = st.result.pool[:1]
     inp = CodeSearchInput(
-        query=_QUERY, top_k=1, connectivity="support", annotate=False, embedding_model="model"
+        query=query, top_k=1, connectivity="support", annotate=False, embedding_model="model"
     )
     scope = handler._scope_of(inp)
     cursor, _ = handler._issue_search_cursor(
@@ -1039,10 +1088,10 @@ async def test_cursor_keeps_graph_gap_or_helper_fan_in(
             across=across,
         )
         assert page and page.results[0].unit_id == expected.unit_id
-        assert page.partial == capped
-        if capped:
-            assert page.partial_reason == "connectivity: edge limit" and page.epistemic == "partial"
-        elif expected.via == "connectivity":
+        assert page.partial == bool(gap)
+        if gap:
+            assert page.partial_reason == f"connectivity: {gap}" and page.epistemic == "partial"
+        if expected.via == "connectivity":
             assert page.results[0].fan_in == 11
         cursor = page.next_cursor
     assert not cursor

@@ -218,10 +218,13 @@ bug leaves.
    own deduplication token), the `vectors` rows reused from the document's live version by
    input digest and the `embed_queue` rows of the other chunks, under each model the
    namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
-   this process caches it at the batch; the live versions' vectors are read at once; the
-   `access_groups`, `access_members` and `access_principal_groups` rows of every group the
-   batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for each
-   `vectors` row and for each stored vector of a version the batch narrows, widens or
+   this process caches it at the batch, none for a document outside its org's embedding cap
+   ([the embedding drain](content-shards.md#the-embedding-drain)); the `metering` rows of
+   the namespace's counts of chunks without a vector ([unembedded
+   chunks](content-shards.md#unembedded-chunks)); the live versions' vectors are read at
+   once; the `access_groups`, `access_members` and `access_principal_groups` rows of every
+   group the batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for
+   each `vectors` row and for each stored vector of a version the batch narrows, widens or
    restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
    carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
    `content_version` is the writer's clock in nanoseconds, past every version of its
@@ -271,23 +274,25 @@ columns it names to `<erased>` ([erasure](content-shards.md#erasure)).
 
 ## Embedding
 
-The embedder returns each vector to its document's bucket writer
-(`content_writer.submit_vectors`), on this process or forwarded to the holder, every
-bucket's part at once, with what its `vectors` row holds: the int8 values and scale, the
-digest of its embedding input under the version's document key, and its chunk's `hidden`
-flag and passage. A vector whose values are not int8 or not as many as its model's
-`prefix:<dims>:` label names, or whose scale is negative or not finite, is refused where it
-is made (`content_batch.Embedded`), so it never fails the batch it would join. The bucket's
-next batch, `content_writer_batch_seconds` after the first change queued, reads the heads of
-the vectors' documents in step 1's heads statement and inserts each vector as a `vectors`
-row, with its code row, among the rows of step 4, logged with them but for its code row,
-only while its version's newest head is `live`, no entry of the same batch ends it and its
-model is one of the namespace's. A vector whose version stopped being `live` after it was
-queued, or whose model a switch retired (as the batch's cached directory row names the
-models), is dropped, and its caller is told which. A batch of vectors alone writes no head:
-its rows are of versions already committed, and it answers `outcome_unknown` when its lease
-re-check fails. The writer is the only process that inserts vectors, so its lease fences
-embedding as it fences every other write.
+The embedding drain ([content shards](content-shards.md#the-embedding-drain)) returns each
+vector to its document's bucket writer (`content_writer.submit_vectors`), on this process or
+forwarded to the holder, every bucket's part at once, with what its `vectors` row holds: the
+int8 values and scale, the digest of its embedding input under the version's document key,
+and its chunk's `hidden` flag and passage. A vector whose values are not int8 or not as many
+as its model's `prefix:<dims>:` label names (1,024 for an endpoint's model), or whose scale
+is negative or not finite, is refused where it is made (`content_batch.Embedded`), so it
+never fails the batch it would join. The bucket's next batch, `content_writer_batch_seconds`
+after the first change queued, reads the heads of the vectors' documents in step 1's heads
+statement and inserts each vector as a `vectors` row, with its code row, among the rows of
+step 4, logged with them but for its code row, only while its version's newest head is
+`live`, no entry of the same batch ends it and its model is one of the namespace's. A vector
+whose version stopped being `live` after it was queued, or whose model a switch retired (as
+the batch's cached directory row names the models), is dropped, and its caller is told
+which. The batch's `metering` row takes each vector it inserts off its model's count of
+chunks without one. A batch of vectors alone writes no head: its rows are of versions
+already committed, and it answers `outcome_unknown` when its lease re-check fails. The
+writer is the only process that inserts vectors, so its lease fences embedding as it fences
+every other write.
 
 The writer of a namespace's lowest bucket on a shard trains that shard's slice under its
 lease: a batch starts a check of its own, at most one every

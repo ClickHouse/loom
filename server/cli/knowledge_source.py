@@ -47,8 +47,10 @@ copies withheld for a stale access list and documents not stored without one; `l
 not resolve, in words, or the answer as JSON with `--json`. `assign`
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
-`namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2.
+`namespace` widens who reads the copies, and so does a new mail source sent `--access
+namespace` (one sent no `--access` is read per thread) or an assigned namespace source
+first given `--shape`, so each needs `--preview-sha256`: sent without it, the command
+prints the preview and the command that confirms it, and exits 2.
 `--identity-stream` turns on the identity turns that read the source's users and groups,
 and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
@@ -115,6 +117,11 @@ from server.core.hashing import sha256_text
 from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
 from server.knowledge.domain.audience_admission import CONVERSATION_RE
+from server.knowledge.domain.mail_guard import (
+    ATTACHMENT_NAMES,
+    AUTOMATED_SENDERS,
+    EXTERNAL_SENDERS,
+)
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -297,10 +304,12 @@ def _register_assign(ssub: Any) -> None:
         choices=("namespace", "mirrored"),
         default=None,
         help="Who reads the copies: namespace, every reader of the namespace; mirrored, only "
-        "the readers each upload's access list names. Left out: namespace for a new source, "
-        "and an assigned source keeps its own access and bound. Another access switches the "
-        "source: its copies are retired and every document is sent again; a switch to "
-        "namespace needs --preview-sha256",
+        "the readers each upload's access list names. Left out: mirrored for a new mail "
+        "source, namespace for any other new source, and an assigned source keeps its own "
+        "access and bound. Another access switches the source: its copies are retired and "
+        "every document is sent again; a switch to namespace, a new mail source sent "
+        "namespace, and an assigned namespace source first given --shape need "
+        "--preview-sha256",
     )
     p_assign.add_argument(
         "--permission-lag-bound-s",
@@ -348,9 +357,10 @@ def _register_assign(ssub: Any) -> None:
         "--preview-sha256",
         default="",
         metavar="HASH",
-        help="Confirms a switch to --access namespace: the preview_sha256 its --dry-run "
-        "printed. Without it the switch is refused, and its preview is printed with the "
-        "command that confirms it",
+        help="Confirms a switch to --access namespace, a new mail source sent --access "
+        "namespace, or an assigned namespace source first given --shape: the "
+        "preview_sha256 its --dry-run printed. Without it the call is "
+        "refused, and its preview is printed with the command that confirms it",
     )
     _acknowledging(p_assign, "assignment", rights=True)
     p_assign.add_argument(
@@ -1838,6 +1848,40 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         help="A person admin's acknowledgement that the credential's reach cannot be checked "
         "against the named mailboxes; never admits one that reaches more",
     )
+    p.add_argument(
+        "--external-senders",
+        choices=EXTERNAL_SENDERS,
+        default=None,
+        help="Messages from senders outside the organization: include them, keep each turn "
+        "without its body (omit_bodies), or leave them out (exclude). Unless the provider's "
+        "terms allow outside senders' bodies, include keeps no body",
+    )
+    excluding = p.add_mutually_exclusive_group()
+    excluding.add_argument(
+        "--sender-exclusion",
+        action="append",
+        default=None,
+        metavar="ADDRESS_OR_@DOMAIN",
+        help="A sender whose messages are left out, an address or an @domain; repeatable. "
+        "The exclusions given replace the stored list",
+    )
+    excluding.add_argument(
+        "--clear-sender-exclusions",
+        action="store_true",
+        help="Clear the stored sender exclusions",
+    )
+    p.add_argument(
+        "--automated-senders",
+        choices=AUTOMATED_SENDERS,
+        default=None,
+        help="Messages from automated senders: exclude (the default) leaves them out",
+    )
+    p.add_argument(
+        "--attachment-names",
+        choices=ATTACHMENT_NAMES,
+        default=None,
+        help="List attachment names and sizes in each message's turn; content is never read",
+    )
 
 
 def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
@@ -1853,6 +1897,11 @@ def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
         body["mailbox_attestations"] = acts
     if args.acknowledge_wide_credential is not None:
         body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    for field in ("external_senders", "automated_senders", "attachment_names"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
+    if args.sender_exclusion is not None or args.clear_sender_exclusions:
+        body["sender_exclusions"] = list(dict.fromkeys(args.sender_exclusion or []))
     return body
 
 
@@ -1911,7 +1960,8 @@ def _agreed(prompt: str) -> bool:
 
 
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
-    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    """Each mailbox an answer names, with its line, and the refusal of a refused one; then
+    the server's terms line and what it keeps of outside senders' messages, as answered."""
     lines = []
     for m in out.get("mailboxes") or []:
         lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
@@ -1919,6 +1969,10 @@ def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
             lines.append(f"  {m.get('scope_text')}")
         if m.get("refusal"):
             lines.append(f"  {m.get('refusal')}")
+    if text := out.get("mail_terms_line"):
+        lines.append(str(text))
+    if rule := out.get("external_senders_effective"):
+        lines.append(f"external senders in force: {rule}")
     return lines
 
 
@@ -4193,24 +4247,35 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 
 
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
-    """What a previewed switch of a held source's access does, as of the preview: which
-    way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound; for a widening the people who then read them through grants on the
-    namespace and the collections above it and the decisions mined from the copies that
-    move or are mined again (`_decision_lines`), and for a narrowing the grant subjects
-    who lose reach and the decisions it keeps, each where the answer carries it (an older
-    server's answers neither). No line for an answer with no switch."""
+    """What a previewed widening or switch of a source's access does, as of the preview:
+    for a mail source the call makes one every reader of the namespace reads, new or
+    held, that and the people who then read its threads through grants on the namespace
+    and the collections above it; for a switch of a held source, which way, the copies
+    the source holds now, of a mirrored source's those whose list is past its bound, for
+    a widening those people and the decisions mined from the copies that move or are
+    mined again (`_decision_lines`), and for a narrowing the grant subjects who lose reach
+    and the decisions it keeps, each where the answer carries it (an older server's
+    answers neither). No line for an answer with neither."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
+    readers = out.get("readers", 0)
+    reach = (
+        f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
+        "on the namespace and the collections above it."
+    )
+    if not switch and out.get("preview_sha256"):
+        return [
+            f"This widens who reads the copies: every reader of {namespace} reads each "
+            "thread, not only its mailbox's delegates or members, once you confirm.",
+            reach,
+        ]
     if switch == "widen":
-        readers = out.get("readers", 0)
         return [
             f"This widens who reads the copies: every reader of {namespace} reads them once "
             "you confirm.",
             held,
-            f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
-            "on the namespace and the collections above it.",
+            reach,
             *_decision_lines(out.get("decisions"), namespace),
         ]
     if switch == "narrow":
@@ -4296,6 +4361,16 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ack = args.acknowledge_wide_credential
         words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
     words += _switch_flags(args.mining)
+    for flag, given in (
+        ("--external-senders", args.external_senders),
+        ("--automated-senders", args.automated_senders),
+        ("--attachment-names", args.attachment_names),
+    ):
+        if given is not None:
+            words += option(flag, given)
+    for entry in args.sender_exclusion or []:
+        words += option("--sender-exclusion", entry)
+    words += ["--clear-sender-exclusions"] * bool(args.clear_sender_exclusions)
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -4554,6 +4629,11 @@ _CARD_OPTIONS = (
     "attest_mailbox",
     "withdraw_attestation",
     "acknowledge_wide_credential",
+    "external_senders",
+    "sender_exclusion",
+    "clear_sender_exclusions",
+    "automated_senders",
+    "attachment_names",
 )
 
 

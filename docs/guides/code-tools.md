@@ -233,8 +233,23 @@ with `with_sources` for the same reader, organization, namespace and commit.
 A language extension can limit the catalog if it covers every implementation
 hit in the preview. Directory filters disable the lookup. The host compares
 the files with each question and gives more weight to words near a call
-and its possible target. At least one file must be in the preview. The
-other may come from the catalog.
+and its possible target. Each end needs nearby terms from the questions.
+When several candidates call the same leading helper, a single call must
+connect the strongest code passages for both actions. An indexed call
+whose name matches an action can also distinguish the caller. At least
+one file must be in the preview. The other may come from the catalog.
+When only the target appears in the preview, the two questions need
+separate support in code near the caller and target. Repeating the
+called name alone cannot identify a caller. An exact Python helper can
+also identify one calling file when the caller names a shared operand,
+its body calls the helper and its code supports both questions.
+
+When a report names one Python class, a call in the index can connect
+the two questions. The source catalog must verify the declarations and
+a call in the caller's body. One question must match the class being
+constructed or a term shared by the calling method and its target.
+The other needs at least two distinct terms from method names on the
+same class. A matching key alone cannot establish a call.
 
 A result has `caller`, `target` and `basis`. With `indexed_call`, a call
 in the index supports the link. With `unique_name`, a call spelling
@@ -243,12 +258,19 @@ elsewhere. Inspect both files before answering. A missing link, a tie or
 an ineligible preview returns `None`. The suggestion leaves `shortlist`
 and the server response unchanged.
 
-For one question, `choice.candidate_lines(question, sources=index,
+For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+A quoted message can score higher than the code that produces it. When
+that happens, the comparison can reserve a slot for the strongest match
+in code. For two related questions, it can also show alternatives if
+there is no supported caller and target pair. The candidates must contain
+a distinct term from each question. A single search hit that leads or
+ties for the strongest passage keeps its place.
 
 When every hit is a test, the comparison requires a single strongest
 passage with a code match. One test must share its base name with that
@@ -375,7 +397,10 @@ Each item has a `kind` and two inclusive ranges, `origin` and `related`.
 For `indexed_class_call` and `indexed_member_call`, the ranges cover
 the caller and target declarations. For `matching_key_spelling`, they
 cover the named declaration and a short section in another file that
-uses the same spelling. Two sections can match. Inspect the source to
+uses the same spelling. Each section needs eight lines of context inside
+the function or method that reads the key. Two separate sections can
+match. The lookup declines overlapping sections or a repeated spelling
+in the original or displayed section, even in a comment. Inspect the source to
 check binding and runtime behavior. The lookup runs locally and leaves
 the shortlist unchanged.
 

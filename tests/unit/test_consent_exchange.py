@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import (
     aliases,
+    attempts,
     authz,
     consent,
     fail_closed,
@@ -265,6 +266,24 @@ def test_the_refresh_grant_exchanges_for_a_token_each_time_with_a_fresh_key_proo
         claims = _decode(r.json()["access_token"])
         assert (claims["sub"], claims["act"]) == ("ada", {"sub": "sa:helpdesk"})
     assert bed.consent_reads == 3 and bed.outcomes == ["issued"] * 3
+
+
+def test_a_delegation_exchange_takes_its_check_slot_under_the_org_of_its_bot(
+    bed: Bed, auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check slot of a delegation exchange counts under another key than
+    the org of the bot its key proved."""
+    held_at: list[dict[str, int]] = []
+    count = auth_attempts.query_all
+
+    async def counted(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        held_at.append(dict(attempts._slots().held))
+        return await count(sql, params)
+
+    monkeypatch.setattr(auth_attempts, "query_all", counted)
+    r = _exchange(bed, _grant(bed))
+    assert r.status_code == 200, r.text
+    assert held_at and all(held == {"acme": 1} for held in held_at), held_at
 
 
 def test_a_token_never_outlives_the_consent(bed: Bed) -> None:
