@@ -193,6 +193,9 @@ async def test_the_live_rows_must_name_both_verified_endpoints(
         ("the scale,", "the scale and the format,"),
         ("that scale", "the resulting scale"),
         ("use that", "use  that"),
+        ("it use", "the video use"),
+        ("it use", "the thumbnail use"),
+        ("it use", "it actually use"),
     ],
 )
 async def test_an_unsupported_request_cannot_bypass_the_argument_check(
@@ -235,3 +238,23 @@ def test_only_the_selected_class_can_hide_its_method(store: str) -> None:
 def test_a_global_function_is_not_a_method() -> None:
     text = _INLINE.replace("class Thumbnail:\n", "class Thumbnail:\n    global show\n")
     _check({**_FILES, _RENDER: text}, _ASK, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("def __init__(self): self.show = lambda image: image.copy()", ()),
+        ("def __getattribute__(self, name): return other", ()),
+        ("def __init__(self): self.label = 'small'", _PAIR),
+    ],
+)
+def test_inherited_attribute_with_an_indexed_call(method: str, expected: tuple[str, ...]) -> None:
+    base = "class Base:\n    " + method + "\n"
+    for alias in ("Base", "Parent"):
+        before = base + ("Parent=Base\n" if alias == "Parent" else "")
+        text = _INLINE.replace("class Thumbnail:", before + "class Thumbnail(" + alias + "):")
+        _check({**_FILES, _RENDER: text}, _ASK, expected, links=((0, 3, 1, 0),))
+    imported = "from .base import Base as Parent\n" + _INLINE.replace(
+        "class Thumbnail:", "class Thumbnail(Parent):"
+    )
+    _check({**_FILES, _RENDER: imported, "lib/base.py": base}, _ASK, expected, links=_LINK)

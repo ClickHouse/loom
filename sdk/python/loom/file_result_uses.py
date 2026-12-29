@@ -185,7 +185,9 @@ def request(query: str, terms: _Terms) -> _Flow | None:
 
 def asks_about_result(query: str, terms: _Terms) -> bool:
     """An unsupported spelling or extra operand still needs an argument check."""
-    if len(query) > 256 or not re.search(r"\bwhere\s+does\s+it\s+use\b.+\bto\b", query, re.I):
+    if len(query) > 256 or not re.search(
+        r"\bwhere\s+does\s+[^?.]+?\buse\b.+\bto\b", query, re.I | re.S
+    ):
         return False
     if len(re.findall(r"\bwhere\b", query, re.I)) < 2:
         return False
@@ -614,7 +616,13 @@ def _generator(fn: ast.FunctionDef) -> bool:
 class ResultIndex:
     """Reduce candidate call sites once while building the handoff index."""
 
-    def __init__(self, catalog: FileCatalog, sources: Mapping[str, str], terms: _Terms) -> None:
+    def __init__(
+        self,
+        catalog: FileCatalog,
+        sources: Mapping[str, str],
+        terms: _Terms,
+        trees: dict[str, ast.Module],
+    ) -> None:
         self._catalog = catalog
         self._sources = sources
         self._terms = terms
@@ -631,7 +639,7 @@ class ResultIndex:
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
-        self._overrides = cache(file_local_calls._writes)
+        self._methods = cache(lambda: file_local_calls.method_scope(sources, trees))
         # Capturing the index here would keep the checkout alive in a cycle.
         replacements = self._replacements
         self._changed_fields = cache(
@@ -855,12 +863,8 @@ class ResultIndex:
                 or fn.name in self._scope(tree).redirected
                 or (
                     cls
-                    and (
-                        not self._overrides(tree).isdisjoint(
-                            {"*", fn.name, owner + "::*", owner + "::" + fn.name}
-                        )
-                        or self._bindings(cls)["__getattribute__"]
-                    )
+                    and self._catalog._links
+                    and ((scope := self._methods()) is None or scope.hidden(link.caller))
                 )
             ):
                 return None

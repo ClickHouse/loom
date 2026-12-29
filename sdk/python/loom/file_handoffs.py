@@ -294,11 +294,11 @@ def handoffs(
     spans = {}
     tails = TailIndex(catalog)
     conflicts = file_conflicts.ConflictIndex(catalog)
-    returns = file_result_uses.ResultIndex(catalog, sources, terms)
+    returns = file_result_uses.ResultIndex(catalog, sources, terms, trees)
     budget = 384 * 1024
     for path in sorted(paths):
         try:
-            tree = trees.get(path) or ast.parse(sources[path])
+            tree = file_local_calls.source_tree(path, sources, trees)
         except (ValueError, SyntaxError, OverflowError, RecursionError):
             return Calls()
         conflicts.scope(path, tree)
