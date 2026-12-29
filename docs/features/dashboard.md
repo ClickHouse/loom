@@ -4040,11 +4040,11 @@ The To decide tabs, in order:
 - **Skills**: the skill drafts that wait for review.
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).
-- **Duplicates** lets writers and admins preview and merge similar memories from one
-  agent. Select the agent under **Near-duplicates to merge**. If the list fails,
-  choose **Retry**. Only admins can review exact copies of memories and documents
-  or run repairs. At the limit, **Review the 50 largest groups** previews the
-  loaded groups. Otherwise choose **Review all duplicate memories**. Each selected
+- **Duplicates** lets writers and admins with access to the whole namespace preview
+  and merge similar memories from one agent. Select the agent under **Near-duplicates to merge**.
+  If the list fails, choose **Retry**. The dashboard shows duplicate lists and repairs to
+  admins. An admin with access to only part of the namespace can still review duplicate documents.
+  At the limit, **Review the 50 largest groups** previews the loaded groups. Otherwise choose **Review all duplicate memories**. Each selected
   group lists the memory to keep and the copies to delete. Keep the canonical memory or the newest
   by first write time. Uncheck any group to leave it alone. This needs no model.
   **Preview merges** skips memories in open conflicts and values kept with

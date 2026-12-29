@@ -281,6 +281,7 @@ describe("DuplicatesPanel", () => {
     expect(screen.getByText("Keep original")).toBeVisible();
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     expect(screen.getByText("Several memories share the latest write time.")).toBeVisible();
+    expect(screen.queryByText("Select at least one group.")).toBeNull();
     expect(screen.getByText("original", { selector: "strong" })).toBeVisible();
     expect(screen.getByRole("button", { name: "No copies selected" })).toBeDisabled();
     expect(screen.queryByRole("checkbox", { name: "Include group for original" })).toBeNull();
@@ -843,7 +844,14 @@ async function previewed(preview: api.ConsolidationPreview, user = "") {
   await pickAgent();
   if (user) await userEvent.type(screen.getByLabelText("User"), user);
   await userEvent.click(button);
-  await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledWith(scope, "claude-code", user.trim()));
+  await waitFor(() =>
+    expect(api.consolidateMemories).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      user.trim(),
+      expect.objectContaining({ signal: expect.anything() }),
+    ),
+  );
 }
 
 /** The note under the agent and the user, for a preview of no user's memories or of `user`'s. */
@@ -969,7 +977,13 @@ describe("Near-duplicates to merge", () => {
     const reads = vi.mocked(api.listMemoryDuplicates).mock.calls.length;
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(2)], "");
+    expect(api.consolidateApply).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      [cluster(2)],
+      "",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
     expect(await screen.findByText("Merged into city/2; 2 memories deleted.")).toBeInTheDocument();
     // A merged cluster has no checkbox; the other keeps its own, still not ticked.
     expect(screen.queryByRole("checkbox", { name: "Merge into city/2" })).toBeNull();
@@ -1152,7 +1166,10 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
     await userEvent.click(await mergeButton(2));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(api.consolidateApply).mock.calls[0][4]?.signal;
+    expect(signal?.aborted).toBe(false);
     cleanup();
+    expect(signal?.aborted).toBe(true);
     await act(async () => answer({ clusters: [answerOf(cluster(1)), notReached(cluster(2))] }));
     expect(api.consolidateApply).toHaveBeenCalledTimes(1);
     expect(toast).not.toHaveBeenCalled();
@@ -1320,7 +1337,13 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(1)], "u-42");
+    expect(api.consolidateApply).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      [cluster(1)],
+      "u-42",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
     expect(api.consolidateMemories).toHaveBeenCalledTimes(1);
   });
 
@@ -1331,7 +1354,13 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(1)], "u-42");
+    expect(api.consolidateApply).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      [cluster(1)],
+      "u-42",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
   });
 
   // Fails when a preview made for one user stays on screen, mergeable, under another's name.
@@ -1342,6 +1371,7 @@ describe("Near-duplicates to merge", () => {
     await waitFor(() => expect(screen.queryByText("Lives in city 1.")).toBeNull());
     expect(screen.queryByRole("button", { name: /Merge selected/ })).toBeNull();
     expect(screen.getByLabelText("User")).toHaveValue("u-420");
+    expect(vi.mocked(api.consolidateMemories).mock.calls[0][3]?.signal?.aborted).toBe(true);
     expect(api.consolidateApply).not.toHaveBeenCalled();
   });
 

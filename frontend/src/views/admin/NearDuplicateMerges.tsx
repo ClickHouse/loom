@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -103,8 +103,8 @@ export function NearDuplicateMerges({
   const [results, setResults] = useState<Record<string, ConsolidationApplyResult>>({});
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<unknown>(null);
-  // The preview in force: an answer to an earlier one, or for another agent or user, is dropped.
-  const run = useRef(0);
+  // A preview and its merge calls belong to one agent, user and namespace.
+  const run = useRef<AbortController | null>(null);
   // Whether the health answer says the server runs no LLM job, when memory.consolidate
   // refuses with LLM_DISABLED: no preview, and no Retry of one. Absent (a server a release
   // behind) or not read yet, the preview stays offered.
@@ -115,7 +115,8 @@ export function NearDuplicateMerges({
   }, []);
 
   const discard = () => {
-    run.current += 1;
+    run.current?.abort();
+    run.current = null;
     setPreview(null);
     setPreviewing(false);
     setPreviewError(null);
@@ -124,14 +125,8 @@ export function NearDuplicateMerges({
     setMergeError(null);
   };
 
-  // The panel is keyed by namespace. A confirmation or batch from a closed
-  // panel must not start another merge.
-  useEffect(
-    () => () => {
-      run.current += 1;
-    },
-    [],
-  );
+  // Closing this panel must stop the request client's retry after a busy response too.
+  useLayoutEffect(() => () => run.current?.abort(), []);
   useAbortableEffect(
     (signal, live) => {
       setAgents(null);
@@ -161,15 +156,17 @@ export function NearDuplicateMerges({
 
   const runPreview = async () => {
     discard();
-    const mine = run.current;
+    const controller = new AbortController();
+    run.current = controller;
+    const { signal } = controller;
     setPreviewing(true);
     try {
-      const answer = await consolidateMemories(scope, agent, user.trim());
-      if (run.current === mine) setPreview(answer);
+      const answer = await consolidateMemories(scope, agent, user.trim(), { signal });
+      if (!signal.aborted) setPreview(answer);
     } catch (e) {
-      if (run.current === mine) setPreviewError(e);
+      if (!signal.aborted) setPreviewError(e);
     } finally {
-      if (run.current === mine) setPreviewing(false);
+      if (!signal.aborted) setPreviewing(false);
     }
   };
 
@@ -197,7 +194,8 @@ export function NearDuplicateMerges({
 
   const merge = async () => {
     const n = chosen.length;
-    const mine = run.current;
+    const signal = run.current?.signal;
+    if (!signal || signal.aborted) return;
     // Held from the click, so no preview and no other agent starts under the confirmation.
     setMerging(true);
     const answered: Record<string, ConsolidationApplyResult> = {};
@@ -211,17 +209,17 @@ export function NearDuplicateMerges({
         confirmLabel: "Merge",
         danger: true,
       });
-      if (!ok || run.current !== mine) return;
+      if (!ok || signal.aborted) return;
       // Only now: a declined confirmation sends nothing, so an earlier failure's reason stays.
       setMergeError(null);
       let pending = chosen;
       while (pending.length > 0) {
         const batch = pending.slice(0, CONSOLIDATE_APPLY_MAX);
-        const answer = await consolidateApply(scope, agent, batch, user.trim());
+        const answer = await consolidateApply(scope, agent, batch, user.trim(), { signal });
         for (const r of answer.clusters ?? []) answered[r.cluster_hash] = r;
         // The preview these clusters came from is gone (another namespace was opened):
         // nothing more of it is sent, and its answers have no card to land on.
-        if (run.current !== mine) return;
+        if (signal.aborted) return;
         setResults((prev) => ({ ...prev, ...answered }));
         const reached = new Set(
           batch.map(hashOf).filter((hash) => answered[hash] !== undefined && !notReached(answered[hash])),
@@ -246,9 +244,9 @@ export function NearDuplicateMerges({
       toast(message, merged === n ? "ok" : "info");
     } catch (e) {
       // The request's clusters and the unsent ones stay ticked.
-      if (run.current === mine) setMergeError(e);
+      if (!signal.aborted) setMergeError(e);
     } finally {
-      if (run.current === mine) {
+      if (!signal.aborted) {
         setMerging(false);
         if (Object.keys(answered).length > 0) onDone();
       }

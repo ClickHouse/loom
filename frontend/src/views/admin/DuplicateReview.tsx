@@ -192,7 +192,7 @@ export function DuplicateReview({
             the canonical memory” to keep the original or cancel to compare copies individually.
           </p>
         )}
-        {!busy && (
+        {!busy && plans.length > 0 && (
           <p className="mt-3 text-sm" role="status">
             {selected.length === 0
               ? "Select at least one group."

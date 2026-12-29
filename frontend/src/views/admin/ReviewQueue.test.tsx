@@ -2215,7 +2215,7 @@ describe("ReviewQueue", () => {
     await userEvent.click(await screen.findByText("Find a queue by task", {}, WAIT));
     const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
     expect(tasks.getByText("Duplicates").parentElement).toHaveTextContent(
-      "Writers can merge similar memories. Admins manage exact copies and repairs.",
+      "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.",
     );
     await userEvent.click(tasks.getByText("Duplicates"));
     expect(await screen.findByText("Near-duplicates to merge", {}, WAIT)).toBeVisible();
@@ -4286,13 +4286,19 @@ describe("ReviewQueue", () => {
     // Neither tab issues a read until it opens.
     expect(await screen.findByRole("tab", { name: /Proposals/ }, WAIT)).toBeInTheDocument();
     expect(listProposals).not.toHaveBeenCalled();
-    expect(screen.getByRole("tab", { name: /Duplicates/ })).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /Duplicates/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+    expect(await screen.findByRole("tab", { name: /Duplicates/ }, WAIT)).toBeVisible();
     expect(listMemoryAgents).not.toHaveBeenCalled();
     cleanup();
     window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
     render(<ReviewQueue />);
     expect(
-      await screen.findByText("Writers can merge similar memories. Admins manage exact copies and repairs.", {}, WAIT),
+      await screen.findByText(
+        "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.",
+        {},
+        WAIT,
+      ),
     ).toBeVisible();
     expect(await screen.findByText("Near-duplicates to merge", {}, WAIT)).toBeVisible();
     expect(listMemoryAgents).toHaveBeenCalled();
@@ -4307,25 +4313,49 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
   });
 
+  it("hides a cached admin count when a writer opens the merge panel from Browse", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1, duplicate: 3 }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent("Duplicates3");
+    act(() => useStore.setState({ myNamespaces: [member("ns-a", "writer"), member("ns-b", "writer")] }));
+    resetNamespaceRoleCache();
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /Duplicates/ })).toBeNull(), WAIT);
+    await openBrowse(/Duplicates/);
+    expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent(/^Duplicates$/);
+    expect(await screen.findByText("Near-duplicates to merge", {}, WAIT)).toBeVisible();
+    expect(listMemoryDuplicates).not.toHaveBeenCalled();
+  });
+
   it("drops repairs and copies when an admin becomes a writer and removes merges for a viewer", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await user.click(await screen.findByRole("tab", { name: /Duplicates/ }, WAIT));
+    expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent("Duplicates3");
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
     act(() => {
       useStore.setState({ myNamespaces: [member("ns-a", "writer"), member("ns-b", "writer")] });
     });
     resetNamespaceRoleCache();
     expect(
-      await screen.findByText("Writers can merge similar memories. Admins manage exact copies and repairs.", {}, WAIT),
+      await screen.findByText(
+        "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.",
+        {},
+        WAIT,
+      ),
     ).toBeVisible();
     expect(screen.queryByText("Repairs")).toBeNull();
     expect(screen.getByText("Near-duplicates to merge")).toBeVisible();
+    expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent(/^Duplicates$/);
     act(() => useStore.setState({ myNamespaces: [member("ns-a", "viewer"), member("ns-b", "viewer")] }));
     resetNamespaceRoleCache();
     expect(await screen.findByText("Needs writer on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent(/^Duplicates$/);
     expect(screen.queryByText("Near-duplicates to merge")).toBeNull();
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
   });

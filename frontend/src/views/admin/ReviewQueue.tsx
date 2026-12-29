@@ -261,7 +261,7 @@ type QueueTab =
   | "entity_suggestions"
   | "labelled"
   | "other";
-const WRITER_MERGES = "Writers can merge similar memories. Admins manage exact copies and repairs.";
+const WRITER_MERGES = "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.";
 
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
@@ -790,7 +790,11 @@ export function ReviewQueue() {
         : typeof labelledCount === "number"
           ? { n: labelledCount + requestsCount, capped: false, settleRole: "" }
           : "unknown";
-  const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
+  const workOf = (kinds: readonly string[]): ReturnType<typeof tabWork> => {
+    // The namespace's cached count can outlive admin access. It never counts potential merges.
+    if (kinds.includes("duplicate") && roleKnown && copiesReason) return "hidden";
+    return kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds);
+  };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");

@@ -30,23 +30,23 @@ export function unmetSetup(setup: CuratorSetup[] | undefined, mode: string | und
 export function curatorAllowance(budget: CuratorBudget): string {
   if (budget.unavailable) return "The namespace's daily cost cap could not be read.";
   if (budget.cap_usd <= 0) return "This namespace has no daily cost cap, so the curator's model calls are not capped.";
-  return `The curator's model calls may spend up to $${budget.curator_cap_usd.toFixed(2)} in 24 hours, its share of this namespace's $${budget.cap_usd.toFixed(2)} daily cost cap.`;
+  return `The daily limit for Curator’s model calls is $${budget.curator_cap_usd.toFixed(2)} within this namespace’s $${budget.cap_usd.toFixed(2)} daily limit.`;
 }
 
 // Setup titles describe success. Reading one as a status can say an inactive worker is on.
 const MISSING = new Map([
   ["deployment_on", "Scheduled reviews are disabled for this deployment"],
-  ["fleet_ready", "Some servers still need a version that supports Curator"],
+  ["fleet_ready", "All servers must support scheduled reviews"],
   ["mode", "Scheduled reviews are off in this namespace"],
-  ["restricted_serve", "Workers cannot read namespaces with this classification"],
+  ["restricted_serve", "Workers need permission to read this namespace"],
   ["provider", "No model provider is configured for this deployment"],
-  ["model_on", "Model calls are off for this organization"],
-  ["under_cap", "Curator has reached its share of the daily spending limit"],
-  ["guide", "This namespace has no team guide"],
+  ["model_on", "The organization must allow model calls"],
+  ["under_cap", "Curator needs budget for model calls. Check the namespace’s daily limit and Curator’s share"],
+  ["guide", "Curator needs a team guide in this namespace"],
   ["gaps_on", "Knowledge gaps are off for this deployment"],
-  ["capture_on", "This namespace does not save the text of searches"],
-  ["shared_documents", "This namespace has no shared document"],
-  ["under_draft_cap", "The queue of drafted answers is full"],
+  ["capture_on", "This namespace must allow saving search text"],
+  ["shared_documents", "Curator needs a shared document in this namespace"],
+  ["under_draft_cap", "Curator needs room in the queue of drafted answers"],
 ]);
 
 function missing(setup: CuratorSetup) {
