@@ -1629,6 +1629,9 @@ test("compact traceback questions send only the two Python function names", () =
 test("compact traceback comparisons do not take over unrelated lookup routes", () => {
   const plan = { compact: true };
   for (const [question, op, name] of [
+    ["Which file formats the Python traceback?", "code.search", undefined],
+    ["Which functions are on the call path from open_cart to traceback?", "code.edit_context", "open_cart"],
+    ["Where is candidate defined? The traceback points to line 7.", "code.symbol", "candidate"],
     ["Where is read_row defined? The traceback points to line 7.", "code.symbol", "read_row"],
     ["Who calls scan_row? The traceback mentions line 7.", "code.callers", "scan_row"],
     ["Fix src/cart.py:80 and resolve the traceback at line 80.", "code.symbol", "src/cart.py:80"],
@@ -1648,6 +1651,8 @@ test("compact traceback comparisons outside the supported syntax cannot become a
     "Traceback: ValueError: bad width at #7. The candidates are scan_row and read_row. Which file matches?",
     'line  7 raised ValueError("bad width"). It came from either scan_row or read_row. Which file matches?',
     'A traceback shows "bad width". Which of scan_row and read_row failed?',
+    'A traceback says line 7 raised ValueError("bad width"). It came from scan_row or read_row. Which function raised it?',
+    'A traceback says line 7 raised ValueError("bad width"). Possible candidates: scan_row and read_row. What is the cause?',
     "Traceback: #7 in scan_row or read_row. Which file is it?",
   ])
     assert.equal(codeLookup(question, "", { compact: true }), null, question);

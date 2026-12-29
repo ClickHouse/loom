@@ -2373,7 +2373,8 @@ test("compact traceback evidence requires a resolved pair from a complete batch"
   for (const changes of [
     { cut: {} },
     { truncated: true },
-    { names_left: ["x"] },
+    { names_not_read: ["x"] },
+    { names_not_listed: 1 },
     { definitions: [...reply.definitions, numberedRow("other", 2)] },
     { edit_targets: [] },
     { edit_targets: [second, first] },
@@ -2381,6 +2382,7 @@ test("compact traceback evidence requires a resolved pair from a complete batch"
       { name: "other" },
       { status: "missing" },
       { candidates: [{}] },
+      { picked_by: "same_dir" },
       { resolved_by: "same_file" },
       { definition_indices: [0] },
       { definition_indices: [0, 1] },

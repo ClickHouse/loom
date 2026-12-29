@@ -208,7 +208,7 @@ function tracebackText(lookup, response, repo, token) {
     units.length !== 2 ||
     !Array.isArray(targets) ||
     targets.length !== 2 ||
-    response.names_left?.length ||
+    response.names_not_read?.length ||
     response.names_not_listed
   )
     return "";
@@ -220,6 +220,7 @@ function tracebackText(lookup, response, repo, token) {
     if (
       target?.name !== names[i] ||
       target?.status !== "resolved" ||
+      target?.picked_by ||
       target?.resolved_by ||
       target?.ambiguous ||
       target?.candidates?.length ||

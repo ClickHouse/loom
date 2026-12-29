@@ -175,9 +175,9 @@ function tracebackLookup(prompt, token) {
   // Preserve ordinary definitions, callers and debugging questions. Only
   // comparisons can take the two-name route or need its refusal.
   const compare =
-    /\b(?:either|candidates?|which\s+(?:one|of)|(?:which|what)\s+(?:(?:one|single|python|source)\s+)*file\b|functions\s+are)\b/i.test(
-      prompt,
-    );
+    /\b(?:(?:candidates|functions)\s*(?:are\b|:)|which\s+(?:one\s+)?of)\s*\S+\s+(?:and|or)\s+\S/iu.test(prompt) ||
+    (/\S\s+or\s+\S/iu.test(prompt) &&
+      /\b(?:either|which|whether|raised|candidates|came from|line\s+\d+)\b|#\d/iu.test(prompt));
   if (!compare) return undefined;
   if (!/\b(?:trace\s*back|stack\s*trace|backtrace)s?\b/i.test(prompt))
     return /\bline\s+\d+\b/i.test(prompt) && /\b(?:raise[ds]?|throws?|threw|exception|[a-z]+Error)\b/i.test(prompt)
