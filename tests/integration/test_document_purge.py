@@ -8,13 +8,14 @@ the chunk version it saved as its own clock stamp and sent no document row for, 
 other row.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
-a read that still serves a removed document, an original or a vector copy left, a
-remaining document a search through the rebuilt index does not find, a
-document written again at the address losing its live version (before the purge or while
-it runs), a re-upload queued since the removal losing its job, a live head still carrying
-the removed `doc_id` read as written again, a record marked `purged` while a row is left,
-a per-item label set still holding the document or read whole again once its items are
-cited again, and an audit row that carries the title or the address.
+a read that still serves a removed document, an original or a vector copy left, a vector
+copy of a version with no chunk row left, a remaining document a search through the
+rebuilt index does not find, a document written again at the address losing its live
+version (before the purge or while it runs), a re-upload queued since the removal losing
+its job, a live head still carrying the removed `doc_id` read as written again, a record
+marked `purged` while a row is left, a per-item label set still holding the document or
+read whole again once its items are cited again, and an audit row that carries the title
+or the address.
 
 Each case runs the worker's batch on its own records, not a pass, so another test's
 records are left alone. Skips without LOOM_CH_HOST.
@@ -738,6 +739,33 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     purged_hits = await through_the_index(purged_text)
     assert kept_hits[:1] == [kept]
     assert uri not in purged_hits
+
+
+async def test_a_purge_deletes_the_vector_copies_of_a_version_with_no_chunk_row(
+    ch_client: Any,
+) -> None:
+    """A removed document's version that `loom.chunk_ivf` alone holds rows of, with no
+    chunk row and no retirement row: the batch reads the version from the copies and
+    deletes them, the address holds no row and its record reads `purged`."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/copied.md"
+    await _add(org, ns, uri, "The copied text names a customer.")
+    stored = _left(ch_client, org, ns, uri)
+    # a namespace that stores no copy row would pass below with nothing to delete
+    assert stored.get("chunks") and stored.get("chunk_ivf"), stored
+    ch_client.command(
+        "DELETE FROM loom.chunks WHERE org = {o:String} AND namespace = {n:String}"
+        " AND source_uri = {u:String} SETTINGS lightweight_deletes_sync = 2",
+        parameters={"o": org, "n": ns, "u": uri},
+    )
+    await _remove(org, ns, uri)
+    held = _left(ch_client, org, ns, uri)
+    assert held.get("chunk_ivf") == stored["chunk_ivf"], held
+    assert not {"chunks", "chunk_supersessions"} & set(held), held
+
+    assert await _purge(org, ns) == (1, 0, 0)
+    await _gone(ch_client, org, ns, uri)
+    (record,) = await _records(org, ns, "purged")
+    assert record.source_uri == uri
 
 
 def _hold_document(ch_client: Any, org: str, ns: str, uri: str) -> None:

@@ -77,6 +77,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _NONE,
         "sources' update and remove, whose own scopes hold; reads of copies and registrations",
     ),
+    "server.knowledge.app.content_sync": (
+        _NONE,
+        "turn_feed hands the mirror turn its feed, which sends under source_sync._sync_turn",
+    ),
     "server.knowledge.app.crawl_authority": (_UNDER, "source_sync._sync_turn, the op's scope"),
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
@@ -103,6 +107,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "_presenter_scope: sync_scope on each presenter's own connection",
     ),
     "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
+    "server.knowledge.app.permission_feeds": (_UNDER, "source_sync._sync_turn: a mirror turn's"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer; lookup: on each credential's",

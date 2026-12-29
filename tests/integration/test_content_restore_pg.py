@@ -8,8 +8,9 @@ serving shard's by its UUID, and kept whole where its `placement` table does not
 read of the logs ends at its bytes and reads only the payloads it returns, and a run stopped
 midway comes back the same when started again; one org's namespaces come back in place, its
 usage rows since the backup kept and its count of live documents exact, while another org's
-rows on the shard stay as they were; a batch whose outcome no record names is replayed, and
-a user erasure that may have missed it ends its versions again; the queue rows the drain
+rows on the shard stay as they were; either run gives the permission feeds of the namespaces
+it restored a gap, and no other; a batch whose outcome no record names is replayed, and a
+user erasure that may have missed it ends its versions again; the queue rows the drain
 settled after the backup stay settled, and its next pass sends nothing and leaves the
 replaced shard out; a queue row the replay puts back beside a parked row under its model is
 deleted and the parked row kept; a namespace a drop took after the run read it is refused,
@@ -50,13 +51,21 @@ from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.org_lists import GENERATION
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import batch_logs, content_postings, embed_queue, mirrors, shard_writes
+from server.knowledge.store import (
+    batch_logs,
+    content_postings,
+    embed_queue,
+    mirrors,
+    permission_feeds,
+    shard_writes,
+)
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import org_lists as org_lists_store
+from server.knowledge.store.permission_feeds import FeedKey
 from server.settings import settings
 from server.workers import pass_context
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
@@ -308,9 +317,13 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         moved.writer_buckets - 1,
         shards.pooled[1],
     )
-    # A listing of a source mirrored into the namespace, which the restore makes stale.
+    # A listing of a source mirrored into the namespace, which the restore makes stale, and
+    # the source's feed row, which it gives a gap.
     listed_at = datetime.now(UTC)
-    await mirrors.record_listing(org, "docs", str(uuid.uuid4()), "drive", listed_at)
+    mirrored = str(uuid.uuid4())
+    await mirrors.record_listing(org, "docs", mirrored, "drive", listed_at)
+    feed = FeedKey(org, "docs", mirrored)
+    await permission_feeds.listed(feed, started_at=listed_at, cursor="c0")
     served = await _rows(old, entry)
     await refresh_term_stats([lost])
     assert {r["shard"] for r in await _rollup(entry)} == {lost}
@@ -351,6 +364,9 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
             {"org": org},
         )
         assert [r["started_at"].year for r in stale] == [1970]
+        row = await permission_feeds.read(feed)
+        assert row is not None and row.gap_at is not None and row.gap_at > listed_at
+        assert (row.cursor, row.t0) == ("c0", listed_at)
 
         content_directory.clear()
         back = await content_directory.read_for_write(org, "docs")
@@ -430,6 +446,10 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     )
     for e in (a, b):
         assert await cw.submit(e, [_write(e, FIRST, "first notes")]) == [None]
+    listed_at = datetime.now(UTC)
+    feeds = {e.org: FeedKey(e.org, e.namespace, str(uuid.uuid4())) for e in (a, b)}
+    for key in feeds.values():
+        await permission_feeds.listed(key, started_at=listed_at, cursor="c0")
     await _backed_up(monkeypatch, shard_id)
     for e in (a, b):
         assert await cw.submit(e, [_write(e, SECOND, "second notes")]) == [None]
@@ -474,6 +494,11 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     other = await content_directory.read_for_write(b.org, "docs")
     assert (other.state, other.generation) == ("active", b.generation)
     assert await _run_row(shard_id, a.org) == {"step": "done", "target": 0}
+    # The restored org's feed takes a gap; the other org's keeps its evidence.
+    restored = await permission_feeds.read(feeds[a.org])
+    untouched = await permission_feeds.read(feeds[b.org])
+    assert restored is not None and restored.gap_at is not None
+    assert untouched is not None and untouched.gap_at is None
     databases = await c.query_all("SELECT name FROM system.databases")
     scratch = f"{(await content_directory.get_shard(shard_id)).database}_restore"
     assert not [r["name"] for r in databases if r["name"].startswith(scratch)]

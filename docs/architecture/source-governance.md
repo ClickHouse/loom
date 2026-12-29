@@ -1248,7 +1248,7 @@ namespace matches no row of another. A rotated root secret, or an absorb under a
 org name, gives every address another value, and a check matches no row written before
 it. A row an earlier build wrote names the address by its sha256 (`address_sha256`,
 `address_sha256s`, `released_sha256s`), and the check and the dashboard still read it
-([rolling upgrades](rolling-upgrades.md), rule 1085).
+([rolling upgrades](rolling-upgrades.md), rule 1087).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
 namespace, event type and pass id, and for a removal or a deferral by cause too: one pass

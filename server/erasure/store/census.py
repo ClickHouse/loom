@@ -125,6 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    WINDOW_NS_HAS,
     chunk_source_user,
     table_session_pred,
     user_params,
@@ -224,8 +225,9 @@ class Substrate:
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
-    # (`SHADOW_CLUSTERS_EQ`). The table still holds a namespace's rows under that column
-    # (`namespace_tables`).
+    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere whose window names a
+    # memory row of the namespace (`WINDOW_NS_HAS`). The table still holds a namespace's
+    # rows under that column (`namespace_tables`).
     ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -580,6 +582,7 @@ _CENSUS: tuple[Substrate, ...] = (
         USER_PRECEDENT_KEYS,
         "ask_precedents.delete",
         "ask_precedents.delete",
+        ns_also=WINDOW_NS_HAS,
     ),
     Substrate(
         "loom.llm_response_cache",

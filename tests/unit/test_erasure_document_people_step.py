@@ -16,6 +16,7 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
+from server.core.listed_names import LISTED_BYTES
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.domain.step_claims import StepClaimBusy
@@ -23,7 +24,6 @@ from server.erasure.store import mutations
 from server.erasure.store.steps_pg import ScrubbedHeads
 from server.erasure.workers.recovery import RecoveryConfig
 from server.knowledge.app.source_claims import SOURCE_CLAIM_S, claim_name
-from tests.unit._erasure_steps import LISTED_BYTES
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
