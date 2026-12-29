@@ -4281,21 +4281,25 @@ every live process runs that build, serves for
 `knowledge_collection_wide_ack_grace_days` (14 by default) from the first
 `knowledge_source_retire` pass after every live process runs it. That pass stores
 the deadline in the source's `ack_due_at` once, so every replica and every restart reads
-the same one, and it runs with source syncing off too. Until then the card's Access row
-reads "due by" the date, the worklist lists the source under `acknowledgement_due` or
-`declaration_due` ([namespaces and
-sharing](namespaces-and-sharing.md#sources-due-an-acknowledgement-in-the-worklist)), and
+the same one, and it runs with source syncing off too. Until then the card shows every
+reader a banner, "Acknowledgement due by" or "Declaration due by" the date, the worklist
+lists the source under `acknowledgement_due` or `declaration_due` ([namespaces and
+sharing](namespaces-and-sharing.md#sources-due-an-acknowledgement-in-the-worklist)),
 `loom doctor` names how many sources are due within
-`knowledge_collection_wide_ack_alert_days` and how many are withheld.
+`knowledge_collection_wide_ack_alert_days` and how many are withheld, and a search of the
+source's collection names it in `applied`: `collection_wide_ack` with reason
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`, `requested` the source
+as `<collection>/<name>` and `served` its deadline.
 
 From its deadline the source is withheld: every read leaves its documents out without
 counting them, a search of its collection names it in `coverage.source_withheld` by its
 name and collection alone, its sync fetches nothing new and no decision is mined from it,
 while its deletions still apply: its sync turns still list it and remove the copies of
-items deleted or unshared upstream. The card shows a banner. Renew, or a declaration of
-`none`, serves it again within 30 seconds, as each process keeps what it read of a
-namespace's sources that long, and asks a native source for a full sync, which fetches
-what changed while it was withheld. `knowledge.source.worker_assign` takes
+items deleted or unshared upstream. The card's banner says it is withheld. Renew, a
+declaration of `none` or a grant's renewal serves it again within 30 seconds, as each
+process keeps what it read of a namespace's sources that long, and asks for a full sync,
+which takes what changed upstream while it was withheld: a worker's next full turn sends
+again each item its uploads were kept out of. `knowledge.source.worker_assign` takes
 `upstream_rights: per_item` from any caller, and a `none` the source does not hold
 already only from a person over HTTP, since it lets every reader of the collection read
 the source with no acknowledgement: MCP refuses the field (`OP_NOT_ON_MCP`), and any

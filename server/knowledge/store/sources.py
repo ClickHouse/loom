@@ -803,55 +803,57 @@ async def ack_due_in(
     return [_source(r) for r in rows]
 
 
-# not a setting: the audit rows one read of the declarations of a namespace's sources takes
-DECLARATION_ROWS = 1000
-
-
-class Declared(NamedTuple):
-    """An audit row of a call that declared a source's upstream rights: the source's name,
-    the value declared, when and by whom."""
+class Declaration(NamedTuple):
+    """A declaration of a source's upstream rights whose maker is looked up: the source's
+    name, the value it states and the earliest time the audit row that stored it holds."""
 
     name: str
     value: str
-    at: datetime
-    actor: str
+    since: datetime
 
 
-async def declarations(
+async def declarers(
     org: str,
     namespace: str,
-    names: Collection[str],
+    wanted: Collection[Declaration],
     *,
     events: Collection[str],
-    since: datetime,
     ch: _CHClient | None = None,
-) -> list[Declared]:
-    """The audit rows of `namespace` of the calls `events` names that declared the
-    upstream rights of one of `names`, from `since` on, oldest first, `DECLARATION_ROWS`
-    at most. One statement over the audit log's `(org, namespace, event_type, ts)` key,
-    its months from `since`'s on."""
+) -> dict[str, str]:
+    """For each of `wanted`, one a source, by source name: the actor of the first audit
+    row of `namespace` of a call `events` names that declared its value for its source
+    from its `since` on; a source with no such row is left out. One statement over the
+    audit log's `(org, namespace, event_type, ts)` key, its months from the earliest
+    `since` on, grouped by source, so a source whose declaration is sent again on every
+    call crowds out no other."""
+    if not wanted:
+        return {}
+    ordered = sorted(wanted)
+    froms = [int(as_aware_utc(d.since).timestamp() * 1000) for d in ordered]
     rows = await (ch or _default_client()).query_all(
         "SELECT JSONExtractString(subject, 'name') AS source_name, "
-        "JSONExtractString(subject, 'upstream_rights') AS declared, ts, actor "
+        "argMin(actor, ts) AS declarer "
         "FROM loom.audit_log "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND event_type IN {events:Array(String)} "
         "AND ts >= fromUnixTimestamp64Milli({since:Int64}) "
-        "AND JSONExtractString(subject, 'name') IN {names:Array(String)} "
-        "AND JSONExtractString(subject, 'upstream_rights') != '' "
-        "ORDER BY ts LIMIT {limit:UInt32}",
+        "AND (source_name, JSONExtractString(subject, 'upstream_rights')) "
+        "IN {wanted:Array(Tuple(String, String))} "
+        # Each source from its own declaration's time on.
+        "AND ts >= fromUnixTimestamp64Milli(arrayElement({froms:Array(Int64)}, "
+        "indexOf({names:Array(String)}, source_name))) "
+        "GROUP BY source_name",
         params={
             "org": org,
             "ns": namespace,
             "events": sorted(events),
-            "since": int(as_aware_utc(since).timestamp() * 1000),
-            "names": sorted(names),
-            "limit": DECLARATION_ROWS,
+            "since": min(froms),
+            "wanted": [(d.name, d.value) for d in ordered],
+            "names": [d.name for d in ordered],
+            "froms": froms,
         },
     )
-    return [
-        Declared(r["source_name"], r["declared"], as_aware_utc(r["ts"]), r["actor"]) for r in rows
-    ]
+    return {str(r["source_name"]): str(r["declarer"]) for r in rows}
 
 
 async def active_with_access(
@@ -1644,13 +1646,15 @@ async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = Non
 
 class AssignedStamp(NamedTuple):
     """An active assigned source as the check of its copies' freshness reads it: its
-    key, its id, when it was created and its acknowledgement's deadline ('' for none)."""
+    key, its id, when it was created, its acknowledgement's deadline ('' for none) and,
+    of one with a deadline, whether it holds its upstream rights' declaration."""
 
     namespace: str
     name: str
     source_id: str
     created_at: datetime
     ack_due_at: str = ""
+    declared: bool = False
 
 
 async def assigned_in(
@@ -1665,16 +1669,20 @@ async def assigned_in(
         rows = await pg_sources.assigned_in(org, namespaces, limit=limit)
     else:
         rows = await _assigned_in(org, namespaces, limit, ch)
-    return [
-        AssignedStamp(
-            str(r["namespace"]),
-            str(r["name"]),
-            str(r["source_id"]),
-            as_aware_utc(r["created_at"]),
-            text_option(json_object(str(r.get("options_json") or "")), ACK_DUE_AT),
+    stamps = []
+    for r in rows:
+        options = json_object(str(r.get("options_json") or ""))
+        stamps.append(
+            AssignedStamp(
+                str(r["namespace"]),
+                str(r["name"]),
+                str(r["source_id"]),
+                as_aware_utc(r["created_at"]),
+                text_option(options, ACK_DUE_AT),
+                bool(object_option(options, UPSTREAM_RIGHTS)),
+            )
         )
-        for r in rows
-    ]
+    return stamps
 
 
 async def _assigned_in(

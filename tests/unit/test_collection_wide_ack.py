@@ -623,20 +623,24 @@ async def test_an_acknowledgement_reads_what_the_source_exposes_before_the_lease
 async def test_an_acknowledgement_that_ends_a_withhold_asks_for_a_full_sync(
     monkeypatch: pytest.MonkeyPatch, readers: list[int]
 ) -> None:
-    """Fails when a native source acknowledged past its deadline is not asked for the full
-    sync that takes what its turns left unfetched while withheld, when one that was not
-    withheld is asked, or when a request that fails fails the acknowledgement that
-    landed."""
+    """Fails when a source acknowledged past its deadline, native or assigned to a worker,
+    is not asked under the lease, before its write, for the full sync that takes what its
+    turns kept out while withheld, when one that was not withheld is asked, or when a
+    request that fails lets the acknowledgement land without it."""
     import contextlib
 
     from server.knowledge.app import sources as source_ops
 
     _gate(monkeypatch, person=True, keeping=True)
     monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+    leased: list[bool] = [False]
+    events: list[str] = []
 
     @contextlib.asynccontextmanager
     async def lease(*_: Any, **__: Any) -> Any:
+        leased[0] = True
         yield
+        leased[0] = False
 
     items = [{"type": "folder", "id": "f1", "name": "Team"}]
     now = [_native("gdrive", items=items, ack_due_at=_PAST)]
@@ -644,34 +648,86 @@ async def test_an_acknowledgement_that_ends_a_withhold_asks_for_a_full_sync(
     async def fresh(*_: Any) -> KnowledgeSource:
         return now[0]
 
+    async def write(row: KnowledgeSource) -> None:
+        events.append("write")
+
     async def nothing(*_: Any) -> None:
         return None
+
+    async def no_mail(*_: Any) -> bool:
+        return False
 
     asked: list[KnowledgeSource] = []
     fail = [False]
 
-    async def request_full_sync(row: KnowledgeSource) -> None:
+    async def request_turn_after(row: KnowledgeSource) -> None:
+        assert leased[0]
         if fail[0]:
             raise ConnectionError("store down")
+        events.append("asked")
         asked.append(row)
 
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
-    monkeypatch.setattr(source_ops, "request_full_sync", request_full_sync)
-    monkeypatch.setattr(cwa, "_write", nothing)
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    monkeypatch.setattr(cwa, "_write", write)
     monkeypatch.setattr(cwa, "recheck", nothing)
+    monkeypatch.setattr(cwa, "stored_mail", no_mail)
     assert cwa.withheld(now[0])
     sent = (await cwa.preview(now[0], adding=False)).ack_hash
     await cwa.acknowledge(now[0], sent=sent, rights=None)
     [row] = asked
     assert row.collection_wide_ack["at"] and not row.ack_due_at and not cwa.withheld(row)
+    assert events == ["asked", "write"]
     # One due with a deadline ahead was not withheld, so its turns fetched as before.
     now[0] = _native("gdrive", items=items, ack_due_at=_LATER)
     await cwa.acknowledge(now[0], sent=sent, rights=None)
     assert len(asked) == 1
+    # A worker source whose declaration ends its withhold is asked too.
+    now[0] = _assigned(ack_due_at=_PAST)
+    await cwa.acknowledge(now[0], sent=None, rights="none")
+    assert len(asked) == 2 and asked[1].upstream_rights["value"] == "none"
+    # A request that fails fails the acknowledgement before its write.
+    events.clear()
     now[0] = _native("gdrive", items=items, ack_due_at=_PAST)
     fail[0] = True
-    await cwa.acknowledge(now[0], sent=sent, rights=None)
+    with pytest.raises(ConnectionError):
+        await cwa.acknowledge(now[0], sent=sent, rights=None)
+    assert events == []
+
+
+async def test_a_full_sync_asked_at_a_withholds_end_outlives_a_turn_already_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the request a withhold's end makes of a native source leaves a full
+    request that waits as it stands: a turn that took it read the withheld row, fetched
+    nothing, and its end clears the request it read. A worker source's request is the
+    full turn's, which a turn claimed on the withheld row cannot answer."""
+    import json
+
+    from server.knowledge.app import sources as source_ops
+
+    waiting = {"requested_at": "2026-05-31T00:00:00.000000+00:00", "full": True}
+    changes: list[dict[str, Any]] = []
+    turns: list[KnowledgeSource] = []
+
+    async def read_state(src: KnowledgeSource) -> dict[str, str]:
+        return {"state_value": "", "detail": json.dumps(waiting)}
+
+    async def update_state(src: KnowledgeSource, state: Any, change: Any, **_: Any) -> None:
+        changes.append(change)
+
+    async def request_full_turn(src: KnowledgeSource, **_: Any) -> None:
+        turns.append(src)
+
+    monkeypatch.setattr(source_ops, "_read_state", read_state)
+    monkeypatch.setattr(source_ops, "_update_state", update_state)
+    monkeypatch.setattr(source_ops, "request_full_turn", request_full_turn)
+    await source_ops.request_turn_after(_native("gdrive"))
+    [change] = changes
+    assert change["full"] is True and change["requested_at"] > waiting["requested_at"]
+    await source_ops.request_turn_after(_assigned())
+    assert [t.kind for t in turns] == ["mcp"] and len(changes) == 1
 
 
 # -- a grant
@@ -864,6 +920,53 @@ async def test_a_source_changed_since_the_grants_check_is_not_renewed(
     assert await cwa._renew(stale) == stale
     [row] = written
     assert row.collection_wide_ack["reader_count"] == 4 and not row.ack_due_at
+
+
+async def test_a_renewal_that_ends_a_withhold_asks_for_a_full_sync(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant's renewal of a source another grant left withheld stores the
+    acknowledgement without first asking for the full sync that takes what its turns kept
+    out meanwhile, or when the renewal of a source that was not withheld asks for one."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    stamped = replace(held[0], ack_due_at=_PAST)
+    now = [stamped]
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return now[0]
+
+    events: list[tuple[str, str]] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        events.append(("write", row.ack_due_at))
+
+    async def request_turn_after(row: KnowledgeSource) -> None:
+        events.append(("asked", row.ack_due_at))
+
+    async def recheck(src: KnowledgeSource) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", recheck)
+    assert cwa.withheld(stamped)
+    stale = [cwa.Stale(stamped, 3, 4)]
+    assert await cwa._renew(stale) == stale
+    assert events == [("asked", ""), ("write", "")]
+    events.clear()
+    now[0] = held[0]
+    stale = [cwa.Stale(held[0], 3, 4)]
+    assert await cwa._renew(stale) == stale
+    assert events == [("write", "")]
 
 
 def test_the_card_states_the_acknowledgement_only_of_a_source_that_takes_one() -> None:

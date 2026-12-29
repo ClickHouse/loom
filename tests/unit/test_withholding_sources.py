@@ -153,7 +153,7 @@ async def test_a_native_source_past_its_acknowledgement_deadline_is_withheld(
     """Fails when a native source past the deadline of an acknowledgement it lacks, or one
     a grant widened past the count it acknowledged, serves a document, is not named to
     the reader or is counted, or when one whose deadline is ahead, or one that takes no
-    acknowledgement, is withheld."""
+    acknowledgement, is withheld or the one ahead is not named as due."""
     world.due = [
         _due("drive", -1),
         _due("ahead", 24),
@@ -165,8 +165,16 @@ async def test_a_native_source_past_its_acknowledgement_deadline_is_withheld(
     assert held.ack_sources == {(NS, "drive"), (NS, "renew")}
     assert held.hides_address(NS, "drive:doc", tags=("source:drive",))
     assert not held.hides_address(NS, "drive:doc", tags=("source:ahead",))
+    assert held.due == {copy_freshness.DueSource(NS, "ahead", "ack_due", world.due[1].ack_due_at)}
     # A native withhold is counted by no statement.
     assert not held.holds_copies
+    # A source due with its deadline ahead alone leaves nothing out and is still named.
+    world.due = [_due("ahead", 24)]
+    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S + 1)
+    held = await world.withheld()
+    assert not held and held.due == {
+        copy_freshness.DueSource(NS, "ahead", "ack_due", world.due[0].ack_due_at)
+    }
 
 
 async def test_a_failed_due_read_withholds_like_a_failed_card_read(world: World) -> None:

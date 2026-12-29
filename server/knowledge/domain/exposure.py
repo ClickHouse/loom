@@ -106,7 +106,9 @@ def takes_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool 
     """Whether `src`, as its stored row says, takes the acknowledgement: read
     collection-wide, a native source while its kind (`caps`) and options need one
     (`needs_ack`), a source assigned to a worker while it declares per-item rights, its
-    card names `mail`, or it holds an acknowledgement or a due stamp."""
+    card names `mail`, or it holds an acknowledgement or a due stamp: a caller that did
+    not read the card still finds a source a registration stored due for its mail, and an
+    assignment or a declaration that ends its need clears what it holds."""
     if src.access != NAMESPACE_ACCESS:
         return False
     if is_assigned(src):

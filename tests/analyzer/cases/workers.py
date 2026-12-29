@@ -1195,13 +1195,15 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.ack_due_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     await sources.collection_wide_page(stamped=False, after=("", "", ""), limit=500, ch=ch)
     await sources.collection_wide_page(stamped=True, after=(ORG, NS, "decks"), limit=500, ch=ch)
-    # The audit rows that name who declared the upstream rights of a namespace's sources.
-    await sources.declarations(
+    # Who declared the upstream rights of a namespace's sources, a row per source.
+    await sources.declarers(
         ORG,
         NS,
-        ["decks"],
+        [
+            sources.Declaration("decks", "per_item", datetime(2026, 1, 1, tzinfo=UTC)),
+            sources.Declaration("wiki", "none", datetime(2026, 2, 1, tzinfo=UTC)),
+        ],
         events=["knowledge.source.update", "knowledge.source.worker_assign"],
-        since=datetime(2026, 1, 1, tzinfo=UTC),
         ch=ch,
     )
     # Whether a namespace was made as an agent's home, by its directory tag.

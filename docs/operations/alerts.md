@@ -3087,14 +3087,16 @@ Then, for that source:
 
 For 15 minutes, a source that every reader of its namespace reads was due an
 acknowledgement or an `upstream_rights` declaration within
-`knowledge_collection_wide_ack_alert_days` of its deadline, or past it. Past the deadline
-the source is withheld: searches leave it out and name it in a `source_withheld` coverage
-note, its sync stores nothing new and decisions are no longer mined from it, while
-deletions still apply. A source stored before the upgrade got its deadline, now plus
+`knowledge_collection_wide_ack_alert_days` of its deadline. From the deadline the source
+is withheld: searches leave it out and name it in a `source_withheld` coverage note, its
+sync stores nothing new and decisions are no longer mined from it, while deletions still
+apply. A source stored before the upgrade got its deadline, now plus
 `knowledge_collection_wide_ack_grace_days`, from the first `knowledge_source_retire` pass
 after every live process kept acknowledgements. The counter
 `loom.knowledge.collection_wide_ack.due` says so: each pass adds the sources it found,
-by `state` (`due_soon` or `withheld`), with no org, namespace or source.
+by `state`, with no org, namespace or source. The alert reads `due_soon` alone. A
+`withheld` source does not fire it, since an admin may leave a source withheld on
+purpose; `loom doctor` and the worklist still name it.
 
 First step: as a namespace admin, `loom worklist --kind acknowledgement_due` and
 `loom worklist --kind declaration_due` name each due source, its state and its deadline;
@@ -3112,8 +3114,10 @@ Then, for each source, a person who administers its namespace, signed in over HT
 - Or narrows who reads it: a mirrored or per-item path, when the source offers one, needs
   no acknowledgement.
 
-The source serves again within 30 seconds, as each process keeps what it read of a
-namespace's sources that long; its next turn syncs what it missed.
+A source acknowledged or declared before its deadline keeps serving. One past it serves
+again within 30 seconds, as each process keeps what it read of a namespace's sources that
+long. The write that ends the withhold asks for a full sync, which takes what changed
+upstream while the source was withheld.
 
 ## LoomAnswerQualityShift
 

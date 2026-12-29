@@ -1051,11 +1051,10 @@ def test_every_source_answer_states_its_access_rule(
 def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a rule stating a declaration does not name the actor of the first audit
-    row of a call that declared its value from the declaration's time on, names the actor
-    of an earlier source of the same name, of another value or of a call that sent the
-    value again, reads the audit log for rules that state none, or fails the answer when
-    that read fails."""
+    """Fails when a rule stating a declaration does not name the actor the read of its
+    calls' audit rows answers for its source, when that read is not asked for each such
+    source's value from a moment before its declaration's time (`store.declarers`), when
+    rules that state none read the audit log, or when a failed read fails the answer."""
     from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
 
     at = datetime(2026, 5, 1, 12, tzinfo=UTC)
@@ -1063,36 +1062,35 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     def rule(**more: Any) -> KnowledgeSourceAccessRule:
         return KnowledgeSourceAccessRule(reader_policy="current_team_access", **more)
 
-    def declared() -> KnowledgeSourceAccessRule:
-        return rule(upstream_rights="per_item", upstream_rights_at=at)
+    def declared(value: str = "per_item") -> KnowledgeSourceAccessRule:
+        return rule(upstream_rights=value, upstream_rights_at=at)
 
-    rows = [
-        store.Declared("notes", "per_item", at - timedelta(days=3), "old@example.com"),
-        store.Declared("notes", "none", at, "other@example.com"),
-        store.Declared("notes", "per_item", at + timedelta(milliseconds=40), "ana@example.com"),
-        store.Declared("notes", "per_item", at + timedelta(days=1), "bo@example.com"),
-    ]
     asked: list[tuple[Any, ...]] = []
 
-    async def declarations(org: str, namespace: str, names: Any, **kw: Any) -> list[Any]:
-        asked.append((org, namespace, sorted(names), sorted(kw["events"]), kw["since"]))
-        return rows
+    async def declarers(org: str, namespace: str, wanted: Any, **kw: Any) -> dict[str, str]:
+        asked.append((org, namespace, list(wanted), sorted(kw["events"])))
+        return {"notes": "ana@example.com"}
 
-    monkeypatch.setattr(app.store, "declarations", declarations)
-    notes, unread, plain = declared(), declared(), rule()
+    monkeypatch.setattr(app.store, "declarers", declarers)
+    notes, unread, plain = declared(), declared("none"), rule()
     named = [("notes", notes), ("unread", unread), ("plain", plain), ("none", None)]
     asyncio.run(app._fill_declared_by(ORG, NS, named))
     assert notes.upstream_rights_by == "ana@example.com"
     assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
-    ops = sorted(app._DECLARING_OPS)
-    assert asked == [(ORG, NS, ["notes", "unread"], ops, at - timedelta(seconds=1))]
+    # Each from a moment before its stored time, so a clock step never misses its row.
+    since = at - timedelta(seconds=1)
+    wanted = [
+        store.Declaration("notes", "per_item", since),
+        store.Declaration("unread", "none", since),
+    ]
+    assert asked == [(ORG, NS, wanted, sorted(app._DECLARING_OPS))]
     asyncio.run(app._fill_declared_by(ORG, NS, [("plain", plain)]))
     assert len(asked) == 1
 
-    async def failing(*_a: Any, **_k: Any) -> list[Any]:
+    async def failing(*_a: Any, **_k: Any) -> dict[str, str]:
         raise ConnectionError("store down")
 
-    monkeypatch.setattr(app.store, "declarations", failing)
+    monkeypatch.setattr(app.store, "declarers", failing)
     late = declared()
     asyncio.run(app._fill_declared_by(ORG, NS, [("notes", late)]))
     assert late.upstream_rights_by is None
@@ -6719,3 +6717,28 @@ def test_a_public_grant_is_named_on_the_list_and_the_card(
     for rule in (listed.sources[0].access_rule, seen.access_rule):
         assert rule is not None and (rule.acknowledgement, rule.public_grant) == ("ok", True)
     assert reads == [NS, NS]
+
+
+async def test_the_declarer_read_takes_a_row_per_source_from_its_own_declaration() -> None:
+    """Fails when the read of who declared each source's upstream rights takes the
+    namespace's audit rows from the earliest declaration on under one row bound, where a
+    source whose declaration is sent again on every call crowds out the others: the
+    statement groups by source and reads each from its own declaration's time, for the
+    value it holds."""
+    early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+    ch = RecordingCH().on("FROM loom.audit_log", [{"source_name": "wiki", "declarer": "ana"}])
+    found = await store.declarers(
+        "acme",
+        "docs",
+        [store.Declaration("wiki", "none", late), store.Declaration("drive", "per_item", early)],
+        events=["knowledge.source.update"],
+        ch=ch,
+    )
+    assert found == {"wiki": "ana"}
+    [read] = ch.calls
+    assert "GROUP BY source_name" in read.sql and "LIMIT" not in read.sql
+    millis = [int(at.timestamp() * 1000) for at in (early, late)]
+    assert read.params["names"] == ["drive", "wiki"] and read.params["froms"] == millis
+    assert read.params["wanted"] == [("drive", "per_item"), ("wiki", "none")]
+    assert read.params["since"] == millis[0]
+    assert await store.declarers("acme", "docs", [], events=["e"], ch=RecordingCH()) == {}

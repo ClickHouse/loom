@@ -774,6 +774,10 @@ async def handle_knowledge_source_worker_assign(
             )
         if plan.switch is not None:
             await _switch_from(plan.switch.held, plan.row)
+        elif plan.held is not None:
+            # A declaration or an acknowledgement that ends the withhold asks for the full
+            # turn that sends what the turns kept out meanwhile; a switch asked for one.
+            await collection_wide_ack.resume(plan.held, plan.row)
         # Before the registry row: a controls row of a source id the registry never held
         # is read as no row.
         switched = await _write_mining(plan, mined)

@@ -1636,7 +1636,7 @@ async def recent_order(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
 
     async def read_order(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sql, bound = source_candidates.recent_statement(
-            where if counted is None else scope,
+            where if counted is None else held.counted_where(scope, params),
             params,
             page_k=q.top_k,
             after=q.after,

@@ -51,7 +51,8 @@ compared on every request: a native source by its `source:<name>` tag (`Withheld
 from the withhold read, `_read_withholding`, whose failure rule it shares), a source
 assigned to a worker by its copy addresses (`Withheld.held_copies`, from its stamp row,
 whose failure rule it shares). Neither is counted: a reader learns which sources are
-withheld (`Withheld.ack_sources`) and nothing of what they hold.
+withheld (`Withheld.ack_sources`), and which are due with a deadline still ahead
+(`Withheld.due`), and nothing of what they hold.
 
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
@@ -133,14 +134,27 @@ STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
 
 class SourceStamp(NamedTuple):
-    """An active assigned source and when its connection was last verified, with its name
-    and the deadline of an acknowledgement or a declaration it lacks ('' for none), or a
-    source whose copies a switch left in the namespace, with `SWITCHED_STAMP`."""
+    """An active assigned source and when its connection was last verified, with its name,
+    the deadline of an acknowledgement or a declaration it lacks ('' for none) and the
+    state that deadline ends (`state`), or a source whose copies a switch left in the
+    namespace, with `SWITCHED_STAMP`."""
 
     source_id: str
     stamp: datetime
     name: str = ""
     due: str = ""
+    state: exposure.State = "ack_due"
+
+
+class DueSource(NamedTuple):
+    """A source due an acknowledgement or a declaration it lacks whose deadline has not
+    come: its namespace and name, its state (`ack_due` or `declaration_due`) and its
+    stored deadline."""
+
+    namespace: str
+    name: str
+    state: exposure.State
+    due: str
 
 
 class StampsUnread(RuntimeError):
@@ -305,7 +319,12 @@ async def _read_stamps(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     for row in rows:
         detail = json_object(states.get((row.namespace, row.name), {}).get("detail", ""))
         stamp = schedule.verified_stamp(schedule.turn_state(detail), created_at=row.created_at)
-        found[row.namespace].append(SourceStamp(row.source_id, stamp, row.name, row.ack_due_at))
+        # What a deadline ends: a lacking declaration, else a lacking acknowledgement.
+        undeclared = bool(row.ack_due_at) and not row.declared
+        state: exposure.State = "declaration_due" if undeclared else "ack_due"
+        found[row.namespace].append(
+            SourceStamp(row.source_id, stamp, row.name, row.ack_due_at, state)
+        )
     for namespace, source_id in sorted(moved):
         found[namespace].append(SourceStamp(source_id, SWITCHED_STAMP))
     return {namespace: tuple(stamps) for namespace, stamps in found.items()}
@@ -365,6 +384,9 @@ class Withheld:
     # (namespace, name) of each source withheld past that deadline, native or assigned:
     # what a read names to its caller, never what they hold.
     ack_sources: frozenset[tuple[str, str]] = frozenset()
+    # Each source due an acknowledgement or a declaration it lacks whose deadline has not
+    # come: nothing of it is left out, and a search names it, never what it holds.
+    due: frozenset[DueSource] = frozenset()
 
     def __bool__(self) -> bool:
         """Whether anything is left out."""
@@ -385,7 +407,7 @@ class Withheld:
     @property
     def _copy_pairs(self) -> frozenset[tuple[str, str]]:
         """The sources whose copy addresses are left out: past the bound or withheld for
-        an acknowledgement."""
+        an acknowledgement. A statement binds the two sets apart (`sql`)."""
         return self.pairs | self.held_copies
 
     @property
@@ -468,13 +490,17 @@ class Withheld:
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its
-        values set in `params`: the copies' term (`withheld_sql`) and, while a native
-        withhold applies or the audience cut a namespace, `NOT` the native held addresses
-        and `NOT` the cut namespaces' rows; '' when nothing is left out. The pairs are
-        bound in parameters that each fit one form field of a ClickHouse request. Build it
-        in the task that sends its statement: a native part marks that task's statements
-        as decision statements."""
-        terms = [withheld_sql(self._copy_pairs, self.unread, params, fields=ch_params.chunks)]
+        values set in `params`: the copies' term (`withheld_sql`), the term of the copies
+        withheld for an acknowledgement (`_acked_sql`) and, while a native withhold applies
+        or the audience cut a namespace, `NOT` the native held addresses and `NOT` the cut
+        namespaces' rows; '' when nothing is left out. The pairs are bound in parameters
+        that each fit one form field of a ClickHouse request. Build it in the task that
+        sends its statement: a native part marks that task's statements as decision
+        statements."""
+        terms = [
+            withheld_sql(self.pairs, self.unread, params, fields=ch_params.chunks),
+            self._acked_sql(params),
+        ]
         for held in (self._native_sql(params), self._audience_sql(params)):
             if held:
                 terms.append(f"NOT {held}")
@@ -485,9 +511,10 @@ class Withheld:
         `aud_held`: a row `sql` leaves out, but a copy of a source withheld for an
         acknowledgement, which its WHERE leaves out uncounted (`counted_where`); of those a
         copy past the copy age bound; a row of a namespace the audience cut, '' when it cut
-        none. Bound in `params` under the names `sql` binds, so one statement may carry all
-        of them. A held row of a native withhold is served by no counted statement and
-        counted by none (`count_held`)."""
+        none. Each parameter is bound in `params` to the value `sql` binds it to, so a
+        statement built from `sql` on the same dict reads the same values after this. A
+        held row of a native withhold is served by no counted statement and counted by
+        none (`count_held`)."""
         held, stale = held_sql(self.pairs, self.stale, self.unread, params, fields=ch_params.chunks)
         audience = self._audience_sql(params)
         for term in (self._native_sql(params), audience):
@@ -498,10 +525,16 @@ class Withheld:
     def counted_where(self, where: list[str], params: dict[str, Any]) -> list[str]:
         """`where`, the scope of a statement that selects `held_sql`, with the term that
         leaves out the copies of the sources withheld for an acknowledgement, bound in
-        `params` beside `held_sql`'s names: no statement reads or counts them, as a reader
-        is told of such a source by its name alone."""
-        term = withheld_sql(self.held_copies, (), params, fields=ch_params.chunks, name="wh_acked")
+        `params` as `sql` binds it: no statement reads or counts them, as a reader is told
+        of such a source by its name alone."""
+        term = self._acked_sql(params)
         return [*where, term] if term else where
+
+    def _acked_sql(self, params: dict[str, Any]) -> str:
+        """The WHERE term that leaves out the copies of `held_copies`, its pairs bound in
+        `params` under their own name (`wh_acked`), never under `wh_pairs`, which
+        `held_sql` binds to the pairs past the bound alone; '' for none."""
+        return withheld_sql(self.held_copies, (), params, fields=ch_params.chunks, name="wh_acked")
 
 
 @dataclass(frozen=True)
@@ -721,12 +754,14 @@ async def _native(org: str, namespaces: Sequence[str], ch: Any) -> Withheld:
     if unread_clocks:
         degradations.partial("knowledge", "source_withhold_unread")
     now = utc_now()
-    acked = frozenset(
-        (ns, due.name)
-        for ns, answer in found.items()
-        for due in answer.due
-        if exposure.past_due(due.due, now)
-    )
+    acked: set[tuple[str, str]] = set()
+    due: set[DueSource] = set()
+    for ns, answer in found.items():
+        for source in answer.due:
+            if exposure.past_due(source.due, now):
+                acked.add((ns, source.name))
+            else:
+                due.add(DueSource(ns, source.name, "ack_due", source.due))
     tagged = frozenset(
         (ns, source_tag(row.name))
         for ns, answer in found.items()
@@ -735,13 +770,14 @@ async def _native(org: str, namespaces: Sequence[str], ch: Any) -> Withheld:
     ) | frozenset((ns, source_tag(name)) for ns, name in acked)
     if not (tagged or unread):
         # The org is kept only for a native part to bind: two answers with none compare equal.
-        return Withheld()
+        return Withheld(due=frozenset(due))
     return Withheld(
         org=org,
         tagged=tagged,
         unread_native=unread,
         unread_clocks=unread_clocks,
-        ack_sources=acked,
+        ack_sources=frozenset(acked),
+        due=frozenset(due),
     )
 
 
@@ -772,7 +808,8 @@ async def withheld(
     (`Withheld.stale`), a stamp exactly at the bound served; the native sources set to
     withhold whose deletion clock is past its bound (`_native`); and the sources past the
     deadline of an acknowledgement or a declaration they lack (`Withheld.held_copies`,
-    `Withheld.ack_sources`). Each comparison is
+    `Withheld.ack_sources`), with those due one whose deadline has not come
+    (`Withheld.due`), which serve. Each comparison is
     made on every call against the kept rows. The stamps are read for those of
     `namespaces` in `copy_namespaces`, every one when None: a reader that holds addresses
     alone names those that hold a copy address (`withheld_for`). The stamps and the
@@ -804,18 +841,23 @@ async def withheld(
     }
     # An assigned source with a deadline takes its acknowledgement or declaration whatever
     # its card names, so its deadline alone decides.
-    acked = [
-        (namespace, source)
-        for namespace, sources in found.items()
-        for source in sources
-        if source.due and exposure.past_due(source.due, now)
-    ]
+    acked: list[tuple[str, SourceStamp]] = []
+    due = set(native.due)
+    for namespace, sources in found.items():
+        for source in sources:
+            if not source.due:
+                continue
+            if exposure.past_due(source.due, now):
+                acked.append((namespace, source))
+            else:
+                due.add(DueSource(namespace, source.name, source.state, source.due))
     return replace(
         native,
         pairs=frozenset(past),
         stale=frozenset(pair for pair, age in past.items() if age > max_age),
         held_copies=frozenset((namespace, source.source_id) for namespace, source in acked),
         ack_sources=native.ack_sources | {(namespace, source.name) for namespace, source in acked},
+        due=frozenset(due),
     )
 
 

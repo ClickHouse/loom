@@ -1528,33 +1528,25 @@ async def _fill_declared_by(
     `namespace`, that states a declaration: who made it, the actor of the first audit row
     of a call that declared that value for the source from the declaration's stored time
     on (`_DECLARING_OPS`), so a call that sent the value again names no one new. One read
-    of the namespace's audit rows from the earliest declaration on, none when no rule
+    of the namespace's audit rows, a row per source (`store.declarers`), none when no rule
     states one. A row the audit log never got, or a read that fails, leaves it None: who
     declared is shown when it can be read, and list and inspect answer without it."""
-    declared = {
-        name: (rule, rule.upstream_rights_at - _DECLARED_SLACK)
-        for name, rule in named
-        if rule is not None and rule.upstream_rights and rule.upstream_rights_at is not None
-    }
+    declared: dict[str, KnowledgeSourceAccessRule] = {}
+    wanted: list[store.Declaration] = []
+    for name, rule in named:
+        if rule is not None and rule.upstream_rights and rule.upstream_rights_at is not None:
+            declared[name] = rule
+            since = rule.upstream_rights_at - _DECLARED_SLACK
+            wanted.append(store.Declaration(name, rule.upstream_rights, since))
     if not declared:
         return
-    since = min(at for _, at in declared.values())
     try:
-        rows = await store.declarations(
-            org, namespace, declared, events=_DECLARING_OPS, since=since
-        )
+        found = await store.declarers(org, namespace, wanted, events=_DECLARING_OPS)
     except Exception as e:  # noqa: BLE001 — who declared is shown when read; the answer stands
         log.warning("source declarations' audit rows not read: %s", type(e).__name__)
         return
-    for name, (rule, at) in declared.items():
-        rule.upstream_rights_by = next(
-            (
-                row.actor
-                for row in rows
-                if row.name == name and row.value == rule.upstream_rights and row.at >= at
-            ),
-            None,
-        )
+    for name, rule in declared.items():
+        rule.upstream_rights_by = found.get(name)
 
 
 async def _fill_rules(
@@ -8106,6 +8098,20 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         if accepted:
             detail["accept_absent"] = detail["requested_at"]
     await _write_detail(src, state, detail)
+
+
+async def request_turn_after(src: KnowledgeSource) -> None:
+    """Record a full sync request for `src` that only a turn started after now answers,
+    on its sync state read under the sources lease the caller holds: an assigned
+    source's as `request_full_turn` records it, any other's stamped now whatever request
+    waits (`request_for_change`), since a turn's end clears the request it read at its
+    start."""
+    if domain.is_assigned(src):
+        await request_full_turn(src)
+        return
+    state = await _read_state(src)
+    detail = domain.json_object(state.get("detail", ""))
+    await _update_state(src, state, request_for_change(detail, full=True))
 
 
 async def _read_state(src: KnowledgeSource, *, at: tuple[str, str] | None = None) -> dict[str, str]:

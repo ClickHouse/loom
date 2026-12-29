@@ -80,11 +80,31 @@ describe("Acknowledgement", () => {
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
   });
 
-  // Fails when a due source hides its deadline, or a withheld one serves no banner to a
-  // reader or offers a Renew that cannot lift a missing declaration.
-  it("names the deadline, and past it a banner every reader sees", () => {
-    card({ ...WIDE, acknowledged_at: null, acknowledgement: "ack_due", acknowledgement_due_at: DUE }, true);
+  // Fails when a due source hides its deadline from a reader, shows a banner with no
+  // deadline to tell, or a withheld one serves no banner to a reader or offers a Renew
+  // that cannot lift a missing declaration.
+  it("names the deadline in a banner every reader sees, before and past it", () => {
+    const due: AccessRule = { ...WIDE, acknowledged_at: null, acknowledgement: "ack_due", acknowledgement_due_at: DUE };
+    card(due, true);
     expect(screen.getByText(`Not acknowledged · due by ${listTimeTitle(DUE)}`)).toBeInTheDocument();
+    cleanup();
+    card(due, false);
+    expect(
+      screen.getByText(
+        `Acknowledgement due by ${listTimeTitle(DUE)}: from then it serves nothing until an admin renews its acknowledgement.`,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    card({ ...due, acknowledgement: "declaration_due" }, false, vi.fn(), true);
+    expect(
+      screen.getByText(
+        `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its upstream rights are declared in Edit assignment.`,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    // A due source with no deadline yet serves on: a reader is told nothing.
+    card({ ...due, acknowledgement_due_at: null }, false);
+    expect(screen.queryByText("Acknowledgement")).toBeNull();
     cleanup();
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "withheld", acknowledgement_due_at: DUE }, false);
     expect(

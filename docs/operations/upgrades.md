@@ -2198,8 +2198,9 @@ Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement
 acknowledges one with **Renew** on its card,
 or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
 `--collection-wide-ack` with the printed hash, and declares a worker source's upstream in
-its Edit assignment. `loom doctor` and the `LoomCollectionWideAckDue` alert name the
-sources due within `knowledge_collection_wide_ack_alert_days` and those withheld.
+its Edit assignment. The `LoomCollectionWideAckDue` alert fires while a source is due
+within `knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources
+and the ones withheld.
 
 A rollback leaves the acknowledgements and deadlines in each source's options until an
 older build rewrites the source, which drops them from a source holding its own

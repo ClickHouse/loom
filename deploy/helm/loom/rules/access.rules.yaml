@@ -41,15 +41,16 @@ groups:
           runbook_url: __RUNBOOK_URL__#loomorgidentitystale
       # A source every reader of its namespace reads is due an acknowledgement or an
       # upstream_rights declaration within knowledge_collection_wide_ack_alert_days of its
-      # deadline, or is past it and serves nothing until a person acknowledges or declares.
+      # deadline. A source past it is left to loom doctor and the worklist: an admin may
+      # leave it withheld, which serves nothing, so it would keep the alert firing.
       - alert: LoomCollectionWideAckDue
         expr: |
-          sum(increase(loom_knowledge_collection_wide_ack_due_total{job="__JOB__"}[1h])) > 0
+          sum(increase(loom_knowledge_collection_wide_ack_due_total{job="__JOB__",state="due_soon"}[1h])) > 0
         for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "A source read by every reader of its namespace is near or past its acknowledgement deadline"
-          description: "The retirement pass found sources read by every reader of their namespace that are due an acknowledgement or an upstream_rights declaration within knowledge_collection_wide_ack_alert_days of their deadline, or past it, which serve nothing until a person acknowledges or declares. The worklist's acknowledgement_due and declaration_due entries name each source to its namespace admins."
+          summary: "A source read by every reader of its namespace is near its acknowledgement deadline"
+          description: "The retirement pass found sources read by every reader of their namespace that are due an acknowledgement or an upstream_rights declaration within knowledge_collection_wide_ack_alert_days of their deadline, from which they serve nothing until a person acknowledges or declares. The worklist's acknowledgement_due and declaration_due entries name each source to its namespace admins."
           runbook_url: __RUNBOOK_URL__#loomcollectionwideackdue

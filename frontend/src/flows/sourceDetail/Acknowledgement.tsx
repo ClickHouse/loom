@@ -17,8 +17,9 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * rights says so, and where: its assigner's Edit assignment, which then asks for the
  * acknowledgement the declaration needs; one that has shows its declaration, who made it
  * and when.
- * A due source names its deadline, and one past it is withheld: a banner every reader
- * sees says it serves nothing until an admin acts. Any other source shows no row.
+ * A due source names its deadline in a banner every reader sees, and one past it is
+ * withheld: the banner says it serves nothing until an admin acts. Any other source shows
+ * no row.
  */
 export function Acknowledgement({
   org,
@@ -42,7 +43,10 @@ export function Acknowledgement({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const state = rule?.reader_policy === "collection_wide" ? rule.acknowledgement : null;
-  if (!rule || !state || (!rule.acknowledged_at && !admin && state !== "withheld")) return null;
+  // A deadline ahead or past is told to every reader: the source stops serving at it.
+  const banner =
+    state === "withheld" || ((state === "ack_due" || state === "declaration_due") && !!rule?.acknowledgement_due_at);
+  if (!rule || !state || (!rule.acknowledged_at && !admin && !banner)) return null;
   // A withheld worker source with no declaration waits for that first, which Renew cannot give.
   const undeclared = state === "declaration_due" || (state === "withheld" && worker && !rule.upstream_rights);
   const renew = async () => {
@@ -69,7 +73,13 @@ export function Acknowledgement({
   const declared = declarationWords(rule);
   return (
     <MetaRow label="Acknowledgement">
-      {state === "withheld" && <Alert role="status" state="danger" text={withheldWords(rule, undeclared)} />}
+      {banner && (
+        <Alert
+          role="status"
+          state={state === "withheld" ? "danger" : "warning"}
+          text={bannerWords(rule, state === "withheld", undeclared)}
+        />
+      )}
       <span>{acknowledgementWords(rule, state, undeclared)}</span>
       {declared && <div>{declared}</div>}
       {admin && !undeclared && (
@@ -82,13 +92,17 @@ export function Acknowledgement({
   );
 }
 
-/** The banner of a source past its deadline: since when, and what serves it again. */
-function withheldWords(rule: AccessRule, undeclared: boolean): string {
-  const since = rule.acknowledgement_due_at ? ` since ${listTimeTitle(rule.acknowledgement_due_at)}` : "";
+/** The banner of a source with a deadline: by when it must be acknowledged or declared,
+ *  or, past it, since when it is withheld; and what keeps it serving. */
+function bannerWords(rule: AccessRule, withheld: boolean, undeclared: boolean): string {
+  const due = rule.acknowledgement_due_at ? listTimeTitle(rule.acknowledgement_due_at) : "";
   const act = undeclared
     ? "its upstream rights are declared in Edit assignment"
     : "an admin renews its acknowledgement";
-  return `Withheld${since}: it serves nothing and syncs nothing new until ${act}.`;
+  if (!withheld) {
+    return `${undeclared ? "Declaration" : "Acknowledgement"} due by ${due}: from then it serves nothing until ${act}.`;
+  }
+  return `Withheld${due ? ` since ${due}` : ""}: it serves nothing and syncs nothing new until ${act}.`;
 }
 
 /** The declaration a worker source holds, who made it and when; "" for none. */

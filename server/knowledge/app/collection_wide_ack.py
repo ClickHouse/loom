@@ -516,9 +516,8 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     clears its acknowledgement and due stamp; one sent without a hash that leaves it
     needing an acknowledgement it does not hold is refused once every live process keeps
     acknowledgements (422 acknowledgement_required), and before that leaves it due with
-    the deadline it holds, none until the first stamp pass after the mark. A native source
-    it ends withholding is asked for a full sync (`sources.request_full_sync`): its turns
-    while withheld left what changed upstream unfetched (`source_sync.sync_item`)."""
+    the deadline it holds, none until the first stamp pass after the mark. A source it
+    ends withholding is asked for a full sync first (`resume`)."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     document_rules.require_person("collection_wide_ack")
@@ -550,13 +549,24 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
         elif not row.collection_wide_ack.get("at") and await keeping():
             raise _acknowledgement_required()
         if ack_fields(row) != ack_fields(fresh):
+            await resume(fresh, row)
             await _write(row)
     await recheck(row)
-    if withheld(fresh) and not withheld(row) and not domain.is_assigned(row):
-        try:
-            await source_ops.request_full_sync(row)
-        except Exception as e:  # noqa: BLE001 — the acknowledgement has landed
-            log.warning("acknowledged source's full sync not requested: %s", type(e).__name__)
+
+
+async def resume(held: KnowledgeSource, row: KnowledgeSource) -> None:
+    """Before `row`, a write of `held` under the sources lease its caller holds, is
+    stored: when the write ends the withhold `held` is under, ask for the full sync that
+    takes what changed upstream meanwhile, which only a turn started after it answers
+    (`sources.request_turn_after`). The turns of a withheld source store nothing new
+    while its cursor moves on: a native one fetches nothing (`source_sync.sync_item`), and
+    a worker's uploads are answered as kept (`source_worker_turns.kept_by_controls`).
+    Asked first, so a request that fails fails the write before it lands."""
+    if not withheld(held) or withheld(row):
+        return
+    from server.knowledge.app import sources as source_ops  # it imports this module
+
+    await source_ops.request_turn_after(row)
 
 
 def outgrown(held: KnowledgeSource, row: KnowledgeSource) -> bool:
@@ -607,14 +617,6 @@ async def stored_mail(src: KnowledgeSource) -> bool:
 
     card = await catalog_admin.stored_card(src)
     return card is not None and exposure.names_mail(card["mail"])
-
-
-def takes_ack(src: KnowledgeSource, *, mail: bool = False) -> bool:
-    """Whether `src`, as its stored row says, takes the acknowledgement
-    (`exposure.takes_ack`). A caller that did not read the card still finds a source a
-    registration stored due for its mail, and an assignment or a declaration that ends its
-    need clears what it holds."""
-    return exposure.takes_ack(src, exposure.caps_of(src.kind), mail=mail)
 
 
 def state(src: KnowledgeSource, *, mail: bool = False) -> exposure.State | None:
@@ -711,7 +713,11 @@ async def _acknowledged(org: str, namespaces: Sequence[str]) -> dict[str, list[K
     below = {ns: frozenset(await collection_readers.below(org, ns)) for ns in namespaces}
     with sequential_reads():
         held = await store.acknowledged_in(org, sorted({p for ps in below.values() for p in ps}))
-    kept = [s for s in held if s.collection_wide_ack.get("at") and takes_ack(s)]
+    kept = [
+        s
+        for s in held
+        if s.collection_wide_ack.get("at") and exposure.takes_ack(s, exposure.caps_of(s.kind))
+    ]
     return {ns: [s for s in kept if s.namespace in places] for ns, places in below.items()}
 
 
@@ -846,8 +852,9 @@ async def _renew(stale: Sequence[Stale]) -> list[Stale]:
     sources lease, and answer those renewed: a source removed or replaced since holds
     nothing to renew, and one whose acknowledgement, declaration or due stamp changed
     since, or that no longer takes one, is not the source the person confirmed, so the
-    grant's own stamp finds it instead. The journal's record of the write names the
-    person who confirmed the grant."""
+    grant's own stamp finds it instead. A renewal that ends a source's withhold asks for
+    its full sync (`resume`). The journal's record of the write names the person who
+    confirmed the grant."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     at = _now()
@@ -856,7 +863,11 @@ async def _renew(stale: Sequence[Stale]) -> list[Stale]:
         async with source_ops.sources_lease(org, ns):
             for s in listed:
                 fresh = await _held_now(s.src)
-                if fresh is None or ack_fields(fresh) != ack_fields(s.src) or not takes_ack(fresh):
+                if (
+                    fresh is None
+                    or ack_fields(fresh) != ack_fields(s.src)
+                    or not exposure.takes_ack(fresh, exposure.caps_of(fresh.kind))
+                ):
                     continue
                 record = {
                     **fresh.collection_wide_ack,
@@ -865,6 +876,7 @@ async def _renew(stale: Sequence[Stale]) -> list[Stale]:
                     "preview_sha256": renewal_hash(s),
                 }
                 row = exposure.with_ack(fresh, ack=record, due="")
+                await resume(fresh, row)
                 await _write(row)
                 renewed.append(s)
                 written.append(row)
@@ -1227,7 +1239,6 @@ __all__ = [
     "state",
     "stored_due",
     "stored_mail",
-    "takes_ack",
     "update_answer",
     "widened_by",
     "wire_exposure",
