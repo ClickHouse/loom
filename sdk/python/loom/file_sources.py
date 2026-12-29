@@ -92,6 +92,7 @@ from loom.file_intent import (
     _TEMPORAL,
     IDENTIFIER_PART,
     Sentence,
+    coordinated_actions,
     paired_locations,
     sentences,
     simple_report,
@@ -2681,6 +2682,14 @@ class SourceCatalog:
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
+        if (
+            len(paths) == 1
+            and coordinated_actions(query, report=True)
+            and not file_passage_terms.action_in_code(
+                self._passage_docs, paths[0], "", query, _digest
+            )
+        ):
+            return ()
         pair = None if paths else file_passages.actions(query)
         question = "" if pair else _report_question(query)
         aligned = "" if paths or pair or question else _aligned_question(query)

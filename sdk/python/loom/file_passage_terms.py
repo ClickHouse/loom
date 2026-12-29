@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from loom import file_passage_links as connections
 from loom import file_passages as passages
+from loom.file_intent import coordinated_actions
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
@@ -244,21 +245,30 @@ def _nearby(
     )
 
 
+def _covers_both(actions: tuple[str, str], evidence: set[bytes], digest: _Digest) -> bool:
+    left, right = (terms(part, digest) for part in actions)
+    return bool(evidence & (left - right) and evidence & (right - left))
+
+
 def action_in_code(
     docs: tuple[Document, ...], path: str, context: str, question: str, digest: _Digest
 ) -> bool:
     """A report can repeat the symptom or subject in an unrelated log message."""
-    if not (actor := passages.actor_prefix(question)):
+    actions = coordinated_actions(question)
+    actor = passages.actor_prefix(question)
+    if not actor and not actions:
         return True
     doc = next((d for d in docs if d.path == path), None)
     if not doc:
-        return True
+        return not actions
     words = terms(question, digest) - terms(actor, digest)
+    evidence = {w for w in words if any(doc.layout.code[i] == 1 for i in doc.positions.get(w, ()))}
+    if actions:
+        return _covers_both(actions, evidence, digest)
     # A repeated verb can still identify the operation. For a filtered
     # verb such as "return", require two words of the repeated expression.
     verb = question.partition(actor)[2].strip().partition(" ")[0]
     decisive = (words - terms(context, digest)) | (terms(verb, digest) & words)
-    evidence = {w for w in words if any(doc.layout.code[i] == 1 for i in doc.positions.get(w, ()))}
     return bool(evidence & decisive) if decisive else len(evidence) >= 2
 
 
@@ -314,8 +324,11 @@ def colocated(docs: tuple[Document, ...], context: str, question: str, digest: _
         }
 
     left, right = terms(context, digest), terms(question, digest)
-    observation_words = local(left)
-    action_words = local(right - left)
+    visible = local(left | right)
+    observation_words = visible & left
+    action_words = visible - left
+    if (steps := coordinated_actions(question)) and not _covers_both(steps, visible, digest):
+        return ""
     # The actor and one input attribute can identify a logger. A
     # single other term needs to be the action, or an operand used
     # repeatedly in code that produces a value.

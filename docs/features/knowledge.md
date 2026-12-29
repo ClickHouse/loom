@@ -6064,8 +6064,20 @@ controls. A source whose documents are never mined (a person's connected account
 mirrored or observed rolling Drive source) takes no default, stores off and refuses `true`
 (`BAD_CONFIG`). A native rolling Drive source defaults off whatever its origin, with reason
 `rolling`: its decisions are removed with its window, so turning it on is an admin's act.
-The setting is live (`loom settings set knowledge_mine_decisions_default_origins
-meeting,chat`), and changing it changes no stored source.
+A source assigned to a worker subject has a window once its terms in force bound its
+copies (the contract its worker declared, tightened by the card's terms), which its first
+assignment may not know yet: from then on a switch no admin set, its origin's default
+included, mines nothing and reads off with reason `rolling`, until an admin sets it:
+`mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
+when its default stored it on. A mirrored one under such a window mines nothing whatever
+its switch, its mining view says why in `not_mined`, and turning it on is refused
+(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
+namespace's mirror, where the window's purge removes none of them. Decisions it mined
+there before a window bounded its copies stay: once a copy is purged, the decision cascade
+hands each to an item of the list that still cites it, or keeps it with no governing item.
+The setting is live (`loom settings set
+knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
+source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the

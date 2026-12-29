@@ -57,3 +57,41 @@ export function ExposureRoots({ exposure }: { exposure: SourceExposure }) {
     </div>
   );
 }
+
+const threads = (n: number) => `${fmtInt(n)} ${n === 1 ? "thread" : "threads"}`;
+
+/** What a mail source exposes, as its acknowledgement shows it: each mailbox with the
+ *  people its worker last listed as reading it and the threads the source holds from it,
+ *  the largest first as the server orders them, and the threads that name none of them. */
+export function MailboxRoots({ exposure }: { exposure: SourceExposure }) {
+  const { shown, more } = shownRoots(exposure);
+  return (
+    <div className="space-y-2">
+      <div className="rounded-lg border border-border overflow-x-auto">
+        <table className="native-table text-sm">
+          <caption className="sr-only">The mailboxes this source reads</caption>
+          <thead>
+            <tr>
+              <th scope="col">Mailbox</th>
+              <th scope="col">Members</th>
+              <th scope="col">Threads</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.id}>
+                <td className="break-words">{r.title || r.id}</td>
+                <td>{typeof r.members === "number" ? fmtInt(r.members) : "Not listed yet"}</td>
+                <td>{typeof r.items === "number" ? fmtInt(r.items) : "Not counted"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {more > 0 && <p className="m-0 text-xs text-text-muted">and {fmtInt(more)} more mailboxes</p>}
+      {exposure.other > 0 && (
+        <p className="m-0 text-xs text-text-muted">{threads(exposure.other)} that name none of these mailboxes</p>
+      )}
+    </div>
+  );
+}

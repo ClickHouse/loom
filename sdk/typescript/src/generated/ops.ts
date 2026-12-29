@@ -10354,6 +10354,7 @@ export interface TermsView {
   storage: string;
   bounded_days?: number | null;
   note?: string;
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 export interface QualificationView {
@@ -14864,6 +14865,7 @@ export interface KnowledgeSourceExposureRoot {
   title?: string;
   kind: string;
   items?: number | null;
+  members?: number | null;
 }
 
 export interface KnowledgeSourceAddOutput {
@@ -16264,6 +16266,18 @@ export interface KnowledgeSourceInspectOutput {
   table_contract?: KnowledgeSourceTableContract | null;
   /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `external_senders`. As stored, to a namespace admin; absent otherwise. */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `sender_exclusions`, in the order set, which an update replaces whole; send this list with an entry added or removed to change one. As… */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source: its `automated_senders`. As stored, to a namespace admin; absent otherwise. */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source: its `attachment_names`. As stored, to a namespace admin; absent otherwise. */
+  attachment_names?: "on" | "off" | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin… */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone… */
@@ -16427,6 +16441,18 @@ export interface KnowledgeSourceEntry {
   table_contract?: KnowledgeSourceTableContract | null;
   /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `external_senders`. As stored, to a namespace admin; absent otherwise. */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `sender_exclusions`, in the order set, which an update replaces whole; send this list with an entry added or removed to change one. As… */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source: its `automated_senders`. As stored, to a namespace admin; absent otherwise. */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source: its `attachment_names`. As stored, to a namespace admin; absent otherwise. */
+  attachment_names?: "on" | "off" | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone… */
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
@@ -17179,6 +17205,8 @@ export interface TermsInput {
   bounded_days?: number | null;
   /** Why, in a sentence; optional. */
   note?: string;
+  /** Whether the terms let a mail source store the bodies of messages from senders outside the org's verified domains: allow or deny; null when they do not say… */
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 export interface KnowledgeSourceGroupEvidence {
@@ -17341,6 +17369,14 @@ export interface KnowledgeSourceUpdateInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping… */
   mailbox_credential_ack?: boolean | null;
+  /** Of a mail source, a card field: How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn… */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source, a card field: Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null… */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source, a card field: Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody… */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source, a card field: List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change… */
+  attachment_names?: "on" | "off" | null;
   /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
   derivation?: "cancel" | "resume" | null;
   /** Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. A tier other than the… */
@@ -17558,6 +17594,8 @@ export interface KnowledgeSourceUpdateOutput {
   preview_sha256?: string;
   /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a… */
+  applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
@@ -17698,6 +17736,12 @@ export interface KnowledgeSourceWorkerCounts {
   withheld_n1?: number;
   /** Email threads not stored because the source's guard does not admit their mailbox: the claim named it withheld, or a put of one answered `mailbox_refused`. Each… */
   mailbox_refused?: number;
+  /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
+  access_mismatch?: number;
+  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  mailbox_members_unknown?: number;
+  /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
+  acl_too_large?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
   /** Values the field profile replaced with an email address's domain. */
@@ -17852,6 +17896,17 @@ export interface KnowledgeSourceWorkerMailboxEvidence {
   failed?: boolean;
 }
 
+export interface KnowledgeSourceWorkerMailboxMembers {
+  /** The mailbox's address. */
+  address: string;
+  /** The SHA-256 of the members' addresses, stripped, lower-cased, distinct and sorted, joined by newlines; '' when the listing is not complete. */
+  members_sha256?: string;
+  /** How many members it found. */
+  members_n?: number;
+  /** Whether the listing read every member as an address: a nested group, an unread page or a failed call leaves it incomplete, and no thread of the mailbox is then… */
+  complete?: boolean;
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -17919,6 +17974,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the… */
@@ -18366,7 +18423,15 @@ export interface KnowledgeSourceWorkerAssignInput {
   collection_wide_ack?: string | null;
   /** Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs… */
   upstream_rights?: "per_item" | "none" | null;
-  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which… */
+  /** How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn (sender, time and link) with no… */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. A change reaches a… */
+  sender_exclusions?: string[] | null;
+  /** Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out… */
+  automated_senders?: "include" | "exclude" | null;
+  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the… */
+  attachment_names?: "on" | "off" | null;
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source… */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice… */
   modes?: Record<string, RungChoice | null> | null;
@@ -18387,6 +18452,10 @@ export interface KnowledgeSourceWorkerAssignOutput {
   changed?: boolean;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the… */
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
@@ -18454,7 +18523,15 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   collection_wide_ack?: string | null;
   /** Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs… */
   upstream_rights?: "per_item" | "none" | null;
-  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which… */
+  /** How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn (sender, time and link) with no… */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. A change reaches a… */
+  sender_exclusions?: string[] | null;
+  /** Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out… */
+  automated_senders?: "include" | "exclude" | null;
+  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the… */
+  attachment_names?: "on" | "off" | null;
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source… */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice… */
   modes?: Record<string, RungChoice | null> | null;
@@ -18524,7 +18601,11 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
-  /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and… */
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): send it with… */
   preview_sha256?: string;
   /** The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. */
   paths?: KnowledgeSourcePathOffer[];
@@ -34778,7 +34859,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "external_senders": "", "sender_exclusions": "", "automated_senders": "", "attachment_names": "", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -34788,8 +34869,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "audience": "audience"} },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": "", "audience": "audience"} },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "external_senders": "", "sender_exclusions": "", "automated_senders": "", "attachment_names": "", "audience": "audience"} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": "", "external_senders": "", "sender_exclusions": "", "automated_senders": "", "attachment_names": "", "audience": "audience"} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },

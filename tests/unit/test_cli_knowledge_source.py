@@ -20,6 +20,7 @@ from loom import _person_only
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
 from server.knowledge.app import mining_view
+from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
@@ -65,6 +66,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"terms_attestation": None}
     base |= {"acknowledge_wide_credential": None}
+    base |= {"external_senders": None, "sender_exclusion": None, "clear_sender_exclusions": False}
+    base |= {"automated_senders": None, "attachment_names": None}
     base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
     base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
     base |= {"no_unfurl": None, "audience_admission": [], "no_audience_admission": None}
@@ -300,6 +303,11 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         attest_mailbox=[],
         withdraw_attestation=[],
         acknowledge_wide_credential=None,
+        external_senders=None,
+        sender_exclusion=None,
+        clear_sender_exclusions=False,
+        automated_senders=None,
+        attachment_names=None,
         preview_sha256="",
         collection_wide_ack=None,
         upstream_rights=None,
@@ -712,7 +720,14 @@ def test_turning_on_a_rolling_source_whose_stored_switch_mines_nothing_warns_fir
         org="acme", namespace="docs", name="decks", kind="gdrive", source_id="id-decks"
     )
     views = mining_view.views(
-        "acme", [(held, "")], {}, None, frozenset(), {}, op="knowledge.source.inspect"
+        "acme",
+        [(held, "")],
+        {},
+        None,
+        frozenset(),
+        {},
+        windows={"decks": rolling.rolling_of(held)},
+        op="knowledge.source.inspect",
     )
     view = asyncio.run(views)["decks"]
     seen = _inspected_as(monkeypatch, capsys, view.model_dump(mode="json"))
@@ -5120,3 +5135,57 @@ def test_a_recording_dry_run_prints_the_notice_then_its_projection(
     command = lines[-len(RECORDING_LINES) - 1]
     assert lines[-len(RECORDING_LINES) - 2] == "Then add the source:"
     assert shlex.split(command)[-1] == "--participants-notified"
+
+
+def test_the_sender_options_reach_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a sender option is not sent as given, an exclusion is sent twice, a
+    clear is not an empty list, or a run without a sender option sends one."""
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    senders = ["--external-senders", "omit_bodies", "--sender-exclusion", "@example.org"]
+    senders += ["--sender-exclusion", "bot@example.net", "--sender-exclusion", "@example.org"]
+    senders += ["--attachment-names", "off"]
+    assert run_source([*UPDATE, *senders]) == 0
+    assert run_source([*UPDATE, "--clear-sender-exclusions"]) == 0
+    assert run_source([*UPDATE, "--automated-senders", "include"]) == 0
+    assert _updates(sent) == [
+        {
+            "external_senders": "omit_bodies",
+            "sender_exclusions": ["@example.org", "bot@example.net"],
+            "attachment_names": "off",
+        },
+        {"sender_exclusions": []},
+        {"automated_senders": "include"},
+    ]
+    with pytest.raises(SystemExit):
+        run_source([*UPDATE, "--clear-sender-exclusions", "--sender-exclusion", "@example.org"])
+    assert run_source([*UPDATE, "--attachment-names", "off", "--pause"]) == 2
+
+
+def test_assign_sends_the_sender_options_and_its_preview_prints_the_terms_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `assign` leaves a sender option out, or its preview words the terms
+    itself rather than printing the line the server answered."""
+    line = (
+        "At most 7 days (your limit); the provider's terms are known after the worker's first pass"
+    )
+    sent = answer_every_call(
+        monkeypatch,
+        200,
+        {
+            "name": "help",
+            "created": True,
+            "changed": True,
+            "access_rule": {"reader_policy": "source_permission_checked", "stores_copy": True},
+            "mail_terms_line": line,
+            "external_senders_effective": "omit_bodies",
+        },
+    )
+    mail = ["--shape", "email_thread", "--mailbox", "help@example.com"]
+    mail += ["--external-senders", "exclude", "--attachment-names", "off", "--dry-run"]
+    assert run_source([*ASSIGN_MAIL, "--org", "acme", *mail]) == 0
+    assert sent[-1]["op"] == "knowledge.source.worker_assign_preview"
+    assert (sent[-1]["external_senders"], sent[-1]["attachment_names"]) == ("exclude", "off")
+    out = capsys.readouterr().out.splitlines()
+    assert line in out
+    assert "external senders in force: omit_bodies" in out

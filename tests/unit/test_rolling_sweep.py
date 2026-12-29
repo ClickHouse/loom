@@ -36,12 +36,20 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import rolling
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    assigned_uri,
+    encode_assigned_source,
+)
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     ROLLING_MINING_MIGRATION,
     KnowledgeSource,
+    copy_tag,
     home,
 )
 from server.knowledge.store import document_purge, documents
@@ -426,6 +434,88 @@ async def test_a_copy_not_derived_again_is_removed_at_its_expire_age(world: Worl
     assert state[rolling.EXPIRED_KEY] == {}
 
 
+def _fed(name: str = "threads") -> KnowledgeSource:
+    """A source a worker feeds, in the namespace every reader of it reads."""
+    config = AssignedSourceConfig(
+        version=1,
+        reader="mail_threads",
+        ref="mail-1",
+        generation=1,
+        profile_digest="d" * 64,
+        selection="selected",
+        changed_since=False,
+        max_documents=2000,
+        paused=False,
+    )
+    return encode_assigned_source(
+        org="acme",
+        namespace="docs",
+        name=name,
+        source_id="11111111-2222-4333-8444-000000000001",
+        worker_subject="sa:mail-worker",
+        registrant="ada",
+        access="namespace",
+        config=config,
+        items=(AssignedItem(id="inbox"),),
+    )
+
+
+async def test_a_worker_fed_source_under_bounded_terms_is_purged_and_never_fetched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source a worker feeds keeps a copy past the window its terms set, or
+    when its sweep records a revision for a turn not to fetch: Loom cannot derive such a
+    copy again, and the worker's next put of it writes it anew. A source a worker feeds
+    under terms with no bound is not swept."""
+    src = _fed()
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src)
+    tag = copy_tag(src)
+    expire = rolling.Rolling(7, True).expire_age
+    old, young = (assigned_uri(src.source_id, d) for d in ("conv-1", "conv-2"))
+    world.copy(old, expire + timedelta(minutes=1), tag=tag)
+    world.copy(young, timedelta(days=1), tag=tag)
+    tally = await world.sweep()
+    assert world.calls["remove"] == [([old], "rolling_expired", "retention")]
+    assert tally.sources == 1 and tally.purged_unrederived == 1
+    assert world.state(src)[rolling.EXPIRED_KEY] == {}
+    # Terms with no bound: no window, and its clock is cleared.
+    terms["terms_override"] = json.dumps({"storage": "allowed"})
+    world.now += timedelta(days=2)
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["remove"] == [] and not world.state(src).get(rolling.SINCE_KEY)
+
+
+async def test_an_org_whose_cards_are_unread_leaves_only_its_worker_fed_sources_unswept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an unread card stops the sweep of a native source, or when a worker-fed
+    source whose terms are unread is swept, cleared or left out of the overdue count."""
+    drive, fed = _src(), _fed()
+    world = World(monkeypatch, drive, fed)
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        raise RuntimeError("cards unread")
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(drive)
+    world.rolling_since(fed)
+    world.copy("https://example.com/old", EXPIRE)
+    tally = await world.sweep()
+    assert world.calls["remove"] == [(["https://example.com/old"], "rolling_expired", "retention")]
+    assert tally.sources == 1 and tally.overdue == 1 and world.gauge == [1]
+    assert world.state(fed)[rolling.SINCE_KEY] == STARTED.isoformat()
+    assert [f[0] for f in world.failures] == ["rolling sweep cards"]
+
+
 async def test_a_strict_copy_is_removed_and_its_revision_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -626,6 +716,35 @@ async def test_a_source_left_unswept_keeps_its_overdue_count(
     assert [f[0] for f in world.failures] == ["rolling sweep"]
 
 
+async def test_an_old_copy_of_a_worker_fed_source_counts_no_overdue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy of a source a worker feeds, past its re-derive age and within its
+    expire age, counts in the overdue gauge, at its sweep or at a pass that skips it: the
+    worker sends no unchanged item again, so the copy waits for its next put or its
+    purge, and nothing is behind."""
+    src = _fed()
+    world = World(monkeypatch, src)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): terms for k in keys}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src)
+    window = rolling.worker_window(Terms("bounded", 7))
+    assert window is not None
+    clock = rolling.Clock(window, STARTED, timedelta(hours=48), NOW)
+    old = clock.rederive_age + rolling.ALERT_GRACE
+    assert old < clock.expire_age
+    world.copy(assigned_uri(src.source_id, "conv-1"), old, tag=copy_tag(src))
+    tally = await world.sweep()
+    assert (tally.sources, tally.overdue) == (1, 0) and world.gauge == [0]
+    assert world.state(src)[rolling.MAX_AGE_KEY] == int(old.total_seconds())
+    world.now += timedelta(minutes=15)
+    assert (await world.sweep()).overdue == 0 and world.gauge == [0, 0]
+
+
 async def test_a_young_copy_and_a_removed_source_count_no_overdue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -694,6 +813,37 @@ async def test_a_connected_sources_decisions_are_stamped_too(
     world.edges = [_edge("decision:a")]
     tally = await world.sweep()
     assert world.calls["edges_of_source"] == [("", "")] and tally.decisions_marked == 1
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+async def test_a_worker_fed_namespace_sources_decisions_are_stamped_under_bounded_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step skips a source a worker feeds in the namespace every reader of
+    it reads, whose terms bound its copies: the extractor mines its copies there, and a
+    decision citing one would outlive the window."""
+    src = _fed()
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    cited = assigned_uri(src.source_id, "conv-1")
+    world.edges = [
+        _edge("decision:a", cited, source_name=src.name),
+        _edge("decision:other", source_name="drive"),  # another source's: not read
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    for _, kw in world.calls["set_edge_state"]:
+        assert kw["cause"] == "rolling_expired"
+    assert tally.decisions_marked == 1
     assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
     assert world.failures == []
 

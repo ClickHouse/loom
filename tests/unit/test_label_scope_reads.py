@@ -761,6 +761,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:count_assigned_documents_by_partition",
             "server.knowledge.store.sources:count_documents",
             "server.knowledge.store.sources:count_items",
+            "server.knowledge.store.sources:count_mailbox_threads",
             "server.knowledge.store.sources:document_at",
             "server.knowledge.store.sources:documents_at",
             "server.knowledge.store.sources:page_addresses",
