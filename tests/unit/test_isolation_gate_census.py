@@ -123,8 +123,10 @@ def _test_commands(run: str) -> list[list[str]]:
 
 
 def _path(word: str) -> str:
-    """A command word as a path in the checkout: no quotes, node id or leading `./`."""
-    return word.strip("\"'").split("::")[0].rstrip("/").removeprefix("./") or "."
+    """A command word as a path in the checkout: no quotes, node id, leading `./` or
+    `$GITHUB_WORKSPACE`, the checkout's own path."""
+    path = word.strip("\"'").split("::")[0].rstrip("/")
+    return re.sub(r"^(\$GITHUB_WORKSPACE|\.)(/|$)", "", path) or "."
 
 
 def strays(run: str) -> list[str]:
@@ -164,6 +166,10 @@ def test_a_stray_run_of_the_files_is_found() -> None:
     assert strays("pip install --upgrade pytest") == []
     assert strays(f"pytest -q tests/integration/ {ignored}") == []
     assert strays("ruff check tests") == []
+    # From a directory outside the checkout.
+    assert strays('python -m pytest -q "$GITHUB_WORKSPACE/tests"') == list(FILES)
+    assert strays('python -m pytest -q "$GITHUB_WORKSPACE"') == list(FILES)
+    assert strays('python -m pytest -q "$GITHUB_WORKSPACE/integrations"') == []
     # With no path, pytest runs `tests`, and the Lite harness `tests/integration`.
     assert strays("pytest -q") == list(FILES)
     assert strays("pytest -n auto") == list(FILES)

@@ -39,6 +39,20 @@ write back a row without fields it does not know, dropping a retention the newer
 set. A table no older build reads cannot lose a value that way. All four tables are
 retired with the source's other rows by the erasure step `knowledge_sources.retire`.
 
+A write that changes one control carries the others from the row it reads under the
+sources lease, so it needs a row this build decodes. `knowledge.source.update` refuses a
+change of the secret and author settings, the mining options or switch, the unfurl
+option, the recording links, the opt-out reaction or the disclosure option over controls
+it cannot read, and `knowledge.source.worker_assign` a mining switch sent to a source it
+holds: 409 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, before anything
+is written (`source_controls.stored_for_change`). A read that failed is answered
+`retryable: true`. A row that does not decode is rewritten by a retention save where the
+source takes retention, and waits for the build that reads it where the source takes
+none. One write is taken over such a row: `disclosure: "off"` on a mirrored source whose
+row holds a disclosure value this build writes. Every read of the option reads its
+column alone, and `off` restricts whatever the other columns hold, so the row is written
+back with every other column as stored (`source_controls.write_disclosure_off`).
+
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
 its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose

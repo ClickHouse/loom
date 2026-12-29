@@ -895,6 +895,7 @@ async def handle_knowledge_source_worker_assign(
         # writes nothing.
         mail = await _mail(plan, stored, sent, write=True)
         mined = await _mining_of(input, plan)
+        await _require_switch_writable(plan, mined)
         held_mail = await _held_mail(plan, stored)
         plan, ack = await _acknowledged(
             plan, input, mail=mail.after or held_mail, held_mail=held_mail
@@ -1096,6 +1097,14 @@ async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
     return mined.switch is not None and await source_ops.write_mining(
         row, None, mined.switch, lambda: _window_after(plan)
     )
+
+
+async def _require_switch_writable(plan: _Plan, mined: _Mining) -> None:
+    """Refuse a later call's switch over controls this build cannot read
+    (`source_ops.merged_mining`) before the assignment's first write: `_write_mining` runs
+    after the retirement an access change queues."""
+    if mined.keys is None and mined.switch is not None:
+        await source_ops.merged_mining(plan.row, None, mined.switch)
 
 
 async def _held_mail(plan: _Plan, stored: CardRow | None) -> MailConfig | None:

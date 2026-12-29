@@ -4176,11 +4176,14 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does not
 read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`,
 and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
-read or store a value this build does not write. A list carries the note once, for at
-least one of its mirrored sources: `knowledge.source.inspect` of a source says whether its
-`off` is the choice it stores. A change of the option over controls that cannot be read or
-do not decode is refused 409 `PRECONDITION_FAILED` (`retention_unreadable`) and writes
-nothing: a stored value this build does not write is changed by a build that reads it.
+read or store a disclosure value this build does not write. A list carries the note once,
+for at least one of its mirrored sources: `knowledge.source.inspect` of a source says
+whether its `off` is the choice it stores. A change of the option over controls that
+cannot be read, or that store a disclosure value this build does not write, is refused 409
+`PRECONDITION_FAILED` (`retention_unreadable`) and writes nothing: such a value is changed
+by a build that reads it. Over a row whose other controls do not decode, allowing
+disclosure is refused the same way, and `off` is stored with every other column of the row
+as it is, since `off` restricts whatever they hold.
 
 #### A shared page store's paths
 

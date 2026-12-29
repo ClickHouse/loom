@@ -12,6 +12,8 @@ from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.flow import Row
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.symbol_body import complete_source_span
+from server.core import ch
+from server.core.background import gather_pair_or_cancel
 from server.embedding.embedder import served_model_label
 from server.observability import degradations
 from server.settings import settings
@@ -65,18 +67,25 @@ async def _source(read: _Read, path: str, file: Row) -> bytes:
     return raw
 
 
-async def _includes(read: _Read, path: str, target: str, revision: str) -> bool:
-    origin = file_symbol_id(path)
-    edges = await read.repo.edges_for_symbols(
+class _NoTarget(Exception):
+    """Stop a pending edge read when the files cannot identify a target."""
+
+
+async def _include_edges(read: _Read, path: str) -> list[Row]:
+    return await read.repo.edges_for_symbols(
         read.org,
         read.ns,
-        [origin],
+        [file_symbol_id(path)],
         direction="callees",
         edge_kinds=["includes"],
         limit=_LIMIT,
         with_revision=True,
         with_sites=False,
     )
+
+
+def _includes(edges: list[Row], path: str, target: str, revision: str) -> bool:
+    origin = file_symbol_id(path)
     return len(edges) < _LIMIT and any(
         edge["edge_kind"] == "includes"
         and edge["tier"] == "treesitter"
@@ -122,22 +131,41 @@ async def _target(read: _Read, site: Row) -> Row | None:
         ]
     )
     wanted = list(dict.fromkeys([*paths, *markers]))
-    if not paths or len(wanted) > _LIMIT or not all(map(read.allowed, markers)):
-        return None
-    files = await read.repo.file_rows_for_paths(read.org, read.ns, wanted)
-    target = first_present_candidate(path, spec, set(files))
     if (
-        target not in paths
-        or len(set(files).intersection(paths)) != 1
-        or target in read.files
-        or not target.endswith(".py")
-        or not await _includes(read, path, target, file["indexed_commit"])
+        len(wanted) > _LIMIT
+        or not all(map(read.allowed, markers))
+        or not any(p.endswith(".py") and p not in read.files for p in paths)
     ):
+        return None
+
+    async def resolve() -> tuple[str, dict[str, Row]]:
+        files = await read.repo.file_rows_for_paths(read.org, read.ns, wanted)
+        target = first_present_candidate(path, spec, set(files))
+        if (
+            target not in paths
+            or len(set(files).intersection(paths)) != 1
+            or target in read.files
+            or not target.endswith(".py")
+            or any(p in read.files and read.files[p] != files.get(p) for p in wanted)
+        ):
+            raise _NoTarget
+        return target, files
+
+    # The dispatching file alone identifies its include edges.
+    try:
+        if ch.pool_has_room(2):
+            (target, files), edges = await gather_pair_or_cancel(
+                resolve(), _include_edges(read, path)
+            )
+        else:
+            target, files = await resolve()
+            edges = await _include_edges(read, path)
+    except _NoTarget:
+        return None
+    if not _includes(edges, path, target, file["indexed_commit"]):
         return None
     source = await _source(read, target, files[target])
     if not source or not (start := await asyncio.to_thread(definition_line, target, source, name)):
-        return None
-    if any(p in read.files and read.files[p] != files.get(p) for p in wanted):
         return None
     # A new competing module or package marker can change the import.
     read.files.update(files)
