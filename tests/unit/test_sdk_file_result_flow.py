@@ -127,6 +127,7 @@ def _preview(catalog: FileCatalog, sources: dict[str, str]) -> dict[str, Any]:
         "partial",
         "other namespace",
         "lost use",
+        "replaced helper",
         "ambiguous",
         "wrong body",
     ],
@@ -137,6 +138,10 @@ async def test_the_live_rows_must_name_both_verified_endpoints(
 ) -> None:
     sources = {**_FILES, _RENDER: _INLINE} if variant == "inline" else dict(_FILES)
     links: tuple[tuple[int, int, int, int], ...] = _LINK
+    if variant == "replaced helper":
+        sources["lib/__init__.py"] = (
+            "from . import scale\nscale.calculate_scale = lambda image: 7\n"
+        )
     if variant == "lost use":
         sources[_RENDER] = sources[_RENDER].replace("resize(scale)", "resize(alternate)")
     if variant == "ambiguous":
@@ -258,3 +263,26 @@ def test_inherited_attribute_with_an_indexed_call(method: str, expected: tuple[s
         "class Thumbnail:", "class Thumbnail(Parent):"
     )
     _check({**_FILES, _RENDER: imported, "lib/base.py": base}, _ASK, expected, links=_LINK)
+
+
+@pytest.mark.parametrize("init", ["lib/__init__.py", "media/__init__.py"])
+@pytest.mark.parametrize("caller", ["class", "function"])
+def test_check_both_packages_for_writes(init: str, caller: str) -> None:
+    renderer = _INLINE.replace("from .scale", "from media.scale")
+    offset = 1
+    if caller == "function":
+        renderer = renderer.replace(
+            "class Thumbnail:\n    def show(self, image):", "def thumbnail(image):"
+        )
+        offset = 0
+    files = {
+        _RENDER: renderer,
+        "media/scale.py": _FILES[_PAIR[0]],
+        "media/__init__.py": "",
+        "lib/__init__.py": "",
+    }
+    paths = ("media/scale.py", _RENDER)
+    links = ((0, offset, 1, 0),)
+    for name, expected in (("calculate_scale", ()), ("calculate_other", paths)):
+        files[init] = "import media.scale as alias\nalias." + name + "=lambda image:7\n"
+        _check(files, _ASK, expected, links=links)

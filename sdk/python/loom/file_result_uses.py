@@ -862,9 +862,12 @@ class ResultIndex:
                 or (cls and (cls.decorator_list or cls.keywords))
                 or fn.name in self._scope(tree).redirected
                 or (
-                    cls
-                    and self._catalog._links
-                    and ((scope := self._methods()) is None or scope.hidden(link.caller))
+                    self._catalog._links
+                    and (
+                        (scope := self._methods()) is None
+                        or scope.hidden(link.caller)
+                        or scope.replaced(link)
+                    )
                 )
             ):
                 return None

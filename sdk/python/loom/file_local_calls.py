@@ -307,6 +307,12 @@ class MethodScope(NamedTuple):
     providers: Mapping[str, set[str]]
     packages: Mapping[str, set[str]]
 
+    def replaced(self, link: Link, module: str = "") -> bool:
+        """Either package can replace a helper or its caller during import."""
+        names = {"*", link.target.name, module, *link.caller.qualified.split("::")[1:]}
+        roots = {_package(link.caller.path), _package(link.target.path)}
+        return any(not names.isdisjoint(self.packages[root]) for root in roots)
+
     def hidden(self, caller: _Declaration) -> bool:
         """An inherited initializer can hide a method on the new instance."""
         parts = caller.qualified.split("::")
@@ -399,13 +405,7 @@ def candidates(
             if len(seen) > 256:
                 return ()
             tree = trees[caller.path]
-            protected = {
-                "*",
-                target.name,
-                module,
-                *caller.qualified.split("::")[1:],
-            }
-            if not protected.isdisjoint(scope.packages[root]):
+            if scope.replaced(link, module):
                 continue
             if module:
                 if module_import(tree, link, sources) != module or {
