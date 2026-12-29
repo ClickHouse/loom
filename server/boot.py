@@ -608,15 +608,24 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
     return capture_boot.mode_step(ch)
 
 
-async def start_model_switches() -> None:
-    """Under the Postgres authority, the content namespaces that serve another embedding
-    model than `content_embedding_model` names switch to it, a few at a time, and those
-    switching to another model switch to it instead (`model_switch.start_at_boot`). A
-    previous model the settings refuse stops the boot, and so does a content model they
-    refuse in a cell with content namespaces; a namespace serving a model this process
-    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing."""
-    from server.knowledge.app import model_switch
+async def start_content_plane() -> None:
+    """Under the Postgres authority, refuse to start while a content warehouse Loom backs up
+    has no `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one
+    no API key to read its backup configuration with, and log a Cloud configuration that
+    falls short (`content_backups.check_at_boot`). Then the content namespaces that serve
+    another embedding model than `content_embedding_model` names switch to it, a few at a
+    time, and those switching to another model switch to it instead
+    (`model_switch.start_at_boot`). A previous model the settings refuse stops the boot, and
+    so does a content model they refuse in a cell with content namespaces; a namespace
+    serving a model this process cannot embed with switches too, and is logged. Under
+    ClickHouse-only, nothing, and no backup setting is read."""
+    from server.core import pg
 
+    if not pg.enabled():
+        return
+    from server.knowledge.app import content_backups, model_switch
+
+    await content_backups.check_at_boot()
     await model_switch.start_at_boot()
 
 

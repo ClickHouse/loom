@@ -1075,6 +1075,7 @@ def test_a_supersession_verdict_needs_current_stated():
 
 def test_a_cap_stop_exits_1_and_a_fallback_model_refuses_arm_4(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.runner, "run", lambda *a, **k: False)
+    monkeypatch.setattr("bench.design_rationale.loom.auth_on", lambda base_url: False)
     base = ["run", str(EXAMPLE), "--out", str(tmp_path), "--base-url", "http://loom.test"]
     assert main([*base, "--arms", "0", "--offline"]) == 1
     monkeypatch.setattr(cli, "server_extract_model", lambda: ("openai", "gpt-4o-mini", "gpt-4o"))

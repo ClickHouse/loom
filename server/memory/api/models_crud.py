@@ -1573,9 +1573,13 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
-    # carried. When the namespace's newest version is still that one the
+    # carried. When this answer's would still be that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" costs one small read. A first page
+    # — a poll that learns "nothing moved" reads the namespace's newest version and
+    # loads the request's label scope, and reads once more for a request that reads
+    # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
+    # kept sets first and is refused where a `kept_only` list is. A full answer
+    # reads the version twice, before its rows and after them. A first page
     # still carries the caller's private notes, which the version leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
@@ -1772,11 +1776,12 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
     today: int = 0
-    # The namespace's newest memory version (any
-    # agent, any status — every write moves it). Send it back as
-    # `known_version` to learn cheaply whether anything changed. "" when the
-    # namespace has no rows, the read did not compute it, or a write landed while the
-    # rows were read.
+    # The later of the namespace's newest memory version (any agent, any status) and the
+    # newest among the rows of its derived shadow the request may read: a write stored in
+    # the derived shadow for other readers alone does not move it. A `kept_only` list's is
+    # the newest among the rows it lists. Send it back as `known_version` to learn cheaply
+    # whether it moved. "" when there is no such version, the read did not compute it, or
+    # a write landed while the rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults, but a first page still carries the private

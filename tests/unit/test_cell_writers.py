@@ -178,6 +178,53 @@ def test_a_grants_row_as_newer_servers_write_it() -> None:
     ]
 
 
+_EVERY_SOURCE: list[dict[str, Any]] = [
+    {"user_name": "u", "access_type": access, "access_object": "", "database": None}
+    for access in ("READ", "WRITE")
+]
+_READ, _WRITE = _EVERY_SOURCE
+_ALL_BUT_READ = [{**_READ, "access_type": "ALL"}, {**_READ, "is_partial_revoke": 1}]
+
+
+def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
+    """`system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object, and
+    SHOW GRANTS prints it as written."""
+    shown = parse_show_grants(["GRANT SOURCES ON *.* TO u"])
+    listed = cell_catalog.resolve_grants("u", _EVERY_SOURCE, [])
+    for grants in (shown, listed):
+        assert "READ ON REMOTE" not in cell_catalog.own_problems(grants, TWO, DBS)
+
+
+@pytest.mark.parametrize(
+    ("rows", "problem"),
+    [
+        ([_WRITE], "READ ON REMOTE"),
+        (_ALL_BUT_READ, "READ ON REMOTE (narrowed by REVOKE READ ON *.*)"),
+        (
+            [*_EVERY_SOURCE, {**_READ, "access_object": "REMOTE", "is_partial_revoke": 1}],
+            "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)",
+        ),
+        # A revoke that one default role holds narrows what another grants.
+        (
+            [
+                {**_READ, "user_name": None, "role_name": "reads", "access_object": "REMOTE"},
+                *({**r, "user_name": None, "role_name": "rest"} for r in _ALL_BUT_READ),
+            ],
+            "READ ON REMOTE (narrowed by REVOKE READ ON *.*)",
+        ),
+    ],
+)
+def test_attach_refuses_grants_that_do_not_give_read_on_remote(
+    rows: list[dict[str, Any]], problem: str
+) -> None:
+    roles = [
+        {"user_name": "u", "granted_role_name": r, "granted_role_is_default": 1}
+        for r in ("reads", "rest")
+    ]
+    grants = cell_catalog.resolve_grants("u", rows, roles, default_only=True)
+    assert problem in cell_catalog.own_problems(grants, TWO, DBS)
+
+
 def test_attachs_own_sessions_have_only_its_default_roles() -> None:
     grant_rows = [
         {"user_name": None, "role_name": "kept", "access_type": "SHOW"},

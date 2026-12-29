@@ -122,6 +122,46 @@ def test_displacing_the_leader_requires_an_unexplained_action(missing: bool) -> 
     assert select(whole, left, right, whole, _TERMS, calls) == ((_B, _C) if missing else (_A,))
 
 
+def test_a_busy_pair_needs_one_call_connecting_both_actions() -> None:
+    whole = _rank(10, 9, 8)
+    whole[1] = replace(whole[1], windows={0: 9, 3: 6})
+    whole[2] = replace(whole[2], windows={0: 8, 5: 6})
+    left, right = _rank(0, 10, 0), _rank(7, 5, 10)
+    left[0] = replace(left[0], windows={0: 1, 3: 10})
+    right[0] = replace(right[0], windows={0: 1, 5: 10})
+    # Ignoring an ambiguous pair would promote an unrelated fallback.
+    assert select(whole, left, right, whole, _TERMS, {}) == (_A, _B)
+    first = replace(_call(_B, _C, b"parse"), left=((3, 4),))
+    second = replace(_call(_B, _C, b"load"), right=((5, 6),))
+    third = _call(_B, _C, b"visit")
+    bridge = replace(third, left=first.left, right=second.right)
+    split = _links(first, second, third, replace(bridge, from_left=False))
+    assert not select(whole, left, right, whole, _TERMS, split)
+    calls = _links(first, second, bridge)
+    assert select(whole, left, right, whole, _TERMS, calls) == (_B, _C)
+    assert select(whole, right, left, whole, (_TERMS[1], _TERMS[0]), calls) == (_B, _C)
+    left[0] = replace(left[0], local=0, literals=2)
+    assert not select(whole, left, right, whole, _TERMS, calls)
+
+
+def test_other_clients_of_an_unnamed_helper_need_a_local_witness() -> None:
+    whole = _rank(10, 9, 5)
+    left, right = _rank(0, 10, 0), _rank(10, 9, 7)
+    right[0] = replace(right[0], windows={0: 7, 4: 10})
+    call, rival = _call(_B, _A, b"visit"), _call(_C, _A, b"visit")
+    # A stronger link to another symbol can hide a competing caller.
+    state = replace(_call(_A, _C, b"index"), kind="state", weight=1.0)
+    assert select(whole, left, right, whole, _TERMS, _links(call, state)) == (_A, _B)
+    shared = _links(call, rival, state)
+    assert not select(whole, left, right, whole, _TERMS, shared)
+    other_site = _links(call, replace(rival, left=((4, 5),)), state)
+    assert select(whole, left, right, whole, _TERMS, other_site) == (_A, _B)
+    outgoing = _links(_call(_A, _B, b"visit"), _call(_C, _B, b"visit"), state)
+    assert select(whole, left, right, whole, _TERMS, outgoing) == (_A, _B)
+    right[0] = replace(right[0], windows={0: 10})
+    assert select(whole, left, right, whole, _TERMS, shared) == (_A, _B)
+
+
 def test_constructor_requires_the_observed_caller_and_a_named_destination() -> None:
     whole = _rank(10, 4, 6)
     left, right = _rank(10, 6, 1), _rank(10, 1, 2)

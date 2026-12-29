@@ -439,7 +439,7 @@ async def rung_l(
         await cell.connect()
         writer = args.writer or f"{settings.ch_host}:{settings.ch_port}"
         stack = load.Stack(writer, args.search or writer, args.database, args.target_bytes)
-        shard = await load.register(stack, resume=args.resume)
+        [shard] = await load.register(stack, resume=args.resume)
         return await _on_stack(args, spec, shard, cell, save, kept)
     finally:
         await ch.disconnect_content_shard_clients()

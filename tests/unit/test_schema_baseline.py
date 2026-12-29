@@ -652,6 +652,8 @@ def test_the_journal_files() -> None:
         "518_memory_chunk_class.sql",
         "519_decision_scope_gate.sql",
         "520_chunk_retirements_under_chunk_labels.sql",
+        "521_org_owner_email.sql",
+        "522_content_batch_logs_ttl.sql",
     ]
 
 

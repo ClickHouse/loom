@@ -48,9 +48,13 @@ ALPHA = 0.05
 UNDEFINED_MAX = 0.01
 # How far two sources' slopes over the same nested sizes may differ and still be one slope.
 SLOPE_TOLERANCE = 0.05
-# The figures the generator must predict at the held-out real size.
+# The figures the generator must predict at the held-out real size, and the filtered ones a
+# generator that stands in for real vectors at the largest rung must predict too.
 CODE_TOPS = (100, 200, 400, 1000, 2000)
 GENERATOR_FIGURES = ("rows for recall 0.95", *(f"codes recall@{n}" for n in CODE_TOPS))
+CALIBRATED = "calibrated below the held-out size"
+FILTERED_CHECK_SHARES = (0.3, 0.1)
+FILTERED_FIGURES = tuple(f"filtered rows for recall 0.95 at f={f:g}" for f in FILTERED_CHECK_SHARES)
 
 Verdict = Literal["pass", "fail"]
 Statistic = Callable[[np.ndarray], float]
@@ -100,6 +104,17 @@ def rows_for_recall(target: float) -> Statistic:
         return float(records[:, 1, reached[0]].mean())
 
     return stat
+
+
+def draws_mean(stat: Statistic) -> Statistic:
+    """The mean of `stat` over reader draws stacked on axis 1 of records shaped (queries,
+    draws, ...). A cell's draws share their queries, so a bootstrap that resamples the
+    queries resamples every draw with them."""
+
+    def mean_over(records: np.ndarray) -> float:
+        return float(np.mean([stat(records[:, k]) for k in range(records.shape[1])]))
+
+    return mean_over
 
 
 def shared_slope(
@@ -292,15 +307,19 @@ def generator_check(
     only, it predicts every figure of `GENERATOR_FIGURES` at `held_out` within the real
     figure's interval. One check a figure, and one for the calibration sizes."""
     above = sorted(n for n in calibrated_on if n >= held_out)
-    out = [
-        Check(
-            "calibrated below the held-out size",
-            "fail" if above or not calibrated_on else "pass",
-            f"calibrated on {sorted(calibrated_on)}; held out {held_out:g}",
-        )
-    ]
+    calibrated = Check(
+        CALIBRATED,
+        "fail" if above or not calibrated_on else "pass",
+        f"calibrated on {sorted(calibrated_on)}; held out {held_out:g}",
+    )
+    return [calibrated, *predicted_within(predictions, GENERATOR_FIGURES)]
+
+
+def predicted_within(predictions: Sequence[Prediction], required: Sequence[str]) -> list[Check]:
+    """One check a `required` figure: its prediction inside the real figure's interval."""
     by = {p.figure: p for p in predictions}
-    for name in GENERATOR_FIGURES:
+    out = []
+    for name in required:
         p = by.get(name)
         if p is None:
             out.append(Check(name, "fail", "no prediction"))
