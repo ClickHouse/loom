@@ -35,12 +35,14 @@ from uuid import UUID
 
 from server.clients import gdrive
 from server.clients._checked_access import Credential
+from server.clients._vendor import Unreachable
 from server.core import content_directory
 from server.knowledge.app import content_writer
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import access_groups, access_list
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_seal import doc_address
+from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.kinds.gdrive import corpora
 from server.knowledge.domain.permission_feeds import DriveReads
 from server.knowledge.domain.sources import KnowledgeSource, home, mirror_uri
@@ -80,8 +82,9 @@ class Feed(Protocol):
         ...
 
 
-# Applies a page's changes: whether the writer acknowledged every head row they need.
-Apply = Callable[[Page], Awaitable[bool]]
+# Applies a page's changes, told whether the page may wait for a read that a later try may
+# pass: whether the writer acknowledged every head row they need.
+Apply = Callable[[Page, bool], Awaitable[bool]]
 
 
 @dataclass
@@ -101,14 +104,19 @@ async def drain(
     key: FeedKey, feed: Feed, apply: Apply, *, out_of_time: Callable[[], bool]
 ) -> Drained:
     """Drain `key`'s feed a page at a time while `out_of_time` says there is time: each page
-    applied (`apply`) and then the row moved on to its cursor and upstream time in one
-    statement (`store.advance`), so the row never names a position past a change whose head
-    row was not acknowledged. Stops at the first page that leaves the feed at its end (a
-    drained time), at one not acknowledged (`Drained.held`), and at a gap, which it
-    records."""
+    applied (`apply`, told whether it may wait for a read that a later try may pass) and
+    then the row moved on to its cursor and upstream time in one statement
+    (`store.advance`), so the row never names a position past a change whose head row was
+    not acknowledged. Stops at the first page that leaves the feed at its end (a drained
+    time), at one not acknowledged (`Drained.held`), and at a gap, which it records."""
     row = await store.read(key)
     if row is None or not row.cursor or row.gap_at is not None:
         return Drained(unlisted=True)
+    # A page waits for a read that a later try may pass only while the feed is drained to
+    # within half the bound, so a file whose read keeps failing cannot hold the feed back
+    # until the source's evidence lapses.
+    bound_s = int(settings.knowledge_source_acl_stale_seconds)
+    wait = fresh(row.drained_to, datetime.now(UTC), bound_s // 2)
     out = Drained()
     cursor = row.cursor
     while not out_of_time():
@@ -118,7 +126,7 @@ async def drain(
             await store.record_gap(key, datetime.now(UTC))
             out.gap = True
             return out
-        if not await apply(page):
+        if not await apply(page, wait):
             out.held = True
             return out
         moved = await store.advance(
@@ -238,15 +246,17 @@ async def apply_drive(
     token: Credential,
     page: Page,
     reads: DriveReads,
-    unlisted: set[str],
+    listless: set[str],
+    *,
+    may_wait: bool,
 ) -> bool:
     """Apply a Drive page to the copies of mirrored source `src` in content namespace
     `entry`, through the mirror turn's `reads`: each changed file's copy that has a head
-    takes the file's list read now, as a head row for its live content version with the
-    list's access group, unless its head has that group already; a removed file's copy, and
-    one whose list the store would not give (added to `unlisted`), takes `unread`. Whether
-    the writer acknowledged every head row: a refusal, a lost lease (`OutcomeUnknown`) or a
-    writer not ready answers False, and the caller moves nothing."""
+    takes the file's list (`_list_of`, which adds a file it read no list for to `listless`
+    and raises for a failed read only while the page `may_wait`), as a head row for its live
+    content version with the list's access group, unless its head has that group already.
+    Whether the writer acknowledged every head row: a refusal, a lost lease
+    (`OutcomeUnknown`) or a writer not ready answers False, and the caller moves nothing."""
     files = _changed_files(page.changes)
     if not files:
         return True
@@ -261,7 +271,7 @@ async def apply_drive(
         head = heads.get(doc_address(address))
         if head is None:
             continue  # no copy on the shard yet: its first write carries the list it reads
-        access = await _list_of(src, token, files[file_id], reads, unlisted)
+        access = await _list_of(src, token, files[file_id], reads, listless, may_wait=may_wait)
         group = access_groups.list_group(entry.ns_id, source, access)
         if bytes(head.row["access_group"]) == group.id:
             continue
@@ -330,28 +340,34 @@ async def _list_of(
     token: Credential,
     change: _Change,
     reads: DriveReads,
-    unlisted: set[str],
+    listless: set[str],
+    *,
+    may_wait: bool,
 ) -> access_list.AccessList:
     """A changed file's list as the mirror turn reads it: from the permissions the change
     list gave with the file or, where Drive leaves them out (a shared drive's file, one the
     account may not share), from a read of them now. `unread` for a file removed or in the
-    trash. A file whose list the store will not give (a 4xx, a 404 or 403 included) reads
-    as one with no list (`unread`, or a connected source's owner alone) until a later read
-    of its list, and `unlisted` gathers it: one file the store refuses stops no other. A
-    read that a later try may pass (no answer, a 5xx), a rate limit or a refused credential
-    raises, and the drain reads the page again next turn."""
+    trash. A rate limit or a refused credential raises, and so does a read that a later try
+    may pass (no answer, a 5xx) while the page `may_wait`: the drain reads the page again
+    next turn. Every other read that gives no list (a 404 or 403, another 4xx, a redirect, a
+    body that is not JSON, or a read a later try may pass once the page may wait no longer)
+    leaves the file with no list (`unread`, or a connected source's owner alone) until a
+    later read of its list, and `listless` gathers it: one such file stops no other, and one
+    whose read keeps failing does not stop the feed."""
     if change.file is None:
         return access_list.UNREAD
     if "permissions" in change.file:
         return reads.access_of(src, change.file["permissions"])
     try:
         permissions = await gdrive.file_permissions(token, change.file_id)
+    except (gdrive.RateLimited, gdrive.CredentialRefused):
+        raise
     except gdrive.VendorError as e:
-        if isinstance(e, (gdrive.RateLimited, gdrive.CredentialRefused)) or not e.refused:
+        if may_wait and (isinstance(e, Unreachable) or e.status >= 500):
             raise
         permissions = None
     if permissions is None:
-        unlisted.add(change.file_id)
+        listless.add(change.file_id)
     await asyncio.sleep(reads.pace_s)
     return reads.access_of(src, permissions)
 
@@ -437,23 +453,25 @@ async def drain_drive(
     """Drain the turn's Drive feed (`drain`) while the turn has time, a page of up to
     `knowledge_source_feed_changes_per_page` changes at a time; the feed, for the listing's
     cursor. A failed read or write is noted and leaves the row as it was, and the turn's
-    listing goes on; the changed files whose list the store would not give are noted too."""
+    listing goes on; the changed files read as having no list are counted in a note too."""
     limit = int(settings.knowledge_source_feed_changes_per_page)
     feed = DriveFeed(token, corpora(turn.src.items), limit)
-    unlisted: set[str] = set()
+    listless: set[str] = set()
     try:
         entry = await content_directory.read_for_write(turn.src.org, turn.key.namespace)
 
-        async def apply(page: Page) -> bool:
-            return await apply_drive(turn.src, entry, token, page, turn.reads, unlisted)
+        async def apply(page: Page, may_wait: bool) -> bool:
+            return await apply_drive(
+                turn.src, entry, token, page, turn.reads, listless, may_wait=may_wait
+            )
 
         found = await drain(turn.key, feed, apply, out_of_time=out_of_time)
     except Exception as e:  # noqa: BLE001 — a failed drain must not hold back the listing
         turn.notes.append(f"permission feed: not drained ({type(e).__name__})")
         found = Drained()
-    if unlisted:
+    if listless:
         turn.notes.append(
-            f"permission feed: changed files the store gave no list for: {len(unlisted)}"
+            f"permission feed: changed files the store gave no list for: {len(listless)}"
         )
     if found.gap:
         turn.notes.append("permission feed: a gap; mirrored reads wait for a listing")

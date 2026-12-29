@@ -3,8 +3,9 @@
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
 the drain moves its row only past pages the writer acknowledged; Drive's change list as a
 feed, with inline permissions, a per-file list the store refuses failing closed for its file
-alone and noted, and a per-file read a later try may pass leaving the page for the next
-turn; every mirror turn takes a cursor before its list reads, a cycle's listing row carries
+alone and noted, and a per-file read a later try may pass leaving the page for the next turn
+while the feed is drained within half its bound, and past that failing closed for its file
+alone; every mirror turn takes a cursor before its list reads, a cycle's listing row carries
 the cursor of the turn that started it, a wrap and a held-back listing included, and the
 drain gets half of what is left; and the table's place in namespace erasure, org deletion
 and the Postgres census."""
@@ -24,7 +25,7 @@ import pytest
 
 from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive
-from server.clients._vendor import Unreachable
+from server.clients._vendor import Redirected, Unreachable
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.knowledge.app import (
@@ -274,7 +275,7 @@ async def test_an_unacknowledged_page_leaves_the_row_and_is_read_again(stored: _
     feed = _Feed({"c1": app.Page(("revoke",), "c2", NOW)})
     applied: list[tuple[Any, ...]] = []
 
-    async def lost_lease(page: app.Page) -> bool:
+    async def lost_lease(page: app.Page, may_wait: bool) -> bool:
         applied.append(page.changes)
         return False  # the batch ended outcome_unknown
 
@@ -282,7 +283,7 @@ async def test_an_unacknowledged_page_leaves_the_row_and_is_read_again(stored: _
     assert (found.held, found.pages) == (True, 0)
     assert stored.row == before
 
-    async def acknowledged(page: app.Page) -> bool:
+    async def acknowledged(page: app.Page, may_wait: bool) -> bool:
         applied.append(page.changes)
         return True
 
@@ -298,7 +299,7 @@ async def test_the_drained_time_never_passes_an_unacknowledged_change(stored: _S
     # A page cut at its bound says nothing of the changes after it: the time stays.
     feed = _Feed({"c1": app.Page(("a",), "c2", None), "c2": app.Page(("b",), "c3", NOW)})
 
-    async def first_only(page: app.Page) -> bool:
+    async def first_only(page: app.Page, may_wait: bool) -> bool:
         return page.changes == ("a",)
 
     found = await app.drain(KEY, feed, first_only, out_of_time=_time(5))
@@ -327,7 +328,7 @@ async def test_a_feed_with_no_cursor_or_a_gap_is_not_read(
 async def test_a_row_a_listing_moved_meanwhile_stops_the_drain(stored: _Store) -> None:
     feed = _Feed({"c1": app.Page(("a",), "c2", None), "c2": app.Page(("b",), "c3", NOW)})
 
-    async def listing_resets(page: app.Page) -> bool:
+    async def listing_resets(page: app.Page, may_wait: bool) -> bool:
         assert stored.row is not None
         stored.row = replace(stored.row, cursor="from-listing")
         return True
@@ -341,6 +342,27 @@ async def test_the_drain_stops_when_the_turn_runs_out(stored: _Store) -> None:
     feed = _Feed({"c1": app.Page(("a",), "c2", None), "c2": app.Page(("b",), "c3", None)})
     found = await app.drain(KEY, feed, AsyncMock(return_value=True), out_of_time=_time(1))
     assert found.pages == 1 and feed.read == ["c1"]
+
+
+def _drained_ago(stored: _Store, minutes: float) -> None:
+    """The row drained `minutes` before the real clock, which the drain reads."""
+    assert stored.row is not None
+    stored.row = replace(stored.row, drained_to=datetime.now(UTC) - timedelta(minutes=minutes))
+
+
+@pytest.mark.parametrize(("minutes", "wait"), [(10, True), (29, True), (31, False), (50, False)])
+async def test_a_page_may_wait_for_a_read_only_within_half_the_bound(
+    stored: _Store, minutes: float, wait: bool
+) -> None:
+    _drained_ago(stored, minutes)
+    told: list[bool] = []
+
+    async def apply(page: app.Page, may_wait: bool) -> bool:
+        told.append(may_wait)
+        return True
+
+    await app.drain(KEY, _Feed({"c1": app.Page(("a",), "c2", NOW)}), apply, out_of_time=_time(5))
+    assert told == [wait]
 
 
 # -- Drive's change list --------------------------------------------------------------------
@@ -550,7 +572,7 @@ PAGE = app.Page(({"fileId": "f" * 20, "file": {"id": "f" * 20}},), "c2", NOW)
 
 
 async def _apply(writer: _Writer) -> bool:
-    return await app.apply_drive(_drive(), writer.entry, "tok", PAGE, READS, set())
+    return await app.apply_drive(_drive(), writer.entry, "tok", PAGE, READS, set(), may_wait=True)
 
 
 async def test_a_changed_list_is_a_head_row_for_the_same_content_version(writer: _Writer) -> None:
@@ -599,9 +621,10 @@ async def test_a_files_list_comes_from_the_change_list_where_drive_gives_it(
 
     reads = replace(READS, access_of=access_of)
     inline = [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]
-    unlisted: set[str] = set()
-    found = await app._list_of(_drive(), "tok", _change(permissions=inline), reads, unlisted)
-    assert found == BOBS and seen == [inline] and unlisted == set()
+    listless: set[str] = set()
+    change = _change(permissions=inline)
+    found = await app._list_of(_drive(), "tok", change, reads, listless, may_wait=True)
+    assert found == BOBS and seen == [inline] and listless == set()
 
 
 @pytest.mark.parametrize(
@@ -610,6 +633,8 @@ async def test_a_files_list_comes_from_the_change_list_where_drive_gives_it(
         ([{"type": "anyone", "role": "reader"}], [{"type": "anyone", "role": "reader"}]),
         (None, None),  # a 404 or a 403: the store will not say
         (gdrive.VendorError("files.permissions: 400", status=400), None),
+        (Redirected("files.permissions: 302", status=302, location="https://x.example/"), None),
+        (gdrive.VendorError("files.permissions: the body is not JSON"), None),
     ],
 )
 async def test_a_list_the_store_refuses_fails_closed_for_that_file_alone(
@@ -622,44 +647,87 @@ async def test_a_list_the_store_refuses_fails_closed_for_that_file_alone(
         seen.append(permissions)
         return BOBS
 
-    unlisted: set[str] = set()
-    await app._list_of(_drive(), "tok", _change(), replace(READS, access_of=access_of), unlisted)
+    listless: set[str] = set()
+    reads = replace(READS, access_of=access_of)
+    # A page that may wait still does not wait for an answer a later try would not change.
+    await app._list_of(_drive(), "tok", _change(), reads, listless, may_wait=True)
     assert seen == [read]
     # The file the store gave no list for is named, for the turn's note.
-    assert unlisted == (set() if read else {"f" * 20})
+    assert listless == (set() if read else {"f" * 20})
+
+
+RATE_LIMITED = gdrive.RateLimited("slow down", status=429)
+REFUSED = gdrive.CredentialRefused("401", status=401)
+NO_ANSWER = Unreachable("files.permissions: ConnectError")
+UNAVAILABLE = gdrive.VendorError("files.permissions: 503", status=503)
+
+
+def _applies(writer: _Writer, listless: set[str]) -> app.Apply:
+    reads = replace(READS, access_of=source_sync_mirror.drive_access)
+
+    async def apply(page: app.Page, may_wait: bool) -> bool:
+        return await app.apply_drive(
+            _drive(), writer.entry, "tok", page, reads, listless, may_wait=may_wait
+        )
+
+    return apply
 
 
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "minutes"),
     [
-        gdrive.RateLimited("slow down", status=429),
-        gdrive.CredentialRefused("401", status=401),
-        Unreachable("files.permissions: ConnectError"),
-        gdrive.VendorError("files.permissions: 503", status=503),
+        (RATE_LIMITED, 10),
+        (RATE_LIMITED, 50),
+        (REFUSED, 10),
+        (REFUSED, 50),
+        (NO_ANSWER, 10),
+        (UNAVAILABLE, 10),
     ],
 )
 async def test_a_rate_limit_a_refused_credential_or_a_failed_read_stops_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: _Store,
+    writer: _Writer,
+    fault: Exception,
+    minutes: float,
+) -> None:
+    monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=fault))
+    writer.heads = {doc_address(ADDRESS): _head(b"old-group")}
+    _drained_ago(stored, minutes)
+    before = stored.row
+
+    # The page is not applied and the row stays where it was: the next turn reads it again.
+    with pytest.raises(type(fault)):
+        await app.drain(KEY, _Feed({"c1": PAGE}), _applies(writer, set()), out_of_time=_time(5))
+    assert stored.row == before and writer.submitted == []
+
+
+@pytest.mark.parametrize("fault", [NO_ANSWER, UNAVAILABLE])
+async def test_past_half_the_bound_a_failed_read_fails_closed_and_the_page_goes_on(
     monkeypatch: pytest.MonkeyPatch, stored: _Store, writer: _Writer, fault: Exception
 ) -> None:
     monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=fault))
     writer.heads = {doc_address(ADDRESS): _head(b"old-group")}
-    before = stored.row
+    _drained_ago(stored, 40)
+    listless: set[str] = set()
 
-    async def apply(page: app.Page) -> bool:
-        return await app.apply_drive(_drive(), writer.entry, "tok", page, READS, set())
+    found = await app.drain(
+        KEY, _Feed({"c1": PAGE}), _applies(writer, listless), out_of_time=_time(5)
+    )
 
-    # The page is not applied and the row stays where it was: the next turn reads it again.
-    with pytest.raises(type(fault)):
-        await app.drain(KEY, _Feed({"c1": PAGE}), apply, out_of_time=_time(5))
-    assert stored.row == before and writer.submitted == []
+    # The copy admits nobody, the file is counted for the turn's note, and the row moves on.
+    ((entry,),) = writer.submitted
+    assert entry.group == groups.list_group(8, UUID(FEED_SID), UNREAD)
+    assert listless == {"f" * 20} and found.pages == 1
+    assert stored.row is not None and stored.row.cursor == "c2"
 
 
 async def test_a_removed_file_reads_unread_with_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=AssertionError))
-    unlisted: set[str] = set()
+    listless: set[str] = set()
     removed = app._Change("f" * 20, None)
-    assert (await app._list_of(_drive(), "tok", removed, READS, unlisted)).unread
-    assert unlisted == set()
+    assert (await app._list_of(_drive(), "tok", removed, READS, listless, may_wait=True)).unread
+    assert listless == set()
 
 
 async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
@@ -671,7 +739,7 @@ async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
     monkeypatch.setattr(app.content_directory, "read_for_write", read_for_write)
 
     async def drain(key: FeedKey, feed: Any, apply: app.Apply, *, out_of_time: Any) -> Any:
-        assert await apply(PAGE)
+        assert await apply(PAGE, True)
         return app.Drained(pages=1)
 
     monkeypatch.setattr(app, "drain", drain)

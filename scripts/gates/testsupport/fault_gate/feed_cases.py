@@ -184,7 +184,7 @@ async def _set_up(shards: Mapping[str, int], upstream: Upstream, problems: list[
     m = await mirror(shards["pooled-1"])
     await write_head(m, 1, BOTH)
     await listed(m, upstream)
-    found = await feeds.drain(m.key, upstream, lambda p: _applied(m, p), out_of_time=_never)
+    found = await feeds.drain(m.key, upstream, lambda p, _: _applied(m, p), out_of_time=_never)
     if found.pages != 1 or await admitted(m, ANA) != {1}:
         problems.append("setup: the source held no evidence after its listing and a drain")
     return m
@@ -200,7 +200,7 @@ async def _gap_closed_by_a_listing(
     """The drain of `feed` finds the gap `what`; the source admits nobody until a listing
     that started after it completes."""
     before = datetime.now(UTC)
-    found = await feeds.drain(m.key, feed, lambda p: _applied(m, p), out_of_time=_never)
+    found = await feeds.drain(m.key, feed, lambda p, _: _applied(m, p), out_of_time=_never)
     if not found.gap:
         problems.append(f"the drain did not record {what} as a gap")
     for reader in (ANA, BOB):
@@ -247,7 +247,7 @@ async def feed_cursor_reset(shards: Mapping[str, int]) -> list[str]:
     if row is None or row.cursor != "1:0":
         problems.append(f"the feed does not resume from the listing's cursor: {row}")
     upstream.changes[0] = [(1, BOB_ONLY)]
-    found = await feeds.drain(m.key, upstream, lambda p: _applied(m, p), out_of_time=_never)
+    found = await feeds.drain(m.key, upstream, lambda p, _: _applied(m, p), out_of_time=_never)
     if found.pages != 1 or await admitted(m, ANA) or await admitted(m, BOB) != {1}:
         problems.append("the drain after the listing did not apply the new sequence's change")
     return problems
@@ -260,13 +260,13 @@ async def lease_lost_during_revocation(shards: Mapping[str, int]) -> list[str]:
     before = await feed_store.read(m.key)
     upstream.changes[1] = [(1, BOB_ONLY)]
 
-    async def lease_lost(page: feeds.Page) -> bool:
+    async def lease_lost(page: feeds.Page, may_wait: bool) -> bool:
         return False  # the batch's head insert or its lease re-check did not answer
 
     found = await feeds.drain(m.key, upstream, lease_lost, out_of_time=_never)
     if not found.held or await feed_store.read(m.key) != before:
         problems.append("the feed moved past a revocation the writer did not acknowledge")
-    found = await feeds.drain(m.key, upstream, lambda p: _applied(m, p), out_of_time=_never)
+    found = await feeds.drain(m.key, upstream, lambda p, _: _applied(m, p), out_of_time=_never)
     row = await feed_store.read(m.key)
     if found.pages != 1 or row is None or row.cursor != "0:2":
         problems.append(f"the next drain did not apply the revocation again: {row}")
