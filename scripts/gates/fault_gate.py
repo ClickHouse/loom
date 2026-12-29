@@ -12,7 +12,7 @@ Lite on embedded chDB, or the Postgres authority's deployment beside content sha
 invariants and of the store comparison the profile checks (child.py `plant`, a read handed
 another org's text and, on content shards, a cold search) and passes only when the oracle
 names each of them and nothing else: it shows the gate can fail, for a pull request that
-changes the gate. A full run takes about one hour on Lite and up to four on the others,
+changes the gate. A full run takes about one hour on Lite and up to six on the others,
 within its job's timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the
 ledger, the timeline, the phase times, the logs and the report (report.json); the exit code
 is 0 on a pass, 1 on a violation or an overrun, 2 when setup or the harness failed.

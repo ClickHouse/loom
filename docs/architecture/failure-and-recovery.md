@@ -1821,8 +1821,7 @@ The gate passes on zero violations of these checks:
   `content` but for the cases whose rows only ClickHouse's own authority reads
   (`schedule.LEAKAGE_CLICKHOUSE_ALONE`). For that file the servers are restarted with the
   settings of `schedule.LEAKAGE_ENV`, not those the faults run under: the in-process fake
-  embedder, which gives the workload's texts the stub's vectors, mirrored sources, loopback
-  pages and acting-for on, and no workers.
+  embedder, mirrored sources, loopback pages and acting-for on, and no workers.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
   ClickHouse at its key, memory id and version on each replica, with its search document;
   every document head is in ClickHouse at its version; the security mirrors match their
@@ -1904,7 +1903,7 @@ clears the mark, and leaves `term_df` equal to the recount from live postings ([
 recount](content-shards.md#the-daily-recount)).
 
 The full timelines run each night and on dispatch. Each phase has a budget
-(`schedule.py`), which adds up to an hour on Lite and two to four hours on the others. A
+(`schedule.py`), which adds up to an hour on Lite and three to six hours on the others. A
 pull request that changes the gate runs `--self-check` on each profile, which plants a
 violation of each invariant and of the store comparison the profile checks, a cold
 search included on content shards, and passes only when the gate names each of them and

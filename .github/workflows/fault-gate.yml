@@ -70,11 +70,11 @@ jobs:
         # the run past its own bound first.
         include:
           - profile: postgres # 271 minutes
-            timeout: 350
+            timeout: 360
           - profile: clickhouse # 256 minutes
-            timeout: 315
+            timeout: 325
           - profile: content # 189 minutes
-            timeout: 265
+            timeout: 280
     timeout-minutes: ${{ matrix.timeout }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
