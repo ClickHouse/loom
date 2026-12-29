@@ -74,22 +74,26 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     """(trunk code namespace, `repo:<id>` tag) of the repository `repo` names (owner/name
     or a remote URL), matched by owner/name (`repo_slug`) as code.repos matches a
     candidate, without its fork-to-upstream step; ("", "") when no repository configured
-    in `org` is that one. Of a fork and its original under one name, it is the one whose
-    remote the name states, else the first of `repo_members`. It
-    reads the configured snapshot: the caller refreshes it (`refresh_db_repos`) and
-    gates."""
+    in `org` is that one. Of a fork and its original under one name, it is the one on the
+    remote `repo` states, else the one whose remote the name states, else the first of
+    `repo_members`. It reads the configured snapshot: the caller refreshes it
+    (`refresh_db_repos`) and gates."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import entry_tag, repo_key
+    from server.code.domain.index.remote import entry_tag, repo_key, stated_repo_key
 
     slug = repo_slug(repo)
     entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
     if not entries:
         return "", ""
-    # The entries that spell the repository as the first does, those with an id first.
-    name = entries[0].repo
+    asked = stated_repo_key(repo)
+    on_it = (c for c in entries if asked and repo_key(c.repo, c.git_remote) == asked)
+    # The entries that spell the repository as the one on the asked remote does, else as the
+    # first does, those with an id first.
+    name = next(on_it, entries[0]).repo
     members = repo_members(org, name)
     tagged = [c for c in members if entry_tag(c.git_remote, c.repo)] or members
-    stated = (c for c in tagged if repo_key(name, c.git_remote) == repo_key(name, ""))
+    keys = [k for k in (asked, repo_key(name, "")) if k]
+    stated = (c for k in keys for c in tagged if repo_key(name, c.git_remote) == k)
     cfg = next(stated, tagged[0])
     return trunk_namespace_of(org, cfg.namespace), entry_tag(cfg.git_remote, cfg.repo)
 

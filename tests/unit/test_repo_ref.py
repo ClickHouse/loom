@@ -431,10 +431,10 @@ def test_a_reference_with_an_escape_is_matched_by_owner_and_name_in_the_callers_
 ) -> None:
     """Fails when a reference that names no id, because a part of it holds a
     percent-encoded `@`, is matched otherwise than an owner/name is: by its last two
-    parts among the entries of the caller's org, whatever host it wrote. Where two
-    entries of the org share that owner and name, the first answers for the remote of
-    either, and an entry of another org answers for none. The registry here is the real
-    resolver over three entries."""
+    parts among the entries of the caller's org. Where two entries of the org share that
+    owner and name, the one on the remote the reference states answers, the first for a
+    host neither has and for a bare name, and an entry of another org answers for none.
+    The registry here is the real resolver over three entries."""
     elsewhere = code_registry_fake.entry(
         "code-other", "corp/acme/api%40team", "https://corp/acme/api%40team.git", org="p"
     )
@@ -447,16 +447,16 @@ def test_a_reference_with_an_escape_is_matched_by_owner_and_name_in_the_callers_
     code_registry_fake.configure(monkeypatch, elsewhere, first, second)
     by_id = repo_scope.repositories_by_id("acme")
     assert sorted(r.code_namespace for r in by_id.values()) == ["code-team", "code-team-corp"]
-    refs = (
-        "https://git.example/acme/api%40team.git",
-        "https://corp/acme/api%40team.git",
-        "mirror.example/acme/api%40team",
-        "acme/api%40team",
-    )
-    for ref in refs:
+    refs = {
+        "https://git.example/acme/api%40team.git": "code-team",
+        "https://corp/acme/api%40team.git": "code-team-corp",
+        "mirror.example/acme/api%40team": "code-team",
+        "acme/api%40team": "code-team",
+    }
+    for ref, own in refs.items():
         assert parse(ref) == NO_REPO, ref
         found = repo_scope.resolve_repository("acme", ref)
-        assert found is not None and found.code_namespace == "code-team", ref
+        assert found is not None and found.code_namespace == own, ref
         other = repo_scope.resolve_repository("p", ref)
         assert other is not None and other.code_namespace == "code-other", ref
         assert repo_scope.resolve_repository("q", ref) is None, ref

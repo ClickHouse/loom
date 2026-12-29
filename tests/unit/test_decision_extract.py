@@ -5400,6 +5400,38 @@ async def test_an_access_check_that_fails_refuses(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", [1, -1], ids=["mirror first", "original first"])
+async def test_a_repository_named_by_its_url_is_the_one_on_that_remote(monkeypatch, order) -> None:
+    """Fails when the rows of a repository named by its URL go to another remote's
+    entry of the same name."""
+    from server.code.app import repo_scope
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import entry_tag
+    from tests.unit import code_registry_fake
+
+    original, mirror = "https://github.com/Acme/w.git", "https://git.example.com/Acme/w.git"
+    entries = [
+        code_registry_fake.entry("code-a", "Acme/w", mirror, org="o"),
+        code_registry_fake.entry("code-z", "Acme/w", original, org="o"),
+    ]
+    code_registry_fake.configure(monkeypatch, *entries[::order])
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
+    monkeypatch.setattr(de, "row_in_scope", AsyncMock(return_value=True))
+    for ref, ns, url in (
+        (mirror, "code-a", mirror),
+        ("git.example.com/acme/w", "code-a", mirror),
+        (original, "code-z", original),
+        ("Acme/w", "code-z", original),
+    ):
+        tag = entry_tag(url, "Acme/w")
+        assert repo_scope.repo_trunk("o", ref) == (ns, tag)
+        target = await de._target("o", "docs", ref, "repo", dry_run=True)
+        assert isinstance(target, de.Target)
+        assert (target.code_namespace, target.rows_namespace, target.repo_tag) == (ns, ns, tag)
+
+
+@pytest.mark.asyncio
 async def test_repo_trunk_matches_owner_name_or_a_remote_url(monkeypatch) -> None:
     from server.code.app import repo_scope
     from server.code.app.index import repo_registry
