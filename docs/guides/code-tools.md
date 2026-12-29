@@ -353,7 +353,10 @@ one-based `lines`. The names and lines are independent hints for that file.
 Check the definition and its callers before drawing a conclusion. The
 method verifies the file contents and the opening shown in the preview.
 Names require a matching declaration and line range in the source.
-Python uses its standard parser. Go, Java, JavaScript, Rust and TypeScript
+For Python, the standard parser identifies docstrings. The comparison
+prefers matching lines of code when it finds them and can still show
+comments or docstrings when those are the only matches.
+Go, Java, JavaScript, Rust and TypeScript
 use the optional parser grammars in the `scip` extra.
 An empty result leaves the original preview available.
 
@@ -369,8 +372,11 @@ With the optional parser grammars in the `scip` extra, a Go or JavaScript
 preview can compare a field assignment in a caller with the read and a
 guarded action in the target. This requires two related questions and one
 matching indexed call between files. A conflicting assignment can rule
-out the comparison. Inspect both excerpts before deciding whether the
-field has that value at runtime.
+out the comparison. For two Go methods on the same receiver type,
+`inspect_preview` can return the indexed pair once the comparison succeeds.
+Both method declarations and the type must match the source in the two
+files. Use `candidate_lines` to see the excerpts. Check both before
+deciding whether the field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
@@ -598,8 +604,10 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
-A single file must have support in code beyond repeated words from the
-observation. When the second question asks when a recipient from the
+For a single file, each question needs a distinct code term beyond the
+observation. The best passage for the report must support both actions,
+or it must support one and a second passage must support both.
+When a question asks when a recipient from the
 observation gets a value, the same passage may call one helper to store
 it and another to send it. In a close comparison the recipient name
 alone cannot distinguish the helpers. Look for the action in the call
@@ -1061,6 +1069,22 @@ An abbreviated key can match a field when just one method on the record
 uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
+
+For a Go list that stays unchanged after a conversion fails, give the
+integer type and the comma-separated input. For example, “My list of
+unsigned 8-bit levels stays unchanged after I enter 4,256. Where is the
+update deferred, and how does the error distinguish overflow from
+invalid syntax?” The last number must be outside the stated range and
+the earlier numbers must fit.
+
+With the Python SDK's `scip` extra, the local catalog can suggest the
+reader and the error formatter in another file. It checks that the
+reader fills a temporary slice, publishes it only after the loop and
+returns the failed element and its parse error together. The formatter
+must check that error for `strconv.ErrRange`. The catalog declines a
+competing conversion or a collection name that points elsewhere. It
+checks one Go package of up to 64 implementation files and 256 KiB of
+source.
 
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.

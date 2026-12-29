@@ -913,6 +913,21 @@ def test_list_says_why_a_page_is_empty(
 
 
 @pytest.mark.parametrize(
+    "argv", [(), ("--kind", "owner_unadmitted"), ("--marked-wrong",), ("--cursor", "c1")]
+)
+def test_an_empty_page_with_a_next_one_says_none_is_in_this_part(
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+) -> None:
+    """Fails when an empty page that names a next one says that nothing waits, under any
+    view: the rows it read can hold none to list while the next page holds some."""
+    server.queue.append(_page(next_cursor="c2"))
+    assert _list_cmd(*argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == cli_review.EMPTY_PART
+    assert lines[-1].startswith("Next page: ") and "--cursor c2" in lines[-1]
+
+
+@pytest.mark.parametrize(
     ("argv", "said"),
     [
         ((), "Nothing you took part in, own or confirmed."),
@@ -993,11 +1008,92 @@ def test_the_default_list_ends_with_who_left_owning_open_decisions(
     again = parsed(command)
     assert (again.action, again.kind, again.namespace) == ("list", "owner_inactive", "eng")
     (body,) = server.worklisted
-    assert body["kinds"] == ["decision_owner_inactive", "decision_orphaned"]
+    assert body["kinds"] == [
+        "decision_owner_inactive",
+        "decision_owner_unadmitted",
+        "decision_orphaned",
+    ]
     for argv in (("--kind", "unconfirmed"), ("--marked-wrong",), ("--cursor", "c1"), ("--json",)):
         server.queue.append(_page())
         assert _list_cmd(*argv) == 0
     assert len(server.worklisted) == 1
+
+
+def test_the_default_list_counts_the_decisions_whose_owner_lost_access(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the default list leaves out the collection's private decisions whose
+    owner can no longer read them, names a person for them, or names no command that lists
+    them; or when an admin is not told of the private decisions no one may review."""
+    entry = WorklistEntry(
+        kind="decision_owner_unadmitted",
+        target_kind="memory",
+        target_key="",
+        agent="-",
+        ref="",
+        revision=None,
+        state="open",
+        label="Decisions whose owner lost access",
+        waiting_since=SAID,
+        open_count=2,
+    )
+    server.owners = [entry.model_dump(mode="json")]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"]), no_reviewer_count=3))
+    assert _list_cmd() == 0
+    lines = capsys.readouterr().out.splitlines()
+    command = "loom review list --namespace eng --kind owner_unadmitted --org acme"
+    assert lines[2:] == [
+        f"2 private decisions have an owner who can no longer read them; {command}",
+        cli_review.NO_REVIEWER_LINES[1].format(n=3),
+    ]
+    again = parsed(command)
+    assert (again.action, again.kind) == ("list", "owner_unadmitted")
+
+
+def test_a_capped_count_of_decisions_whose_owner_lost_access_is_a_floor(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an entry whose read stopped at its bound prints its count as exact, or a
+    floor of one in the plural."""
+    entry = WorklistEntry(
+        kind="decision_owner_unadmitted",
+        target_kind="memory",
+        target_key="",
+        agent="-",
+        ref="",
+        revision=None,
+        state="capped",
+        label="Decisions whose owner lost access",
+        waiting_since=SAID,
+        open_count=1000,
+    )
+    server.owners = [entry.model_dump(mode="json")]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"])))
+    assert _list_cmd() == 0
+    command = "loom review list --namespace eng --kind owner_unadmitted --org acme"
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        f"at least 1000 private decisions have an owner who can no longer read them; {command}"
+    ]
+    server.owners = [{**server.owners[0], "open_count": 1}]
+    server.queue.append(_page(_queue_row(kinds=["unconfirmed"])))
+    assert _list_cmd() == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        f"at least 1 private decision has an owner who can no longer read it; {command}"
+    ]
+
+
+def test_a_capped_count_of_decisions_no_one_may_review_is_a_floor(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an admin's count of private decisions no one may review, read only as far
+    as its bound, prints as exact, or a floor of one in the plural."""
+    for n, line in ((1000, 1), (1, 0)):
+        row = _queue_row(kinds=["unconfirmed"])
+        server.queue.append(_page(row, no_reviewer_count=n, no_reviewer_capped=True))
+        assert _list_cmd() == 0
+        printed = capsys.readouterr().out.splitlines()[2:]
+        assert printed == [cli_review.NO_REVIEWER_CAPPED[line].format(n=n)]
+        assert printed[0].startswith(f"at least {n} private decision")
 
 
 def test_an_unread_worklist_leaves_the_list_and_says_so(

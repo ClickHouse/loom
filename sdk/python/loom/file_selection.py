@@ -141,7 +141,8 @@ class FileSelection:
                 pair := file_result_preview.suggest(request, texts, openings)
             ):
                 return pair, ()
-        return None, suggest(request, texts, openings)
+        result = suggest(request, texts, openings, pair_first=pair_first)
+        return (result, ()) if isinstance(result, LinkedPair) else (None, result)
 
     def _catalog_preview(
         self, query: str, sources: SourceCatalog, expected_commit: str, *, test_hits: bool = False

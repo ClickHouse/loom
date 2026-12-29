@@ -10,7 +10,7 @@ import math
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from typing import Any, Final, Literal, NamedTuple, TypedDict
@@ -59,6 +59,7 @@ from server.memory.api.models_search import (
 from server.memory.app import (
     decision_filters,
     decision_mirror,
+    decision_review_rights,
     disclosure,
     labels,
     per_item_marks,
@@ -1125,7 +1126,8 @@ async def _read_leg(
     """`_per_item_leg`'s read, which raises what a read of the mirror raises. A list that
     folds always answers a leg, an empty one where there is no mirror or its caller's plan
     binds no source, so its cursor does not tell a namespace with per-item decisions apart
-    from one without."""
+    from one without. Under the `owner` filter, a decision whose owner a read serves as a
+    name alone is not admitted (`_owner_served`)."""
     import server.memory.store as memory_repo
 
     folds = mode == "fold"
@@ -1167,16 +1169,49 @@ async def _read_leg(
         key_of,
         counting=not folds,
     )
+    leg = await _owner_served(input, mirror, leg)
     if not folds:
         per_item_scope.note_left_out(rows=len(leg.admitted))
         return _Leg(folds=False)
 
     async def read_on(past: decision_mirror.Leg[Any]) -> decision_mirror.Leg[Any]:
-        return await decision_mirror.read_on(
-            input.org, input.namespace, mirror, partial(read, len(past.rows)), key_of, past
+        return await _owner_served(
+            input,
+            mirror,
+            await decision_mirror.read_on(
+                input.org, input.namespace, mirror, partial(read, len(past.rows)), key_of, past
+            ),
+            past,
         )
 
     return _Leg(True, leg, start, read_on)
+
+
+# The leg a first read of the mirror reads on from: nothing read, nothing judged.
+_NO_LEG: Final[decision_mirror.Leg[Any]] = decision_mirror.Leg()
+
+
+async def _owner_served(
+    input: MemoryListInput,
+    mirror: str,
+    leg: decision_mirror.Leg[Any],
+    past: decision_mirror.Leg[Any] = _NO_LEG,
+) -> decision_mirror.Leg[Any]:
+    """`leg`, with no decision admitted under the `owner` filter whose owner a read serves
+    as a name alone (`decision_review_rights.owners_unserved`): its item's list refuses
+    them, so the filter does not find them, though the row's tags still name them. A leg
+    read on past `past` judges only the decisions it added and keeps what `past` kept:
+    `past.records` holds every decision judged before, refused ones included."""
+    if input.owner is None:
+        return leg
+    fresh = {key: leg.records[key] for key in leg.admitted if key not in past.records}
+    refused = (
+        await decision_review_rights.owners_unserved(input.org, mirror, fresh)
+        if fresh
+        else frozenset()
+    )
+    admitted = past.admitted | (fresh.keys() - refused)
+    return leg if admitted == leg.admitted else replace(leg, admitted=admitted)
 
 
 def _not_folded() -> Applied:
