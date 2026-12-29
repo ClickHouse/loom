@@ -3192,6 +3192,79 @@ def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
         assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
 
 
+@pytest.mark.parametrize("failing", ["create", "start"])
+@pytest.mark.parametrize("kind", ["ch-a", "pg-1", "s3-18123"])
+def test_a_store_that_fails_to_start_shows_docker_s_message(
+    monkeypatch: pytest.MonkeyPatch, kind: str, failing: str
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    says = "Error response from daemon: Bind for 127.0.0.1:18123 failed: port is already allocated"
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd, stderr=says + "\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: 18123)
+    stores = deployment_moves.Stores(keep=False)
+    start = {
+        "ch-a": lambda: stores.clickhouse("a"),
+        "pg-1": lambda: stores.postgres("1", deployment_moves.PG_OLD),
+        "s3-18123": stores.s3,
+    }[kind]
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        start()
+    stores.close()
+    assert raised.value.__notes__ == [says]
+    name = f"loom-moves-{os.getpid()}-{kind}"
+    removed = [] if failing == "create" else [["docker", "rm", "-f", "-v", name]]
+    assert calls[1 if failing == "create" else 2 :] == removed
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_the_stores_remove_every_container_they_started_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], keep: bool
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def wait(_ok: object, what: str, seconds: float = 120) -> None:
+        if what.startswith("Postgres"):
+            raise deployment_moves.GateFailed(f"{what} did not start")
+
+    ports = itertools.count(18123)
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: next(ports))
+    monkeypatch.setattr(deployment_moves, "_wait", wait)
+    stores = deployment_moves.Stores(keep=keep)
+    stores.clickhouse("a")
+    stores.s3()
+    with pytest.raises(deployment_moves.GateFailed):
+        stores.postgres("1", deployment_moves.PG_OLD)
+    stores.close()
+    prefix = f"loom-moves-{os.getpid()}"
+    names = [f"{prefix}-ch-a", f"{prefix}-s3-18124", f"{prefix}-pg-1"]
+    removed = sorted(cmd[-1] for cmd in calls if cmd[:2] == ["docker", "rm"])
+    if keep:
+        assert removed == []
+        assert capsys.readouterr().out == "kept: " + " ".join(names) + "\n"
+    else:
+        assert removed == sorted(names)
+
+
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:
     deployment, expected = _seeded()
     deployment.rename_org("acme", "merged")
