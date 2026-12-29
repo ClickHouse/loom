@@ -197,8 +197,10 @@ async def _ask_clients(
 
     # Exact-prompt response cache: wrap the routed clients so every synthesis-path call —
     # cheap, strong, deep selector, judges — is a point read before it is a provider call,
-    # except a call whose prompt holds a raw session turn and the consistency judge of an
-    # ask that read one (`synthesis._uncached_when`).
+    # except a call whose prompt holds text no memory key names (a session turn that joined
+    # the pool as a hit or is read beside the window, a source passage, the request's
+    # recent turns, a run's notes) and the consistency judge of an ask that sent such a
+    # prompt (`synthesis._uncached_when`).
     # Per request: the wrapper's counters are this ask's and ride the output.
     llm_cached = None
     if llm is not None and _llm_cache_on(input, settings):

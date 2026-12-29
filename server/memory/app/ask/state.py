@@ -1,7 +1,7 @@
 """Per-request state of one memory.ask that crosses call boundaries without a
 parameter: the overrides `ask` sets and the synthesizer reads, the telemetry
-the synthesizer writes and the result reads, and whether a synthesis read a raw
-session turn, which the answer's judge reads."""
+the synthesizer writes and the result reads, and whether a synthesis prompt held
+text no memory key names, which the answer's judge reads."""
 
 from __future__ import annotations
 
@@ -30,10 +30,12 @@ _SYNTH_CALLS: contextvars.ContextVar[int] = contextvars.ContextVar(
     "memory_ask_synth_calls", default=0
 )
 
-# Whether a synthesis call of the current ask sent a prompt that held a raw session
-# turn; ask() clears it, `_synthesize` sets it, the judge of the ask's answer reads it.
-_TURN_PROMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "memory_ask_turn_prompt", default=False
+# Whether a synthesis call of the current ask sent a prompt that held text no memory key
+# names (`synthesis._holds_unkeyed_text`): a session turn that joined the pool as a hit
+# or is read beside the window, a source passage, the request's recent turns or a run's
+# notes. ask() clears it, `_synthesize` sets it, the judge of the ask's answer reads it.
+_UNKEYED_PROMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "memory_ask_unkeyed_prompt", default=False
 )
 
 
@@ -47,12 +49,12 @@ def _set_request_overrides(recount: bool | None, personalize: bool | None) -> No
 
 
 def _reset_synth_telemetry() -> None:
-    """A new ask: no synthesis-family call yet, no prompt block accounted, no raw
-    session turn sent to the model."""
+    """A new ask: no synthesis-family call yet, no prompt block accounted, no prompt
+    sent that held text no memory key names."""
     from server.memory.domain import prompt_blocks as _pb
 
     _SYNTH_CALLS.set(0)
-    _TURN_PROMPT.set(False)
+    _UNKEYED_PROMPT.set(False)
     _pb.reset()
 
 

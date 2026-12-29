@@ -7102,7 +7102,8 @@ settings:
   # When the window holds a pinned or human-verified memory, one judge call asks whether
   # the question presupposes something it contradicts; if so the synthesizer holds the
   # trusted fact and corrects the premise (premise_conflict / premise_note on the wire).
-  # One read per ask; an LLM call only with trusted rows in the window. [live]
+  # One read per ask; an LLM call only with trusted rows in the window. A trusted row
+  # the window shows as its source passage (`bodies: "source"`) is not checked. [live]
   # memory_ask_premise_check: false
 
   # Synthesis window for a set question ("what books has she read"), like a count's,
@@ -7164,9 +7165,11 @@ settings:
 
   # Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by
   # sha256(org, system, user, max_tokens, response_format) per model in
-  # loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds a
-  # raw session turn, and the consistency judge of an ask that read one, skip the cache.
-  # The evidence is in the key, so a changed memory misses.
+  # loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds
+  # text no memory key names (a session turn that joined the pool as a hit or is read
+  # beside the window, a source passage, the request's recent turns, a run's notes), and
+  # the consistency judge of an ask that sent such a prompt, skip the cache. The
+  # evidence is in the key, so a changed memory misses.
   # `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins
   # (benches measuring synthesis send false). [live]
   # memory_ask_llm_cache_default: true

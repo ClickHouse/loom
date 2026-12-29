@@ -1024,17 +1024,21 @@ caller who reads fewer turns gets an answer written from fewer turns, never a re
 when the namespace directory cannot be read, the ask reads none of the turns its reach
 decides and `degraded` names the drop. An ask that read a raw turn on any of these paths
 stores no answer, so its answer is served to no later ask. Nor does the ask keep, in the
-LLM response cache, a model response written from one of these turns or from a source
-passage (`bodies: "source"`): erasure and `memory.redact` delete a cached response by the
-memory keys of the rows its prompt held, and a memory key names a memory row, never a raw
-turn or the evidence row a passage is the text of. So a model call of the ask whose
-prompt holds one neither reads nor writes the cache: a synthesis whose window holds a
-turn or a fact shown as its source passage, or that reads turns beside the window; the
-choice of the facts whose source turns to open, when one is among its candidates; the
-premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`), when one is among the trusted rows it
-reads; and the consistency check (`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once
-a synthesis of the ask read one. The other model calls of the ask are cached under the
-request's `llm_cache` and the rules of the
+LLM response cache, a model response written from one of these turns, from a source
+passage (`bodies: "source"`), from the request's recent turns (`recent_messages`) or from
+the notes of the run it names (the run's working-memory blocks): a user erasure and
+`memory.redact` delete a cached response by the memory keys of the rows its prompt held,
+and a memory key names a memory row, never a raw turn, the evidence row a passage is the
+text of, a recent turn or a run's note. So a model call of the ask whose prompt holds one
+neither reads nor writes the cache: a synthesis whose window holds a turn or a fact shown
+as its source passage, that reads turns beside the window, or whose prompt holds the
+request's recent turns or the run's notes; the choice of the facts whose source turns to
+open, when a turn or a passage is among its candidates; and the consistency check
+(`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once a synthesis of the ask read one.
+The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage: it leaves out a
+pinned or verified fact the window shows as its source passage, since the pin or the
+attestation is on the fact's own text. The other model calls of the ask, the premise
+check among them, are cached under the request's `llm_cache` and the rules of the
 [response cache](../../architecture/llm-architecture.md#response-cache).
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per

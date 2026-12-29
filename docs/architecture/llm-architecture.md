@@ -911,10 +911,12 @@ under another identity's key. A `memory.ask` whose plan source access marks answ
 under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls
 neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
 mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
-model call of `memory.ask` whose prompt holds a raw conversation turn or a source passage
-runs outside the cache the same way (`server/memory/app/ask/synthesis.py`): a memory key
-names a memory row, never the evidence row a turn or a passage is the text of, so
-`window_keys` cannot name what such a response was written from
+model call of `memory.ask` whose prompt holds a raw session turn, a source passage, the
+request's recent turns or a run's notes runs outside the cache the same way
+(`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
+sent such a prompt: a memory key names a memory row, never the evidence row a turn or a
+passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
+such a response was written from
 ([`memory.ask`](../features/memory/search-and-ask.md#memoryask)).
 
 | User         | Switch                                                                                                    |

@@ -20,12 +20,12 @@ from server.memory.app.ask.retrieval_legs import _order_window_turns
 from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import (
     _LAST_SYNTH_MODEL,
-    _TURN_PROMPT,
+    _UNKEYED_PROMPT,
     _premise_verdict_of_last_call,
     _retain_task_result,
 )
 from server.memory.app.ask.synthesis import (
-    _holds_raw_turn,
+    _holds_unkeyed_text,
     _not_recorded_second,
     _synthesize,
     _uncached_when,
@@ -541,8 +541,10 @@ async def _audit_answer(
     note, the deferred judge run or None). The deferred judge runs after the
     response, so it carries the answer's namespaces, `carried`, itself
     (`endpoint_posture.carrying`). The judge's prompt holds the answer and the
-    rows it cites, so after a synthesis of the ask read a raw session turn
-    (`state._TURN_PROMPT`) its call skips the response cache as that
+    rows it cites, so after a synthesis of the ask sent a prompt that held text
+    no memory key names (`state._UNKEYED_PROMPT`: a session turn that joined the
+    pool as a hit or is read beside the window, a source passage, the request's
+    recent turns or a run's notes) its call skips the response cache as that
     synthesis did (`synthesis._uncached_when`)."""
     from server.core import request_work as _rw
     from server.memory.domain import synth_policy as _policy
@@ -556,7 +558,7 @@ async def _audit_answer(
 
     _rw.mark_stage("synthesis")
     verdict = _ac.Verdict()
-    turn_prompt = bool(_TURN_PROMPT.get())  # read here: the deferred judge runs later
+    unkeyed = bool(_UNKEYED_PROMPT.get())  # read here: the deferred judge runs later
     _deferred_judge: Any = None
     _cons_mode = str(consistency_mode or _settings.memory_ask_consistency_mode)
     if (
@@ -577,12 +579,12 @@ async def _audit_answer(
         )
 
         async def _deferred_judge() -> Any:
-            with endpoint_posture.carrying(carried), _uncached_when(turn_prompt):
+            with endpoint_posture.carrying(carried), _uncached_when(unkeyed):
                 return await _ac.check(_judge, _q, _a, _rows)
 
     elif bool(_settings.memory_ask_consistency_check) and _cons_mode != "deferred":
         judge = llm_cheap if llm_cheap is not None else llm
-        with _uncached_when(turn_prompt):
+        with _uncached_when(unkeyed):
             verdict = await _ac.check(
                 judge, question, ans.answer, evidence_rows(run.memories, ans.cited)
             )
@@ -706,13 +708,14 @@ async def _run_deep_pass(
     """The deep-evidence selection over the ranked pool —
     shared by the serial call and the pre-started task. When `held_out` (the ask's pool
     holds probationary rows out), the turns it opens leave out what probation holds.
-    The selector's prompt lists each candidate's excerpt, so when a candidate holds a raw
-    session turn its call skips the response cache (`synthesis._uncached_when`)."""
+    The selector's prompt lists each candidate's excerpt, so when a candidate is a raw
+    session turn or a fact shown as its source passage its call skips the response cache
+    (`synthesis._uncached_when`)."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
     candidates = ranked[:pool_n] or memories
-    with _uncached_when(_holds_raw_turn(candidates)):
+    with _uncached_when(_holds_unkeyed_text(candidates)):
         return await deep_evidence_pass(
             llm=client if selector == "llm" else None,
             question=search_input.query,

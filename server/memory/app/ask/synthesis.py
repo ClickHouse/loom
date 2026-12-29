@@ -57,7 +57,7 @@ from server.memory.app.ask.state import (
     _PERSONALIZE_OVERRIDE,
     _RECOUNT_OVERRIDE,
     _SYNTH_CALLS,
-    _TURN_PROMPT,
+    _UNKEYED_PROMPT,
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
@@ -613,11 +613,11 @@ async def _synthesize(
         ),
     )
     _SYNTH_CALLS.set(int(_SYNTH_CALLS.get() or 0) + 1)
-    holds_turn = _holds_raw_turn(memories, raw_evidence)
-    if holds_turn:
-        _TURN_PROMPT.set(True)  # the answer's judge reads it (`_audit_answer`)
+    unkeyed = _holds_unkeyed_text(memories, raw_evidence, recent_block, scratchpad)
+    if unkeyed:
+        _UNKEYED_PROMPT.set(True)  # the answer's judge reads it (`_audit_answer`)
     # Labelled so the synthesis call is its own series, not llm.other.
-    with llm_stage(stage), _window_keys_scope(memories), _uncached_when(holds_turn):
+    with llm_stage(stage), _window_keys_scope(memories), _uncached_when(unkeyed):
         res = await llm.complete(system, user, max_tokens=max_tokens)
     # The model that actually answered. Differs from the client's nominal
     # model when a runtime fallback served the call (LOOM_LLM_FALLBACK_MODEL);
@@ -783,28 +783,35 @@ def _window_keys_scope(memories: list[Any]) -> Any:
 _TURN_HIT_SOURCES: Final = frozenset({"pending", "evidence"})
 
 
-def _holds_raw_turn(memories: list[Any], raw_evidence: str = "") -> bool:
-    """Whether a prompt that prints `memories` and `raw_evidence` holds a raw session
-    turn: a turn that joined the pool as a hit, a fact hit served its source passage
-    (`bodies: "source"`, the text of the evidence row its memory links to), or a block
-    of turns beside the window (an ordering question's window turns, the dated turns of
-    the not-recorded second reading, the source turns of the deep pass)."""
-    return bool(raw_evidence) or any(
-        str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES
-        or bool((getattr(m, "score_components", None) or {}).get("source_body"))
+def _shown_as_passage(m: Any) -> bool:
+    """Whether the hit shows its source passage in place of its own text (`bodies:
+    "source"`): the mark `payload._expand_source_bodies` leaves on it."""
+    return bool((getattr(m, "score_components", None) or {}).get("source_body"))
+
+
+def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:
+    """Whether a prompt that prints `memories` and `blocks` holds text no memory key
+    names: a raw session turn that joined the pool as a hit, a fact hit served its source
+    passage (the text of the evidence row its memory links to), or a block beside the
+    window that is not empty. `_synthesize` passes three: the raw session turns (an
+    ordering question's window turns, the dated turns of the not-recorded second
+    reading, the source turns of the deep pass), the request's recent turns
+    (`recent_messages`) and the run's notes."""
+    return any(blocks) or any(
+        str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES or _shown_as_passage(m)
         for m in memories
     )
 
 
-def _uncached_when(holds_turn: bool) -> AbstractContextManager[None]:
+def _uncached_when(unkeyed: bool) -> AbstractContextManager[None]:
     """The scope of one model call of an ask: outside the response cache, read and write,
-    when its prompt holds a raw session turn (`_holds_raw_turn`) or the answer a synthesis
-    wrote from one. Erasure and `memory.redact` delete a cached response by the memory
-    keys its row lists (`window_keys`), and no memory key names a turn: a turn hit's key
-    names no stored row, a source passage is listed under the key of the fact it is shown
-    for, and a block of turns under none. A response written from a turn would be found
-    only by another row of its window, and with none of the turn's writer it would be
-    kept until the row's TTL."""
+    when its prompt holds text no memory key names (`_holds_unkeyed_text`) or the answer
+    a synthesis wrote from such a prompt. A user erasure and `memory.redact` delete a
+    cached response by the memory keys its row lists (`window_keys`), and none of them
+    names that text: a turn hit's key names no stored row, a source passage is listed
+    under the key of the fact it is shown for, and a block beside the window under none.
+    So a delete by key finds a response written from that text only through the memory
+    rows of its window."""
     from server.llm.cache import bypass
 
-    return bypass() if holds_turn else nullcontext()
+    return bypass() if unkeyed else nullcontext()
