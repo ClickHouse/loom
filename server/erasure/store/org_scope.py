@@ -678,16 +678,16 @@ async def count_batch_logs(
     return {ids[int(r["org_id"])]: int(r["n"]) for r in rows if int(r["n"])}
 
 
-async def census_tables() -> list[str]:
+async def deletion_tables() -> list[str]:
     """The ClickHouse tables an org's deletion counts before it closes: every class `org`
     table (`org_tables`) and the instance transfers' org rows."""
     return [*await org_tables(), "loom.instance_transfer_orgs"]
 
 
-async def count_held(table: str, orgs: Sequence[str]) -> dict[str, int]:
-    """The rows each of `orgs` holds in `table`, one of `census_tables`; orgs with none left
-    out. `BATCH_LOGS` is read by the orgs' ids in the content directory, every other table
-    by its `org` column."""
+async def count_left(table: str, orgs: Sequence[str]) -> dict[str, int]:
+    """The rows each of `orgs` holds in `table`, one of `deletion_tables`; orgs with none
+    left out. `BATCH_LOGS` is read by the orgs' ids in the content directory, every other
+    table by its `org` column."""
     if table != BATCH_LOGS:
         return await count_orgs(table, orgs)
     ids = await content_org_ids(orgs)

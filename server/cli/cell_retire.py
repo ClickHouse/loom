@@ -99,19 +99,18 @@ async def placed_elsewhere(router: httpx.URL, cell: str, held: list[str]) -> lis
 
 
 async def deleted_rows(orgs: list[str]) -> dict[str, list[str]]:
-    """Each deleted org's tables still holding its rows, read as its deletion's count step
-    reads them: every ClickHouse table of its census (`org_scope.census_tables`), each
-    counted as the deletion counts it (`org_scope.count_held`), the batch logs by the org's
-    id in the content directory, then every Postgres batch table."""
+    """Each deleted org's tables still holding its rows: every table of its deletion's
+    census (`org_scope.deletion_tables`), counted by `org_scope.count_left`, then every
+    Postgres batch table."""
     from server.erasure.store import org_scope
 
     left: dict[str, list[str]] = {}
     with decision_reads():  # a short count would retire a cell with rows live
-        tables = await org_scope.census_tables()
+        tables = await org_scope.deletion_tables()
         for i in range(0, len(orgs), _BATCH):
             batch = orgs[i : i + _BATCH]
             for table in tables:
-                for org in await org_scope.count_held(table, batch):
+                for org in await org_scope.count_left(table, batch):
                     left.setdefault(org, []).append(table)
     for org in orgs:
         if found := await org_scope.pg_counts(org):
