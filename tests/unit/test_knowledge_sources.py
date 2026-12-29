@@ -53,7 +53,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
-from server.knowledge.domain import rolling
+from server.knowledge.domain import mining, rolling
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.source_profile import is_profile_kind
@@ -1179,35 +1179,137 @@ def _refused(call: Any) -> tuple[str, str, str]:
     return str(detail["code"]), str(detail.get("reason", "")), str(e.value)
 
 
-def test_a_rolling_drive_source_is_never_mined(fake: _Store, fleet: Any) -> None:
-    """Fails when a decision is mined from a copy derived again within a window: a Drive
-    source stores mining off when the add leaves it out, refuses it sent on at the add
-    and at an update, and a row that still says on lists it off."""
+@pytest.fixture
+def mining_fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The fleet as a gate reads it: every live process runs each migration but those in
+    `below`; each migration asked is kept."""
+    from server.auth import machines
+
+    state: dict[str, Any] = {"below": set(), "asked": []}
+
+    async def _fleet_at(ch: Any, migration: int) -> bool:
+        state["asked"].append(migration)
+        return migration not in state["below"]
+
+    monkeypatch.setattr(machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    return state
+
+
+def _listed_mining(name: str) -> bool:
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    return {s.name: s for s in listed.sources}[name].mine_decisions
+
+
+def test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on(
+    fake: _Store, mining_fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision is mined from a rolling copy without an admin's explicit
+    `true`, or a source turned on keeps no time it was: an add that leaves mining out
+    stores it off and unstamped, one that sends it on stores it stamped, off clears both,
+    and a row stored on with no stamp lists off until an update turns it on."""
+    now = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr(app, "utc_now", lambda: now)
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
-    assert fake.rows[key].mine_decisions is False
-    code, reason, text = _refused(
-        app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True))
-    )
-    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and "rolling_days" in text
-    assert (ORG, NS, "plans") not in fake.rows
-    asyncio.run(app.handle_knowledge_source_add(_add(name="notes", mine_decisions=False)))
-    assert fake.rows[(ORG, NS, "notes")].mine_decisions is False
-    before = dict(fake.rows)
-    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(mine_decisions=True)))
-    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and fake.rows == before
-    # A row stored before the window applied, with mining on, is not mined.
+    assert (fake.rows[key].mine_decisions, fake.rows[key].mining_enabled_at) == (False, "")
+    asyncio.run(app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True)))
+    plans = fake.rows[(ORG, NS, "plans")]
+    assert (plans.mine_decisions, plans.mining_enabled_at) == (True, now.isoformat())
+    assert mining.served_mines(plans) and _listed_mining("plans")
+    assert domain.ROLLING_MINING_MIGRATION in mining_fleet["asked"]
+    off = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="plans", mine_decisions=False)
+    asyncio.run(app.handle_knowledge_source_update(off))
+    plans = fake.rows[(ORG, NS, "plans")]
+    assert (plans.mine_decisions, plans.mining_enabled_at) == (False, "")
+    # A row stored on before the switch, with no stamp, is not mined...
     fake.rows[key] = dataclasses.replace(fake.rows[key], mine_decisions=True)
-    listed = asyncio.run(
-        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    assert not mining.served_mines(fake.rows[key])
+    assert not _listed_mining("design-decks")
+    # ...until an admin turns it on.
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert fake.rows[key].mining_enabled_at == now.isoformat()
+    assert _listed_mining("design-decks")
+    # Kept as any source (a terms attestation and no `rolling_days`), it is mined with no
+    # stamp: its decisions are kept as any source's.
+    _mined(fake, "plans")
+    assert _listed_mining("plans") and fake.rows[(ORG, NS, "plans")].mining_enabled_at == ""
+
+
+def test_mining_a_rolling_source_needs_a_window_of_four_days_and_the_fleet(
+    fake: _Store, mining_fleet: dict[str, Any]
+) -> None:
+    """Fails when a rolling source is mined under a window too short for each decision's
+    stamp to fall well after its copy was derived, when the window of one that mines is
+    lowered below that, or when mining is turned on before every live process purges its
+    decisions with the window, as an older process would keep them."""
+    short = {"rolling_days": 3}
+    code, reason, text = _refused(
+        app.handle_knowledge_source_add(_add(name="plans", kind_options=short, mine_decisions=True))
     )
-    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is False
-    # Kept as any source (a terms attestation and no `rolling_days`), it is mined.
-    _mined(fake)
-    listed = asyncio.run(
-        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and "at least 4 days" in text
+    assert (ORG, NS, "plans") not in fake.rows
+    # Off, a short window is any rolling source's.
+    asyncio.run(app.handle_knowledge_source_add(_add(name="plans", kind_options=short)))
+    asyncio.run(
+        app.handle_knowledge_source_add(_add(kind_options={"rolling_days": 4}, mine_decisions=True))
     )
-    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is True
+    key = (ORG, NS, "design-decks")
+    assert fake.rows[key].mining_enabled_at
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(kind_options=short)))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and fake.rows == before
+    # Before every live process runs the gate's migration, turning it on is refused...
+    mining_fleet["below"].add(domain.ROLLING_MINING_MIGRATION)
+    on = KnowledgeSourceUpdateInput(
+        org=ORG,
+        namespace=NS,
+        name="plans",
+        mine_decisions=True,
+        kind_options={"rolling_days": 7},
+    )
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_update(on))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete" and fake.rows == before
+    # ...while turning it off, or an update that leaves it on, is not gated.
+    asyncio.run(app.handle_knowledge_source_update(_update(kind_options={"rolling_days": 5})))
+    assert fake.rows[key].mining_enabled_at == before[key].mining_enabled_at
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=False)))
+    assert fake.rows[key].mining_enabled_at == ""
+
+
+@pytest.mark.parametrize("racing", ["mining", "window"])
+def test_mining_and_a_short_window_committed_meanwhile_never_leave_a_short_mined_source(
+    fake: _Store, mining_fleet: dict[str, Any], racing: str
+) -> None:
+    """Fails when the 4-day least is judged only on the source an update read before the
+    sources lease: a 3-day window sent while mining is turned on, or mining turned on
+    while a 3-day window is set, each read before the other committed, would leave a mined
+    source whose decisions are stamped too close to their copy's derivation."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    on, short = _update(mine_decisions=True), _update(kind_options={"rolling_days": 3})
+    first, late = (on, short) if racing == "mining" else (short, on)
+
+    async def _commit_first(org: str, ns: str, name: str) -> None:
+        await app.handle_knowledge_source_update(first)
+
+    _after_first_read(fake, _commit_first)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(late))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions")
+    src = fake.rows[key]
+    # The update committed first stands alone.
+    assert (bool(src.mining_enabled_at), src.kind_options.get("rolling_days")) == (
+        (True, None) if racing == "mining" else (False, 3)
+    )
+
+
+def test_the_rolling_mining_gate_is_its_migration() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [found] = migrations.glob(f"{domain.ROLLING_MINING_MIGRATION:03d}_*.sql")
+    assert found.name == "515_rolling_mining_gate.sql"
 
 
 @pytest.mark.parametrize("mode", ["connected", "crawl"])
@@ -2092,7 +2194,7 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
-        # As stored: a Drive source is rolling, and a rolling source is not mined.
+        # As stored: a Drive source is rolling, which mines only when sent on.
         "mine_decisions": False,
         "dry_run": False,
     }

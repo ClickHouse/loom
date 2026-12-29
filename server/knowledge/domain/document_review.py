@@ -134,6 +134,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.worker.commit",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.set_rules",
             "knowledge.source.held",

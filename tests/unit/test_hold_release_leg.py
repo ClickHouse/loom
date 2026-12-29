@@ -1575,6 +1575,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "rolling_versions_purged": 0,
         "rolling_deferred": 0,
         "rolling_decisions_marked": 0,
+        "rolling_decisions_restated": 0,
         "rolling_decisions_held": 0,
         "rolling_overdue": 0,
         "released": 1000,

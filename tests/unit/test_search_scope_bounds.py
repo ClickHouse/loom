@@ -405,7 +405,7 @@ def test_a_failing_scan_releases_its_slot() -> None:
 
 
 def test_a_scan_outside_a_request_is_not_capped() -> None:
-    """A worker's search (source sync's decision mining, the curator) runs outside any
+    """A worker's search (the decision mining worker, the curator) runs outside any
     request, so a busy org never makes a worker give up its pass."""
     with tenant_slots.vector_scan("acme"), tenant_slots.vector_scan("acme"):
         with tenant_slots.vector_scan("acme"):

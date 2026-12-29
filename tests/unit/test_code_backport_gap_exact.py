@@ -401,8 +401,8 @@ class _Repo:
             "merged_at": datetime(2026, 9, 15, 23, 11),
         }
 
-    async def backport_prs_titled(self, org, ns, upstream, *, limit=8):
-        return []
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        return {}
 
     async def symbol_names_present(self, org, ns, names):
         self.calls.append(("names", ns))

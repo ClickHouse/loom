@@ -350,12 +350,12 @@ through it carries them, and none can be sent without them
 (`tests/unit/test_content_statement_settings.py`).
 
 Only these reads send `ch.SHARD_KEYED_READ` as well: the read of the stored vectors a batch
-codes again (`vector_codes.vectors_of`), and the reads of the lists and members of the
-groups it interns again for them (`access_groups.stored_groups`). The settings are 64 KiB
-cache segments and reads, one read task a key and the I/O pool's streams, so a miss reads
-only its keys' blocks, a granule in each part whose range brackets a key. Every other
-statement keeps the defaults, which read long ranges in fewer requests, other reads by key
-among them.
+codes again (`vector_codes.vectors_of`), the reads of the lists and members of the groups it
+interns again for them (`access_groups.stored_groups`), and the read of a slice's marks a
+training makes (`vector_codes.marks`). The settings are 64 KiB cache segments and reads, one
+read task a key and the I/O pool's streams, so a miss reads only its keys' blocks, a granule
+in each part whose range brackets a key. Every other statement keeps the defaults, which read
+long ranges in fewer requests, other reads by key among them.
 
 ## Sealing
 
@@ -755,9 +755,10 @@ is a namespace's rows on one shard, with a space of its own under each model. A 
 carries its centres' generation in its top 8 bits (`vector_lists.list_id`), so the rows of
 two generations never share a list. A generation's fine centres are `vector_centres` rows at
 level 0 under the list ids their code rows carry, and the generation is complete once a row
-with `complete = 1` is stored; only the newest complete generation is read. Generation
-numbers wrap at 256 and a slice keeps at most two, so of two the newer is the one fewer than
-128 steps ahead. A slice with no complete generation has one list, list 0.
+with `complete = 1` is stored; only the newest complete generation is read. A slice with no
+complete generation has one list, list 0, of generation 0. Trained generations run from 1
+to 255 and wrap to 1, and a slice keeps at most two, so of two the newer is the one fewer
+than 128 steps ahead.
 
 A batch inserts a code row for each `vectors` row it inserts, and for each stored vector of
 a version it narrows, widens or restores: a `live` head whose version's newest head before
@@ -776,23 +777,123 @@ loads a generation's centres again only when that generation or its newest `ins_
 changed, so a recomputed centre replaces the one it holds (`content_vectors.SliceLists`).
 Each row joins its nearest centre's list by dot product of its int8 values, never a zero
 centre's, a list a recompute left empty, unless every centre of the generation is zero:
-each row then joins the generation's lowest list (`vector_lists.assign`).
+each row then joins the generation's lowest list (`vector_lists.assign`). The int8 dot
+products are whole numbers, exact in float64, each scaled by one multiplication, so a
+chunk's list never depends on the rows coded beside it: a batch and a training's re-list
+that code one chunk against one generation give it one key. While a training builds the
+next generation, whose centres are stored and whose complete row is not, each row is coded
+into both generations with one group index and one `ins_time` ([training](#training)); its
+bitmap rows count the chunk once.
 
 `vector_codes` is a ReplacingMergeTree on `ins_time` whose key holds no group index, so a
 chunk's newer row replaces its older one in the same list, and the head check decides access
-whatever group a row carries. A batch whose heads did not land may leave the rows it coded
-again under a group its head did not take: a widening's rows would pass the vector leg for
-readers the head check refuses, and a narrowing's would keep the version out of the vector
-leg of its group's other readers. So the close of such a batch, by its holder or by the next
-take ([content writers](content-writers.md#epochs)), reads the heads of the versions it
-wrote a `live` head for that have a head of their own, and codes again, under the index of
-its newest head's group, each it coded again whose newest head is still `live`
-(`vector_lists.miscoded`), before the batch's `withdrawn` heads. Those rows are not logged.
-A version whose newest head is not `live` keeps the rows, which the head check refuses. A
-batch whose log row left with the table's TTL is not closed, and its rows stay until the
-version is coded again. The batch log leaves the code rows out: a restore's replay codes
-each logged batch again with `content_vectors.to_code` and `content_vectors.code_rows`,
-against the restored slice's newest complete generation.
+whatever group a row carries. A centre recompute moves centres, so a chunk coded again after
+one may join another list of the same generation, and its older row stays beside the new one
+until the slice's next training (see the recompute below). A batch whose heads did not land
+may leave the rows it coded again under a group its head did not take: a widening's rows
+would pass the vector leg for readers the head check refuses, and a narrowing's would keep
+the version out of the vector leg of its group's other readers. So the close of such a
+batch, by its holder or by the next take ([content writers](content-writers.md#epochs)),
+reads the heads of the versions it wrote a `live` head for that have a head of their own,
+and codes again, under the index of its newest head's group, each it coded again whose
+newest head is still `live` (`vector_lists.miscoded`), before the batch's `withdrawn` heads.
+Those rows are not logged. A version whose newest head is not `live` keeps the rows, which
+the head check refuses. A batch whose log row left with the table's TTL is not closed, and
+its rows stay until the version is coded again. The batch log leaves the code rows out: a
+restore's replay codes each logged batch again with `content_vectors.to_code` and
+`content_vectors.code_rows`, against the restored slice's newest complete generation.
+
+## Training
+
+The writer of a namespace's lowest bucket on a shard trains that shard's slice, under the
+bucket's lease (`server/knowledge/app/vector_training.py`). A batch starts a check of the
+slice once `content_training_check_seconds` have passed since the last one, and a batch
+inside that window leaves its check for the window's end, so rows that land then are looked
+at though no batch follows. A check whose bucket lost its lease or is stopping reads
+nothing. A check counts the slice's code rows by model and generation, one scan of
+`vector_codes`' key columns, and trains each space that is due, the serving model's and the
+one a switch builds (`vector_lists.due`):
+
+- a space with no complete generation once its code rows pass `content_exhaustive_rows`;
+- a trained one once it holds `content_retrain_growth` times the rows its complete row
+  records;
+- the serving model's once the recall check raised the slice's `probes` mark.
+
+Of a space that is not due, the check deletes what a training that stopped or failed left,
+every generation but the newest complete one, under the training mark as step 1 below does:
+only the slice's trainer checks it, one check at a time.
+
+A training builds generation g+1 after g, the newest complete one:
+
+1. It writes the slice's `training` mark in `pass_marks` with its lease's nonce, reads the
+   `masking` pass's watermark and writes the mark again with it, then reads the namespace's
+   directory row from Postgres. A namespace that is not `active` clears the mark and trains
+   nothing. Every other generation of the space, what a stopped training left, is deleted.
+2. It samples the slice's vectors by their key's hash, 76 rows a list and at most
+   `content_training_sample_rows`, and runs spherical k-means into a list per
+   `content_list_rows` code rows. A list with fewer than `content_list_min_rows` sample rows
+   is merged into its nearest, a round at a time, so each centre is the unit mean of at
+   least that many vectors; a coarse level of about the square root of the lists' number
+   sits above them. The sample and k-means hold the sample and about half as much again, so
+   a server's processes run them one at a time, under a lock on a file they share, which a
+   cancelled training's k-means holds until its thread ends; the rest of a training runs
+   beside other slices'. The centres go in one insert, as int8 with a scale, and the
+   training waits the send bound: every batch that read the generations before they were
+   visible has landed, and every later batch codes into both generations.
+3. The re-list reads g's code rows `content_relist_page_rows` at a time in key order, the
+   newest row of each key with its int8 vector, read by the content versions the page
+   names. Each chunk with no g+1 row at the same or a later `ins_time` is coded into g+1 by
+   the writers' own assignment, with its g row's group index and `ins_time`, so a narrowing
+   or a widening written since step 2, which wrote both generations later against the same
+   centres, wins over it.
+4. A second re-list codes the rows that batches which read the generations before step 2
+   landed during the first. The centre recompute sets g+1's centres, the complete row
+   records its lists and the rows trained on, and a raised `probes` mark is cleared. Then
+   g's centres are deleted, the send bound waited, and g's code rows deleted: a batch that
+   read the generations before the complete row or the centres' delete may still code into
+   g, and lands within the bound, so none codes into g after its rows' delete. The mark is
+   cleared once those deletes applied: a lightweight delete waits for its mutation.
+
+A search reads g until g+1's complete row lands and g+1 after it, one consistent set of
+centres and lists. A mark is live while its nonce still holds the bucket's lease
+(`vector_training.live_training`). One whose lease expired, was released, taken over or
+handed over is a stopped training: its incomplete generation is never read, and the next
+check deletes it. A training that fails without losing its lease clears its mark, and a
+later check tries again.
+
+The centre recompute (`vector_training.recompute`) sets each fine centre to the unit mean of
+the int8 vectors its list keeps, read a page at a time, or to zero for a list left empty,
+which no writer assigns to, and each coarse centre to its fine centres' mean weighted by
+their rows. Its rows go in one insert, then the rows they replace, those of an earlier
+`ins_time`, are deleted: a read between the two takes the newest row of each list, and each
+writer's next batch loads the generation's centres again, since its newest `ins_time` moved.
+`vector_training.recompute_slice` recomputes every complete generation of a slice and leaves
+a slice with a live mark as it is. Neither merges lists: after a recompute, or as writers
+add rows, a list may hold fewer than `content_list_min_rows`, which bounds a list only when
+it is trained, and rows coded after a recompute's read are in the next one's means. Nor do
+they move code rows: a narrowing, a widening or a restore after a recompute codes the
+version against the moved centres, so a chunk may join another list of the same generation,
+under a key its older row does not share. The older row, with the older group index, stays
+until the slice's next training, whose re-list codes both into one key of the new
+generation, where the newer `ins_time` wins. Meanwhile it passes the vector leg for readers
+a narrowing removed, whom the head check refuses, so it takes a candidate slot, and it
+counts in the next recompute's means and in the slice's rows.
+
+The coverage check (`vector_training.cover`) codes each vector of the namespace's live
+versions with no code row in its space's newest complete generation, by the same assignment
+and with its version's group index in its writer bucket. The vectors' keys come off one
+anti-join of `vectors` on the code rows, with no time limit, which reads the key columns of
+the namespace's partition once. They go to a temporary file as fast as the response sends
+them, so the scan never waits on the coding, whose pages of `content_relist_page_rows` keys
+then read their vectors by key, the keys sent as an external table, so a page reads only its
+own keys' vectors however many chunks their versions hold. A restore's re-list and a move's
+check before its flip are this call.
+
+The sample, the re-list, the recompute and the coverage check are background scans and keep
+the default read settings; the read of the marks sends `ch.SHARD_KEYED_READ`. The deletes
+run under the housekeeping paths `knowledge.vector_training` and `knowledge.centre_recompute`
+of the governance journal ([governance journal](../reference/governance-journal.md)): no
+search reads the rows they remove.
 
 ## The content embedder
 

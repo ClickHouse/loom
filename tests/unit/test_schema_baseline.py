@@ -643,6 +643,7 @@ def test_the_journal_files() -> None:
         "512_observed_listing.sql",
         "513_shadow_clusters_gate.sql",
         "514_collection_wide_ack_gate.sql",
+        "515_rolling_mining_gate.sql",
     ]
 
 

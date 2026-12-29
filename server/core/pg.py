@@ -307,6 +307,12 @@ def background_waits() -> Iterator[None]:
         _answering.reset(token)
 
 
+def command_timeout_s() -> float:
+    """The pool's bound on one round trip, on the client: a second past the statement
+    timeout, so a statement the server cancels answers first."""
+    return settings.pg_statement_timeout_ms / 1000 + 1
+
+
 def _holding_reservation() -> bool:
     reservation = _reserved.get()
     return reservation is not None and reservation.held
@@ -699,7 +705,7 @@ async def _pool_for_loop() -> Any:
                         **_session_settings(settings.pg_statement_timeout_ms),
                         **marker_settings(),
                     },
-                    command_timeout=settings.pg_statement_timeout_ms / 1000 + 1,
+                    command_timeout=command_timeout_s(),
                     reset=_keep_session,
                 )
                 try:

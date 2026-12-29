@@ -5,7 +5,7 @@ served in; anything else that waits is an entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -93,6 +93,8 @@ class WorklistKind(BaseModel):
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):
     """One waiting row under one kind. A key with several live copies lists each copy."""
+
+    names_stored_class: ClassVar[bool] = True
 
     kind: str
     memory_key: str
