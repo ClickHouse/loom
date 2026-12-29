@@ -234,7 +234,9 @@ async def _channel(
     return _Channel(org, collection, copy)
 
 
-async def _mined(c: _Channel, *, owner: str = "") -> tuple[str, str, list[str]]:
+async def _mined(
+    c: _Channel, *, owner: str = "", alternatives: tuple[str, ...] = ()
+) -> tuple[str, str, list[str]]:
     """A decision the extractor mined from the channel's thread into the mirror, naming
     `owner`, with its live edge; its key, its memory id and the people fields the write
     stored as a name alone."""
@@ -263,6 +265,7 @@ async def _mined(c: _Channel, *, owner: str = "") -> tuple[str, str, list[str]]:
                 source_class="derived",
                 source_resource_id=f"knowledge:{c.mirror}/{c.copy.uri}#Release",
                 owner=owner,
+                alternatives=list(alternatives),
             ),
             provenance=DecisionProvenance(),
             scope=item_scope(c.collection, c.mirror, "", c.copy.uri),
@@ -433,11 +436,13 @@ async def test_only_a_current_reviewer_gets_the_text_for_an_edit(org: str) -> No
     from server.core import per_item_scope
     from server.core.per_item_scope import Items, PerItemScope, Rows
     from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.api.models_decision import CorrectFields
     from server.memory.app.handlers import handle_memory_get_by_id_op
 
     roles = {ANA: Role.VIEWER, CAL: Role.VIEWER, WES: Role.WRITER}
     c = await _channel(org, roles, members=[ANA, CAL], took_part=[ANA])
-    key, mid, _ = await _mined(c)
+    alternatives = ("Keep both plans", "Delay the export")
+    key, mid, _ = await _mined(c, alternatives=alternatives)
 
     async def read(subject: str, *, editing: bool = True) -> dict[str, Any]:
         inp = MemoryGetByIdInput(org=org, memory_id=mid, include_review_text=editing)
@@ -454,12 +459,18 @@ async def test_only_a_current_reviewer_gets_the_text_for_an_edit(org: str) -> No
     assert participant["review_text"] == {
         "outcome": participant["quote"]["text"],
         "reasoning": "The customer demo is on Monday.",
-        "alternatives": [],
+        "alternatives": list(alternatives),
     }
     reader = await read(CAL)
     assert reader["found"] and "review_text" not in reader
     writer = await read(WES)
     assert not writer["found"] and "review_text" not in writer
+
+    changed = await _review(c, mid, "correct", ANA, Role.VIEWER, fields=CorrectFields(owner=ANA))
+    after = await read(ANA)
+    assert changed.changed and (await _owner(c, key, mid))[0] == ANA
+    assert after["review_text"] == participant["review_text"]
+    assert after["content_sha256"] == participant["content_sha256"]
 
     await _mirrored_copy.set_access(c.copy, AccessList(emails=(CAL,)))
     removed = await read(ANA)

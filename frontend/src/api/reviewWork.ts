@@ -88,6 +88,16 @@ interface Answer {
   }[];
   not_listed?: { kind: string; cause: string }[];
   unknown_kinds?: string[];
+  degraded?: string[];
+}
+
+/** Ownership and reviewer checks can fail independently on a successful worklist or queue read. */
+export function decisionCheckFailed(notes: string[] | undefined, kind?: string): boolean {
+  return !!notes?.some(
+    (note) =>
+      (note.startsWith("decision_people: owners_unjudged") && (!kind || kind === "decision_owner_unadmitted")) ||
+      (note.startsWith("decision_trust: reviewers_unread") && (!kind || kind === "discussion_decision")),
+  );
 }
 
 /** A split read can return counts and restrictions from one part. Reject it
@@ -148,12 +158,17 @@ function worklistCounts(answers: Answer[]): ReviewWork {
   const hidden: string[] = [];
   const unknown: string[] = [];
   for (const answer of answers) {
-    for (const k of answer.kinds ?? [])
+    for (const k of answer.kinds ?? []) {
+      if (decisionCheckFailed(answer.degraded, k.kind)) {
+        unknown.push(k.kind);
+        continue;
+      }
       counts[k.kind] = {
         n: k.open_conflicts ?? k.groups_total ?? k.total,
         capped: !!k.capped,
         settleRole: k.settle_role ?? "",
       };
+    }
     for (const k of answer.not_listed ?? []) (k.cause === "role" ? hidden : unknown).push(k.kind);
   }
   // Then the kinds a server does not know, after every kind whose read failed.

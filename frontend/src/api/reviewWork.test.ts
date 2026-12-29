@@ -10,6 +10,7 @@ interface Body {
   kinds?: Named[];
   not_listed?: Named[];
   unknown_kinds?: string[];
+  degraded?: string[];
 }
 
 /** Answers each worklist call as the server does: with the part of `body` about the kinds
@@ -18,6 +19,7 @@ function answer(body: Body) {
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
     const named = new Set<string>(JSON.parse(String(init.body)).kinds);
     const part: Body = {
+      degraded: body.degraded,
       kinds: body.kinds?.filter((k) => named.has(k.kind)),
       not_listed: body.not_listed?.filter((k) => named.has(k.kind)),
       unknown_kinds: body.unknown_kinds?.filter((k) => named.has(k)),
@@ -43,6 +45,15 @@ async function serverKindsBound(): Promise<number> {
 }
 
 describe("listDecisionEntries", () => {
+  it("reports a partial owner check even when the worklist returned zero", async () => {
+    answer({
+      kinds: [{ kind: "decision_owner_unadmitted", total: 0 }],
+      degraded: ["decision_people: owners_unjudged (TimeoutError)"],
+    });
+    const result = await listDecisionEntries({ org: "acme", namespace: "eng" });
+    expect(result.unavailable).toBe(true);
+  });
+
   it.each([
     ["decision_owner_unadmitted", "unavailable", true],
     ["decision_orphaned", "role", false],
@@ -70,6 +81,17 @@ describe("listDecisionEntries", () => {
 });
 
 describe("readReviewWork", () => {
+  it.each([
+    ["decision_owner_unadmitted", "decision_people: owners_unjudged (TimeoutError)"],
+    ["discussion_decision", "decision_trust: reviewers_unread"],
+  ])("keeps an incomplete %s count unknown without dropping other counts", async (kind, failure) => {
+    const kinds = [kind, "decision_owner_inactive", "conflict"];
+    answer({ kinds: kinds.map((kind) => ({ kind, total: 0 })), degraded: [failure] });
+    const work = await readReviewWork({ org: "acme", namespace: "eng" }, {}, kinds);
+    expect(work.unknown).toEqual([kind]);
+    expect(Object.keys(work.counts)).toEqual(kinds.slice(1));
+  });
+
   it.each(["conflict", "names_replaced"])(
     "retains the %s count when a sibling request fails without a role change",
     async (kind) => {

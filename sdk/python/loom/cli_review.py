@@ -318,6 +318,8 @@ ACTIONS_UNREAD = (
 )
 # The `degraded` notes of a queue page whose rows were served without their actions.
 _ACTIONS_UNREAD_NOTES = ("decision_trust: item_facts_unread", "decision_trust: roles_unread")
+_ACCESS_UNREAD_NOTES = ("decision_people: owners_unjudged", "decision_trust: reviewers_unread")
+_ACCESS_UNREAD = "Some ownership and access checks are unavailable. Run the command again."
 # A queue row's first line: fields separated by two spaces, so no field holds two.
 _SEPARATOR = "  "
 _EMPTY_FIELD = "-"
@@ -547,10 +549,11 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
                 return code
             body = queue_body(args)
             answer = dict(await agent.call(QUEUE, body))
-            owners, warning = (
-                await owners_left(agent) if default_view(args) and not args.json else ([], "")
+            owners, warning, worklist = (
+                await owners_left(agent) if default_view(args) and not args.json else ([], "", {})
             )
             others = None
+            whole: dict[str, Any] = {}
             if args.mine and not answer.get("rows") and not args.cursor and not args.json:
                 # A page of the caller's items counts only theirs: one row of the
                 # list without --mine counts the rest.
@@ -564,6 +567,12 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
+        if not warning and any(
+            str(note).startswith(_ACCESS_UNREAD_NOTES)
+            for page in (answer, worklist, whole)
+            for note in page.get("degraded") or ()
+        ):
+            warning = _ACCESS_UNREAD
         lines = render_list(
             answer,
             args,
@@ -574,7 +583,7 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         if lines:
             print(line("\n".join(lines)))
-    print_notes(answer)
+    print_notes(answer, worklist, whole)
     if warning:
         print(warning, file=sys.stderr)
     return 0
@@ -587,7 +596,9 @@ def default_view(args: argparse.Namespace) -> bool:
     )
 
 
-async def owners_left(agent: Agent) -> tuple[list[Mapping[str, Any]], str]:
+async def owners_left(
+    agent: Agent,
+) -> tuple[list[Mapping[str, Any]], str, Mapping[str, Any]]:
     """The namespace's worklist entries of the people who left owning open decisions, of
     the private decisions whose owner can no longer read them and, to an admin, of its
     orphaned decisions, and a warning when a check failed."""
@@ -595,16 +606,14 @@ async def owners_left(agent: Agent) -> tuple[list[Mapping[str, Any]], str]:
     try:
         answer = await agent.call(WORKLIST, {"kinds": list(kinds)})
     except LoomError as e:
-        return [], refusal(f"review: {OWNERS_UNREAD}", e)
+        return [], refusal(f"review: {OWNERS_UNREAD}", e), {}
     entries = answer.get("entries") or ()
     failed = any(
         isinstance(k, Mapping) and k.get("kind") in kinds and k.get("cause") == "unavailable"
         for k in answer.get("not_listed") or ()
     )
-    warning = (
-        "Some ownership and access checks are unavailable. Run the command again." if failed else ""
-    )
-    return [e for e in entries if isinstance(e, Mapping) and e.get("kind") in kinds], warning
+    owners = [e for e in entries if isinstance(e, Mapping) and e.get("kind") in kinds]
+    return owners, _ACCESS_UNREAD if failed else "", answer
 
 
 def render_list(
@@ -628,13 +637,13 @@ def render_list(
         out.append("    " + _outcome_text(row, args, namespace))
         if not args.marked_wrong:
             out.extend("    " + t for t in waiting_lines(row))
-    if not rows:
+    if not rows and not checks_unavailable:
         empty = _empty_line(
             answer,
             args,
             namespace=namespace,
             others=others,
-            checks=bool(owners) or checks_unavailable,
+            checks=bool(owners),
         )
         if empty:
             out.append(empty)
@@ -706,11 +715,19 @@ def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: s
     return SENSITIVE_OUTCOME.format(command=printed_command(words, session_words(args)))
 
 
+def _correction_refusal(answer: Mapping[str, Any]) -> str:
+    messages = answer.get("review_refusal_text")
+    return str(messages.get("correct") or "") if isinstance(messages, Mapping) else ""
+
+
 def waiting_lines(row: Mapping[str, Any]) -> list[str]:
     """A waiting row's lines after its outcome: its people when they wait, then its
     proposed revision's head and the fields it changes, by name alone for a sensitive
     decision, whose list serves none of their words, and what settles a stale one."""
     out = []
+    refusals = row.get("review_refusals")
+    if isinstance(refusals, Mapping) and "no_reviewer" in refusals.values():
+        out.append(_correction_refusal(row) or "No eligible reviewer.")
     returned = row.get("returned")
     if "returned" in _kinds(row) and isinstance(returned, Mapping):
         out.append(returned_line(returned))
@@ -1166,11 +1183,12 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
                 return 1
             current = answer.get("review_text")
             if "fields" in body and not isinstance(current, Mapping):
-                print(
-                    "loom review: cannot read this decision for editing. "
-                    "Reload it and check your access to the source.",
-                    file=sys.stderr,
+                why = _correction_refusal(answer) or (
+                    "cannot read this decision for editing. "
+                    "Reload it and check your access to the source."
                 )
+                print(_escaped(f"loom review: {why}"), file=sys.stderr)
+                print_notes(answer)
                 return 1
             if args.json:
                 print(json.dumps(answer, indent=2, default=str))

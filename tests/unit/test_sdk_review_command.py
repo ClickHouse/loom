@@ -139,6 +139,7 @@ class _Server:
         # namespace.worklist's entries, its bodies, and a refusal of it.
         self.owners: list[dict[str, Any]] = []
         self.not_listed: list[dict[str, str]] = []
+        self.worklist_degraded: list[str] = []
         self.worklisted: list[dict[str, Any]] = []
         self.worklist_refusal: dict[str, Any] | None = None
         # decision.purge_orphaned's answers in turn (a dict, or (status, detail) for a
@@ -167,7 +168,13 @@ class _Server:
             if self.worklist_refusal is not None:
                 return httpx.Response(403, json={"detail": self.worklist_refusal})
             return httpx.Response(
-                200, json={"kinds": [], "entries": self.owners, "not_listed": self.not_listed}
+                200,
+                json={
+                    "kinds": [],
+                    "entries": self.owners,
+                    "not_listed": self.not_listed,
+                    "degraded": self.worklist_degraded,
+                },
             )
         if op == "decision.purge_orphaned":
             self.purged.append(json.loads(request.content))
@@ -703,6 +710,22 @@ def test_a_correction_without_the_current_text_stops_before_the_prompt(
     assert "Send correct" not in err and not server.reviews
 
 
+def test_a_correction_shows_why_an_admitted_reader_cannot_review(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.answer = _decision(
+        access="per_item",
+        review_actions=[],
+        review_refusal_text={"correct": "This action needs a writer.\x1b[2J"},
+    )
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--owner", "Dana") == 1
+    captured = capsys.readouterr()
+    assert "This action needs a writer." in captured.err and "\x1b" not in captured.err
+    assert "check your access" not in captured.err
+    assert "Send correct" not in captured.err + captured.out and not server.reviews
+
+
 def test_a_private_correction_previews_the_exact_decision_before_sending(
     server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1201,6 +1224,54 @@ def test_an_unavailable_check_keeps_the_other_entries(
     assert "Ana Diaz" in output.out
     assert "No decisions wait for review." not in output.out
     assert ("Some ownership and access checks are unavailable." in output.err) is warn
+
+
+def test_a_reader_can_see_why_a_decision_by_key_has_no_reviewer(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reason = "No eligible reviewer can read this decision."
+    row = _queue_row(
+        review_actions=[],
+        review_refusals={"correct": "no_reviewer"},
+        review_refusal_text={"correct": reason},
+    )
+    server.queue.append(_page(row))
+    assert _list_cmd("--key", row.memory_key) == 0
+    assert reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("source", ["worklist", "queue", "filter", "others"])
+def test_a_failed_access_check_does_not_mean_no_decisions_wait(
+    server: _Server, capsys: pytest.CaptureFixture[str], source: str
+) -> None:
+    missed = "decision_people: owners_unjudged (TimeoutError)"
+    args: tuple[str, ...] = ()
+    if source == "worklist":
+        server.worklist_degraded = [missed]
+    elif source == "filter":
+        args = ("--kind", "owner_unadmitted")
+    else:
+        missed = "decision_trust: reviewers_unread"
+        if source == "others":
+            args = ("--mine",)
+            server.queue.append(_page())
+    server.queue.append(_page(degraded=[] if source == "worklist" else [missed]))
+    assert _list_cmd(*args) == 0
+    result = capsys.readouterr()
+    assert not result.out.strip()
+    assert missed in result.err and "Run the command again." in result.err
+
+
+def test_a_worklist_warning_keeps_the_other_owners_and_the_rows(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.worklist_degraded = ["decision_people: owners_unjudged"]
+    server.owners = [_owner_left("Ana Diaz", 1)]
+    server.queue.append(_page(_queue_row()))
+    assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert MID in result.out and "Ana Diaz" in result.out
+    assert "Some ownership and access checks are unavailable." in result.err
 
 
 def test_an_unread_worklist_leaves_the_list_and_says_so(

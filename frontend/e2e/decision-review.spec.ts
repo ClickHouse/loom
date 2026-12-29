@@ -258,6 +258,31 @@ test("the Decisions tab lists a waiting decision with its marks, and Confirm tak
   await expect(page.getByText("Nothing you took part in, own or confirmed.")).toBeVisible();
 });
 
+test("retrying an incomplete owner check keeps the decision list open", async ({ page }) => {
+  await installApi(page);
+  let checked = false;
+  await page.route("**/v1/namespace.worklist", (r) => {
+    const read = posted(r);
+    if (read.fresh && !read.count_only) checked = true;
+    return r.fulfill({
+      json: {
+        kinds: (read.kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })),
+        degraded: checked ? [] : ["decision_people: owners_unjudged (TimeoutError)"],
+      },
+    });
+  });
+  await page.route("**/v1/decision.review_queue", (r) => r.fulfill({ json: queuePage([]) }));
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  const retry = page.getByRole("button", { name: "Retry checks" });
+  await expect(retry).toBeVisible();
+  const empty = page.getByText("No decisions wait for review.", { exact: true });
+  await expect(empty).toHaveCount(0);
+  await retry.click();
+  await expect(empty).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(checked).toBe(true);
+});
+
 test("Browse explains why a private decision cannot be reviewed and still opens earlier marks", async ({ page }) => {
   await installApi(page);
   await page.route("**/v1/namespace.worklist", (r) =>

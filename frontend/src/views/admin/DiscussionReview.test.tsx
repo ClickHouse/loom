@@ -439,6 +439,20 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.getByRole("button", { name: MINE_CHIP })).toBeInTheDocument();
   });
 
+  it("can retry a failed check inside the private owner filter", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&kind=owner_unadmitted");
+    answered({ degraded: ["decision_people: owners_unjudged (TimeoutError)"] });
+    show();
+    const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
+    const none = "No private decisions have an owner who lost access.";
+    expect(screen.queryByText(none)).toBeNull();
+    answered({});
+    await userEvent.click(retry);
+    await screen.findByText(none, {}, WAIT);
+    expect(sent().kind).toBe("owner_unadmitted");
+    expect(listDecisionEntries).not.toHaveBeenCalled();
+  });
+
   it("retries a failed ownership check without suggesting the queue is empty", async () => {
     vi.mocked(listDecisionEntries).mockRejectedValueOnce(new Error("offline"));
     show();
@@ -1039,6 +1053,22 @@ describe("DiscussionReviewTab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Marked wrong" }));
     await screen.findByText("No decision is marked wrong.", {}, WAIT);
     expect(sent().markedWrong).toBe(true);
+  });
+
+  it("keeps Waiting open and retries the count when the reviewer check was incomplete", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    vi.mocked(listReviewQueue)
+      .mockResolvedValueOnce({ ...PAGE, degraded: ["decision_trust: reviewers_unread"] })
+      .mockResolvedValue(PAGE);
+    render(<DiscussionReviewTab marked />);
+    const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
+    expect(sent().markedWrong).toBeFalsy();
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+    await userEvent.click(retry);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+    expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit === 1)).toHaveLength(2);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("reads the count first and opens on the caller's conversations when any wait", async () => {

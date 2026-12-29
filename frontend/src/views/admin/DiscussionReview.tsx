@@ -15,7 +15,7 @@ import {
   type ReviewQueueFilters,
   UNADMITTED_KIND,
 } from "../../api/reviewQueue";
-import type { ReviewWork } from "../../api/reviewWork";
+import { decisionCheckFailed, type ReviewWork } from "../../api/reviewWork";
 import {
   CheckFlagChips,
   ConfirmationLabel,
@@ -238,7 +238,7 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
   const identity = useIdentity();
   const [reviews, setReviews] = useState(0);
   const [probe, setProbe] = useState<
-    { total: number; participant_items: number; empty: boolean } | "unavailable" | null
+    { total: number; participant_items: number; empty: boolean; incomplete?: boolean } | "unavailable" | null
   >(null);
   useAbortableEffect(
     (signal, live) => {
@@ -249,6 +249,7 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
             total: p.total,
             participant_items: p.participant_items,
             empty: !(p.total || p.older_total || p.next_cursor || p.no_reviewer_count),
+            incomplete: decisionCheckFailed(p.degraded),
           });
         })
         .catch((e) => {
@@ -263,7 +264,7 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
   return (
     <DiscussionReviewPanel
       probe={probe}
-      marked={marked && probe.empty}
+      marked={marked && probe.empty && !probe.incomplete}
       onReviewed={() => {
         setReviews((n) => n + 1);
         onReviewed?.();
@@ -280,7 +281,7 @@ export function DiscussionReviewPanel({
   marked: openMarked = false,
   onReviewed,
 }: {
-  probe: { total: number; participant_items: number };
+  probe: { total: number; participant_items: number; incomplete?: boolean };
   marked?: boolean;
   onReviewed?: () => void;
 }) {
@@ -423,6 +424,8 @@ export function DiscussionReviewPanel({
   // The collection's one orphaned entry and its one entry of private decisions whose owner
   // can no longer read them, apart from the people who left.
   const checks = entries ?? NO_ENTRIES;
+  const queueIncomplete = (!marked && probe.incomplete) || decisionCheckFailed(listed?.degraded);
+  const checksUnavailable = queueIncomplete || (entriesShow && checks.unavailable);
   const orphaned = checks.entries.find((e) => e.kind === ORPHANED_KIND);
   const unadmitted = checks.entries.find((e) => e.kind === UNADMITTED_KIND);
   const ownersLeftListed = {
@@ -484,10 +487,14 @@ export function DiscussionReviewPanel({
           )}
         </div>
       )}
-      {entriesShow && checks.unavailable && (
+      {checksUnavailable && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           <span>Some ownership and access checks are unavailable.</span>
-          <Button type="secondary" htmlType="button" onClick={() => setReviews((n) => n + 1)}>
+          <Button
+            type="secondary"
+            htmlType="button"
+            onClick={queueIncomplete ? reviewed : () => setReviews((n) => n + 1)}
+          >
             Retry checks
           </Button>
         </div>
@@ -544,36 +551,38 @@ export function DiscussionReviewPanel({
             <p className="m-0 text-sm text-text-muted">{noReviewerLine(listed.noReviewer, listed.noReviewerCapped)}</p>
           )}
           {listed.rows.length === 0 ? (
-            <EmptyLine
-              text={
-                listed.cursor
-                  ? NONE_IN_PART
-                  : marked
-                    ? words.noneMarked
+            !checksUnavailable && (
+              <EmptyLine
+                text={
+                  listed.cursor
+                    ? NONE_IN_PART
+                    : marked
+                      ? words.noneMarked
+                      : mine && !pinned
+                        ? words.noneMine
+                        : kind
+                          ? KIND_FILTERS[kind].none
+                          : listed.olderTotal > 0 && !older
+                            ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
+                            : none
+                }
+                action={
+                  marked || listed.cursor
+                    ? null
                     : mine && !pinned
-                      ? words.noneMine
-                      : kind
-                        ? KIND_FILTERS[kind].none
-                        : listed.olderTotal > 0 && !older
-                          ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
-                          : none
-              }
-              action={
-                marked || listed.cursor
-                  ? null
-                  : mine && !pinned
-                    ? others > 0
-                      ? {
-                          label: "Show all",
-                          lead: `${others} other${others === 1 ? "" : "s"} wait.`,
-                          run: () => setMine(false),
-                        }
-                      : null
-                    : listed.olderTotal > 0 && !older && !kind
-                      ? { label: "Show older", run: () => setOlder(true) }
-                      : null
-              }
-            />
+                      ? others > 0
+                        ? {
+                            label: "Show all",
+                            lead: `${others} other${others === 1 ? "" : "s"} wait.`,
+                            run: () => setMine(false),
+                          }
+                        : null
+                      : listed.olderTotal > 0 && !older && !kind
+                        ? { label: "Show older", run: () => setOlder(true) }
+                        : null
+                }
+              />
+            )
           ) : (
             <ul className="m-0 list-none space-y-3 p-0">
               {listed.rows.map((row) => (
