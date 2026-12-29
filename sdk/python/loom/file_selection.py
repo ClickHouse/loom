@@ -127,6 +127,11 @@ class FileSelection:
         if pair_first and not all(_TEST_PATH.search(p) for p in preview) and request.pair:
             return request.pair, ()
         openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        if pair_first and "." in query and sources.catalog.extension in ("", ".py"):
+            from loom import file_exception_preview
+
+            if pair := file_exception_preview.suggest(request, texts, openings):
+                return pair, ()
         return None, suggest(request, texts, openings)
 
     def _catalog_preview(
