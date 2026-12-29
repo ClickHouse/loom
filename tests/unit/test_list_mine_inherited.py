@@ -13,6 +13,7 @@ import server.cli.doctor_client as dc
 import server.identity.app.namespace as ns_mod
 import server.identity.app.namespace_membership as membership
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.operations.base import Role
 
 ORG = "clickhouse"
@@ -428,7 +429,7 @@ async def test_a_scoped_tokens_collection_role_a_failed_read_refused_is_not_said
             raise RuntimeError("collection tree unreadable")
         return sharing.Tree(parent={"col-q3": ""})
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(grant_cache, "_read", _grants)
     monkeypatch.setattr(sharing, "tree", _tree)
     monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: "ben")
