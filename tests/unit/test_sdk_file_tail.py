@@ -116,3 +116,21 @@ def test_another_type_and_another_field_are_independent() -> None:
         .replace("series", "chunk")
     )
     _check(source, query, _PAIR, links=_EDGE)
+
+
+def test_an_instance_field_in_another_class_cannot_rule_out_a_caller() -> None:
+    extra = "class Other:\n    def __init__(self): self._series = []\n"
+    another = _NUMBER[_FILES[0]].replace("format_number", "normalize")
+    sources = {**_NUMBER, _FILES[0]: _NUMBER[_FILES[0]] + extra}
+    for query in (_REPORT + _QUESTION, _SWITCH):
+        _check(sources, query, _PAIR, links=_EDGE)
+    _check({**sources, "lib/rival.py": another}, _QUESTION, (), links=(*_EDGE, (3, 0, 1, 1)))
+    _check(
+        {**_NUMBER, "lib/rival.py": another + extra}, _QUESTION, (), links=(*_EDGE, (3, 0, 1, 1))
+    )
+
+
+def test_class_stores_inside_a_method_can_install_a_descriptor() -> None:
+    extra = "    def __init__(self, text): Number._series = property(lambda s: (1,0,0), lambda s,v: None)\n"
+    changed = {**_NUMBER, _FILES[1]: _NUMBER[_FILES[1]] + extra}
+    _check(changed, _QUESTION, (), links=_EDGE)

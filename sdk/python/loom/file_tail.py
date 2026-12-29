@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import paired_locations, sentences
 from loom.file_intervals import _plain_fields
+from loom.file_keyed_records import replacements
 from loom.file_lookups import _body, _params
 from loom.file_string_parts import _writes
 from loom.file_validators import _bindings, _name
@@ -313,7 +314,7 @@ class TailIndex:
 
     def __init__(self, catalog: FileCatalog) -> None:
         self._owners = catalog._owners
-        self._targets: dict[_Declaration, tuple[str, set[str]]] = {}
+        self._targets: dict[_Declaration, tuple[str, set[tuple[str, str]]]] = {}
         self._fields: dict[_Declaration, str] = {}
 
     def record(
@@ -351,7 +352,7 @@ class TailIndex:
                     package = module.rpartition(".")[0]
                     self._targets[row] = (
                         f"{package}.{statement.module}::{owner}::{method}",
-                        writes,
+                        replacements(tree),
                     )
             return
         if row.qualified != f"{module}::{cls.name}::{row.name}" or not (
@@ -375,19 +376,20 @@ class TailIndex:
             and not any(names[k] for k in ("*", "len", row.name))
             and _plain_fields(tree, cls.name, {field}, names)
         ):
-            # Ignore the instance stores on the class itself, including the verified copy.
-            external = ast.Module(
-                body=[stmt for stmt in tree.body if stmt is not cls], type_ignores=[]
-            )
-            if field not in _writes(external):
+            # Instance stores on the copy and other classes need not be unique.
+            # A store on the class can install a descriptor from inside any method.
+            if (cls.name, field) not in replacements(tree):
                 self._fields[row] = field
 
     def field(self, caller: _Declaration, target: _Declaration) -> Retained | None:
         binding = self._targets.get(caller)
         field = self._fields.get(target)
-        if not binding or binding[0] != target.qualified or not field or field in binding[1]:
+        if not binding or binding[0] != target.qualified or not field:
+            return None
+        owner = target.qualified.split("::")[-2]
+        if (owner, field) in binding[1]:
             return None
         # A class identifies the operand even when a different file reuses the
         # caller's name. Count every verified caller before deciding uniqueness.
         unique = len(self._owners[caller.name]) == len(self._owners[target.name]) == 1
-        return Retained(target.qualified.split("::")[-2], _key(field.lstrip("_")), unique)
+        return Retained(owner, _key(field.lstrip("_")), unique)
