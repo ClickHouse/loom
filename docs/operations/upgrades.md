@@ -1947,7 +1947,9 @@ WHERE has(audience_grants, 'public');
 ```
 
 Once the new build serves, an org that relies on its public grants reads how many
-collections and repositories hold one, and turns the switch on:
+collections hold a live grant to `public` and how many repositories' stored audience grants
+name it, as the two statements above list them, whether or not they would serve, and turns
+the switch on:
 
 ```bash
 loom call org.public_grants org=<org>
