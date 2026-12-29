@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
-import { decisionReviewed, installApi, meetingDecision, posted, queuePage, queueRow } from "./fixtures";
+import { decisionReviewed, installApi, meetingDecision, NAMESPACE, posted, queuePage, queueRow } from "./fixtures";
 
 // A person reviews a decision mined from a meeting, against a mocked API. In the memory
 // drawer a participant confirms it: Confirm takes Verify's place, sends the hash of the text
@@ -92,23 +92,23 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   const previews: Record<string, unknown>[] = [];
   let decision = meetingDecision(KEY, { review_actions: ["confirm", "correct", "reject"] });
   await page.route("**/v1/memory.get", (r) => r.fulfill({ json: decision }));
-  await page.route("**/v1/memory.chain", (r) =>
-    r.fulfill({
+  await page.route("**/v1/memory.get_by_id", (r) => {
+    if (!posted(r).include_review_text) return r.fallback();
+    expect(posted(r).memory_id).toBe(decision.memory_id);
+    return r.fulfill({
       json: {
-        seed_decision: {
-          memory_key: KEY,
-          scenario: "Session cache",
+        ...decision,
+        found: true,
+        namespace: NAMESPACE,
+        memory_key: KEY,
+        review_text: {
           outcome: "Drop the Redis session cache",
           reasoning: "One cache is enough",
           alternatives: ["Keep both"],
-          decision_maker: "",
-          made_at: "2026-12-01T10:00:00Z",
         },
-        nodes: [],
-        edges: [],
       },
-    }),
-  );
+    });
+  });
   await page.route("**/v1/decision.review", (r) => {
     const call = posted(r);
     if (call.dry_run) {
@@ -255,7 +255,34 @@ test("the Decisions tab lists a waiting decision with its marks, and Confirm tak
     action: "confirm",
     if_match_sha256: row.content_sha256,
   });
-  await expect(page.getByText("Nothing from conversations you were in.")).toBeVisible();
+  await expect(page.getByText("Nothing you took part in, own or confirmed.")).toBeVisible();
+});
+
+test("Browse explains why a private decision cannot be reviewed and still opens earlier marks", async ({ page }) => {
+  await installApi(page);
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: {
+        kinds: (posted(r).kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })),
+      },
+    }),
+  );
+  await page.route("**/v1/decision.review_queue", (r) =>
+    r.fulfill({
+      json: { ...queuePage([]), no_reviewer_count: posted(r).marked_wrong ? 0 : 1 },
+    }),
+  );
+  await page.goto("/admin/review_queue");
+  await page
+    .getByRole("navigation", { name: "Browse the review queue" })
+    .getByRole("button", { name: "Decisions", exact: true })
+    .click();
+  await expect(page.getByText(/1 private decision has no eligible reviewer/)).toBeVisible();
+  await expect(page.getByText("No decisions wait for review.")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Waiting", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Marked wrong" }).click();
+  await expect(page.getByText("No decision is marked wrong.")).toBeVisible();
+  await expect(page.getByText(/1 private decision has no eligible reviewer/)).toHaveCount(0);
 });
 
 test("a writer marks a waiting decision wrong, finds it under Marked wrong, and Reopen takes it back", async ({

@@ -116,19 +116,19 @@ export const MARKED_CAPTION =
 /** The kind filters the address may hold, one for each kind the tab lists only under its own
  *  filter, each as its removable chip, and the empty line of its list. */
 const KIND_FILTERS: Record<FilteredKind, { chip: string; none: string }> = {
-  owner_inactive: { chip: "Owner left: everyone", none: "No open decision's owner has left." },
+  owner_inactive: { chip: "Owner left", none: "No open decisions have an owner who left." },
   owner_unadmitted: {
-    chip: "Owner can't read it: everyone",
-    none: "No private decision's owner has lost access to it.",
+    chip: "Owner lost access",
+    none: "No private decisions have an owner who lost access.",
   },
 };
 /** An empty page with a next one: the rows it read hold none to show, and more may follow. */
 export const NONE_IN_PART = "None in this part of the list. Load more to read on.";
 export const SHOW_OWNER_LEFT = "Show decisions whose owner left";
-export const SHOW_UNADMITTED = "Show decisions";
+export const SHOW_UNADMITTED = "Show decisions whose owner lost access";
 /** The label of a decision no person its item's list admits may review: every review is
  *  refused `no_reviewer`. */
-export const NO_REVIEWER_LABEL = "No reviewer";
+export const NO_REVIEWER_LABEL = "No eligible reviewer";
 export const ACTIONS_UNREAD =
   "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
 const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
@@ -206,7 +206,7 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
         />
         {reason && (
           <p id={reasonId} className="m-0 mt-1 text-xs text-text-muted">
-            {reason}
+            Sample is unavailable. {reason}
           </p>
         )}
       </div>
@@ -232,21 +232,28 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
 
 /** Queue mode: its count read first (`limit: 1`, default filters), then the list, and the
  *  count read again after each review. A fleet mid-upgrade (503 OVERLOADED) shows the tab
- *  closed; another failed count opens the list with none. `marked` opens it on the
- *  decisions marked wrong, as Browse does while nothing waits. */
+ *  closed. Browse opens Marked wrong only if Waiting has no entries, older results,
+ *  further pages or private decisions without a reviewer. */
 function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
   const identity = useIdentity();
   const [reviews, setReviews] = useState(0);
-  const [probe, setProbe] = useState<{ total: number; participant_items: number } | "unavailable" | null>(null);
+  const [probe, setProbe] = useState<
+    { total: number; participant_items: number; empty: boolean } | "unavailable" | null
+  >(null);
   useAbortableEffect(
     (signal, live) => {
       listReviewQueue(identity, { limit: 1 }, { signal })
         .then((p) => {
-          if (live()) setProbe({ total: p.total, participant_items: p.participant_items });
+          if (!live()) return;
+          setProbe({
+            total: p.total,
+            participant_items: p.participant_items,
+            empty: !(p.total || p.older_total || p.next_cursor || p.no_reviewer_count),
+          });
         })
         .catch((e) => {
           const unavailable = e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED";
-          if (live()) setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0 });
+          if (live()) setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0, empty: false });
         });
     },
     [identity.org, identity.namespace, reviews],
@@ -256,7 +263,7 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
   return (
     <DiscussionReviewPanel
       probe={probe}
-      marked={marked}
+      marked={marked && probe.empty}
       onReviewed={() => {
         setReviews((n) => n + 1);
         onReviewed?.();
@@ -294,7 +301,7 @@ export function DiscussionReviewPanel({
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
-  const [entries, setEntries] = useState<DecisionEntries>(NO_ENTRIES);
+  const [entries, setEntries] = useState<DecisionEntries | null>(null);
   // Reviews made here: the entries are read again, fresh, after each.
   const [reviews, setReviews] = useState(0);
   // The worklist read that lists the entries counts every kind: it is made only while the
@@ -338,22 +345,19 @@ export function DiscussionReviewPanel({
     [origin, marked, memoryKey, kind, mine, pinned, withFlags, needsEvidence, sourceUri, older],
   );
 
-  // One read of the worklist's decision entries, made only while the list they head shows:
-  // not on Marked wrong, under a kind filter or pinned to one item or decision. A failed read
-  // lists none.
+  // Read ownership and access checks above the main list. One failed check still
+  // leaves the others and the queue itself available.
   const entriesShow = entriesWaiting && !marked && !kind && !pinned;
   useAbortableEffect(
     (signal, live) => {
-      if (!entriesShow) {
-        setEntries(NO_ENTRIES);
-        return;
-      }
+      setEntries(null);
+      if (!entriesShow) return;
       listDecisionEntries(identity, { fresh: reviews > 0, signal })
         .then((e) => {
           if (live()) setEntries(e);
         })
         .catch(() => {
-          if (live()) setEntries(NO_ENTRIES);
+          if (live()) setEntries({ ...NO_ENTRIES, unavailable: true });
         });
     },
     [identity.org, identity.namespace, reviews, entriesShow],
@@ -418,16 +422,25 @@ export function DiscussionReviewPanel({
   };
   // The collection's one orphaned entry and its one entry of private decisions whose owner
   // can no longer read them, apart from the people who left.
-  const orphaned = entries.entries.find((e) => e.kind === ORPHANED_KIND);
-  const unadmitted = entries.entries.find((e) => e.kind === UNADMITTED_KIND);
+  const checks = entries ?? NO_ENTRIES;
+  const orphaned = checks.entries.find((e) => e.kind === ORPHANED_KIND);
+  const unadmitted = checks.entries.find((e) => e.kind === UNADMITTED_KIND);
   const ownersLeftListed = {
-    ...entries,
-    entries: entries.entries.filter((e) => e.kind !== ORPHANED_KIND && e.kind !== UNADMITTED_KIND),
+    ...checks,
+    entries: checks.entries.filter((e) => e.kind !== ORPHANED_KIND && e.kind !== UNADMITTED_KIND),
   };
+  const hasChecks = entriesShow && (!entries || entries.unavailable || entries.entries.length > 0);
   // A row opened by its key offers every decision of the item it came from, at every date.
   const showAll = memoryKey && !sourceUri && !marked ? (uri: string) => pin(uri, null) : null;
 
   const words = WORDS[origin];
+  const explained = hasChecks || !!listed?.noReviewer;
+  const none =
+    pinned || withFlags || needsEvidence || (origin !== "all" && explained)
+      ? "No decisions match these filters."
+      : explained
+        ? null
+        : words.none;
   const others = probe.total - probe.participant_items;
   return (
     <div className="space-y-4">
@@ -469,6 +482,14 @@ export function DiscussionReviewPanel({
               removeLabel="Show every decision that waits"
             />
           )}
+        </div>
+      )}
+      {entriesShow && checks.unavailable && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+          <span>Some ownership and access checks are unavailable.</span>
+          <Button type="secondary" htmlType="button" onClick={() => setReviews((n) => n + 1)}>
+            Retry checks
+          </Button>
         </div>
       )}
       {entriesShow && orphaned && (
@@ -535,7 +556,7 @@ export function DiscussionReviewPanel({
                         ? KIND_FILTERS[kind].none
                         : listed.olderTotal > 0 && !older
                           ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
-                          : words.none
+                          : none
               }
               action={
                 marked || listed.cursor
@@ -614,15 +635,12 @@ export function unadmittedLine(e: WorklistEntry): string {
     : `${floor}${n} private decisions have an owner who can no longer read them.`;
 }
 
-/** The admin's line counting the private decisions no person their item admits may review;
- *  "At least 2 …" when the count is a floor (`capped`). */
+/** The admin count covers every date and source, even with a filter applied. */
 export function noReviewerLine(n: number, capped = false): string {
   const floor = capped ? "At least " : "";
   const lead =
-    n === 1
-      ? `${floor}1 private decision has no reviewer its item admits. It waits`
-      : `${floor}${n} private decisions have no reviewer their items admit. They wait`;
-  return `${lead} until a member of the item with writer access, or an admin who can read the item, reviews ${n === 1 ? "it" : "them"}.`;
+    n === 1 ? "1 private decision has no eligible reviewer." : `${n} private decisions have no eligible reviewer.`;
+  return `${floor}${lead} This count includes all dates and sources. Check that a namespace writer, an admin or a verified participant in the original discussion can read both the source item and the namespace.`;
 }
 
 /** "3 more people who left own open decisions.", for the entries past the list's limit. */
@@ -651,9 +669,10 @@ function EmptyLine({
   text,
   action,
 }: {
-  text: string;
+  text: string | null;
   action: { label: string; lead?: string; run: () => void } | null;
 }) {
+  if (!text) return null;
   return (
     <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-text-muted">
       <span>{action?.lead ? `${text} ${action.lead}` : text}</span>
@@ -743,7 +762,7 @@ function QueueRowView({
       )}
       {ownerLeft && row.owner && <p className="m-0 mt-2 text-sm font-medium">{`Owner left: ${row.owner}`}</p>}
       {ownerUnadmitted && row.owner && (
-        <p className="m-0 mt-2 text-sm font-medium">{`Owner can't read this decision: ${row.owner}`}</p>
+        <p className="m-0 mt-2 text-sm font-medium">{`${row.owner} can no longer read this decision.`}</p>
       )}
       <DecisionPeople people={row} degraded={degraded} leads={!!row.kinds?.includes("people_lead")} />
       <div className="mt-2 flex flex-wrap gap-1">

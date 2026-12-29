@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repositoryText } from "../test/opNames";
+import { listDecisionEntries } from "./reviewQueue";
 import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge, settles } from "./reviewWork";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -40,6 +41,33 @@ async function serverKindsBound(): Promise<number> {
   if (bound === undefined) throw new Error("no bound on `kinds` in NamespaceWorklistInput");
   return Number(bound);
 }
+
+describe("listDecisionEntries", () => {
+  it.each([
+    ["decision_owner_unadmitted", "unavailable", true],
+    ["decision_orphaned", "role", false],
+    ["proposal", "unavailable", false],
+  ] as const)("distinguishes %s hidden by %s from a failed check", async (kind, cause, unavailable) => {
+    const entry = { kind: "decision_owner_inactive", label: "Dana Lee" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              entries: [entry],
+              kinds: [{ kind: entry.kind, total: 1 }],
+              not_listed: [{ kind, cause }],
+            }),
+          ),
+      ),
+    );
+    const result = await listDecisionEntries({ org: "acme", namespace: "eng" });
+    expect(result.entries).toEqual([entry]);
+    expect(result.more).toBe(0);
+    expect(!!result.unavailable).toBe(unavailable);
+  });
+});
 
 describe("readReviewWork", () => {
   it.each(["conflict", "names_replaced"])(

@@ -1,5 +1,5 @@
 """`loom review show|confirm|correct|reject|withdraw|accept|decline`, against a server answering
-memory.get_by_id, memory.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
+memory.get_by_id and decision.review as the wire models serve them. These tests fail when `show` prints other
 lines than the decision, its origin and confirmation, why a review is closed to the
 caller in the server's words, the quote as served (its offset text, never one made from
 milliseconds), its check flags and its full hash; when `--history` prints a record
@@ -133,12 +133,12 @@ class _Server:
         self.read_refusal: dict[str, Any] | None = None  # memory.get_by_id's
         self.calls: list[dict[str, Any]] = []
         self.reviews: list[dict[str, Any]] = []
-        self.chains: list[dict[str, Any]] = []
         self.requests: list[str] = []
         self.queue: list[dict[str, Any]] = []  # decision.review_queue's answers, in turn
         self.queued: list[dict[str, Any]] = []  # its bodies
         # namespace.worklist's entries, its bodies, and a refusal of it.
         self.owners: list[dict[str, Any]] = []
+        self.not_listed: list[dict[str, str]] = []
         self.worklisted: list[dict[str, Any]] = []
         self.worklist_refusal: dict[str, Any] | None = None
         # decision.purge_orphaned's answers in turn (a dict, or (status, detail) for a
@@ -159,11 +159,6 @@ class _Server:
             return httpx.Response(
                 200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
             )
-        if op == "memory.chain":
-            self.chains.append(json.loads(request.content))
-            seed = {"memory_key": "decision:redis", "outcome": "Drop the Redis session cache"}
-            answer = {"seed": seed["memory_key"], "seed_decision": seed, "nodes": [], "edges": []}
-            return httpx.Response(200, json=answer)
         if op == "decision.review_queue":
             self.queued.append(json.loads(request.content))
             return httpx.Response(200, json=self.queue.pop(0))
@@ -171,7 +166,9 @@ class _Server:
             self.worklisted.append(json.loads(request.content))
             if self.worklist_refusal is not None:
                 return httpx.Response(403, json={"detail": self.worklist_refusal})
-            return httpx.Response(200, json={"kinds": [], "entries": self.owners})
+            return httpx.Response(
+                200, json={"kinds": [], "entries": self.owners, "not_listed": self.not_listed}
+            )
         if op == "decision.purge_orphaned":
             self.purged.append(json.loads(request.content))
             answer = self.purge.pop(0)
@@ -187,6 +184,22 @@ class _Server:
         self.calls.append(json.loads(request.content))
         if self.read_refusal is not None:
             return httpx.Response(403, json={"detail": self.read_refusal})
+        if (
+            self.calls[-1].get("include_review_text")
+            and self.answer.get("found")
+            and "correct" in self.answer.get("review_actions", ["correct"])
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    **self.answer,
+                    "review_text": {
+                        "outcome": "Drop the Redis session cache",
+                        "reasoning": "One cache is enough",
+                        "alternatives": ["Keep both"],
+                    },
+                },
+            )
         return httpx.Response(200, json=self.answer)
 
 
@@ -670,15 +683,39 @@ def test_at_a_terminal_correct_and_reject_send_the_shown_hash_after_a_yes(
     assert f"Send {argv[0]} for this text? [y/N] " in captured.err
     if argv[0] == "correct":
         assert "outcome: Drop the Redis session cache -> Keep it at 80 MB" in captured.out
-        ((chain,),) = [server.chains]
-        assert {k: chain.get(k) for k in ("direction", "depth", "max_hops")} == {
-            "direction": "why",
-            "depth": 1,
-            "max_hops": None,
-        }
+        assert server.calls[0]["include_review_text"] is True
+    else:
+        assert "include_review_text" not in server.calls[0]
+    assert len(server.calls) == 1 and "memory.chain" not in server.requests
     ((sent,),) = [server.reviews]
     assert sent["action"] == argv[0] and sent["if_match_sha256"] == SHA
     assert {k: sent[k] for k in body} == body
+
+
+def test_a_correction_without_the_current_text_stops_before_the_prompt(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.answer = _decision(access="per_item", review_actions=[])
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--reasoning", "Reconsidered") == 1
+    err = capsys.readouterr().err
+    assert "cannot read this decision for editing" in err
+    assert "Send correct" not in err and not server.reviews
+
+
+def test_a_private_correction_previews_the_exact_decision_before_sending(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.answer = _decision(access="per_item", review_actions=["correct"])
+    monkeypatch.setattr("sys.stdin", _Stdin("n\n"))
+    assert (
+        _act("correct", "--reasoning", "Measured", "--alternative", "Keep the smaller cache") == 1
+    )
+    out = capsys.readouterr().out
+    assert "reasoning: One cache is enough -> Measured" in out
+    assert "alternatives: Keep both -> Keep the smaller cache" in out
+    assert len(server.calls) == 1 and server.calls[0]["memory_id"] == MID
+    assert "memory.chain" not in server.requests and not server.reviews
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n", ""])
@@ -894,13 +931,15 @@ def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
     ("argv", "said"),
     [
         ((), "No decisions wait for review."),
+        (("--window-days", "1"), "No decisions match these filters."),
         (("--origin", "meeting"), "No meeting decisions wait for review."),
         (("--origin", "chat"), "No chat decisions wait for review."),
         (("--origin", "email"), "No email decisions wait for review."),
         (("--origin", "issue"), "No issue decisions wait for review."),
         (("--origin", "document"), "No document decisions wait for review."),
         (("--kind", "proposed_revision"), "No proposed revision waits for review."),
-        (("--kind", "owner_inactive"), "No open decision's owner has left."),
+        (("--kind", "owner_unadmitted"), "No private decisions have an owner who lost access."),
+        (("--kind", "owner_inactive"), "No open decisions have an owner who left."),
         (("--marked-wrong",), "No decision is marked wrong."),
     ],
 )
@@ -988,6 +1027,28 @@ def _owner_left(label: str, open_count: int) -> dict[str, Any]:
         open_count=open_count,
     )
     return json.loads(entry.model_dump_json())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("--key", "decision:missing"), ("--source-uri", "zoom://weekly"), ("--source", "weekly")],
+)
+def test_an_empty_item_filter_does_not_print_unrelated_owners(
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, str]
+) -> None:
+    server.owners = [_owner_left("Ana Diaz", 2)]
+    server.queue.append(_page())
+    assert _list_cmd(*argv) == 0
+    assert capsys.readouterr().out == "No decisions match these filters.\n"
+    assert server.worklisted == []
+
+
+def test_a_private_decision_names_why_the_owner_needs_to_change(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(_queue_row(kinds=["owner_unadmitted"])))
+    assert _list_cmd("--kind", "owner_unadmitted") == 0
+    assert capsys.readouterr().out.splitlines()[0].endswith("owner lost access")
 
 
 def test_the_default_list_ends_with_who_left_owning_open_decisions(
@@ -1094,6 +1155,52 @@ def test_a_capped_count_of_decisions_no_one_may_review_is_a_floor(
         printed = capsys.readouterr().out.splitlines()[2:]
         assert printed == [cli_review.NO_REVIEWER_CAPPED[line].format(n=n)]
         assert printed[0].startswith(f"at least {n} private decision")
+
+
+def test_a_private_decision_without_a_reviewer_is_not_an_empty_queue(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(no_reviewer_count=1))
+    assert _list_cmd() == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "1 private decision has no eligible reviewer. This count includes all dates and sources. "
+        "Check that a namespace writer, an admin or a verified participant in the "
+        "original discussion can read both the source item and the namespace."
+    ]
+    server.queue.append(_page(no_reviewer_count=1, older_total=2))
+    assert _list_cmd() == 0
+    earlier, warning = capsys.readouterr().out.splitlines()
+    assert "--all-dates" in earlier and "2 older decisions" in earlier
+    assert warning.startswith("1 private decision has no eligible reviewer.")
+    server.queue.append(_page(no_reviewer_count=1))
+    assert _list_cmd("--origin", "chat") == 0
+    filtered, scope = capsys.readouterr().out.splitlines()
+    assert filtered == "No decisions match these filters." and scope == warning
+    for option, value in (("--source", "weekly"), ("--window-days", "1")):
+        server.queue.append(_page(no_reviewer_count=1))
+        assert _list_cmd(option, value) == 0
+        assert capsys.readouterr().out.splitlines() == [filtered, warning]
+
+
+@pytest.mark.parametrize(
+    ("kind", "cause", "warn"),
+    [
+        ("decision_owner_unadmitted", "unavailable", True),
+        ("decision_orphaned", "role", False),
+        ("proposal", "unavailable", False),
+    ],
+)
+def test_an_unavailable_check_keeps_the_other_entries(
+    server: _Server, capsys: pytest.CaptureFixture[str], kind: str, cause: str, warn: bool
+) -> None:
+    server.owners = [_owner_left("Ana Diaz", 1)]
+    server.not_listed = [{"kind": kind, "cause": cause}]
+    server.queue.append(_page())
+    assert _list_cmd() == 0
+    output = capsys.readouterr()
+    assert "Ana Diaz" in output.out
+    assert "No decisions wait for review." not in output.out
+    assert ("Some ownership and access checks are unavailable." in output.err) is warn
 
 
 def test_an_unread_worklist_leaves_the_list_and_says_so(

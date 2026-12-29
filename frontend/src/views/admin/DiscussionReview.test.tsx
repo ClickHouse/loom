@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCheckFlag } from "../../api";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
-import { readDecision, type DecisionRow } from "../../api/decisions";
+import { readDecisionForReview } from "../../api/decisions";
 import type { WorklistEntry } from "../../api/assistant";
 import {
   listDecisionEntries,
@@ -59,7 +59,7 @@ vi.mock("../../api/decisionReview", async (importOriginal) => ({
 }));
 vi.mock("../../api/decisions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisions")>()),
-  readDecision: vi.fn(),
+  readDecisionForReview: vi.fn(),
 }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
 
@@ -439,6 +439,50 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.getByRole("button", { name: MINE_CHIP })).toBeInTheDocument();
   });
 
+  it("retries a failed ownership check without suggesting the queue is empty", async () => {
+    vi.mocked(listDecisionEntries).mockRejectedValueOnce(new Error("offline"));
+    show();
+    const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
+    expect(await screen.findByRole("alert", {}, WAIT)).toHaveTextContent(
+      "Some ownership and access checks are unavailable.",
+    );
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+    vi.mocked(listDecisionEntries).mockResolvedValueOnce({ entries: [entry({ open_count: 1 })], more: 0 });
+    await userEvent.click(retry);
+    expect(await screen.findByRole("button", { name: SHOW_OWNER_LEFT }, WAIT)).toBeInTheDocument();
+    expect(listDecisionEntries).toHaveBeenLastCalledWith(expect.anything(), {
+      fresh: true,
+      signal: expect.any(AbortSignal),
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+  });
+
+  it("keeps the readable owners and decisions when another check fails", async () => {
+    answered({ rows: [row()] });
+    vi.mocked(listDecisionEntries).mockResolvedValueOnce({
+      entries: [entry({ open_count: 1 })],
+      more: 0,
+      unavailable: true,
+    });
+    show();
+    await screen.findByRole("button", { name: SHOW_OWNER_LEFT }, WAIT);
+    expect(await screen.findByText(row().outcome, {}, WAIT)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull(), WAIT);
+    expect(screen.getByText(row().outcome)).toBeInTheDocument();
+    expect(listReviewQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the namespace count separate from a narrower view", async () => {
+    answered({ no_reviewer_count: 1 });
+    show();
+    await screen.findByText(noReviewerLine(1), {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(await screen.findByText("No decisions match these filters.", {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText(noReviewerLine(1))).toBeInTheDocument();
+  });
+
   it("lists the people who left with open decisions, and filters to their decisions", async () => {
     vi.mocked(listDecisionEntries).mockResolvedValue({
       entries: [entry({ label: "Dana Lee", open_count: 3 })],
@@ -457,16 +501,13 @@ describe("DiscussionReviewPanel", () => {
     );
     // A row is shown as its first kind: an unconfirmed decision whose owner left still names
     // its owner, and Edit and confirm… opens on Owner.
-    const decision: DecisionRow = {
-      memory_key: "decision:1",
-      scenario: "payments",
+    vi.mocked(readDecisionForReview).mockResolvedValue({
       outcome: "Roll out payments in Rusk at 18%",
       reasoning: "",
+      alternatives: [],
       decision_maker: "",
       owner: "Dana Lee",
-      made_at: "2026-11-03T14:20:00Z",
-    };
-    vi.mocked(readDecision).mockResolvedValue(decision);
+    });
     answered({
       rows: [
         row({
@@ -486,7 +527,7 @@ describe("DiscussionReviewPanel", () => {
     expect(sent()).toMatchObject({ kind: "owner_inactive", participantMine: false });
     expect(urlParam("kind")).toBe("owner_inactive");
     // The filter is a removable chip; the entries leave while it holds.
-    expect(screen.getByText("Owner left: everyone")).toBeInTheDocument();
+    expect(screen.getByText("Owner left")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
     answered({});
     await userEvent.click(screen.getByRole("button", { name: "Show every decision that waits" }));
@@ -540,8 +581,9 @@ describe("DiscussionReviewPanel", () => {
 
   // Fails if the entries, a worklist read of every kind, are read for a list they do not head.
   it.each([
-    ["under a kind filter", "&kind=owner_inactive", false, "No open decision's owner has left."],
-    ["for one pinned decision", "&key=decision%3A1", false, "No decisions wait for review."],
+    ["under a kind filter", "&kind=owner_inactive", false, "No open decisions have an owner who left."],
+    ["for one pinned decision", "&key=decision%3A1", false, "No decisions match these filters."],
+    ["for one item", "&source_uri=zoom%3A%2F%2Fweekly", false, "No decisions match these filters."],
     ["on Marked wrong", "", true, "No decision is marked wrong."],
   ])("reads no entries %s", async (_when, query, marked, empty) => {
     window.history.replaceState(null, "", `/admin/review_queue?tab=meetings_chat${query}`);
@@ -594,14 +636,12 @@ describe("DiscussionReviewPanel", () => {
     ).toBeInTheDocument();
     // The collection's entry is not a person who left.
     expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
-    vi.mocked(readDecision).mockResolvedValue({
-      memory_key: "decision:1",
-      scenario: "payments",
+    vi.mocked(readDecisionForReview).mockResolvedValue({
       outcome: "Roll out payments in Rusk at 18%",
       reasoning: "",
+      alternatives: [],
       decision_maker: "",
       owner: "Dana Lee",
-      made_at: "2026-11-03T14:20:00Z",
     });
     answered({
       rows: [
@@ -615,10 +655,10 @@ describe("DiscussionReviewPanel", () => {
       ],
     });
     await userEvent.click(screen.getByRole("button", { name: SHOW_UNADMITTED }));
-    await screen.findByText("Owner can't read this decision: Dana Lee", {}, WAIT);
+    await screen.findByText("Dana Lee can no longer read this decision.", {}, WAIT);
     expect(sent()).toMatchObject({ kind: "owner_unadmitted", participantMine: false });
     expect(urlParam("kind")).toBe("owner_unadmitted");
-    expect(screen.getByText("Owner can't read it: everyone")).toBeInTheDocument();
+    expect(screen.getByText("Owner lost access")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
     await waitFor(() => expect(screen.getByLabelText("Owner")).toHaveFocus(), WAIT);
   });
@@ -638,25 +678,25 @@ describe("DiscussionReviewPanel", () => {
   // Fails if an admin is not told of the private decisions no one may review, which the
   // default view leaves out, or is told a floor as an exact count, or a decision no one may
   // review is shown without its label.
-  it("counts for an admin the private decisions no one their item admits may review", async () => {
+  it("shows admins how many private decisions have no eligible reviewer", async () => {
     answered({ rows: [row()], no_reviewer_count: 3 });
     show();
     expect(
       await screen.findByText(
-        "3 private decisions have no reviewer their items admit. They wait until a member of the item with writer access, or an admin who can read the item, reviews them.",
+        "3 private decisions have no eligible reviewer. This count includes all dates and sources. Check that a namespace writer, an admin or a verified participant in the original discussion can read both the source item and the namespace.",
         {},
         WAIT,
       ),
     ).toBeInTheDocument();
     expect(noReviewerLine(1)).toBe(
-      "1 private decision has no reviewer its item admits. It waits until a member of the item with writer access, or an admin who can read the item, reviews it.",
+      "1 private decision has no eligible reviewer. This count includes all dates and sources. Check that a namespace writer, an admin or a verified participant in the original discussion can read both the source item and the namespace.",
     );
     cleanup();
     answered({ rows: [row()], no_reviewer_count: 4, no_reviewer_capped: true });
     show();
     expect(
       await screen.findByText(
-        "At least 4 private decisions have no reviewer their items admit. They wait until a member of the item with writer access, or an admin who can read the item, reviews them.",
+        "At least 4 private decisions have no eligible reviewer. This count includes all dates and sources. Check that a namespace writer, an admin or a verified participant in the original discussion can read both the source item and the namespace.",
         {},
         WAIT,
       ),
@@ -673,7 +713,7 @@ describe("DiscussionReviewPanel", () => {
   it("sends the kind filter from the address and says when nothing matches", async () => {
     window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&kind=owner_inactive");
     show({ total: 3, participant_items: 1 });
-    expect(await screen.findByText("No open decision's owner has left.", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText("No open decisions have an owner who left.", {}, WAIT)).toBeInTheDocument();
     expect(sent()).toMatchObject({ kind: "owner_inactive", participantMine: false });
   });
 
@@ -684,7 +724,7 @@ describe("DiscussionReviewPanel", () => {
     answered({ next_cursor: "c1" });
     show();
     expect(await screen.findByText(NONE_IN_PART, {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText("No private decision's owner has lost access to it.")).toBeNull();
+    expect(screen.queryByText("No private decisions have an owner who lost access.")).toBeNull();
     answered({ rows: [row()] });
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByText(row().outcome, {}, WAIT)).toBeInTheDocument();
@@ -980,6 +1020,26 @@ describe("DiscussionReviewTab", () => {
     });
   });
   afterEach(() => cleanup());
+
+  it.each([
+    [
+      { no_reviewer_count: 1 },
+      "1 private decision has no eligible reviewer. This count includes all dates and sources. Check that a namespace writer, an admin or a verified participant in the original discussion can read both the source item and the namespace.",
+    ],
+    [{ older_total: 1 }, "None from the last 30 days. 1 older decision waits."],
+    [{ next_cursor: "more" }, NONE_IN_PART],
+  ] as const)("keeps Waiting open from Browse when the first page has %o", async (page, line) => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    vi.mocked(listReviewQueue).mockImplementation(async (_id, f) => (f.markedWrong ? PAGE : { ...PAGE, ...page }));
+    render(<DiscussionReviewTab marked />);
+    await screen.findByText(line, {}, WAIT);
+    expect(sent().markedWrong).toBeFalsy();
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Marked wrong" }));
+    await screen.findByText("No decision is marked wrong.", {}, WAIT);
+    expect(sent().markedWrong).toBe(true);
+  });
 
   it("reads the count first and opens on the caller's conversations when any wait", async () => {
     answered({ total: 3, participant_items: 2 });

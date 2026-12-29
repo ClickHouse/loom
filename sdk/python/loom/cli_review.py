@@ -33,24 +33,24 @@ recording, the open check flags, and what the decision waits for; an empty field
 `returned` (a kept version was re-derived from the collection's other sources when its
 source stopped being read by the whole collection, and its kept text moved),
 `unconfirmed` (no person confirmed a mined decision), `people lead` (no person confirmed
-its owner or decision maker), `owner left` and `owner can't read it` (a private
-decision's owner its item's list no longer admits). The second line, indented, holds the
+its owner or decision maker), `owner left` and `owner lost access` (the owner can no
+longer read the private decision's source). The second line, indented, holds the
 outcome, or for a sensitive decision the `show` command that reads it. A returned
 decision adds a line saying whose kept version was re-derived. A decision whose people
 wait adds a line with its decision maker, owner and due date and how each is known; a
 proposed revision adds its id, its source and when it was said, then one line per field
 it changes, `field: current -> proposed` (for a sensitive decision, the changed fields'
 names only), and for one proposed before the decision changed again what to do.
-`--kind K` lists one of proposed_revision, returned (at every date), unconfirmed,
-people_lead, owner_inactive (the open decisions whose owner left, at every date) or
-owner_unadmitted (the private decisions whose owner can no longer read them, at every
-date); the list holds the first four without it, and after its rows one line per person
-who left owning open decisions of the namespace, with the command that lists them, one
-line counting the private decisions whose owner can no longer read them, with the
-command that lists them, and to an admin of the namespace one line counting its orphaned
-decisions, which no one can read, with the `purge-orphaned` command, and one counting its
-private decisions that no person their item's list admits may review, which the list
-leaves out. `--origin` keeps the decisions mined from one kind of source: meeting, chat,
+Use `--kind K` to select proposed_revision, returned, unconfirmed or people_lead.
+The default list includes all four. Use owner_inactive for open decisions whose owner
+left or owner_unadmitted for private decisions whose owner lost access. Both owner
+filters and returned cover all dates.
+The first page of the default list includes commands to check ownership in the namespace.
+Admins can also see how many decisions no one can read, with the `purge-orphaned` command.
+`--key`, `--source-uri` and `--source` omit these namespace checks. A separate admin count
+of private decisions with no eligible reviewer covers all dates and sources. It reveals
+no decision text. A warning identifies checks that failed.
+`--origin` keeps the decisions mined from one kind of source: meeting, chat,
 email, issue or document; without it, and without `--source` or `--source-uri`, the list
 also holds recorded decisions. `--mine` keeps the decisions from items you took part in,
 those whose owner or decision maker is linked to you, and those you confirmed;
@@ -147,9 +147,8 @@ if TYPE_CHECKING:
 
 OP = "memory.get_by_id"
 REVIEW = "decision.review"
-# Read for a correction's current fields, which memory.get_by_id does not serve.
-CHAIN = "memory.chain"
 QUEUE = "decision.review_queue"
+_DEFAULT_WINDOW_DAYS = 30
 # The actions that send a review; those naming the text they review take its hash, and
 # those settling a proposed revision name it.
 REVIEWS = ("confirm", "correct", "reject", "withdraw", "accept", "decline")
@@ -189,20 +188,16 @@ UNADMITTED_CAPPED = (
 )
 # An admin's line for the answer's `no_reviewer_count`, which the default view leaves out:
 # one, or more.
+_REVIEWER_ACCESS = (
+    " This count includes all dates and sources. Check that a namespace writer, an admin"
+    " or a verified participant in the original discussion can read both the source item"
+    " and the namespace."
+)
 NO_REVIEWER_LINES = (
-    "1 private decision has no reviewer its item admits; it waits until a member of the"
-    " item with writer access, or an admin who can read the item, reviews it",
-    "{n} private decisions have no reviewer their items admit; they wait until a member of"
-    " the item with writer access, or an admin who can read the item, reviews them",
+    "1 private decision has no eligible reviewer." + _REVIEWER_ACCESS,
+    "{n} private decisions have no eligible reviewer." + _REVIEWER_ACCESS,
 )
-# The line of a `no_reviewer_capped` count, which is a floor: one, or more.
-NO_REVIEWER_CAPPED = (
-    "at least 1 private decision has no reviewer its item admits; it waits until a member"
-    " of the item with writer access, or an admin who can read the item, reviews it",
-    "at least {n} private decisions have no reviewer their items admit; they wait until a"
-    " member of the item with writer access, or an admin who can read the item, reviews"
-    " them",
-)
+NO_REVIEWER_CAPPED = tuple("at least " + reason for reason in NO_REVIEWER_LINES)
 _YES = ("y", "yes")
 NOTHING_SENT = "Nothing was sent."
 WITHDRAWN = "Confirmation withdrawn. The decision's text stays as it is."
@@ -236,7 +231,7 @@ KIND_WORDS: Mapping[str, str] = {
     "unconfirmed": "unconfirmed",
     "people_lead": "people lead",
     "owner_inactive": "owner left",
-    "owner_unadmitted": "owner can't read it",
+    "owner_unadmitted": "owner lost access",
 }
 # How a people field is known, by its basis, as the dashboard labels it.
 BASIS_WORDS: Mapping[str, str] = {
@@ -309,8 +304,8 @@ EMPTY_KIND: Mapping[str, str] = {
     "proposed_revision": "No proposed revision waits for review.",
     "returned": "No returned decision waits for review.",
     "people_lead": "No owner or decision maker waits for confirmation.",
-    "owner_inactive": "No open decision's owner has left.",
-    "owner_unadmitted": "No private decision's owner has lost access to it.",
+    "owner_inactive": "No open decisions have an owner who left.",
+    "owner_unadmitted": "No private decisions have an owner who lost access.",
 }
 NONE_MARKED = "No decision is marked wrong."
 # What `list` prints for an empty page with a next one: the rows it read hold none to
@@ -493,7 +488,7 @@ def _add_list(actions: Any) -> None:
     window.add_argument(
         "--window-days",
         type=int,
-        default=30,
+        default=_DEFAULT_WINDOW_DAYS,
         metavar="D",
         help="only items of the last D days (default 30)",
     )
@@ -552,7 +547,9 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
                 return code
             body = queue_body(args)
             answer = dict(await agent.call(QUEUE, body))
-            owners = await owners_left(agent) if default_view(args) and not args.json else []
+            owners, warning = (
+                await owners_left(agent) if default_view(args) and not args.json else ([], "")
+            )
             others = None
             if args.mine and not answer.get("rows") and not args.cursor and not args.json:
                 # A page of the caller's items counts only theirs: one row of the
@@ -572,32 +569,42 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
             args,
             namespace=namespace,
             others=others,
-            owners=owners if isinstance(owners, list) else (),
+            owners=owners,
+            checks_unavailable=bool(warning),
         )
-        print(line("\n".join(lines)))
+        if lines:
+            print(line("\n".join(lines)))
     print_notes(answer)
-    if isinstance(owners, LoomError):
-        print(refusal(f"review: {OWNERS_UNREAD}", owners), file=sys.stderr)
+    if warning:
+        print(warning, file=sys.stderr)
     return 0
 
 
 def default_view(args: argparse.Namespace) -> bool:
-    """`list` with no `--kind`, of what waits rather than of the marks, on its first page:
-    the view that ends with who left owning open decisions."""
-    return not (args.kind or args.marked_wrong or args.cursor)
+    """Only the first page of a general queue includes namespace-wide owner checks."""
+    return not (
+        args.kind or args.marked_wrong or args.cursor or args.key or args.source_uri or args.source
+    )
 
 
-async def owners_left(agent: Agent) -> list[Mapping[str, Any]] | LoomError:
+async def owners_left(agent: Agent) -> tuple[list[Mapping[str, Any]], str]:
     """The namespace's worklist entries of the people who left owning open decisions, of
     the private decisions whose owner can no longer read them and, to an admin, of its
-    orphaned decisions, read for those kinds alone; the error when the read failed."""
+    orphaned decisions, and a warning when a check failed."""
     kinds = (OWNER_INACTIVE, OWNER_UNADMITTED, ORPHANED)
     try:
         answer = await agent.call(WORKLIST, {"kinds": list(kinds)})
     except LoomError as e:
-        return e
+        return [], refusal(f"review: {OWNERS_UNREAD}", e)
     entries = answer.get("entries") or ()
-    return [e for e in entries if isinstance(e, Mapping) and e.get("kind") in kinds]
+    failed = any(
+        isinstance(k, Mapping) and k.get("kind") in kinds and k.get("cause") == "unavailable"
+        for k in answer.get("not_listed") or ()
+    )
+    warning = (
+        "Some ownership and access checks are unavailable. Run the command again." if failed else ""
+    )
+    return [e for e in entries if isinstance(e, Mapping) and e.get("kind") in kinds], warning
 
 
 def render_list(
@@ -607,6 +614,7 @@ def render_list(
     namespace: str,
     others: int | None = None,
     owners: Sequence[Mapping[str, Any]] = (),
+    checks_unavailable: bool = False,
 ) -> list[str]:
     """The lines `list` prints for a decision.review_queue answer: a block per row, then
     a line per person in `owners` who left owning open decisions, one for the private
@@ -621,7 +629,15 @@ def render_list(
         if not args.marked_wrong:
             out.extend("    " + t for t in waiting_lines(row))
     if not rows:
-        out.append(_empty_line(answer, args, namespace=namespace, others=others))
+        empty = _empty_line(
+            answer,
+            args,
+            namespace=namespace,
+            others=others,
+            checks=bool(owners) or checks_unavailable,
+        )
+        if empty:
+            out.append(empty)
     out.extend(owner_left_lines(owners, args, namespace))
     out.extend(unadmitted_lines(owners, args, namespace))
     out.extend(footer_lines(owners, namespace, session_words(args)))
@@ -889,7 +905,12 @@ def _date(raw: object) -> str:
 
 
 def _empty_line(
-    answer: Mapping[str, Any], args: argparse.Namespace, *, namespace: str, others: int | None
+    answer: Mapping[str, Any],
+    args: argparse.Namespace,
+    *,
+    namespace: str,
+    others: int | None,
+    checks: bool,
 ) -> str:
     if answer.get("next_cursor"):
         return EMPTY_PART
@@ -908,6 +929,19 @@ def _empty_line(
         wide = list_command(args, namespace, all_dates=True)
         noun = "older decision waits" if older == 1 else "older decisions wait"
         return f"None from the last {days} days. {older} {noun}: {wide}"
+    explained = checks or bool(answer.get("no_reviewer_count"))
+    narrowed = (
+        args.key
+        or args.source_uri
+        or args.source
+        or args.with_check_flags
+        or args.needs_evidence
+        or args.window_days != _DEFAULT_WINDOW_DAYS
+    )
+    if not args.kind and (narrowed or (origin and explained)):
+        return "No decisions match these filters."
+    if not args.kind and explained:
+        return ""
     return EMPTY_KIND.get(args.kind or "") or EMPTY.get(origin, EMPTY[""])
 
 
@@ -942,7 +976,7 @@ def list_command(
         words.append("--marked-wrong")
     elif args.all_dates or all_dates:
         words.append("--all-dates")
-    elif args.window_days != 30:
+    elif args.window_days != _DEFAULT_WINDOW_DAYS:
         words += ["--window-days", str(args.window_days)]
     if args.quotes:
         words.append("--quotes")
@@ -1119,11 +1153,22 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
         async with person_session(args, base_url) as agent:
             if (code := await require_op(agent, "review", OP, REVIEW)) is not None:
                 return code
-            answer = dict(await agent.call(OP, {"memory_id": args.memory_id}))
+            read: dict[str, Any] = {"memory_id": args.memory_id}
+            if "fields" in body:
+                read["include_review_text"] = True
+            answer = dict(await agent.call(OP, read))
             sha = str(answer.get("content_sha256") or "")
             if not answer.get("found") or answer.get("memory_type") != "decision" or not sha:
                 print(
                     _escaped(f"loom review: no decision {args.memory_id} that you can read"),
+                    file=sys.stderr,
+                )
+                return 1
+            current = answer.get("review_text")
+            if "fields" in body and not isinstance(current, Mapping):
+                print(
+                    "loom review: cannot read this decision for editing. "
+                    "Reload it and check your access to the source.",
                     file=sys.stderr,
                 )
                 return 1
@@ -1132,7 +1177,6 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
             else:
                 print(line("\n".join(render_show(answer))))
             if "fields" in body:
-                current = await _current_fields(agent, answer)
                 print(line("\n".join(change_lines(current, body["fields"], people=answer))))
             if not _yes(f"Send {args.action} for this text? [y/N] "):
                 print(NOTHING_SENT, file=sys.stderr)
@@ -1140,18 +1184,6 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
             return await _sent(args, agent, {**body, "if_match_sha256": sha})
     except LoomError as e:
         return refused("review", e)
-
-
-async def _current_fields(agent: Agent, answer: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """The decision's outcome, reasoning and alternatives as its record holds them (the
-    memory.chain seed); None when they could not be read."""
-    body = {"namespace": answer.get("namespace"), "memory_key": answer.get("memory_key")}
-    try:
-        chain = await agent.call(CHAIN, {**body, "direction": "why", "depth": 1})
-    except LoomError:
-        return None
-    seed = chain.get("seed_decision")
-    return seed if isinstance(seed, Mapping) else None
 
 
 def change_lines(
