@@ -1851,8 +1851,12 @@ five seconds, peaks above 12 GB. It reports, not gates, what the preload stored,
 fault's stop time and 5xx answers by code, the writes it met by outcome, the erasures sent
 for it that a server took only after its heal or never, each contended erasure's saga
 status at the kill and the writes that saga met, the failover rebuild and reconcile times,
-and the copies of an erased write found outside the erasure's scope. A run can pass though a
-fault met no write or no judged read; its counts in the report show it.
+and the copies of an erased write found outside the erasure's scope.
+
+A run that tested too little fails too (`unproven` in the report): a fault during which no
+write was acknowledged or left with an unknown outcome, or a run in which no read of a key
+owed an acknowledged version. F2's dropped answer is judged by its drop instead. A fault can
+refuse every read, so the reads judged during each fault are reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.

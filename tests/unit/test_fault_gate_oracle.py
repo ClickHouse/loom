@@ -33,6 +33,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     settle,
     unfound,
 )
+from server.core.write_deadline import DEADLINE_S
 
 A = "fg-a"
 NS = "ns-1"
@@ -211,6 +212,21 @@ def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     world.stored(slow, version=55_000_000_000)
     _passes(world)
     world.stored(slow, version=10_000_000_000)
+    _fails(world, "I1", "request 4")
+
+
+def test_a_write_given_up_on_may_land_after_a_later_one() -> None:
+    """A server may start a write until its deadline after it admitted the call, so one whose
+    client stopped waiting can replace a write sent since. Past the deadline it cannot."""
+    world = _world()
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    last = _set(4, "k-3", at=300.0, version=300_050_000_000)
+    world.writes += [slow, last]
+    world.stored(slow, version=310_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
+    _passes(world)
+    last.sent = slow.answered + DEADLINE_S + 2.0
     _fails(world, "I1", "request 4")
 
 

@@ -32,7 +32,13 @@ from scripts.gates.testsupport.fault_gate.faults import Runner
 from scripts.gates.testsupport.fault_gate.hosted import HostedRunner
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
-from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
+from scripts.gates.testsupport.fault_gate.workload import (
+    Answer,
+    Client,
+    Tokens,
+    Workload,
+    refused_for_good,
+)
 from tests.unit.clock_fake import ManualClock, idle_time
 
 # Refusals the server says may pass: a busy process, and a reach check a store did not answer.
@@ -74,6 +80,25 @@ async def test_an_answer_that_never_came_names_the_client_exception(
     assert answer.unknown and answer.unsent == (error is httpx.ConnectError)
     assert str(answer) == f"0 CONNECTION ({error.__name__}: refused)"
     assert str(Answer(503, None, "BACKEND_UNAVAILABLE")) == "503 BACKEND_UNAVAILABLE"
+
+
+@pytest.mark.parametrize(
+    ("a", "given_up", "lost", "for_good"),
+    [
+        (Answer(0, None, unknown=True), True, True, False),
+        (Answer(0, None, unknown=True, unsent=True), False, False, False),
+        (Answer(504, None), True, True, False),
+        (Answer(500, None), False, True, False),
+        (Answer(503, None), False, False, False),
+        (Answer(503, None, unknown=True), False, True, False),
+        (Answer(429, None), False, False, False),
+        (Answer(403, None, retryable=True), False, False, False),
+        (Answer(403, None), False, False, True),
+        (Answer(200, {}), False, False, False),
+    ],
+)
+def test_what_an_answer_leaves_open(a: Answer, given_up: bool, lost: bool, for_good: bool) -> None:
+    assert (a.given_up, a.lost, refused_for_good(a)) == (given_up, lost, for_good)
 
 
 async def test_an_answer_keeps_what_the_server_says_of_a_retry() -> None:

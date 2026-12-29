@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.core.write_deadline import DEADLINE_S
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
 SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
@@ -82,6 +83,8 @@ class Write:
     committed: bool | None = None
     unknown_outcome: bool = False
     retryable: bool = False
+    # Its client or a proxy stopped waiting, so a server may still be running it.
+    given_up: bool = False
     version: int = 0
     memory_id: str = ""
     row_status: str = ""
@@ -113,6 +116,11 @@ class Write:
         if self.acknowledged():
             return False
         return self.status == 0 or self.unknown_outcome or self.status >= 500
+
+    def open_until(self) -> float:
+        """The last moment it may have landed: its answer, or for one given up on, the end of
+        the time a server lets an admitted call start a write."""
+        return self.answered + (DEADLINE_S if self.given_up else 0.0)
 
     def ident(self, key: str | None = None) -> Ident:
         return (
@@ -384,7 +392,7 @@ def open_after(ws: Sequence[Write], after: Write) -> list[Write]:
     return [
         u
         for u in ws
-        if u is not after and (u.unknown() or u.pending()) and u.answered >= after.sent - 1.0
+        if u is not after and (u.unknown() or u.pending()) and u.open_until() >= after.sent - 1.0
     ]
 
 

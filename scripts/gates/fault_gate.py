@@ -15,8 +15,8 @@ names each of them and nothing else: it shows the gate can fail, for a pull requ
 changes the gate. A full run takes up to an hour on Lite and two to four on the others: each
 phase has its budget (schedule.py), and their sum is within the job's timeout
 (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline, the phase
-times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a violation
-or an overrun, 2 when setup or the harness failed.
+times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a violation,
+an overrun or a fault that tested nothing, 2 when setup or the harness failed.
 
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
@@ -49,7 +49,7 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
 from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
 from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
-from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
+from scripts.gates.testsupport.fault_gate.faults import Runner, write_artifact
 from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_as_the_servers
 
 
@@ -103,8 +103,7 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
             if not limit.expired():
                 raise
             runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
-        violations = [v for o in runner.report["oracles"] for v in o["violations"]]
-        code = 1 if violations or runner.report["overruns"] else 0
+        code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:
         print(f"fault gate: {e}", file=sys.stderr)
@@ -120,9 +119,6 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
         await wl.client.close()
         wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
-        runner.report["stop_times"] = stop_times(
-            runner.marks, wl.ledger.writes, wl.ledger.erasures, wl.judged
-        )
         write_artifact(out / "report.json", runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
@@ -337,8 +333,7 @@ async def _main(
             code = 1 if problems else 0
         else:
             await _run(runner, phases)
-            violations = [v for o in runner.report["oracles"] for v in o["violations"]]
-            code = 1 if violations or runner.report["overruns"] else 0
+            code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:
         print(f"fault gate: {e}", file=sys.stderr)
@@ -358,9 +353,6 @@ async def _main(
             wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
         if runner is not None and wl is not None:
-            runner.report["stop_times"] = stop_times(
-                runner.marks, wl.ledger.writes, wl.ledger.erasures, wl.judged
-            )
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
