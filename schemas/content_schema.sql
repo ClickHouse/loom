@@ -1084,7 +1084,7 @@ CREATE TABLE pass_sets
 ENGINE = MergeTree
 PARTITION BY run
 ORDER BY (org_id, ns_id, run, kind, doc_key, content_version, head_version)
-TTL toDateTime(ins_time) + toIntervalDay(30)
+TTL toDateTime(ins_time) + toIntervalDay(30) DELETE WHERE run != 0
 SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE placement

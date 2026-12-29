@@ -332,3 +332,30 @@ def cached_filter(action: str) -> tuple[str, str] | None:
     store = _STORE.fullmatch(first)
     by = _FILTER.fullmatch(second) or re.fullmatch(r"filtering by ([a-z]+)", second)
     return (store[1], by[1]) if store and by else None
+
+
+def registration_order(query: str) -> bool:
+    """A registration statement cannot establish the invocation order."""
+    if type(query) is not str or len(query) > 256:
+        return False
+    parts = sentences(query)
+    if not parts:
+        return False
+    action = " ".join(
+        p.action for p in parts if p.asked or _PAIR_HEAD.match(p.action) or _COMMAND.match(p.action)
+    )
+    return bool(
+        re.search(r"\b(?:registered|stored|added|appended|registers?)\b", action, re.I)
+        and re.search(
+            r"\b(?:(?:invocation|execution|call|callback|handler|hook|filter|listener) order"
+            r"|order of (?:the |their )?(?:(?:callback|handler|hook|filter|listener|call)s?"
+            r"|execution|invocation)"
+            r"|order (?:in which|decided|determined|set|controlled|configured|reversed|"
+            r"defined|chosen|selected)"
+            r"|(?:decide|determine|control|set)s? (?:the |their )?order"
+            r"|(?:what|which) order|(?:what|where|how) is (?:the|their) order(?= of\b|[?.!]|$)"
+            r"|(?:runs?|executes?|called|invoked) (?:first|last))\b",
+            action,
+            re.I,
+        )
+    )

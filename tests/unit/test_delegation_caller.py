@@ -18,9 +18,10 @@ from typing import Any
 
 import pytest
 
-from server.auth.context import process_caller, set_current_auth
+from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.core.errors import AuthInsufficientError
+from server.core.principals import process_caller
 from server.identity.app import reviewers
 from server.knowledge.app import document_rules
 from server.knowledge.domain import document_review

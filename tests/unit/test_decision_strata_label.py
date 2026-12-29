@@ -337,7 +337,7 @@ async def test_a_label_needs_one_person_behind_the_credential(
             raise folded
         return folded
 
-    monkeypatch.setattr(app, "person_behind", lambda auth: subject)
+    monkeypatch.setattr(app, "person_behind", lambda auth, org: subject)
     monkeypatch.setattr(app, "folded_person", folded_person)
     with pytest.raises(refusal) as e:
         await app.labeller_of(ORG)
@@ -348,7 +348,7 @@ async def test_the_labeller_is_the_folded_person(monkeypatch: pytest.MonkeyPatch
     async def folded_person(org: str, who: str) -> str:
         return who.lower()
 
-    monkeypatch.setattr(app, "person_behind", lambda auth: "Ana@Example.com")
+    monkeypatch.setattr(app, "person_behind", lambda auth, org: "Ana@Example.com")
     monkeypatch.setattr(app, "folded_person", folded_person)
     assert await app.labeller_of(ORG) == ANA
 

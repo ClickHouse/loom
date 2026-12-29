@@ -348,7 +348,9 @@ records that no active hold covers any more:
    bulk delete with a `knowledge.delete` audit row, and the documents stay restorable for
    89 days.
 3. A privacy remove tombstones the live head through the privacy removal, which purges
-   every version; a deleted head is marked removed for the purge. Right before it removes
+   every version; a deleted head is marked removed for the purge, and its record holds
+   that head's version when the head carries the document the record names
+   ([removal records](decision-lineage.md#removal-records)). Right before it removes
    a group's records, after the page's cancels and retirements, the leg reads the row of
    the group's source again and asks the group's evaluator again about those records. It
    removes the records both answers remove; a record the second answer does not remove

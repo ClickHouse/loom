@@ -274,7 +274,8 @@ async def _suggestion(org: str, namespace: str, parent: str, caller: str) -> str
 
 async def handle_collection_create(input: CollectionCreateInput) -> CollectionCreateOutput:
     org, parent = input.org, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
+    registration.refuse_platform_creator(caller)
     if parent and not await _may(Role.WRITER, org, parent):
         raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
@@ -388,7 +389,7 @@ def create_audit_subject(input: CollectionCreateInput, response: Any) -> dict[st
 async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOutput:
     """The transport checked admin on the collection; writer on the new parent here."""
     org, namespace, parent = input.org, input.namespace, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
     if parent and not await _may(Role.WRITER, org, parent):
         raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
@@ -656,7 +657,7 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
         actor=writer_actor(),
     ):
         erasure = await erase_namespace(
-            input.org, input.namespace, requester=resolve_subject() or "collection.delete"
+            input.org, input.namespace, requester=resolve_subject(input.org) or "collection.delete"
         )
         out = await delete_namespace(input.org, input.namespace)
     return CollectionDeleteOutput(

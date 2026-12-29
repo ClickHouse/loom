@@ -1661,6 +1661,7 @@ function ScopedSourcesList({
         <Button
           type="secondary"
           htmlType="button"
+          className="max-sm:px-2"
           iconLeft={marks ? "warning" : undefined}
           iconRight={phone ? undefined : open ? "chevron-up" : "chevron-down"}
           aria-label={marks ? label : undefined}
