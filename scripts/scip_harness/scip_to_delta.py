@@ -1789,7 +1789,9 @@ def _source_edges(doc, run: _Run, lines, definitions, references) -> tuple[list[
     try:
         from scip_sites import Sites
     except ImportError as exc:
-        raise SystemExit("SCIP source checks need pip install 'tree-sitter>=0.25'") from exc
+        raise SystemExit(
+            "SCIP source checks need pip install 'tree-sitter>=0.25,!=0.26.0'"
+        ) from exc
 
     # With no explicit column units scip-go counts bytes, scip-python and
     # scip-typescript count UTF-16 units. JVM builds can change the file encoding.
@@ -1840,7 +1842,7 @@ def _cpp_parser():
         from scip_cpp_sites import CppSites
     except ImportError as exc:
         raise SystemExit(
-            "C++ source needs pip install 'tree-sitter>=0.25' 'tree-sitter-cpp>=0.23'"
+            "C++ source needs pip install 'tree-sitter>=0.25,!=0.26.0' 'tree-sitter-cpp>=0.23'"
         ) from exc
     return CppSites
 
