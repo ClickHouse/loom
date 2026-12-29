@@ -134,7 +134,10 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class ControlsUnreadable(ValueError):
-    """A stored controls or change row this build does not read."""
+    """A stored controls or change row this build does not read. `row` is the controls row
+    as stored, set by the read that found it does not decode; None for any other cause."""
+
+    row: Mapping[str, Any] | None = None
 
 
 class ControlsReadFailed(ControlsUnreadable):

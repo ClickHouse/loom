@@ -14,6 +14,7 @@ import pytest
 from server.auth import fail_closed, org_view
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
+from server.core import request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.principals import COLLECTION_PREFIX
 from server.identity.app import bot_view
@@ -108,7 +109,7 @@ async def test_a_view_that_cannot_be_told_refuses(
         fail_closed.note_unreadable()
         return VIEW
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", org_wide_view)
     with pytest.raises(BackendUnavailableError) as refused:
         await bot_view.view_for(_auth(Role.PLATFORM_ADMIN), "acme")

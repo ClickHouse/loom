@@ -8,8 +8,10 @@ one left. CH-free: a fake client records the insert."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -161,7 +163,7 @@ async def test_supervisor_queues_one_row_per_pass_and_flushes_them_in_one_insert
             raise RuntimeError("boom 'secret'")
 
     s = _supervisor(2, calls)
-    spec = WorkerSpec("census", 1.0, _pass, max_pass_seconds=5.0)  # interval < 2 s: no boot stagger
+    spec = WorkerSpec("census", 1.0, _pass, max_pass_seconds=5.0)  # interval < 2 s: no boot wait
     await asyncio.wait_for(s._supervise(spec), timeout=5)
     await store.flush()
 
@@ -272,12 +274,43 @@ async def test_a_stop_mid_pass_after_a_success_writes_a_cancelled_row_without_co
     await store.flush()
     ok, cancelled = _rows(ch)
     assert ok["status"] == "ok" and ok["rows_written"] == 3
-    assert cancelled["status"] == "cancelled"
+    assert cancelled["status"] == "cancelled" and cancelled["trigger"] == "interval"
     assert (cancelled["items_planned"], cancelled["items_done"], cancelled["rows_written"]) == (
         0,
         0,
         0,
     )
+
+
+async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row of a rerun a stop cut loses its `rerun` trigger: the next boot
+    would then rerun it at once again, and a pass that loses the lease itself would stop
+    every worker every few minutes."""
+    cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
+    monkeypatch.setattr(store, "last_passes", AsyncMock(return_value=cut))
+    monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
+    running = asyncio.Event()
+    s = sup.WorkerSupervisor()
+
+    async def _pass() -> None:
+        with wstatus.record_pass("rerunner"):
+            running.set()
+            await asyncio.sleep(60)
+
+    async def _sleep(_seconds: float) -> None:
+        return None
+
+    s._sleep_or_drain = _sleep  # type: ignore[method-assign]
+    task = asyncio.create_task(s._supervise(WorkerSpec("rerunner", 3600.0, _pass)))
+    await asyncio.wait_for(running.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await store.flush()
+    (row,) = _rows(ch)
+    assert (row["status"], row["trigger"]) == ("cancelled", "rerun")
 
 
 async def test_three_failures_write_the_degraded_verdict_on_the_row(ch: _FakeCH) -> None:
@@ -324,6 +357,42 @@ async def test_stop_all_drains_the_queue(ch: _FakeCH) -> None:
     s._tasks.append(asyncio.create_task(_idle(), name="loom-worker:idle"))
     await s.stop_all(drain_timeout_s=1.0)
     assert store.queued() == 0 and len(_rows(ch)) == 1
+
+
+async def test_stop_all_returns_after_a_pass_slow_to_stop_with_its_cut_row_written(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `stop_all` returns at its drain timeout while a pass still stops: a start
+    after it, when the lease comes back, would read the last pass before that pass's
+    `cancelled` row is written and count its due time from the pass before."""
+    monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
+    running = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def _pass() -> None:
+        with wstatus.record_pass("slow_stop"):
+            running.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                # Outlasts the drain timeout, whose expiry cancels it again.
+                while not stopped.is_set():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stopped.wait()
+                raise
+
+    async def _sleep(_seconds: float) -> None:
+        return None
+
+    s = sup.WorkerSupervisor()
+    s._sleep_or_drain = _sleep  # type: ignore[method-assign]
+    spec = WorkerSpec("slow_stop", 3600.0, _pass)
+    s._tasks.append(asyncio.create_task(s._supervise(spec), name="loom-worker:slow_stop"))
+    await asyncio.wait_for(running.wait(), timeout=5)
+    asyncio.get_running_loop().call_later(0.2, stopped.set)
+    await s.stop_all(drain_timeout_s=0.01)
+    assert stopped.is_set() and not s._tasks
+    assert [r["status"] for r in _rows(ch)] == ["cancelled"] and store.queued() == 0
 
 
 async def test_the_flush_tasks_attribute_their_insert_to_the_store_not_the_first_worker(
@@ -418,7 +487,7 @@ def test_latest_sql_never_aliases_an_aggregate_to_its_source_column() -> None:
     # `pass_started` is in the WHERE: an aggregate aliased to it resolves there (code 184).
     assert "AS pass_started" not in store.LATEST_SQL and "AS last_started" in store.LATEST_SQL
     assert "FINAL" not in store.LATEST_SQL
-    assert "argMax(resume_cursor, version) AS cursor" in store.RESUME_CURSOR_SQL
+    assert "argMax(resume_cursor, pass_started) AS cursor" in store.RESUME_CURSOR_SQL
 
 
 def test_build_row_has_every_column_and_bounds_its_text() -> None:
