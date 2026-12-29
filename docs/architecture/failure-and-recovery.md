@@ -1819,7 +1819,9 @@ The gate passes on zero violations of these checks:
   file `tests/integration/test_cross_principal_leakage.py` also runs against the replicated
   deployments, where a skip fails the gate: whole on `clickhouse`, and on `postgres` and
   `content` but for the cases whose rows only ClickHouse's own authority reads
-  (`schedule.LEAKAGE_CLICKHOUSE_ALONE`).
+  (`schedule.LEAKAGE_CLICKHOUSE_ALONE`). For that file the servers are restarted with the
+  settings of `schedule.LEAKAGE_ENV`, not those the faults run under: the in-process fake
+  embedder, mirrored sources, loopback pages and acting-for on, and no workers.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
   ClickHouse at its key, memory id and version on each replica, with its search document;
   every document head is in ClickHouse at its version; the security mirrors match their
