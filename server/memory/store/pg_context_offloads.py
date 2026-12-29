@@ -140,8 +140,11 @@ async def write(head: Head) -> str | None:
 
 # --- retention: the memory plane's Postgres retention worker ------------------------------
 
-# An org a move fences keeps its heads and objects until it ends: the fence would refuse
-# the heads' delete after their objects went.
+# The read leaves out an org a move fences, whose fence would refuse the heads' delete
+# after their objects went: it keeps both until the move ends. The delete leaves out an org
+# fenced since the read, so the fence fails no other org's delete. That org's objects are
+# gone by then; its expired heads, which no read serves (`read`, `refresh`), go with the
+# first pass that finds it unfenced.
 _UNFENCED = org_registry.pg_unfenced_sql("context_offloads.org")
 _EXPIRED = (
     "SELECT org, namespace, blob_key, location, expires_at "
@@ -150,13 +153,15 @@ _EXPIRED = (
     "ORDER BY expires_at LIMIT $1"
 )
 # The heads picked that are still expired: a write since replaced the head with one that
-# expires later.
-_DELETE_PICKED = """
+# expires later. Its leave-out names the alias `c`, which hides the table name that
+# `_UNFENCED` qualifies `org` by.
+_PICKED_UNFENCED = org_registry.pg_unfenced_sql("c.org")
+_DELETE_PICKED = f"""
 WITH gone AS (
     DELETE FROM loom.context_offloads c
     USING unnest($1::text[], $2::text[], $3::text[]) AS p(org, namespace, blob_key)
     WHERE c.org = p.org AND c.namespace = p.namespace AND c.blob_key = p.blob_key
-      AND c.expires_at < now()
+      AND c.expires_at < now() AND {_PICKED_UNFENCED}
     RETURNING 1
 )
 SELECT count(*) FROM gone
@@ -167,7 +172,8 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
     """Delete up to `limit` expired heads, oldest first from `after` (the worker's cursor),
     their objects first: a head that expired is never refreshed again, so its object is no
     longer read. A head a write replaced since the read is kept, and that write deletes the
-    object it replaced. Returns how many heads went and the latest expiry read."""
+    object it replaced. A head of an org a move fenced since the read is kept, without its
+    object. Returns how many heads went and the latest expiry read."""
     rows = await pg.fetch(_EXPIRED, limit, after)
     if not rows:
         return 0, None

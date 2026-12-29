@@ -847,6 +847,49 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     assert missing == []
 
 
+class _ReadsOne(_Recorded):
+    """`_Recorded`, but a read answers one row: a sweep that reads before it deletes then
+    sends its delete."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        super().__init__()
+        self.row = row
+
+    async def fetch(self, sql: str, *_: Any) -> list[Any]:
+        self.sql.append(sql)
+        return [] if "DELETE" in sql else [self.row]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sweep", ["context_offloads", "code_scip", "code_paths"])
+async def test_a_sweep_that_reads_then_deletes_leaves_out_an_org_fenced_since_its_read(
+    sweep: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep that reads its rows before it deletes them leaves the orgs a move
+    fences out of its read alone: an org fenced between the two would fail the delete of
+    every org's rows."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from server.code.store.index import pg_paths_jobs, pg_scip_jobs
+    from server.memory.store import pg_context_offloads
+
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    if sweep == "context_offloads":
+        # A `ch:` location, which `object_store.delete_locations` passes over.
+        head = {"org": "x", "namespace": "ns", "blob_key": "k", "location": "ch:#offload/k"}
+        recorded = _ReadsOne({**head, "expires_at": when})
+        swept = pg_context_offloads.sweep_expired(10)
+    else:
+        recorded = _ReadsOne({"org": "x", "id": uuid.uuid4(), "created_at": when, "received": 0})
+        swept = (pg_scip_jobs if sweep == "code_scip" else pg_paths_jobs).sweep(10, None)
+    for name in ("fetchval", "fetch"):
+        monkeypatch.setattr(pg, name, getattr(recorded, name))
+    await swept
+    (delete,) = [sql for sql in recorded.sql if "DELETE FROM loom." in sql]
+    assert org_registry.pg_unfenced_sql("x.org").split(" AND ", 1)[0] in delete
+
+
 # Every statement that reads `loom.tenancy` and names no state, with why it counts every
 # row: a row that is not `held` is an org a move lists, which no other reader may count as
 # held. Keyed by file and a fragment of the statement.
