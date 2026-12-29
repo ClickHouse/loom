@@ -27016,7 +27016,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_label_shadow_reads.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1064. **A collection's reads fold in its per-item decisions, and an admin purges the
+1070. **A collection's reads fold in its per-item decisions, and an admin purges the
       orphaned ones** (no migration; `decision_mirror`, `decision.purge_orphaned`). N
       folds the per-item decisions of a collection's mirror into `memory.get` by key,
       `memory.get_by_id`, `memory.history`, `memory.timeline`, the `decided_in` links of
