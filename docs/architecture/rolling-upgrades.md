@@ -26602,9 +26602,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reach the shared key. N-1 cannot resolve N's root spelling from an import.
       Avoid pinning ids across the repair.
 
-      After the last N-1 writer stops, let the Python parser heal its rows and
-      refresh affected compiler indexes with `loom code scip-full`. The stamp
-      moves for Python only. If a native definition shared the key, moving a Python
+      The parser change moves the Python symbol stamp. The shared resolver
+      also moves the edge, chunk and guard stamps for all languages. Budget for
+      a paced repair across the index, which can take hours. After the last
+      N-1 writer stops, let the repair finish and refresh affected Python
+      compiler indexes with `loom code scip-full`.
+      If a native definition shared the key, moving a Python
       row can leave that native definition absent until a backfill reads its file.
       Restore those definitions and refresh callers as described in the
       [code index](../features/code-index/overview.md). Update pinned qualified

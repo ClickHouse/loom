@@ -623,10 +623,13 @@ keeps the full filename in its scope. The definition of `save` in `receipt.py` i
 `receipt.save`. If a native namespace also defines `receipt::save`, use
 `receipt.py:receipt.save` to choose the Python file. A compiler reference takes the
 root name only when the defining document establishes it. A reference with
-competing definitions has no single target.
+competing definitions has no single target. For a Python import, a sibling
+package with an initializer takes precedence over the module. The resolver
+checks the nearest fixture file, including `conftest.py` at the root.
 
-After every replica runs the build that names these definitions by filename, let
-the Python parser repair finish. Refresh each affected Python compiler index
+After every replica runs this build, let the paced repair finish. It refreshes
+Python symbols and the shared edge, chunk and guard stages across languages.
+Allow time for this work. Refresh each affected Python compiler index
 with `loom code scip-full`. In a mixed repository where a native definition could
 share the name and signature, re-read those native files at the indexed commit
 with `loom code backfill --paths-file` and `--embed`. Re-read callers with

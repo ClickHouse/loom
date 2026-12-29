@@ -593,19 +593,19 @@ def roots_for(from_path: str, extra: tuple[str, ...] | list[str] = ()) -> list[s
 
 
 def module_files(stem: str) -> tuple[str, ...]:
-    """The files a module stem may be, in the interpreter's order, then the
+    """A package takes precedence over the sibling module, then try the
     stubs (a stub-only module — a C extension's `.pyi` — is the one
     definition the index has)."""
-    return (f"{stem}.py", f"{stem}/__init__.py", f"{stem}.pyi", f"{stem}/__init__.pyi")
+    return (f"{stem}/__init__.py", f"{stem}.py", f"{stem}/__init__.pyi", f"{stem}.pyi")
 
 
 def import_candidates(
     from_path: str, spec: str, roots: tuple[str, ...] | list[str] = (),
 ) -> list[str]:
     """The repository paths a specifier may name, in the order the
-    interpreter would try them: for `a.b` under each root `<root>/a/b.py`
-    then `<root>/a/b/__init__.py` (then the stubs); for `..p.q` from
-    `pkg/sub/m.py` `pkg/p/q.py` then `pkg/p/q/__init__.py`. A bare `.` names
+    interpreter would try them: for `a.b` under each root `<root>/a/b/__init__.py`
+    then `<root>/a/b.py` (then the stubs); for `..p.q` from
+    `pkg/sub/m.py` `pkg/p/q/__init__.py` then `pkg/p/q.py`. A bare `.` names
     the importer's own package `__init__.py`. Never the importer itself.
     `roots`: the manifest-declared roots for this importer
     (`py_layouts.Layout.roots_for`), tried after the ancestors."""
@@ -681,7 +681,7 @@ def first_present_candidate(
             # vendored tree is one by convention
             continue
         stem = f"{root}/{rel}" if root else rel
-        for c in (f"{stem}.py", f"{stem}/__init__.py", f"{stem}.pyi"):
+        for c in module_files(stem):
             if c in present and c != from_path:
                 return c
     return ""

@@ -258,3 +258,86 @@ def test_a_retained_link_distinguishes_a_scope_move_from_an_edit(
     after = recheck(link, path_now=path, here=here, head="c2")
     assert after.state == expected
     assert after.qualified_name == match.qualified_name
+
+
+@pytest.mark.parametrize(
+    ("declaration", "use"),
+    [
+        ("from receipt import save", "save()"),
+        ("import receipt", "receipt.save()"),
+        ("from receipt import save as put", "put()"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("initializer", "scope"),
+    [
+        (None, "/receipt.py"),
+        ("def save(): return 2\n", "receipt.__init__"),
+        ("from .shelf import save\n", "receipt.shelf"),
+        ("", ""),
+    ],
+)
+def test_a_package_shadows_a_module_but_an_ordinary_directory_does_not(
+    declaration: str, use: str, initializer: str | None, scope: str
+) -> None:
+    files = {
+        "receipt.py": b"def save(): return 1\ndef again(): return save()\n",
+        "app.py": f"{declaration}\ndef main(): return {use}\n".encode(),
+        "receipt/empty.py": b"",
+    }
+    if initializer is not None:
+        files["receipt/__init__.py"] = initializer.encode()
+        if "shelf" in initializer:
+            files["receipt/shelf.py"] = b"def save(): return 2\n"
+    parsed = {path: parse_python(path, body) for path, body in files.items()}
+    present = set(files)
+    table: dict[str, list[tuple[str, str, str]]] = {}
+    for doc in parsed.values():
+        for s in doc.symbols:
+            table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
+    for path in ("app.py", "receipt.py"):
+        pf = parsed[path]
+        pf.includes = resolve_imports(path, list(pf.includes), present)
+        if path == "app.py":
+            assert pf.includes == ["receipt.py" if initializer is None else "receipt/__init__.py"]
+        edges, _ = extract_edges_and_misses(
+            pf,
+            gate_name_table(table, "python"),
+            None,
+            None,
+            {
+                "present": present,
+                "py_present": present,
+                "py_init_texts": {k: v.decode() for k, v in files.items()},
+            },
+        )
+        target = scope if path == "app.py" else "/receipt.py"
+        assert [(e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"] == (
+            [(target + "::save", 1.0)] if target else []
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "nearby", "scope", "confidence"),
+    [
+        ("test_orders.py", False, "/conftest.py", 0.9),
+        ("tests/test_orders.py", False, "/conftest.py", 0.8),
+        ("tests/test_orders.py", True, "tests.conftest", 0.9),
+    ],
+)
+def test_the_root_fixture_outranks_a_plugin_but_yields_to_a_nearer_fixture(
+    path: str, nearby: bool, scope: str, confidence: float
+) -> None:
+    files = ["conftest.py", "helpers/plugin.py"]
+    if nearby:
+        files.append("tests/conftest.py")
+    table: dict[str, list[tuple[str, str, str]]] = {"db": []}
+    for file in files:
+        doc = parse_python(file, b"@pytest.fixture\ndef db(): return 1\n")
+        (fixture,) = doc.symbols
+        table["db"].append((fixture.id, fixture.qualified_name, fixture.kind))
+    pf = parse_python(path, b"def test_request(db): pass\n")
+    edges, _ = extract_edges_and_misses(pf, gate_name_table(table, "python"), None)
+    assert [(e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "fixture_use"] == [
+        (scope + "::db", confidence)
+    ]
