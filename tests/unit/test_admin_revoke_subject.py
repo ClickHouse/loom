@@ -1409,8 +1409,8 @@ def test_a_directory_that_cannot_be_read_revokes_nothing(store: _Store) -> None:
 def test_a_handle_read_that_fails_after_the_pairs_read_revokes_nothing(store: _Store) -> None:
     """Fails when a revocation records a spelling its read of the pairs answered before
     its read of the stored handles has: with that second read failing, nothing is
-    recorded or audited and the route answers 503 `BACKEND_UNAVAILABLE`; sent again
-    with both reads answering, it revokes the subject and the handle the pair ties."""
+    recorded or audited and the route answers 503 `BACKEND_UNAVAILABLE`; sent a second
+    time with both reads answering, it revokes the subject and the handle the pair ties."""
     store.accounts = [{"org": "acme", "owner_email": "u-lee", "contact_email": "lee@acme.io"}]
     store.handles_down = True
     body = {"org": "acme", "subject": "lee@acme.io"}
@@ -1418,8 +1418,8 @@ def test_a_handle_read_that_fails_after_the_pairs_read_revokes_nothing(store: _S
     assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "BACKEND_UNAVAILABLE")
     assert store.revocations == [] and store.audits == []
     store.handles_down = False
-    again = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
-    assert (again.status_code, again.json()["subjects"]) == (200, ["lee@acme.io", "u-lee"])
+    second = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (second.status_code, second.json()["subjects"]) == (200, ["lee@acme.io", "u-lee"])
 
 
 def test_marking_that_does_not_finish_leaves_the_revocation_and_its_audit(
