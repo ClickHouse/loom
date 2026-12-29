@@ -18715,8 +18715,6 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
     alone, searches B with the default scope: the answer serves, counts and names nothing
     of A, and matches the answer of a bot whose roles name B alone. The control: the bot
     as itself is served A's canary by the same search."""
-    from server.assistant.domain.timings import untimed
-
     person = f"p-{uuid.uuid4().hex[:6]}@example.com"
     strict = {"acting_for": "strict"}
     wide = _mapped_token(
@@ -18766,8 +18764,7 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text), seed.leaked(r.text)
         assert seed.ns_a not in r.text
-        # `untimed` leaves out each leg's `tier`: how long its statement took.
-        return _without_per_read(untimed(r.json()))
+        return _without_per_read(r.json())
 
     assert answer(wide) == answer(narrow)
 
@@ -18788,9 +18785,13 @@ _VARIES_PER_READ = frozenset(
 
 
 def _without_per_read(value: Any) -> Any:
-    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
+    """`value` without the `_VARIES_PER_READ` keys, at any depth, and without the `tier` of
+    a coverage leg: whether its statement was slow."""
     if isinstance(value, dict):
-        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
+        kept = {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
+        if isinstance(kept.get("legs"), list):
+            kept["legs"] = [{k: v for k, v in leg.items() if k != "tier"} for leg in kept["legs"]]
+        return kept
     if isinstance(value, list):
         return [_without_per_read(v) for v in value]
     return value
