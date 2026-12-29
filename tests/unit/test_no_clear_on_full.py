@@ -139,6 +139,8 @@ UNBOUNDED: dict[str, str] = {
         "reached; the registry's services and shards bound it"
     ),
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
+    "server/core/embed_controls.py::_controls": "per-org: an org's own controls, rebuilt from each override snapshot",
+    "server/core/embed_controls.py::_unusable": _CODE_KEYED,
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
     "server/core/errors.py::_logged_at": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_LAST_LOG": _CODE_KEYED,
@@ -228,6 +230,8 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/content_search.py::_times": "code-keyed: one per content shard of the deployment and statement kind",
     "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
     "server/knowledge/app/conversations.py::_live": _IN_FLIGHT,
+    "server/knowledge/app/embed_drain.py::_cannot": "code-keyed: one per embedding model this deployment took for a namespace that this process cannot build",
+    "server/knowledge/app/embed_drain.py::_fair": "code-keyed: one per content shard of the deployment",
     "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",
     "server/knowledge/app/decision_link_pass.py::_FAILS": "replaced: a failure count per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
     "server/knowledge/app/decision_link_pass.py::_THROUGH": "replaced: a bound per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",

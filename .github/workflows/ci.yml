@@ -1307,7 +1307,10 @@ jobs:
       - name: Install native framework clients
         if: matrix.part == 'unlatched'
         run: |
-          uv pip install --python "$PWD/.venv/bin/python" --target "$RUNNER_TEMP/loom-adk-client" './sdk/python[google-adk]'
+          # The tests import the server beside this client, so both take the server's
+          # OpenTelemetry: two releases of it on one path fail to import.
+          uv pip freeze --python "$PWD/.venv/bin/python" | grep '^opentelemetry-' > "$RUNNER_TEMP/otel.txt"
+          uv pip install --python "$PWD/.venv/bin/python" --target "$RUNNER_TEMP/loom-adk-client" --overrides "$RUNNER_TEMP/otel.txt" './sdk/python[google-adk]'
           npm --prefix sdk/typescript ci --no-audit --no-fund
       # Provider staging tests create private, UUID-owned copies and run before
       # the web process starts, against this job's disposable migrated database.
