@@ -2161,9 +2161,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "its address keyed by the root secret, never the address, which can hold an "
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
         "identifiers are: `row_hash` covers the stored subject, and the row is listed only "
-        "to a reader the decision is served to. A write's row keeps no document reference "
-        "of its `derived_from` (`audit_label.stored_subject`), which names a per-item item "
-        "by its address."
+        "to a reader the decision is served to. A write's row keeps no citation of a "
+        "document in its `derived_from` or `source_resource_id` "
+        "(`audit_label.stored_subject`), which can name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

@@ -1345,11 +1345,15 @@ write sent (`@me` read as the namespace) when there are any, never content. The 
 no reference to a document (`knowledge:`): such a reference names the document by its
 address, a per-item item's among them (`knowledge:<mirror>/<address>`), which can end in an
 upstream title's words, a person's name among them, while the audit log outlives the item
-and every erasure. The audit writer leaves every document reference out of every subject
-(`audit_label.stored_subject`), at the top level and in each entry of a bulk write's
-`labels`, by the test a namespace snapshot's audit tail applies
-(`audit_label.without_items`), so a row stores what any reader could be served of it; the
-tail still applies it to a row an earlier build wrote. `loom doctor --rollback-to` reads the
+and every erasure. The audit writer leaves these references out of every subject
+(`audit_label.stored_subject`): each `knowledge:` reference of `derived_from`, at the top
+level and in each entry of a bulk write's `labels`, and a `source_resource_id` that is one,
+as `decision.record` and `memory.move` take it and the decision miner writes it, by the
+test a namespace snapshot's audit tail applies (`audit_label.without_items`), so a row
+stores what any reader could be served of it; the tail still applies it to a row an
+earlier build wrote. An op that names a document by its address in an input field
+(`source_uri`, `source_uris`) keeps the address as sent, as an input subject keeps every
+naming field (`audit.input_subject`). `loom doctor --rollback-to` reads the
 writer rule of these rows, those of the bulk ops and of source uploads included, to find
 the bots that wrote.
 
@@ -2144,7 +2148,8 @@ of the compact JSON `[mirror, address]` under a key that is the HMAC-SHA-256 of 
 title's words, a person's name among them, and the audit log outlives the item and every
 erasure. Without the root secret a reader of `loom.audit_log` can neither reverse the value
 nor confirm a guessed address. No op serves `row_labels` and no caller chooses the item, so
-the value binds no org, and an absorb under another org name keeps the row's item. A reader
+the value binds no org, and an absorb under another org name keeps the row's item when the
+deployment it comes from has the same root secret. A reader
 is served the row only while it would be served the decision the subject names by
 `memory_key`: the audit readers run the decision's own check for the caller
 (`decision_mirror.admitted_item_hmacs`, installed by `server.wiring`) through the
@@ -2155,7 +2160,8 @@ and the item the decision governs from has the keyed hash the row holds. The che
 item as served, so the reader's run records no read of the item. A decision purged or moved
 out of the mirror, one that governs from another item now, a mirror the collection's reads
 no longer fold in, a check that fails, and a row written before a rotation of the root
-secret, which gives every item another value, serve the row to nobody.
+secret, which gives every item another value, or brought by an absorb from a deployment
+under another root secret, serve the row to nobody.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

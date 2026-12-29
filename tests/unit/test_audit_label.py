@@ -615,6 +615,42 @@ def test_a_writes_audit_row_stores_no_document_it_cited() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        (
+            "decision.record",
+            {"category": "access", "scenario": "s", "reasoning": "r", "outcome": "o"},
+        ),
+        ("memory.move", {"from_key": "plan", "to_key": "plan-b"}),
+    ],
+)
+def test_an_ops_audit_row_stores_no_document_its_input_cites(
+    op: str, fields: dict[str, str]
+) -> None:
+    """Fails when the audit row the transport writes for an op that declares no
+    `audit_subject` keeps a `source_resource_id` citing a document: the input subject keeps
+    an `_id` field as sent (`audit.input_subject`), and a citation names a document by its
+    address, which can be a per-item item's as a reader of its collection is served it and
+    end in an upstream title's words. Another resource id stays, and the snapshot's tail
+    serves a stored citation as the row would now store it."""
+    from server.observability import audit
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    spec = OPERATIONS_BY_NAME[op]
+    assert spec.audit and spec.audit_subject is None
+    common = {"org": ORG, "namespace": TARGET, "agent": "bot", **fields}
+    cited = spec.input_model(**common, source_resource_id=f"knowledge:eng/{CITED_ITEM}")
+    subject = audit.op_subject(spec, cited, None)
+    assert subject["source_resource_id"] == f"knowledge:eng/{CITED_ITEM}"
+    stored = audit_row(op, ORG, TARGET, "sa:writer", subject)["subject"]
+    assert "source_resource_id" not in json.loads(stored) and "offboard-ada" not in stored
+    assert audit_label.without_items(json.dumps(subject, sort_keys=True)) == stored
+    other = audit.op_subject(spec, spec.input_model(**common, source_resource_id="ticket-9"), None)
+    kept = json.loads(audit_row(op, ORG, TARGET, "sa:writer", other)["subject"])
+    assert kept["source_resource_id"] == "ticket-9"
+
+
 # --- the read of a per-item decision ------------------------------------------------------
 
 # A collection's mirror, which opens to no token, and the address there of the item a

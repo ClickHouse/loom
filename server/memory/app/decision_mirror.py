@@ -608,8 +608,10 @@ def item_hmac(mirror: str, item: str) -> str:
     secret a reader of the row can neither reverse the value nor confirm a guessed
     address. No op answers the value (`audit_label.without_labels`) and no caller chooses
     the item, so the value binds no org: an absorb under another org name keeps the row's
-    item. A rotated root secret gives every item another value, so a row written before
-    the rotation matches no item and is served to nobody. '' for no item."""
+    item when the deployment it comes from has the same root secret. A rotated root
+    secret gives every item another value, so a row written before the rotation, like one
+    an absorb brings from a deployment under another root secret, matches no item and is
+    served to nobody. '' for no item."""
     if not item:
         return ""
     scoped = json.dumps([mirror, item], separators=(",", ":"), ensure_ascii=False)

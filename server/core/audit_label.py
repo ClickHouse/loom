@@ -430,14 +430,16 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
     )
 
 
-# What starts a `derived_from` reference to a document, which may name a per-item item.
+# What starts a write's reference to a document (`derived_from`, `source_resource_id`),
+# which may name a per-item item.
 _DOCUMENT_REF: Final = "knowledge:"
 
 
 def without_items(subject: str) -> str:
-    """A stored subject without the documents its write cited: each `knowledge:` reference
-    of a `derived_from` list, at its top level and under each entry of its `labels`, any of
-    which may name a per-item item (`_without_documents`), for a subject that leaves the
+    """A stored subject without the documents its write cited: a `knowledge:`
+    `source_resource_id` and each `knowledge:` reference of a `derived_from` list, at its
+    top level and under each entry of its `labels`, any of which may name a per-item item
+    (`_without_documents`), for a subject that leaves the
     server in a file no per-item check reads. A row is stored without them
     (`stored_subject`), but a row written by an earlier build, a build N-1 during a rolling
     upgrade among them, still holds them. A subject that names none is returned as stored,
@@ -454,16 +456,23 @@ def without_items(subject: str) -> str:
 
 
 def _without_documents(fields: Mapping[str, Any]) -> dict[str, Any] | None:
-    """A copy of `fields` without its document references: each `knowledge:` reference of
-    a `derived_from` list, at its top level and under each entry of its `labels`, a
-    per-item item's (`knowledge:<mirror>/<address>`) among them. None when `fields` holds
-    none, which leaves it as given."""
+    """A copy of `fields` without its document references: a `source_resource_id` that is
+    a `knowledge:` citation, dropped, and each `knowledge:` reference of a `derived_from`
+    list, at its top level and under each entry of its `labels`, a per-item item's
+    (`knowledge:<mirror>/<address>`, or `knowledge:<collection>/<served address>` as a
+    reader of the collection is served it) among them. A write's references are the
+    caller's to send and the server's to resolve, so every document reference is dropped,
+    not only one that resolves to a per-item item. None when `fields` holds none, which
+    leaves it as given."""
     out: dict[str, Any] | None = None
     cited = fields.get("derived_from")
     if isinstance(cited, list):
         kept = [r for r in cited if not (isinstance(r, str) and r.startswith(_DOCUMENT_REF))]
         if len(kept) != len(cited):
             out = {**fields, "derived_from": kept}
+    resource = fields.get("source_resource_id")
+    if isinstance(resource, str) and resource.startswith(_DOCUMENT_REF):
+        out = {k: v for k, v in (out or fields).items() if k != "source_resource_id"}
     entries = fields.get("labels")
     if isinstance(entries, dict):
         changed = {

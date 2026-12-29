@@ -27271,7 +27271,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1076. **The audit row of a per-item decision's read names the item it governs from, and
-      no audit row names a document a write cited** (no migration; a stored form: a
+      no audit row keeps a write's `knowledge:` citation** (no migration; a stored form: a
       `row_labels` entry with `items`). N's `memory.sensitive_read` row of a read of a
       per-item decision by key, by id or through its history, filed under the collection,
       carries in `row_labels` an entry of the collection's shadow with no label set and,
@@ -27281,17 +27281,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
       serve that row only to a caller the decision's own check admits through the
       collection's live mirror while the decision governs from that item, and never the
-      entry; while `decision_gates.per_item_ready` holds no live mirror read through its
-      items, as for the decision itself, N serves the row to nobody. N-1 writes the row with no entry, which
+      entry. Until `decision_gates.per_item_ready` holds, the collection has no live
+      mirror read through its items (`decision_mirror.item_mirror` answers ''), so N
+      serves the row to nobody, as it answers the decision as missing. N-1 writes the row
+      with no entry, which
       both builds serve to every reader of the collection, as N-1 serves its own rows. N-1
       judges N's entry by its columns alone, which no label scope admits: it serves N's row
       to nobody and never the entry, so no reader reads on N-1 a row N refuses it, and a
       reader N admits finds the row on N alone. N reads an entry that names its item by
       anything but `address_hmac` as unreadable and serves its row to nobody. Both builds
-      share the root secret; a row written before a rotation of it is served to nobody.
-      N's audit row of a stored write keeps the `derived_from` references to memory keys
-      and none to a document (`knowledge:`), in every subject
-      (`audit_label.stored_subject`). N-1 keeps them all, and both builds serve its rows as
+      share the root secret; a row written before a rotation of it, or brought by an
+      absorb from a deployment under another root secret, is served to nobody. N's audit
+      row of a write keeps the `derived_from` references to memory keys and none to a
+      document (`knowledge:`), and no `source_resource_id` that cites a document, in every
+      subject (`audit_label.stored_subject`): the transport's row of `decision.record` and
+      `memory.move` and the decision miner's row included. N-1 keeps them all, and both
+      builds serve its rows as
       N-1 does: to a reader the row's labels admit, and from a namespace snapshot's audit
       tail without the document references (`audit_label.without_items`); N-1 serves N's
       rows as stored, with none to serve. A rollback leaves N's rows stored: N-1 serves N's
