@@ -82,6 +82,7 @@ import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
   reviewDecided,
+  suggestionCountKey,
   STEWARDSHIP_ITEM_KEYS,
   setViewParam,
   urlParam,
@@ -148,7 +149,7 @@ function sharedSuggestionCount(
   id: { org: string; namespace: string },
   entityAdmin: boolean,
 ): Promise<SuggestionCounts> {
-  const key = `review_work:suggestions:${entityAdmin}:${id.org}/${id.namespace}`;
+  const key = suggestionCountKey(`${id.org}/${id.namespace}`, entityAdmin);
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh, entityAdmin)));
 }
 
@@ -632,11 +633,13 @@ function countNotice(
 
 /** Announce a manual check once, in the queue that showed it pending. A reviewer can leave
  * and come back before the answer, so the original button may no longer exist. */
-function useEarlierCountNotice(visible: boolean, check: EarlierCheck | undefined, count: KindCount | undefined) {
+function useEarlierCountNotice(check: EarlierCheck | undefined, count: KindCount | undefined) {
   const watching = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const pending = watching.current;
-    watching.current = visible && check?.phase === "checking" ? check.order : undefined;
+    // An older refusal can hide the button while the newer check is still pending.
+    if (check?.pending && pending === check.order && !count) return;
+    watching.current = check?.phase === "checking" ? check.order : undefined;
     if (check?.phase !== "answered" || pending !== check.order || !usableEarlierCount(count)) return;
     const { n, capped } = count;
     toast(
@@ -645,7 +648,7 @@ function useEarlierCountNotice(visible: boolean, check: EarlierCheck | undefined
         : "No memories need review for earlier decisions.",
       "ok",
     );
-  }, [check, count, visible]);
+  }, [check, count]);
 }
 
 /** The search for memories about earlier decisions can run out of time before its first
@@ -749,20 +752,26 @@ export function ReviewQueue() {
   const entityAdmin = entityReason === null;
   const poll = useStore((s) => s.reviewPolls[scopeKey]);
   const fullRead = poll?.order;
+  const refusal = poll?.refusal ?? 0;
   const canCount = held !== "failed";
-  const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
+  const [suggested, setSuggested] = useState<
+    (SuggestionCounts & { scope: string; entityAdmin: boolean; refusal: number }) | null
+  >(null);
   useAbortableEffect(
     (_signal, live) => {
       if (!wholeNamespace || !memory || !canCount) return;
       const scope = `${identity.org}/${identity.namespace}`;
       sharedSuggestionCount(identity, entityAdmin).then(
-        (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
-        () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
+        (counts) => live() && setSuggested({ scope, entityAdmin, refusal, ...counts }),
+        () => live() && setSuggested({ scope, entityAdmin, refusal, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, entityAdmin, memory, canCount],
+    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, refusal, entityAdmin, memory, canCount],
   );
-  const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
+  const here =
+    suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin && suggested.refusal === refusal
+      ? suggested
+      : null;
   const suggestedHere = here?.links;
   const entityHere = here?.entities;
   const work: Work = useMemo(
@@ -1141,9 +1150,12 @@ export function ReviewQueue() {
     memory && wholeNamespace && held && held !== "failed" && !held.hidden.includes("names_replaced")
       ? held.counts.names_replaced
       : undefined;
-  const check = held && held !== "failed" && poll?.check?.decisions === decisions ? poll.check : undefined;
+  const check =
+    counted && group === "decide" && memory && wholeNamespace && held && poll?.check?.decisions === decisions
+      ? poll.check
+      : undefined;
   const recheck = !!notice && !!earlier?.capped && !earlier.n;
-  useEarlierCountNotice(recheck, check, earlier);
+  useEarlierCountNotice(check, earlier);
 
   return (
     <PageContainer>

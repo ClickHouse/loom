@@ -796,7 +796,7 @@ export interface AppState {
    *  `failed` when that read failed. */
   reviewWork: Record<string, ReviewWork | "failed">;
   /** Keep request order even when a refusal clears the visible worklist. */
-  reviewPolls: Record<string, { order: number; check?: EarlierCheck }>;
+  reviewPolls: Record<string, { order: number; check?: EarlierCheck; refusal?: number }>;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -1123,11 +1123,27 @@ export function nextReviewRead() {
 // A sidebar read can join a poll already in flight. Only the request has a start order.
 const pollOrder = new WeakMap<Promise<ReviewWork>, { poll: number; pending?: number }>();
 
-/** Remember the last full read or endpoint refusal so an older poll cannot restore its counts. */
-export function saveWorklist(scope: string, order: number, work: ReviewWork | "failed", check?: EarlierCheck) {
+export function suggestionCountKey(scope: string, entityAdmin: boolean) {
+  return `review_work:suggestions:${entityAdmin}:${scope}`;
+}
+
+/** A worklist refusal also invalidates both suggestion reads on this namespace.
+ * The queue uses the same order to withhold counts already on the page. */
+export function saveWorklist(
+  scope: string,
+  order: number,
+  work: ReviewWork | "failed",
+  check?: EarlierCheck,
+  refusedAt = 0,
+) {
+  const prior = useStore.getState().reviewPolls[scope]?.refusal ?? 0;
+  if (refusedAt > prior) {
+    forgetShared(suggestionCountKey(scope, true));
+    forgetShared(suggestionCountKey(scope, false));
+  }
   useStore.setState((s) => ({
     reviewWork: { ...s.reviewWork, [scope]: work },
-    reviewPolls: { ...s.reviewPolls, [scope]: { order, check } },
+    reviewPolls: { ...s.reviewPolls, [scope]: { order, check, refusal: Math.max(prior, refusedAt) } },
   }));
 }
 
@@ -1163,7 +1179,7 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
       check.afterPoll(poll, work, refused)
     )
       return;
-    if (poll > latest) saveWorklist(scope, poll, work);
+    if (poll > latest) saveWorklist(scope, poll, work, undefined, refused ? poll : 0);
   };
   return request.then(
     (work) => {

@@ -371,7 +371,7 @@ const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 
 describe("ReviewQueue", () => {
   beforeEach(() => {
-    useStore.setState({ reviewWork: {} });
+    useStore.setState({ reviewWork: {}, reviewPolls: {} });
     useConflictDecisions.setState({}, true);
     resetReviewWork();
     window.history.replaceState(null, "", QUEUE);
@@ -3345,6 +3345,10 @@ describe("ReviewQueue", () => {
         ["acm", 403, 200, 2],
         ["acm", 403, 403, "failed"],
         ["acm", 403, 502, 0],
+        ["mac", "hidden", 200, 0],
+        ["amc", "hidden", 502, 0],
+        ["acm", "hidden", 502, 0],
+        ["amc", 200, "hidden", 0],
       ] as const) {
         const initial = counted({ conflict: 1 });
         initial.counts.names_replaced.capped = true;
@@ -3361,7 +3365,8 @@ describe("ReviewQueue", () => {
             new Promise((resolve, reject) => {
               finish[name] = () => {
                 const status = name === "a" ? first : name === "m" ? manual : 200;
-                if (status !== 200) reject(new ApiError({ status }));
+                if (status === "hidden") resolve({ counts: {}, hidden: ["names_replaced"], unknown: [] });
+                else if (status !== 200) reject(new ApiError({ status }));
                 else if (name === "a") resolve(counted({ conflict: 4, names_replaced: 7 }));
                 else if (name === "m") resolve(counted({ names_replaced: 2 }));
                 else resolve(last);
@@ -3435,6 +3440,178 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it.each(["denied", "restricted"] as const)(
+    "announces a newer check of earlier decisions once after an older poll hides the button (%s)",
+    async (kind) => {
+      const id = { org: ORG, namespace: "ns-a" };
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      vi.mocked(countSuggestions).mockResolvedValue({ links: 3, entities: 5 });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const retry = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      const old = ["Suggestions3", "Entity suggestions5"];
+      await waitFor(() => expect(tabNames()).toEqual(expect.arrayContaining(old)), WAIT);
+      invalidateShared(`review_work:${ORG}/ns-a`);
+      let deny = () => {};
+      let answer = () => {};
+      let refresh = () => {};
+      const restricted = counted({ conflict: 4 });
+      delete restricted.counts.names_replaced;
+      restricted.hidden.push("names_replaced");
+      vi.mocked(readReviewWork)
+        .mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            deny = () => (kind === "denied" ? reject(new ApiError({ status: 403 })) : resolve(restricted));
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            answer = () => resolve(counted({ names_replaced: 7 }));
+          }),
+        );
+      vi.mocked(countSuggestions).mockReturnValueOnce(
+        new Promise((resolve) => {
+          refresh = () => resolve({ links: 6, entities: 8 });
+        }),
+      );
+      const poll = readReviewCounts(id).catch(() => {});
+      await userEvent.click(retry);
+      toast.mockClear();
+      const messages = () =>
+        toast.mock.calls.filter(([message]) => message === "Review memories about 7 earlier decisions.");
+      await act(async () => {
+        deny();
+        await poll;
+      });
+      expect(retry).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
+      await act(async () => answer());
+      expect(messages()).toHaveLength(1);
+      if (kind === "denied") {
+        expect(countSuggestions).toHaveBeenCalledTimes(2);
+        expect(
+          screen
+            .queryAllByRole("tab")
+            .filter((tab) => /^(Suggestions3|Entity suggestions5)/.test(tab.textContent ?? "")),
+        ).toEqual([]);
+        await act(async () => refresh());
+        // Change requests are still unknown, so the link count is a lower bound.
+        await waitFor(
+          () => expect(tabNames()).toEqual(expect.arrayContaining(["Suggestions6+", "Entity suggestions8"])),
+          WAIT,
+        );
+      } else {
+        expect(countSuggestions).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(tabNames()).toEqual(expect.arrayContaining(old)), WAIT);
+      }
+      expect(messages()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [502, "capped"],
+    [403, "capped"],
+    [502, "failed before retry"],
+    [502, "failed after retry"],
+  ] as const)(
+    "keeps a late count for earlier decisions across a second retry unless access was refused (%i, last poll %s)",
+    async (status, latest) => {
+      const id = { org: ORG, namespace: "ns-a" };
+      const initial = counted({ conflict: 1 });
+      initial.counts.names_replaced.capped = true;
+      const newer = counted({ conflict: 6 });
+      newer.counts.names_replaced.capped = true;
+      vi.mocked(readReviewWork).mockResolvedValueOnce(initial);
+      await readReviewCounts(id);
+      invalidateShared("review_work:");
+      let releaseLast = () => {};
+      let late = () => {};
+      let fail = () => {};
+      vi.mocked(readReviewWork)
+        .mockReturnValueOnce(
+          new Promise((r) => {
+            late = () => r(counted({ conflict: 4, names_replaced: 7 }));
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((_, reject) => {
+            fail = () => reject(new ApiError({ status }));
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            releaseLast = () => (latest === "capped" ? resolve(newer) : reject(new ApiError({ status: 502 })));
+          }),
+        );
+      const poll = readReviewCounts(id);
+      const first = recheckEarlierCount(id);
+      invalidateShared("review_work:");
+      const last = readReviewCounts(id).catch(() => {});
+      const finishLast = async () => {
+        releaseLast();
+        await last;
+      };
+      if (latest !== "failed after retry") await finishLast();
+      fail();
+      await first;
+      vi.mocked(readReviewWork).mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = () => reject(new ApiError({ status: 502 }));
+        }),
+      );
+      const second = recheckEarlierCount(id);
+      late();
+      await poll;
+      if (latest === "failed after retry") await finishLast();
+      fail();
+      await second;
+      const work = useStore.getState().reviewWork[`${ORG}/ns-a`];
+      if (!work || work === "failed") throw Error("missing later answer");
+      expect(work.counts.names_replaced).toMatchObject({ n: status === 403 ? 0 : 7, capped: status === 403 });
+      expect(work.counts.conflict?.n).toBe(latest === "capped" ? 6 : undefined);
+    },
+  );
+
+  it.each(["first", "last"])(
+    "keeps a refusal of earlier decisions when later requests fail and the denial arrives %s",
+    async (order) => {
+      const id = { org: ORG, namespace: "ns-a" };
+      const initial = counted({ conflict: 1 });
+      initial.counts.names_replaced.capped = true;
+      vi.mocked(readReviewWork).mockResolvedValueOnce(initial);
+      await readReviewCounts(id);
+      invalidateShared("review_work:");
+      let deny = () => {};
+      let fail = () => {};
+      const unavailable = new Promise<ReviewWork>((_, reject) => {
+        fail = () => reject(new ApiError({ status: 502 }));
+      });
+      vi.mocked(readReviewWork)
+        .mockReturnValueOnce(
+          new Promise((_, reject) => {
+            deny = () => reject(new ApiError({ status: 403 }));
+          }),
+        )
+        .mockReturnValue(unavailable);
+      const poll = readReviewCounts(id).catch(() => {});
+      const retry = recheckEarlierCount(id);
+      invalidateShared("review_work:");
+      const later = readReviewCounts(id).catch(() => {});
+      if (order === "first") {
+        deny();
+        await poll;
+      }
+      fail();
+      await Promise.all([retry, later]);
+      if (order === "last") deny();
+      await poll;
+      expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toBe("failed");
+    },
+  );
+
   it.each([401, 403])(
     "retries a refused check of earlier decisions on the next visit, sharing the new poll (%i)",
     async (status) => {
@@ -3442,9 +3619,16 @@ describe("ReviewQueue", () => {
       work.counts.names_replaced.capped = true;
       vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
       vi.mocked(readReviewWork).mockResolvedValue(work);
+      vi.mocked(countSuggestions).mockResolvedValue({ links: 3, entities: 5 });
+      seed("ns-b", "admin");
+      const other = render(<ReviewQueue />);
+      await waitFor(() => expect(tabNames()).toContain("Entity suggestions5"), WAIT);
+      other.unmount();
       seed("ns-a", "admin");
       render(<ReviewQueue />);
       const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      await waitFor(() => expect(tabNames()).toContain("Suggestions3"), WAIT);
+      vi.mocked(countSuggestions).mockResolvedValue({ links: 0, entities: 0 });
       vi.mocked(readReviewWork).mockRejectedValueOnce(new ApiError({ status }));
       await userEvent.click(again);
       expect(await screen.findByText(/Queue counts are unavailable/)).toBeVisible();
@@ -3456,7 +3640,13 @@ describe("ReviewQueue", () => {
         await readReviewCounts({ org: ORG, namespace: "ns-a" });
       });
       expect(readReviewWork).toHaveBeenCalledTimes(before + 1);
-      expect(tabNames()).toEqual(["Conflicts4", "Upstream changes7"]);
+      await waitFor(() => expect(tabNames()).toEqual(["Conflicts4", "Upstream changes7"]), WAIT);
+      expect(countSuggestions).toHaveBeenCalledTimes(3);
+      cleanup();
+      seed("ns-b", "admin");
+      render(<ReviewQueue />);
+      await waitFor(() => expect(tabNames()).toContain("Entity suggestions5"), WAIT);
+      expect(countSuggestions).toHaveBeenCalledTimes(3);
     },
   );
 
@@ -3768,6 +3958,9 @@ describe("ReviewQueue", () => {
         if (cause === "omitted") older.unknown.push("names_replaced");
         else older.hidden.push("names_replaced");
       }
+      const partial = counted({});
+      partial.counts.names_replaced.capped = true;
+      partial.counts.names_replaced.settleRole = "writer";
       const denied = new ApiError({ status: cause === "expired" ? 401 : 403, code: "AUTH_INSUFFICIENT" });
       const refused = cause === "expired" || cause === "denied";
       invalidateShared("review_work:");
@@ -3784,7 +3977,7 @@ describe("ReviewQueue", () => {
         )
         .mockReturnValueOnce(
           new Promise((resolve, reject) => {
-            finishClick = () => (refused ? reject(denied) : resolve(work));
+            finishClick = () => (refused ? reject(denied) : resolve(partial));
           }),
         );
       const poll = readReviewCounts({ org: ORG, namespace: "ns-a" }).catch(() => null);
@@ -3797,14 +3990,20 @@ describe("ReviewQueue", () => {
       await act(async () => finishClick());
       if (order === "last") await act(release);
       const result = useStore.getState().reviewWork[`${ORG}/ns-a`];
-      if (refused || cause === "poll denied") {
+      if (refused) {
         expect(result).toBe("failed");
         expect(screen.getByText(/Queue counts are unavailable/)).toBeVisible();
         expect(again).not.toBeInTheDocument();
-      } else if (cause === "role") {
-        expect(result).toMatchObject({ hidden: ["names_replaced"] });
-        expect(tabNames()).toEqual(["Conflicts4"]);
-        expect(again).not.toBeInTheDocument();
+      } else if (cause === "role" || cause === "poll denied") {
+        // The newer targeted read was allowed. Only its count can be restored after a 403.
+        expect(result).toMatchObject({
+          hidden: [],
+          counts: { names_replaced: { n: 0, capped: true, settleRole: "writer" } },
+        });
+        if (!result || result === "failed") throw Error("lost the authorized count");
+        expect(result.counts.conflict?.n).toBe(cause === "role" ? 4 : undefined);
+        expect(await screen.findByRole("button", { name: "Recheck count" }, WAIT)).toBeEnabled();
+        await waitFor(() => expect(tabNames()).toContain("Upstream changes"), WAIT);
       } else {
         expect(tabNames()).toEqual([cause === "offline" ? "Conflicts1" : "Conflicts4", "Upstream changes"]);
         expect(again).toBeVisible();
