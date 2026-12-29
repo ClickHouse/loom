@@ -5,8 +5,8 @@ miscounted on ClickHouse 26.5.1. The code plane puts key filters in a PREWHERE
 ahead of FINAL (the incoming read of `edges_for_symbols`), so this test compares
 PREWHERE with plain WHERE per server version.
 
-It builds a probe table with `code_edges`' key, its granularity and the
-columns the reads filter on in the test database, stops merges so the
+It builds, in the test database, a probe table with `code_edges`' key,
+its granularity and the columns the reads filter on, stops merges so the
 inserts stay as separate parts of several granules each (the shape that
 miscounted), interleaves the identity keys across the parts, and compares
 PREWHERE with WHERE for every identity: plain, under FINAL, with an IN list
