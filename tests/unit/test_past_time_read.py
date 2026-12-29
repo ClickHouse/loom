@@ -663,7 +663,7 @@ async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_hol
 
         return _answer
 
-    async def _audit(_org: str, _ns: str, _agent: str, served: Any) -> None:
+    async def _audit(_org: str, _ns: str, _agent: str, served: Any, **_: Any) -> None:
         audited.extend(served)
 
     monkeypatch.setattr(past_time, "read_keys", _ok(past_time.PastRead({"k": answer}, coverage)))
@@ -1716,16 +1716,20 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
 ) -> None:
     """A per-item decision lives in its collection's mirror, which a read by id at another
     time reads once the list of the item it governs from admits the caller. Fails when the
-    answer, its coverage included, names the mirror, or a `high` version is audited under
-    it."""
+    answer, its coverage included, names the mirror, or a `high` version's audit row is
+    filed under it or written without the entry of the item, which leaves the row to
+    every reader of the collection."""
+    from server.core import audit_label
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, read_filters_bound
     from server.memory.api.models_crud import MemoryGetByIdInput
     from server.memory.app import decision_mirror, handlers, id_namespace, read_receipts
+    from server.observability import audit
 
     version = INSTANTS.record_ns - 1
     _stub(monkeypatch, "none", served=True)
     row = _row(version, namespace=_MIRROR, memory_type="decision")
-    audited: list[str] = []
+    audited: list[tuple[str, list[dict[str, Any]]]] = []
+    item = "chat://o/general/1700000000.000100#source-1"
 
     async def versions_at(*_a: Any, **_k: Any) -> dict[Any, list[MemoryRow]]:
         return {KEY: [row]}
@@ -1746,22 +1750,23 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
         assert (namespace, live) == (_MIRROR, True)
         return KEY
 
-    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any, **_: Any) -> Any:
-        assert (collection, mirror) == ("ns", _MIRROR)
-        return set(keys)
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
+        assert (collection, mirror, key) == ("ns", _MIRROR, KEY[3])
+        return item
 
-    async def audit(_org: str, namespace: str, _agent: str, _served: Any) -> None:
-        audited.append(namespace)
+    async def emit_many(event: str, *, namespace: str, subjects: Any, **_: Any) -> None:
+        assert event == "memory.sensitive_read"
+        audited.append((namespace, subjects))
 
     monkeypatch.setattr(past_time.store, "versions_at", versions_at)
     monkeypatch.setattr(past_time.store, "version_rows", version_rows)
     monkeypatch.setattr(past_time.store, "bounds_and_heads", bounds_and_heads)
     monkeypatch.setattr(past_time, "key_of_id", key_of_id)
-    monkeypatch.setattr(past_time, "audit_high_reads", audit)
+    monkeypatch.setattr(audit, "emit_many", emit_many)
     monkeypatch.setattr(id_namespace, "namespace_for_id", held_by_none)
     monkeypatch.setattr(handlers, "_history_namespace_of_id", held_by_none)
     monkeypatch.setattr(decision_mirror, "collection_of_id", collection_of_id)
-    monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
     asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
     token = read_receipts._notes.set(read_receipts._Bag())
     try:
@@ -1772,7 +1777,22 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
     assert (out.found, out.verdict, out.namespace, out.access) == (True, "value", "ns", "per_item")
     assert out.coverage is not None and out.coverage.namespace == "ns"
     assert _MIRROR not in out.model_dump_json()
-    assert audited == (["ns"] if high else [])
+    subject = {
+        "memory_key": KEY[3],
+        "memory_id": str(row.memory_id),
+        "version": version,
+        # the item's entry: the collection's shadow, no label set, the item in the mirror
+        audit_label.FIELD: [
+            {
+                "namespace": "ns~derived",
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [],
+                "items": [{"mirror": _MIRROR, "source_uri": item}],
+            }
+        ],
+    }
+    assert audited == ([("ns", [subject])] if high else [])
 
 
 # ------------------------------------------------------------------ an id's namespaces

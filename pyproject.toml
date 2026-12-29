@@ -181,7 +181,8 @@ aws = [
 # lazy, the server boots without these while the workers stay disabled. The
 # weekly PageRank runs on the base numpy.
 code = [
-  "tree-sitter>=0.25",
+  # 0.26.0 can crash the process while reading Python source nodes.
+  "tree-sitter>=0.25,!=0.26.0",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-bash>=0.23",
@@ -204,7 +205,7 @@ code = [
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",
-  "tree-sitter>=0.25",
+  "tree-sitter>=0.25,!=0.26.0",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-typescript>=0.23",

@@ -2981,9 +2981,10 @@ can read:
   never a count, a sample of titles or a summary that names a file, since it lists as
   the owner or as crawled people; which items were checked goes only to a connected
   source's owner and a platform admin. Of a connected Drive source's audio and video,
-  its add's dry run and its owner's check answer only the transcription `route`, when
-  it is `none` (no transcriber takes them) or `unpriced` (the files a remote route with
-  no price takes are not transcribed), with nothing counted
+  its add's dry run and its owner's check answer only the transcription `route` and the
+  kinds no file of which is transcribed (`untranscribed`), when some of its media is not
+  transcribed (a kind is named, or the route is `none` or `unpriced`) or the daily quota
+  is 0, which transcribes none of them, with nothing counted
   ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
@@ -3146,8 +3147,9 @@ the redirect URI registered with the store is built from it, never from a reques
 
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
-  `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a password sign-in's or a service account's token lacks
+  `POST /v1/connect/<kind>/start` with its bearer token, which must be the person's own
+  first-party sign-in session (`sid` and `fps`: the dashboard's sign-in, with a password or
+  single sign-on, or `loom login`), which a minted or service account's token lacks
   (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that

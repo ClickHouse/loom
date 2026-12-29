@@ -11,6 +11,9 @@ its answer marked as one that read a mirror and naming no mirror; r, b and o, an
 another namespace, get exactly the answer of an id or a key nobody holds, and the same list
 whether its filters match the decisions or nothing.
 
+A run the bot `writer` begins and closes naming a decision's key names it to no other
+viewer of `eng`, x included: neither in run.get nor in the audit rows audit.list serves.
+
 A defect these fail on: an unadmitted decision's key, citation, quote, title or address in
 either answer, or a count, total, coverage entry or calibration that moves when one is
 mined; a read alone that answers an unadmitted caller with a 403 that tells the id exists,
@@ -27,6 +30,7 @@ from typing import Any
 import pytest
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from tests.integration._eventually import eventually
 from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     CA,
     QUERY,
@@ -132,3 +136,34 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
             shown = (who, "memory.list", call.__name__)
             assert masked(matched) == masked(unmatched), shown
             assert store_parts(matched) == store_parts(unmatched), shown
+
+
+async def test_a_run_s_record_names_no_per_item_decision_to_another_viewer(
+    unmined: ItemDecisions,  # noqa: F811
+) -> None:
+    """Fails when a run.begin or a run.complete by the bot `writer`, a token with no
+    person, keeps a per-item decision's key in what another viewer of `eng` reads: the run
+    through run.get, or the audit rows of the begin and the close through audit.list. Not
+    even x, whom the decision's list admits, reads it there: `eng` holds no row at its
+    key."""
+    w = unmined
+    await w.mine()
+    held = await w.decisions()
+    key = next(k for k, r in held.items() if r["scope"] == CA)
+    begin = {"namespace": ENG, "agent": "w", "goal": "fix CI", "metadata": {"recalled_keys": [key]}}
+    run_id = str((await w.call("writer", "run.begin", begin))["run_id"])
+    named = ("memories_used", "memories_likely_used", "memories_delivered", "recalled_keys")
+    close = {"namespace": ENG, "run_id": run_id, "status": "completed"}
+    await w.call("writer", "run.complete", close | {name: [key] for name in named})
+    for who in ("x", "r"):
+        got = await w.call(who, "run.get", {"namespace": ENG, "run_id": run_id})
+        assert got["run"]["run_id"] == run_id, got
+        assert key not in json.dumps(got), (who, got)
+
+        async def audited(who: str = who) -> list[dict[str, Any]] | None:
+            rows = (await w.call(who, "audit.list", {"namespace": ENG, "limit": 200}))["rows"]
+            ours = [r for r in rows if r["event_type"] in ("run.begin", "run.complete")]
+            return ours if len(ours) == 2 else None
+
+        rows = await eventually(audited, max_wait=30, description=f"the run's rows {who} lists")
+        assert key not in json.dumps(rows), (who, rows)
