@@ -172,10 +172,17 @@ const TRACE_FILE =
 // Preserve the literal's whitespace. An unsupported comparison must never
 // fall through to a search that sends the traceback as its query.
 function tracebackLookup(prompt, token) {
-  const literalCall = /\b[A-Z]\w*\(["']/u.test(prompt);
-  if (!/\b(?:trace ?back|stack ?trace|backtrace)s?\b/i.test(prompt))
-    return literalCall && /\bline \d+\b/i.test(prompt) && /\b(?:raise[ds]?|either)\b/i.test(prompt) ? null : undefined;
-  if (!/\b(?:lines?|either)\b/i.test(prompt) && !literalCall) return undefined;
+  // Preserve ordinary definitions, callers and debugging questions. Only
+  // comparisons can take the two-name route or need its refusal.
+  const compare =
+    /\b(?:either|candidates?|which\s+(?:one|of)|(?:which|what)\s+(?:(?:one|single|python|source)\s+)*file\b|functions\s+are)\b/i.test(
+      prompt,
+    );
+  if (!compare) return undefined;
+  if (!/\b(?:trace\s*back|stack\s*trace|backtrace)s?\b/i.test(prompt))
+    return /\bline\s+\d+\b/i.test(prompt) && /\b(?:raise[ds]?|throws?|threw|exception|[a-z]+Error)\b/i.test(prompt)
+      ? null
+      : undefined;
   if (prompt.length > 768 || redactSecrets(prompt, token) !== prompt) return null;
   const report =
     /^(?:(?:a|the|my|our) )?(?:python )?(?:traceback|stack trace)(?: (?:says|reports|shows|points to))?:? (?:that )?([\s\S]+)\.\s+([^.]+\?)$/i.exec(
@@ -200,7 +207,7 @@ function tracebackLookup(prompt, token) {
     if (!/^[A-Za-z_]\w{0,127}$/.test(candidate) || !validName(candidate, token)) return null;
   }
   const traceback = { line: Number(first ? first[1] : last[2]), kind: error[1], message: error[3] };
-  return { op: "code.symbol", compact: true, name, other, traceback };
+  return { op: "code.edit_context", compact: true, name, other, traceback };
 }
 
 // A path can name many definitions. Only treat a second sentence as
@@ -355,6 +362,27 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (lookup.traceback) {
+    if (
+      !lookup.compact ||
+      lookup.op !== "code.edit_context" ||
+      name === lookup.other ||
+      !validName(lookup.other, token)
+    )
+      return null;
+    // A single batch keeps both candidate lists together. A cut disqualifies
+    // the comparison, even if both numbered bodies survived.
+    return {
+      org: repo.org,
+      namespace: repo.namespace,
+      consumer: body.consumer,
+      include_lessons: false,
+      names: [name, lookup.other],
+      source_mode: "numbered",
+      include_related_source: false,
+      reply_chars: 2 * TRACE_REPLY_CHARS,
+    };
+  }
   if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
   if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
     return {
@@ -367,11 +395,8 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
   if (lookup.op === "code.symbol")
     return {
       ...body,
-      // A token budget can drop a competing definition before the server
-      // reports ambiguity. A reply cut is visible and rules out a comparison.
-      ...(lookup.traceback
-        ? { source_mode: "numbered", include_body: true, reply_chars: TRACE_REPLY_CHARS }
-        : { token_budget: 600, include_body: !lookup.compact && lookup.includeBody === true }),
+      token_budget: 600,
+      include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
       include_relationships: false,
       include_examples: false,

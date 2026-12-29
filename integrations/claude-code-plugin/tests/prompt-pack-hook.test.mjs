@@ -2209,32 +2209,42 @@ function numberedRow(name, start) {
   };
 }
 
+function pairReply(scan, read) {
+  return {
+    definitions: [scan, read],
+    edit_targets: ["scan_row", "read_row"].map((name, i) => ({
+      name,
+      status: "resolved",
+      definition_indices: [i],
+      resolved_by: "",
+      candidates: [],
+    })),
+  };
+}
+
 test("compact traceback evidence identifies a unique physical raise without disclosing the report", async (t) => {
   const scan = numberedRow("scan_row", 2);
   const read = numberedRow("read_row", 4);
   read.body = read.body.trimEnd().replaceAll("\n", "\r\n");
-  const { ask, seen } = await contractFixture(
-    t,
-    { "code.symbol": ({ name }) => ({ definitions: [name === "scan_row" ? scan : read] }) },
-    compactEnv,
-  );
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": () => pairReply(scan, read) }, compactEnv);
   const out = context(await ask(traceQuestion));
   assert.deepEqual(
-    seen.map(({ op, body }) => [op, body.name]),
-    [
-      ["code.symbol", "scan_row"],
-      ["code.symbol", "read_row"],
-    ],
+    seen.map(({ op, body }) => [op, body.names]),
+    [["code.edit_context", ["scan_row", "read_row"]]],
   );
   for (const { body } of seen) {
     assert.equal(body.source_mode, "numbered");
-    assert.equal(body.include_body, true);
+    assert.equal(body.include_related_source, false);
     assert.doesNotMatch(JSON.stringify(body), /bad width|ValueError|traceback|line|report|query/iu);
   }
-  assert.match(out, /read_row.*sheet\/read_row\.py:7/u);
+  assert.deepEqual(JSON.parse(out.split("\n")[1]), { name: "read_row", path: "sheet/read_row.py", line: 7 });
   assert.doesNotMatch(out, /scan_row|ValueError|bad width|width < 0/u);
   assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
-  assert.match(context(await ask(traceQuestion.replace("line 7", "line 5"))), /scan_row.*sheet\/scan_row\.py:5/u);
+  assert.deepEqual(JSON.parse(context(await ask(traceQuestion.replace("line 7", "line 5"))).split("\n")[1]), {
+    name: "scan_row",
+    path: "sheet/scan_row.py",
+    line: 5,
+  });
   assert.equal((await ask(traceQuestion.replace("line 7", "line 6"))).out, "");
   assert.equal((await ask(traceQuestion.replace("bad width", "bad  width"))).out, "");
   assert.equal((await ask(traceQuestion.replace("bad width", "BAD WIDTH"))).out, "");
@@ -2314,7 +2324,12 @@ test("compact traceback evidence needs two distinct complete files and just one 
   const second = { definitions: [numberedRow("read_row", 4)] };
   const { ask, seen } = await contractFixture(
     t,
-    { "code.symbol": ({ name }) => (name === "scan_row" ? first : second) },
+    {
+      "code.edit_context": () => ({
+        ...pairReply(first.definitions[0], second.definitions[0]),
+        ambiguous: first.ambiguous,
+      }),
+    },
     compactEnv,
   );
   assert.deepEqual(await ask(traceQuestion), SILENT);
@@ -2329,23 +2344,49 @@ test("compact traceback evidence needs two distinct complete files and just one 
   assert.deepEqual(await ask(traceQuestion), SILENT);
   second.definitions[0] = { ...numberedRow("read_row", 2), unit_id: first.definitions[0].unit_id };
   assert.deepEqual(await ask(traceQuestion), SILENT);
-  assert.equal(seen.length, 8);
+  assert.equal(seen.length, 4);
   first.ambiguous = true;
   assert.deepEqual(await ask(traceQuestion), SILENT);
-  assert.equal(seen.length, 9);
+  assert.equal(seen.length, 5);
 });
 
-test("compact traceback evidence withholds the first match if the second lookup stalls", {
+test("compact traceback evidence withholds a stalled comparison", {
   timeout: 5000,
 }, async (t) => {
   const { ask, seen } = await contractFixture(
     t,
-    { "code.symbol": ({ name }) => (name === "scan_row" ? { definitions: [numberedRow(name, 4)] } : undefined) },
+    { "code.edit_context": () => undefined },
     { ...compactEnv, LOOM_PROMPT_PACK_TIMEOUT_MS: "300" },
   );
   assert.deepEqual(await ask(traceQuestion), SILENT);
   assert.deepEqual(
-    seen.map(({ body }) => body.name),
-    ["scan_row", "read_row"],
+    seen.map(({ body }) => body.names),
+    [["scan_row", "read_row"]],
   );
+});
+
+test("compact traceback evidence requires a resolved pair from a complete batch", async (t) => {
+  const reply = pairReply(numberedRow("scan_row", 4), numberedRow("read_row", 2));
+  let data = reply;
+  const { ask } = await contractFixture(t, { "code.edit_context": () => data }, compactEnv);
+  const [first, second] = reply.edit_targets;
+  for (const changes of [
+    { cut: {} },
+    { truncated: true },
+    { names_left: ["x"] },
+    { definitions: [...reply.definitions, numberedRow("other", 2)] },
+    { edit_targets: [] },
+    { edit_targets: [second, first] },
+    ...[
+      { name: "other" },
+      { status: "missing" },
+      { candidates: [{}] },
+      { resolved_by: "same_file" },
+      { definition_indices: [0] },
+      { definition_indices: [0, 1] },
+    ].map((change) => ({ edit_targets: [first, { ...second, ...change }] })),
+  ]) {
+    data = { ...reply, ...changes };
+    assert.deepEqual(await ask(traceQuestion), SILENT);
+  }
 });

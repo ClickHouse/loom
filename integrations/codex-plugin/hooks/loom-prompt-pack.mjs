@@ -14,7 +14,7 @@
 // whatever index the lookup matched to the checkout. `off`: no request.
 //
 // Select a bounded lookup for a qualifying indexed-code question. A compact
-// traceback comparison needs two symbols under the same deadline. Self-contained
+// traceback comparison reads two definitions in one batch. Self-contained
 // and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
 // allows recent files to break ties and a verified inline read to retire
 // its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
@@ -200,30 +200,58 @@ function requestLookup(op, body, options) {
   return postBounded("code.search", body, options);
 }
 
-async function tracebackText(lookup, response, repo, options, until) {
-  const first = tracebackEvidence(lookup, response, repo, options.token);
-  if (!first) return "";
-  const other = { ...lookup, name: lookup.other };
-  const body = lookupBody(repo, other, options);
-  const timeoutMs = until - Date.now();
-  if (!body || timeoutMs <= 0) return "";
-  const reply = await requestLookup("code.symbol", body, { ...options, timeoutMs });
-  const second = tracebackEvidence(other, reply, repo, options.token);
+function tracebackText(lookup, response, repo, token) {
+  const units = response?.definitions;
+  const targets = response?.edit_targets;
   if (
-    !second ||
-    Date.now() >= until ||
-    first.id === second.id ||
-    first.path === second.path ||
-    first.matches === second.matches
+    !Array.isArray(units) ||
+    units.length !== 2 ||
+    !Array.isArray(targets) ||
+    targets.length !== 2 ||
+    response.names_left?.length ||
+    response.names_not_listed
   )
     return "";
+  const names = [lookup.name, lookup.other];
+  const matches = [];
+  const indices = new Set();
+  for (const [i, target] of targets.entries()) {
+    const ids = target?.definition_indices;
+    if (
+      target?.name !== names[i] ||
+      target?.status !== "resolved" ||
+      target?.resolved_by ||
+      target?.ambiguous ||
+      target?.candidates?.length ||
+      target?.truncated ||
+      target?.partial ||
+      !Array.isArray(ids) ||
+      ids.length !== 1 ||
+      ![0, 1].includes(ids[0]) ||
+      indices.has(ids[0])
+    )
+      return "";
+    indices.add(ids[0]);
+    const evidence = tracebackEvidence(
+      { ...lookup, name: names[i] },
+      { ...response, definitions: [units[ids[0]]] },
+      repo,
+      token,
+    );
+    if (!evidence) return "";
+    matches.push(evidence);
+  }
+  const [first, second] = matches;
+  if (first.id === second.id || first.path === second.path || first.matches === second.matches) return "";
   const hit = first.matches ? first : second;
-  return `Loom traceback candidate. Verify the indexed line locally.\n- ${hit.name} ${hit.path}:${lookup.traceback.line}`;
+  const location = JSON.stringify({ name: hit.name, path: hit.path, line: lookup.traceback.line });
+  return "Loom numbered source. One of two definitions matches this exception at the reported line.\n" + location;
 }
 
 function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.edit_context") {
+    if (lookup.traceback) return tracebackText(lookup, response, repo, token);
     if (lookup.localRead) return editPointer(lookup.name, response, token);
     if (lookup.definitions) return definitionPathPointer(lookup, response, token);
     const flow = response.flow;
@@ -386,11 +414,8 @@ async function main() {
           overlap: focus.overlap,
         })
       : null;
-  let text = lookup.traceback
-    ? await tracebackText(lookup, res, repo, options, until)
-    : sent
-      ? sent.text
-      : renderLookup(lookup, body, res, repo, token);
+  let text = sent ? sent.text : renderLookup(lookup, body, res, repo, token);
+  if (lookup.traceback && Date.now() >= until) text = "";
   if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {

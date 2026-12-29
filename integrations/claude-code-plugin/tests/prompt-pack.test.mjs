@@ -1585,17 +1585,17 @@ test("compact traceback questions send only the two Python function names", () =
     'My stack trace reports ValueError("bad width") on line 7 in either scan_row or read_row. Which file contains the raise at that line?',
   ]) {
     const lookup = codeLookup(prompt, "", plan);
-    assert.equal(lookup?.op, "code.symbol", prompt);
+    assert.equal(lookup?.op, "code.edit_context", prompt);
     assert.equal(lookup.name, "scan_row");
     assert.equal(lookup.other, "read_row");
     const body = lookupBody({ org: "o", namespace: "code-x" }, lookup, { token: "" });
-    assert.equal(body.name, "scan_row");
+    assert.deepEqual(body.names, ["scan_row", "read_row"]);
+    assert.equal("name" in body, false);
     assert.equal(body.source_mode, "numbered");
-    assert.equal(body.include_body, true);
-    assert.equal(body.include_relationships, false);
-    assert.equal(body.reply_chars, 4096);
+    assert.equal(body.include_related_source, false);
+    assert.equal(body.reply_chars, 8192);
     assert.equal("token_budget" in body, false);
-    assert.doesNotMatch(JSON.stringify(body), /read_row|bad width|ValueError|traceback|line|report|query/iu);
+    assert.doesNotMatch(JSON.stringify(body), /bad width|ValueError|traceback|line|report|query/iu);
     assert.equal(codeLookup(prompt, "")?.op, "code.search");
   }
   for (const prompt of [
@@ -1624,4 +1624,31 @@ test("compact traceback questions send only the two Python function names", () =
     report.replace("bad width", "x".repeat(400)) + " " + question,
   ])
     assert.equal(codeLookup(prompt, "secret_name", plan), null, prompt);
+});
+
+test("compact traceback comparisons do not take over unrelated lookup routes", () => {
+  const plan = { compact: true };
+  for (const [question, op, name] of [
+    ["Where is read_row defined? The traceback points to line 7.", "code.symbol", "read_row"],
+    ["Who calls scan_row? The traceback mentions line 7.", "code.callers", "scan_row"],
+    ["Fix src/cart.py:80 and resolve the traceback at line 80.", "code.symbol", "src/cart.py:80"],
+    [
+      'Traceback (most recent call last):\n  File "src/grid.py", line 31, in draw\nValueError: bad width\nWhy is the renderer passing an invalid width?',
+      "code.search",
+      undefined,
+    ],
+  ]) {
+    const lookup = codeLookup(question, "", plan);
+    assert.equal(lookup?.op, op, question);
+    assert.equal(lookup?.name, name, question);
+  }
+});
+test("compact traceback comparisons outside the supported syntax cannot become a search", () => {
+  for (const question of [
+    "Traceback: ValueError: bad width at #7. The candidates are scan_row and read_row. Which file matches?",
+    'line  7 raised ValueError("bad width"). It came from either scan_row or read_row. Which file matches?',
+    'A traceback shows "bad width". Which of scan_row and read_row failed?',
+    "Traceback: #7 in scan_row or read_row. Which file is it?",
+  ])
+    assert.equal(codeLookup(question, "", { compact: true }), null, question);
 });
