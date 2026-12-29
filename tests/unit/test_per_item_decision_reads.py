@@ -9,6 +9,7 @@ and check flags only when said in the item it governs from."""
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1431,15 +1432,15 @@ async def test_a_collections_mirror_is_kept_until_this_process_registers_one(
 # --- the audit row of a sensitive read ----------------------------------------------------
 
 # The labels the audit row of a sensitive read of a per-item decision carries: the entry of
-# the item of the mirror its reader's list check admitted, which `audit.list` checks each of
-# its readers against.
+# the item of the mirror its reader's list check admitted, by the SHA-256 of its address,
+# which `audit.list` checks each of its readers against.
 ITEM_LABELS = [
     {
         "namespace": f"{COLLECTION}~derived",
         "input_namespaces": [],
         "label_set_id": 0,
         "reach_removed": [],
-        "items": [{"mirror": MIRROR, "source_uri": ITEM}],
+        "items": [{"mirror": MIRROR, "address_sha256": hashlib.sha256(ITEM.encode()).hexdigest()}],
     }
 ]
 

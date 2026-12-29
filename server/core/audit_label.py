@@ -31,23 +31,28 @@ the current list of the item it governs from admits reads it
 (docs/architecture/decision-lineage.md, Per-item decisions), while the audit row of its
 read is filed under the collection. So that row carries, beside the decision's own label,
 the entry of that item (`item_entry`, `per_item_field`): an entry of the collection's
-shadow with no label set, and the item, its mirror and its address there, under `ITEMS`. A
+shadow with no label set, and the item under `ITEMS` by its mirror and the SHA-256 of its
+address there. An address can hold an upstream title's words, a person's name among them,
+and the audit row outlives the item and every erasure, so the row stores no address. A
 reader is served the row only when the current list of every item such an entry names
-admits it, checked as a label's per-item entries are checked (`label_scope.item_check`),
-for a request that serves the per-item rows its check admits and that is its caller's own
-read under no audience, the one read a per-item decision is served to
-(`install_copies_check`); a check that cannot answer, or no check, serves the row to
-nobody. The item rides a label entry so that a build that does not read `ITEMS` judges it
-by its columns, which no label scope admits, serves the row to nobody, and serves no
-reader the entry (`without_labels`).
+admits it: the item is found again among its mirror's copies by that hash
+(`install_item_addresses`) and checked as a label's per-item entries are checked
+(`label_scope.item_check`), for a request that serves the per-item rows its check admits
+and that is its caller's own read under no audience, the one read a per-item decision is
+served to (`install_copies_check`). An item no copy is found for, a check that cannot
+answer, or no check, serves the row to nobody. The item rides a label entry so that a
+build that does not read `ITEMS` judges it by its columns, which no label scope admits,
+serves the row to nobody, and serves no reader the entry (`without_labels`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -65,8 +70,11 @@ log = logging.getLogger(__name__)
 # The subject field that holds the labels of the rows an audit row names.
 FIELD: Final = "row_labels"
 # The key of a label entry that holds the items a per-item decision is read through
-# (`item_entry`): each item's mirror and its address there.
+# (`item_entry`): each item's mirror and the SHA-256 of its address there.
 ITEMS: Final = "items"
+# The key of an item of `ITEMS` that names its address, by its hash (`address_sha256`).
+_ADDRESS: Final = "address_sha256"
+_SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
 # The columns that identify a noted row to an audit subject that names it.
 _IDENTIFIERS: Final = ("memory_key", "memory_id", "source_uri", "doc_id", "content_sha256")
 # Set inside `unnoted`: the rows written there are noted for no audit row.
@@ -109,30 +117,44 @@ def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str
     return {FIELD: labels}
 
 
+def address_sha256(address: str) -> str:
+    """The hex SHA-256 of `address`, its UTF-8 as stored, never normalized: the hash an
+    audit row names a document by (`removal_audit.address_sha256`)."""
+    return hashlib.sha256(address.encode("utf-8")).hexdigest()
+
+
+class NamedItem(NamedTuple):
+    """An item an entry of `ITEMS` names: its mirror and the SHA-256 of its address."""
+
+    mirror: str
+    address_sha256: str
+
+
 def item_entry(collection: str, mirror: str, item: str) -> dict[str, Any]:
     """The label entry of `item`, the address in `collection`'s `mirror` of the item a
     per-item decision is read through (`decision_mirror.governing_item`), for the audit
     row, filed under `collection`, of a read of that decision: an entry of the
     collection's shadow, where a row derived from the item is stored, with no label set
-    and the item under `ITEMS`. A reader is served the row only once the item's current
-    list admits it (`served`). A build that does not read `ITEMS` judges the entry by its
-    columns, which no label scope admits, so it serves the row to nobody."""
+    and the item under `ITEMS` by its mirror and the SHA-256 of its address, which may
+    hold an upstream title's words. A reader is served the row only once the item's
+    current list admits it (`served`). A build that does not read `ITEMS` judges the
+    entry by its columns, which no label scope admits, so it serves the row to nobody."""
     return {
         "namespace": naming.shadow_of(collection),
         "input_namespaces": [],
         "label_set_id": 0,
         "reach_removed": [],
-        ITEMS: [{"mirror": mirror, "source_uri": item}],
+        ITEMS: [{"mirror": mirror, _ADDRESS: address_sha256(item)}],
     }
 
 
 def per_item_field(
-    row: object, collection: str, mirror: str, item: str = ""
+    row: object, collection: str, mirror: str, item: str
 ) -> dict[str, list[dict[str, Any]]]:
     """`subject_field(row)` for the audit row, filed under `collection`, of a read of
     `row`, a per-item decision of `collection`'s `mirror` read through `item`: with the
     entry of that item (`item_entry`) beside the row's own label, so that only a reader
-    the item's current list admits is served the row. With no `item`, the read of any
+    the item's current list admits is served the row. With `item` '', the read of any
     other row: `subject_field(row)` alone."""
     field = subject_field(row)
     if item:
@@ -235,7 +257,7 @@ class _Entries(NamedTuple):
     (`item_entry`) with the collections those entries are filed for."""
 
     labels: list[Mapping[str, Any]]
-    items: frozenset[ItemRef]
+    items: frozenset[NamedItem]
     collections: frozenset[str]
 
 
@@ -259,7 +281,7 @@ def _entries(subject: str) -> _Entries | None:
     ):
         return None
     labels: list[Mapping[str, Any]] = []
-    items: set[ItemRef] = set()
+    items: set[NamedItem] = set()
     collections: set[str] = set()
     for entry in entries:
         if ITEMS not in entry:
@@ -272,19 +294,24 @@ def _entries(subject: str) -> _Entries | None:
     return _Entries(labels, frozenset(items), frozenset(collections))
 
 
-def _items(entries: Any) -> frozenset[ItemRef] | None:
+def _items(entries: Any) -> frozenset[NamedItem] | None:
     """The items an entry's `ITEMS` names; None for none, and when one of them names no
-    mirror or no address."""
+    mirror or no address hash."""
     if not isinstance(entries, list) or not entries:
         return None
-    items: set[ItemRef] = set()
+    items: set[NamedItem] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             return None
-        mirror, uri = entry.get("mirror"), entry.get("source_uri")
-        if not (isinstance(mirror, str) and mirror and isinstance(uri, str) and uri):
+        mirror, digest = entry.get("mirror"), entry.get(_ADDRESS)
+        if not (
+            isinstance(mirror, str)
+            and mirror
+            and isinstance(digest, str)
+            and _SHA256_HEX.fullmatch(digest)
+        ):
             return None
-        items.add(ItemRef(mirror, uri))
+        items.add(NamedItem(mirror, digest))
     return frozenset(items)
 
 
@@ -323,6 +350,12 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
 # served.
 _copies_check: Callable[[Sequence[str]], bool] | None = None
 
+# The items (`ItemRef`) of the copies whose mirror and address hash an entry names
+# (`NamedItem`): what the check reads each named item as. The knowledge plane installs it at
+# boot (`install_item_addresses`); without one no such row is served.
+ItemAddresses = Callable[[str, Sequence[NamedItem]], Awaitable[Collection[ItemRef]]]
+_item_addresses: ItemAddresses | None = None
+
 
 def install_copies_check(fn: Callable[[Sequence[str]], bool]) -> None:
     """Set the check of whether a request reads per-item decisions at all."""
@@ -330,25 +363,35 @@ def install_copies_check(fn: Callable[[Sequence[str]], bool]) -> None:
     _copies_check = fn
 
 
+def install_item_addresses(fn: ItemAddresses) -> None:
+    """Set the read of the copies an entry's items name."""
+    global _item_addresses
+    _item_addresses = fn
+
+
 async def _items_admitted(
-    org: str, collections: Sequence[str], items: Sequence[ItemRef]
-) -> frozenset[ItemRef]:
-    """The items of `items`, read through by per-item decisions of `collections`, whose
-    current list admits the current request, by the check a label's per-item entries are
-    read through (`label_scope.item_check`), under no wider per-item scope than the
-    request's: none for a request that does not serve the per-item rows its check admits
-    (`per_item_scope.current`, `label_scope.request_mode`), nor for one a per-item
-    decision of `collections` is not read by (`_copies_check`). The check marks nothing
-    and runs as private work, as a per-item decision's check does
+    org: str, collections: Sequence[str], named: Sequence[NamedItem]
+) -> frozenset[NamedItem]:
+    """The items of `named`, read through by per-item decisions of `collections`, whose
+    current list admits the current request: each read as the copy of its mirror whose
+    address it names by hash (`_item_addresses`), by the check a label's per-item entries
+    are read through (`label_scope.item_check`), under no wider per-item scope than the
+    request's. The empty set for a request that does not serve the per-item rows its check
+    admits (`per_item_scope.current`, `label_scope.request_mode`), and for one a per-item
+    decision of `collections` is not read by (`_copies_check`). The read and the check
+    mark nothing and run as private work, as a per-item decision's check does
     (`decision_mirror.admit`), so a refusal adds nothing to the answer's `Server-Timing`;
     the request is marked as one that read a mirror once an item is admitted, and none is
-    admitted outside a request, where no answer can be marked. None with no check
-    installed, and none when the check could not verify its answer or failed."""
-    check, copies = label_scope.item_check(), _copies_check
+    admitted outside a request, where no answer can be marked. The empty set, too, with
+    no check or no read of the copies installed, and when the check could not verify its
+    answer or the read or the check failed; an item no copy is found for is never
+    admitted."""
+    check, copies, addresses = label_scope.item_check(), _copies_check, _item_addresses
     scope = per_item_scope.current()
     if (
         check is None
         or copies is None
+        or addresses is None
         or scope.items is not Items.ADMITTED
         or label_scope.request_mode() is not Rows.ADMITTED
         or not copies(collections)
@@ -362,12 +405,14 @@ async def _items_admitted(
             label_scope.per_item_ceiling(Rows.NONE),
             private_work(),
         ):
-            found = await check(org, items)
+            items = sorted(set(await addresses(org, named)))
+            found = await check(org, items) if items else None
     except Exception as e:  # noqa: BLE001 — an item no check verified lists its rows to no one
         log.warning("audit item check of org %s failed: %s", log_value(org), error_summary(e))
     if found is None or not found.admitted or not request_work.mark_mirrored():
         return frozenset()
-    return found.admitted
+    admitted = {NamedItem(i.mirror, address_sha256(i.source_uri)) for i in found.admitted}
+    return frozenset(admitted.intersection(named))
 
 
 # What starts a `derived_from` reference to a document, which may name a per-item item.
@@ -409,9 +454,9 @@ def _drop_documents(fields: dict[str, Any]) -> bool:
 
 def without_labels(subject: str) -> str:
     """A stored subject as a reader is served it: without `FIELD`, which names the shadow a
-    row is stored in, the namespaces of its label and the mirror and address of an item a
-    per-item decision is read through. A subject without the field is returned as stored,
-    byte for byte."""
+    row is stored in, the namespaces of its label and the mirror and address hash of an
+    item a per-item decision is read through. A subject without the field is returned as
+    stored, byte for byte."""
     if FIELD not in subject:
         return subject
     try:

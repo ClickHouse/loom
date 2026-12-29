@@ -972,12 +972,12 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
 
 
 async def _audit_sensitive_get(
-    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str = ""
+    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str
 ) -> None:
     """The `memory.sensitive_read` row of a read of a `high` row, filed under `namespace`.
     `governed_by`: the item of `input`'s namespace, a mirror, that the per-item decision
     read governs from, which the row names so only a reader that item's list admits is
-    served it (`audit_label.per_item_field`)."""
+    served it (`audit_label.per_item_field`); '' for any other row."""
     if str(getattr(row, "sensitivity", "") or "") == "high":
         from server.observability import audit as _audit
 

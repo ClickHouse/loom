@@ -2125,7 +2125,12 @@ the current list of the item it governs from admits reads it
 without a time field, `memory.history`) is filed under the collection. So that row's
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
-item's mirror and its address there.
+item's mirror and the SHA-256 of its address there (`address_sha256`). The row stores no
+address: an address can end in an upstream title's words, a person's name among them, and
+the audit log outlives the item and every erasure. A reader finds the item again among the
+mirror's copies by that hash (`item_check.addresses`), a statement that reads the address
+of every copy of the mirror, and an item no copy hashes to, a purged one, is served to
+nobody.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

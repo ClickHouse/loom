@@ -27254,7 +27254,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.sensitive_read` row of a read of a per-item decision by key, by id or
       through its history, filed under the collection, carries in `row_labels` an entry
       of the collection's shadow with no label set and, under `items`, the mirror and the
-      address of the item the decision governs from
+      SHA-256 of the address of the item the decision governs from
       ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
       `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
       serve that row only to a caller the item's current list admits, and never the
