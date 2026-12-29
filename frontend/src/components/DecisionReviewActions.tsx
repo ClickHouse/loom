@@ -16,7 +16,7 @@ import { chipLabel, flagGroups } from "../lib/checkFlags";
 import { ORIGIN_WORDS, isDiscussion } from "../lib/decisionWords";
 import { ApiError } from "../lib/errors";
 import { refusalLine } from "../lib/errorWords";
-import { keptItems } from "../lib/labelWords";
+import { drawnFromLine } from "../lib/labelWords";
 import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
 import { BEING_UPDATED, queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
@@ -84,8 +84,8 @@ const drawnFromItems = (e: unknown): e is ApiError =>
   e instanceof ApiError && e.detail.reason === "derived_from_mirror";
 /** "Drawn from: …", the documents such a refusal names (at most `write_label_max_items`,
  *  counted in `items_total`), only to a person every one of their lists admits. */
-const drawnFromLine = (e: ApiError) =>
-  keptItems(e.detail.items as string[] | undefined, e.detail.items_total as number | undefined);
+const refusalDrawnFrom = (e: ApiError) =>
+  drawnFromLine(e.detail.items as string[] | undefined, e.detail.items_total as number | undefined);
 
 export interface ReviewFields {
   review_actions?: string[];
@@ -593,8 +593,8 @@ export function linkedWords(people: ReviewedPeople, name: PersonField): string {
  *  `onClose(saved)` reads the decision again once something was saved. The first change
  *  sends the correction's dry run (`onPreview`) once, never at open, on a later change or on
  *  a save, since whether the text may be stored depends on what the person read, not on the
- *  text: a dry run refused as drawn from restricted documents says so before the save, and
- *  any other answer says nothing. */
+ *  text: a dry run refused as drawn from restricted documents says so until a save succeeds,
+ *  and any other answer says nothing. */
 function EditDialog({
   org,
   namespace,
@@ -620,7 +620,7 @@ function EditDialog({
   const [was, setWas] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Set once the dry run is sent; aborted when the editor closes.
+  // Set once the dry run is sent; aborted when the editor closes or a save succeeds.
   const preview = useRef<AbortController | null>(null);
   // The dry run refused the text as drawn from restricted documents.
   const [notice, setNotice] = useState(false);
@@ -664,7 +664,7 @@ function EditDialog({
     } catch (e) {
       if (stop.signal.aborted || !drawnFromItems(e)) return; // the save answers any other refusal
       setNotice(true);
-      setDrawnFrom(drawnFromLine(e));
+      setDrawnFrom(refusalDrawnFrom(e));
     }
   };
   const set = (name: keyof Draft) => (value: string) => {
@@ -678,6 +678,10 @@ function EditDialog({
     setError(null);
     try {
       const people = await onSave(changed);
+      // Saved: neither what the dry run said nor an answer still to come applies.
+      preview.current?.abort();
+      setNotice(false);
+      setDrawnFrom(null);
       const sent = (["decision_maker", "owner"] as const).filter((name) => changed[name] !== undefined);
       if (sent.length === 0) onClose(true);
       else setSaved({ people, sent });
@@ -690,7 +694,7 @@ function EditDialog({
         onRefused();
       } else if (drawnFromItems(e)) {
         setError(DRAWN_FROM_ITEMS_LINE);
-        setDrawnFrom(drawnFromLine(e));
+        setDrawnFrom(refusalDrawnFrom(e));
       } else setError(refusalLine(e));
     }
   };

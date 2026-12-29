@@ -229,7 +229,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `content_sha256` | `str` |  |
 | `status` | `str` | The decision's status: active, or rejected after a reject. |
 | `confirmation` | `Confirmation` | The decision's confirmation after the action. |
-| `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none (a decline, which writes none). |
+| `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none (a decline or a dry run, which write none). |
 | `actor` | `str` | Who that record names: `human:<subject>` for a person, `process:<subject>` for a service account, whose confirm is recorded as a process's check. |
 | `check_flags_reviewed` | `int` | How many open check flags this confirm or correction marked as checked. |
 | `sha256_before` | `str` | The content_sha256 the action was taken on (the hash you sent; for withdraw and decline, the row's hash when it was read). |
@@ -237,8 +237,8 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
 | `review_rule` | `Literal['', 'writer', 'participant']` | On a per-item decision, what let you review it: `writer` (you write its collection) or `participant` (you took part in the item it governs from); the list of that item admits you either way. '' for a confirm you make as a person who took… |
-| `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
-| `dry_run` | `bool` | Echoes the input's dry_run: nothing was stored, and the other fields describe the decision as it stands. |
+| `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise and for a dry run. |
+| `dry_run` | `bool` | Echoes the input's dry_run: nothing was stored, and the other fields describe the decision as it stands, its people fields left out (`stored_people` is null). |
 
 ## `decision.review_queue`
 

@@ -795,14 +795,6 @@ async def test_review_text_drawn_from_another_item_is_refused_whatever_its_list_
     assert world.counted == [("refused", "person")]
 
 
-def test_a_refusal_naming_items_without_a_total_counts_the_items_named() -> None:
-    """Fails when a refusal given items and no total sends a count of 0 beside them, or a
-    count with no items."""
-    detail = DerivedFromMirrorError("x", namespaces=(), items=["a", "b"]).to_detail()
-    assert (detail["items"], detail["items_total"]) == (["a", "b"], 2)
-    assert "items_total" not in DerivedFromMirrorError("x", namespaces=()).to_detail()
-
-
 async def test_review_text_of_a_decision_read_through_no_item_is_refused_for_any_read(
     world: World, person_read: Any
 ) -> None:

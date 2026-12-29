@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Withheld } from "../api/labels";
-import { keptItems, keptRowLine, keptSaveNotice } from "./labelWords";
+import { drawnFromLine, keptRowLine, keptSaveNotice } from "./labelWords";
 
 // The notice before a kept save names at most three items and counts the rest, from the
 // items the server names and the total it counts, which a lower item limit can leave apart.
@@ -16,7 +16,7 @@ const notice = (drawsOn: string) =>
   `Saves privately, for you only: it draws on ${drawsOn}, which not every reader of team may open.`;
 
 // The server names at most `write_label_max_items` items and counts them all.
-describe("keptItems", () => {
+describe("drawnFromLine", () => {
   it.each([
     [["Q3 plan"], undefined, "Drawn from: Q3 plan"],
     [["Q3 plan", "Pricing"], 2, "Drawn from: Q3 plan, Pricing"],
@@ -24,7 +24,7 @@ describe("keptItems", () => {
     [[], 3, null],
     [null, undefined, null],
   ])("names the items and counts the rest (%#)", (items, total, line) => {
-    expect(keptItems(items, total)).toBe(line);
+    expect(drawnFromLine(items, total)).toBe(line);
   });
 });
 

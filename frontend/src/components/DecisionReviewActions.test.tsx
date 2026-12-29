@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -128,6 +128,18 @@ const RECORD = {
   due: "2026-12-01",
   made_at: "2026-11-03T14:12:00Z",
 };
+
+// A document a refusal of review text drawn from restricted documents names.
+const PLAN = "knowledge:acl-0123456789abcdef01234567/https://docs.example.com/plan";
+// That refusal, naming `items` when given; the server names at most `write_label_max_items`
+// documents and counts them all.
+const drawn = (items?: string[]) =>
+  new ApiError({
+    status: 422,
+    code: "VALIDATION_FAILED",
+    message: "Save it with memory.set.",
+    detail: { reason: "derived_from_mirror", namespaces: [], ...(items ? { items, items_total: 3 } : {}) },
+  });
 
 afterEach(() => {
   cleanup();
@@ -376,29 +388,20 @@ describe("DecisionReviewActions", () => {
   });
 
   it("says before the save that the text may draw on restricted documents, naming them only when served", async () => {
-    const plan = "knowledge:acl-0123456789abcdef01234567/https://docs.example.com/plan";
-    const drawn = (items?: string[]) =>
-      new ApiError({
-        status: 422,
-        code: "VALIDATION_FAILED",
-        message: "Save it with memory.set.",
-        // The server names at most `write_label_max_items` documents and counts them all.
-        detail: { reason: "derived_from_mirror", namespaces: [], ...(items ? { items, items_total: 3 } : {}) },
-      });
     vi.mocked(readDecision).mockResolvedValue(RECORD);
-    vi.mocked(previewCorrection).mockRejectedValue(drawn([plan]));
-    vi.mocked(reviewDecision).mockRejectedValue(drawn([plan]));
+    vi.mocked(previewCorrection).mockRejectedValue(drawn([PLAN]));
+    vi.mocked(reviewDecision).mockRejectedValue(drawn([PLAN]));
     show({ review_actions: ["confirm", "correct"] });
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
     await userEvent.type(await screen.findByLabelText("Outcome"), "!");
     expect(await screen.findByRole("status")).toHaveTextContent(EDIT_DRAWN_FROM_ITEMS_NOTICE);
-    expect(screen.getByText(`Drawn from: ${plan} and 2 more`)).toBeInTheDocument();
+    expect(screen.getByText(`Drawn from: ${PLAN} and 2 more`)).toBeInTheDocument();
     expect(await axeViolations(document.body)).toEqual([]);
     // The save is still offered: the reads may leave the window first.
     await userEvent.click(screen.getByRole("button", { name: "Save and confirm" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(DRAWN_FROM_ITEMS_LINE);
     expect(screen.queryByText(EDIT_DRAWN_FROM_ITEMS_NOTICE)).toBeNull();
-    expect(screen.getByText(`Drawn from: ${plan} and 2 more`)).toBeInTheDocument();
+    expect(screen.getByText(`Drawn from: ${PLAN} and 2 more`)).toBeInTheDocument();
     cleanup();
     vi.mocked(previewCorrection).mockRejectedValue(drawn());
     show({ review_actions: ["confirm", "correct"] });
@@ -408,15 +411,9 @@ describe("DecisionReviewActions", () => {
     expect(screen.queryByText(/^Drawn from:/)).toBeNull();
   });
 
-  it("aborts the dry run when the editor closes, and says nothing once it answers", async () => {
-    let refuse: (e: unknown) => void = () => {};
+  it("aborts the dry run when the editor closes", async () => {
     vi.mocked(readDecision).mockResolvedValue(RECORD);
-    vi.mocked(previewCorrection).mockImplementationOnce(
-      () =>
-        new Promise<ReviewResult>((_, reject) => {
-          refuse = reject;
-        }),
-    );
+    vi.mocked(previewCorrection).mockReturnValueOnce(new Promise<ReviewResult>(() => {}));
     show({ review_actions: ["confirm", "correct"] });
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
     await userEvent.type(await screen.findByLabelText("Outcome"), "!");
@@ -426,19 +423,47 @@ describe("DecisionReviewActions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(signal.aborted).toBe(true);
-    // The refusal lands after the close, as one the abort did not stop in time.
-    refuse(
-      new ApiError({
-        status: 422,
-        code: "VALIDATION_FAILED",
-        message: "Save it with memory.set.",
-        detail: { reason: "derived_from_mirror", namespaces: [] },
-      }),
-    );
+  });
+
+  it("says nothing of a refused dry run once a save that sent a person succeeds, nor of one answered after it", async () => {
+    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(previewCorrection).mockRejectedValue(drawn([PLAN]));
+    vi.mocked(reviewDecision).mockResolvedValue({
+      ...result(false),
+      stored_people: { owner: "carl@acme.com", owner_basis: "reviewed", unlinked: [] },
+    });
+    // The Done view stays open on what the save linked, with no word of the refusal.
+    const savedOwner = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Save and confirm" }));
+      await screen.findByRole("button", { name: "Done" });
+      expect(screen.getByRole("status")).toHaveTextContent(LINKED);
+      expect(screen.queryByText(EDIT_DRAWN_FROM_ITEMS_NOTICE)).toBeNull();
+      expect(screen.queryByText(/^Drawn from:/)).toBeNull();
+    };
+    show({ review_actions: ["confirm", "correct"] });
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
-    await screen.findByLabelText("Outcome");
+    await userEvent.type(await screen.findByLabelText("Owner"), "a");
+    expect(await screen.findByRole("status")).toHaveTextContent(EDIT_DRAWN_FROM_ITEMS_NOTICE);
+    await savedOwner();
+    cleanup();
+    // A dry run still unanswered when the save succeeds is aborted, and its late refusal,
+    // one the abort did not stop in time, says nothing.
+    let refuse: (e: unknown) => void = () => {};
+    vi.mocked(previewCorrection).mockImplementationOnce(
+      () =>
+        new Promise<ReviewResult>((_, reject) => {
+          refuse = reject;
+        }),
+    );
+    show({ review_actions: ["confirm", "correct"] });
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    await userEvent.type(await screen.findByLabelText("Owner"), "a");
+    const signal = vi.mocked(previewCorrection).mock.lastCall?.[4] as AbortSignal;
+    await savedOwner();
+    expect(signal.aborted).toBe(true);
+    await act(async () => refuse(drawn([PLAN])));
+    expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
     expect(screen.queryByText(EDIT_DRAWN_FROM_ITEMS_NOTICE)).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("says nothing before the save for a dry run refused otherwise, as by a server a release behind", async () => {

@@ -532,24 +532,23 @@ class DerivedFromMirrorError(ValidationError):
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
     entries, which it cannot carry, and decision or review text per-item reads attribute.
     A write that stores content takes such reads into its per-item entries instead
-    (`PerItemLabelOverLimitError` past the most one row carries). `items` names, as
-    `derived_from` does, the documents review text of a decision stored in a mirror drew on
-    beside the decision's own, at most `write_label_max_items` of them, and `items_total`
-    counts them all (`len(items)` unless given), both sent only to a caller every one of
-    their lists admits."""
+    (`PerItemLabelOverLimitError` past the most one row carries). `items` holds the
+    documents review text of a decision stored in a mirror drew on beside the decision's
+    own, named as `derived_from` names them, at most `write_label_max_items` of them, and
+    the count of them all: sent as `items` and `items_total`, and given only for a caller
+    every one of their lists admits."""
 
     def __init__(
         self,
         message: str,
         *,
         namespaces: Sequence[str],
-        items: Sequence[str] | None = None,
-        items_total: int | None = None,
+        items: tuple[Sequence[str], int] | None = None,
     ) -> None:
         named: dict[str, Any] = {}
         if items is not None:
-            total = len(items) if items_total is None else items_total
-            named = {"items": list(items), "items_total": total}
+            names, total = items
+            named = {"items": list(names), "items_total": total}
         super().__init__(
             message, reason="derived_from_mirror", namespaces=list(namespaces), **named
         )

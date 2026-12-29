@@ -2,10 +2,11 @@
 server that requires a token (`per_item_writes`): the decision is stored in `eng`'s mirror
 and read through `P`, whose list names x and l, and x, a writer of `eng`, reviews it.
 
-x's correction drawn from `P` alone is the decision's next version in the mirror, with no
-copy anywhere else: x and l read it, and r, who reads `eng` but is not on `P`'s list,
-reads no decision before or after. Its dry run, sent first, answers the decision as it
-stands and changes no row, record, review, label set, item set or run read. Once x also
+x's correction drawn from `P` alone, of the outcome or of a people field (the due date),
+is the decision's next version in the mirror, with no copy anywhere else: x and l read it,
+and r, who reads `eng` but is not on `P`'s list, reads no decision before or after. Its dry
+run, sent first, answers the decision as it stands and changes no row, record, review,
+label set, item set or run read. Once x also
 read `Q`, the correction and its dry run are refused 422 `derived_from_mirror`, naming
 `Q` to x, whom its list admits, and write nothing; `dry_run` with another action is
 refused before anything is written. The cases read the stored rows from ClickHouse, so
@@ -46,6 +47,8 @@ OUTCOME = "Raise list prices four percent next quarter"
 CORRECTED = "Hold list prices until the audit closes"
 # How the corrected outcome reads inside the decision's statement.
 CORRECTED_TAIL = "until the audit closes"
+# The due date a correction sets on the decision, which was mined with none.
+DUE = "2027-03-31"
 
 # What a dry run leaves as it was: each live row of the decision's key, its records and its
 # review records, then the org's label sets, item sets and run reads.
@@ -113,7 +116,8 @@ async def _post(w: PerItemWorld, who: str, op: str, body: dict[str, Any]) -> htt
 
 
 def _correction(memory_id: str, sha: str, **more: Any) -> dict[str, Any]:
-    """`decision.review`'s correction of the outcome to `CORRECTED`, over the content `sha`."""
+    """`decision.review`'s correction of the outcome to `CORRECTED`, over the content `sha`;
+    `more` adds to the body or replaces its `fields`."""
     return {
         "namespace": ENG,
         "memory_id": memory_id,
@@ -169,6 +173,35 @@ async def test_a_correction_drawn_from_its_own_item_is_the_next_version_for_its_
     assert CORRECTED_TAIL in stored["rows"][0]["value"]
     reviews = [(r["namespace"], r["action"], r["actor"]) for r in stored["reviews"]]
     assert reviews == [(w.p.mirror, "correct", out["actor"])]
+
+
+async def test_a_due_date_drawn_from_its_own_item_is_the_next_version_for_its_lists_readers(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when a correction of a people field, the due date, drawn only from the
+    decision's own item is refused, stored anywhere but the decision's row in the mirror,
+    answered without the date it stored, or served to a reader of the collection the
+    item's list leaves out."""
+    w = writes.w
+    key, mid = await _mined(w)
+    await writes.read(w.item_p)
+    before = await _by_id(w, "xw", mid)
+    assert before.get("due") is None, before
+    body = _correction(mid, before["content_sha256"], fields={"due": DUE})
+    out = await w.ok("xw", "decision.review", body)
+    await drain()  # the work that follows the version's write, before it is read back
+    assert out["changed"] and out["version"] > before["version"], out
+    assert (out["stored_people"]["due"], out["stored_people"]["due_basis"]) == (DUE, "reviewed")
+    for who in ("xw", "l"):
+        got = await _by_id(w, who, mid)
+        served_as = (got["found"], got["namespace"], got["access"], got["memory_key"])
+        assert served_as == (True, ENG, "per_item", key), (who, got)
+        assert (got["version"], got["due"]) == (out["version"], DUE), (who, got)
+    assert (await _by_id(w, "r", mid))["found"] is False
+    stored = await _state(w, key)
+    assert [(r["namespace"], r["user_id"]) for r in stored["rows"]] == [(w.p.mirror, "-")]
+    reviews = [(r["namespace"], r["action"]) for r in stored["reviews"]]
+    assert reviews == [(w.p.mirror, "correct")]
 
 
 async def test_text_drawn_from_another_item_is_refused_and_writes_nothing(

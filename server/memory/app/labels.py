@@ -964,24 +964,21 @@ async def refuse_drawn_from_other_items(
     others = sorted({e.item for e in found.entries if e.item != read_through})
     if not others:
         return
-    shown = others[: int(settings.write_label_max_items)]
-    named = [_item_ref(i) for i in shown] if await _caller_admitted(ctx.org, others) else None
-    _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT, items=named, items_total=len(others))
+    if not await _caller_admitted(ctx.org, others):
+        _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT)
+    named = [_item_ref(i) for i in others[: int(settings.write_label_max_items)]]
+    _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT, items=(named, len(others)))
 
 
 def _refuse_drawn(
-    ctx: WriteContext,
-    text: str,
-    *,
-    items: Sequence[str] | None = None,
-    items_total: int | None = None,
+    ctx: WriteContext, text: str, *, items: tuple[Sequence[str], int] | None = None
 ) -> NoReturn:
-    """422 `derived_from_mirror` with `text`, and `items` with `items_total` when the
-    items are named, counted as a refused write drawn from a mirror unless it is a dry run,
-    which stores nothing."""
+    """422 `derived_from_mirror` with `text` and, for a caller who may be told, `items`:
+    the items named and the count of them all. Counted as a refused write drawn from a
+    mirror unless it is a dry run, which stores nothing."""
     if not ctx.dry_run:
         metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(text, namespaces=(), items=items, items_total=items_total)
+    raise DerivedFromMirrorError(text, namespaces=(), items=items)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:

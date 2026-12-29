@@ -145,7 +145,7 @@ async def test_text_drawn_from_another_item_is_refused_and_nothing_is_written(
     mined: _Marks, text: _Text
 ) -> None:
     """Fails when a correction or a confirm's note that the reads attribute to another
-    item, whose list leaves out a reader of the decision, writes anything first."""
+    item writes anything first."""
     text.refusal = DerivedFromMirrorError(labels.DECISION_FROM_OTHER_ITEMS_TEXT, namespaces=())
     with pytest.raises(DerivedFromMirrorError):
         await _correct(outcome="Keep the in-process cache at 80 MB")
