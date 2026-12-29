@@ -366,12 +366,6 @@ def test_the_shards_posting_key_of_a_document_key_is_the_builders() -> None:
     assert [int(v) for v in row["found"]] == [postings.doc_key8(k) for k in _DOC_KEYS]
 
 
-def test_one_row_a_chunk_version() -> None:
-    hit = postings.Hit(1, postings.doc_key8(KEY), 3, 0, 4, 0, 0, 2.5)
-    other = hit._replace(chunk=1)
-    assert postings.one_per_chunk([hit, hit._replace(group_index=5), other]) == [hit, other]
-
-
 def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

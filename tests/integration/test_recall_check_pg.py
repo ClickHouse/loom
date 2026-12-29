@@ -23,7 +23,7 @@ from server.knowledge.domain.vector_lists import Rescored, Slice
 from server.knowledge.store import vector_codes as store
 from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
-from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._content_shards import Shards, vector_leg_search, writer_shards
 from tests.integration.test_content_writers_pg import _namespace
 from tests.integration.test_vector_leg_pg import _docs, _exact, _query, _scope
 from tests.integration.test_vector_training_pg import _train
@@ -85,10 +85,8 @@ async def _search(
         [s] = planned.slices
         planned = vector_leg.Plan([Slice(s.ns_id, s.model, probes)], planned.coarse)
     queries = {entry.models[0]: store.leg_query(query)}
-    found = await vector_leg.candidates(
-        shard, entry.org_id, planned, queries, _scope(entry), shards=1
-    )
-    return planned.slices, queries, await vector_leg.rescore(entry.org_id, [found], queries)
+    _, rescored = await vector_leg_search(shard, entry.org_id, planned, queries, _scope(entry))
+    return planned.slices, queries, rescored
 
 
 async def _offer(
