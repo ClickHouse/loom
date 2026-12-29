@@ -95,15 +95,15 @@ def test_a_namespace_serving_a_model_this_process_cannot_embed_is_judged_by_its_
     def refusal(model: str) -> str | None:
         return "another served model" if model.endswith(":other") else None
 
-    assert bp.judged((MODEL,), (), refusal) == (MODEL, "")
-    assert bp.judged((MODEL, CANNOT), (), refusal) == (MODEL, "")
-    assert bp.judged((CANNOT, MODEL), (), refusal) == (MODEL, CANNOT)
+    assert bp.backlog_models((MODEL,), (), refusal) == bp.BacklogModels(MODEL, None)
+    assert bp.backlog_models((MODEL, CANNOT), (), refusal) == bp.BacklogModels(MODEL, None)
+    assert bp.backlog_models((CANNOT, MODEL), (), refusal) == bp.BacklogModels(MODEL, CANNOT)
     # Waiting for its switch, deleting the new model's old space, or switching to another
     # model this process cannot embed.
-    assert bp.judged((CANNOT,), (), refusal) is None
-    assert bp.judged((CANNOT, MODEL), (MODEL,), refusal) is None
-    assert bp.judged((CANNOT, "prefix:2:other"), (), refusal) is None
-    assert bp.judged((), (), refusal) is None
+    assert bp.backlog_models((CANNOT,), (), refusal) is None
+    assert bp.backlog_models((CANNOT, MODEL), (MODEL,), refusal) is None
+    assert bp.backlog_models((CANNOT, "prefix:2:other"), (), refusal) is None
+    assert bp.backlog_models((), (), refusal) is None
 
 
 def test_a_pause_records_an_unbounded_backlog_as_none() -> None:
@@ -132,7 +132,7 @@ class _Backlogs:
         # queue read, and the backlog rows it asked for.
         self.reads: list[str] = []
         self.queues: list[tuple[int, datetime]] = []
-        self.judged: list[dict[int, tuple[str, str]]] = []
+        self.counted: list[dict[int, bp.BacklogModels]] = []
         # The orgs each extraction read named, the orgs whose shard reads fail and the org
         # ids whose spend reads do.
         self.lane_orgs: list[list[str]] = []
@@ -171,10 +171,10 @@ class _Backlogs:
         return shard
 
     async def backlog(
-        self, client: int, org_id: int, judged: Mapping[int, tuple[str, str]], since: datetime
+        self, client: int, org_id: int, counted: Mapping[int, bp.BacklogModels], since: datetime
     ) -> embed_queue.Backlog:
         self.queues.append((org_id, since))
-        self.judged.append(dict(judged))
+        self.counted.append(dict(counted))
         return self.counts.get((client, org_id), embed_queue.Backlog(0, 0))
 
     async def spent(self, client: int, org_id: int, ns_ids: Collection[int], day: datetime) -> int:
@@ -246,7 +246,8 @@ async def test_an_org_whose_embedding_backlog_passes_its_bound_pauses_unless_its
     # globex's queue is not read; each read sums the minutes from an hour back, of the rows
     # under each namespace's serving model.
     assert backlogs.queues == [(7, _at(-60)), (7, _at(-60)), (9, _at(-60))]
-    assert backlogs.judged == [{1: (MODEL, "")}, {2: (MODEL, "")}, {2: (MODEL, "")}]
+    served = bp.BacklogModels(MODEL)
+    assert backlogs.counted == [{1: served}, {2: served}, {2: served}]
     # Unbounded: the drain settles none of an org's rows with its budget left.
     embed_controls.clear_controls("globex")
     assert math.isinf((await content_sync.pauses({"globex"}))["globex"].hours)
@@ -286,7 +287,7 @@ async def test_a_switch_from_a_model_this_process_cannot_embed_is_judged_by_the_
     backlogs.models["acme", 2] = ((CANNOT,), ())
     backlogs.counts[1, 7] = embed_queue.Backlog(100, 1_000, _at(-120))
     assert await content_sync.pauses({"acme"}) == {}
-    assert backlogs.judged == [{1: (MODEL, CANNOT)}]
+    assert backlogs.counted == [{1: bp.BacklogModels(MODEL, CANNOT)}]
     # Its writes settled none of: unbounded, as for any backlog.
     backlogs.counts[1, 7] = embed_queue.Backlog(100, 0, _at(-120))
     assert math.isinf((await content_sync.pauses({"acme"}))["acme"].hours)

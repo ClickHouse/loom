@@ -1,13 +1,13 @@
 """The pause an org's backlog puts on the sync turns of its sources in content namespaces
 (docs/architecture/content-shards.md#backpressure). Pure: no I/O.
 
-The embedding backlog is in hours of the org's share of the drain: the rows the writer
-queued for its namespaces that the drain can take (`judged`) over those the drain settled
-per hour since its backlog began (`backlog_hours`); a switch's backfill under a new model is
-not counted, nor is a row under a model this process cannot embed. The extraction backlog is
-the age of its oldest open extraction job. A pause names the first bound its org's backlog
-passed, or that its backlog could not be read (`Pause`), and the source's sync state keeps
-it under PAUSE_KEY until a turn runs.
+The embedding backlog is in hours of the org's share of the drain: its namespaces' queue
+rows that the drain can take (`backlog_models`) over those the drain settled per hour since
+its backlog began (`backlog_hours`); a switch's backfill under a new model is not counted,
+nor is a row under a model this process cannot embed. The extraction backlog is the age of
+its oldest open extraction job. A pause names the first bound its org's backlog passed, or
+that its backlog could not be read (`Pause`), and the source's sync state keeps it under
+PAUSE_KEY until a turn runs.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import math
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 # The sync state's record of the pause that kept a turn from starting.
 PAUSE_KEY = "backpressure"
@@ -46,25 +46,30 @@ class Pause:
         }
 
 
-def judged(
+class BacklogModels(NamedTuple):
+    """The models of a content namespace's queue rows that are its org's backlog: the rows
+    under `model`, each with a row under `beside` at its queued time when that is named."""
+
+    model: str
+    beside: str | None = None
+
+
+def backlog_models(
     models: Sequence[str], retired: Collection[str], refusal: Callable[[str], str | None]
-) -> tuple[str, str] | None:
-    """Which queue rows of a content namespace whose row names `models` (the serving one
-    first) and `retired` are its org's backlog: the model they are under, and the serving
-    model each must have a row under at its queued time, or "" for none. Its rows under the
-    serving model while this process embeds it (`refusal` says why it cannot); else, while
-    the namespace switches to a model it embeds and is not deleting that model's old space,
-    the rows the writer queued under that model, each beside one under the serving model;
-    else None. A row under a model the drain cannot embed waits for the switch's flip, which
-    no pause brings sooner, and a switch's backfill under the new model alone has serving
-    vectors."""
+) -> BacklogModels | None:
+    """The `BacklogModels` of a namespace whose row names `models` (the serving one first)
+    and `retired`, or None when none of its rows is backlog. The serving model while this
+    process embeds it (`refusal` says why it cannot); else, while the namespace switches to
+    a model it embeds whose old space it is not deleting, that model beside the serving one,
+    as the writer queues them. A row under a model the drain cannot embed waits for the
+    switch's flip, which no pause brings sooner."""
     if not models:
         return None
     if refusal(models[0]) is None:
-        return models[0], ""
+        return BacklogModels(models[0])
     if len(models) < 2 or models[1] in retired or refusal(models[1]) is not None:
         return None
-    return models[1], models[0]
+    return BacklogModels(models[1], models[0])
 
 
 def read_from(now: datetime) -> datetime:
@@ -84,9 +89,10 @@ def backlog_hours(
     shards: Collection[tuple[int, int, datetime]], now: datetime, judged_after_s: float
 ) -> float:
     """Hours the drain takes for an org's queued rows at its share. Each of `shards` holds
-    the org's backlog rows queued on a shard (`judged`), those of them the drain settled
-    there from `counted_from` and when its oldest such row there was queued. Every such row
-    is the writer's, which the drain takes newest first, so its rows there have waited since
+    the org's backlog rows queued on a shard (`backlog_models`), those of them the drain
+    settled there from `counted_from` and when its oldest such row there was queued. The
+    drain could take each such row, or its chunk's row under the serving model beside it,
+    from its queued time, and takes the newest first, so its rows there have waited since
     then, and rows settled before then belong to a backlog that had drained. A shard's rate
     is its settled rows over the time since `counted_from`; one read over less than
     `judged_after_s` is left out, as its rows may wait for the drain's next turn there. The

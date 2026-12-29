@@ -1527,15 +1527,17 @@ services](content-directory.md#warehouse-services)), since it writes what its re
    space never holds, and each live chunk without a new vector, queueing under the new model
    those with no row under it, queued or parked, that have a serving vector or are queued
    for one: beside its queue row under the serving model, at that row's time, so the drain
-   reads them together, else at their version's own time, so they drain behind the
-   namespace's new writes. A chunk outside its org's embedding cap has neither and is never
-   queued. The same statement reads both models' counts of chunks without a vector in
-   `metering` ([unembedded chunks](#unembedded-chunks)), and the step writes the deltas that
-   move them to what it found. The counts are approximate, and no step decides on one: the
-   statement does not read its tables at one instant, and a drain's vectors and its delta
-   are two inserts, so a drain that lands during the read leaves a count off by the chunks
-   it embeds, and two steps that read at once write the same delta twice. The next exact
-   read narrows the drift.
+   reads them together, or at the step's time while the process cannot embed the serving
+   model, whose rows the drain never takes ([backpressure](#backpressure)), else at their
+   version's own time, so they drain behind the namespace's new writes. A chunk outside its
+   org's embedding cap has neither and is never queued. The same statement reads both
+   models' counts of chunks without a vector in `metering`
+   ([unembedded chunks](#unembedded-chunks)), and the step writes the deltas that move them
+   to what it found. The counts are approximate, and no step decides on one: the statement
+   does not read its tables at one instant, and a drain's vectors and its delta are two
+   inserts, so a drain that lands during the read leaves a count off by the chunks it
+   embeds, and two steps that read at once write the same delta twice. The next exact read
+   narrows the drift.
 3. Once no live chunk has a serving vector and no new one, a refused one aside, so the new
    space holds every chunk the serving one does that it can, one compare-and-set names the
    new model alone and retires the old one, and the step deletes it as in 1. Only the step
@@ -1888,8 +1890,9 @@ decision under sequential consistency.
 
 The writer sets a queue row's `ins_time`, one time for each model's row of a chunk, so a
 chunk's rows sit side by side and a retried or replayed insert names the same rows. A
-requeued chunk takes the time of its row under the serving model, else its version's own
-time, so a namespace's new writes drain ahead of its backfill.
+requeued chunk takes the time of its row under the serving model, or the step's time when
+the drain cannot take that row, else its version's own time, so a namespace's new writes
+drain ahead of its backfill.
 
 A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chunks and:
 
@@ -2080,16 +2083,18 @@ a bound (`server/knowledge/app/content_sync.py`):
   it would stop the org's sync and protect nothing. Nor are rows under a serving model the
   process cannot embed, which wait for the switch's flip to delete them, as no pause brings
   it sooner: a namespace switching away from such a model counts the rows the writer queued
-  under the new model, those with a row under the serving model at their time, and a
-  namespace waiting for its switch counts none (`content_backpressure.judged`). On each
-  shard the rate counts the minutes that began since its oldest such row there was queued,
-  over the last hour at most: the drain takes an org's newest rows first, so the org has had
-  rows waiting there since then, and rows settled before then belong to a backlog that had
-  drained. A shard read over less than a drain pass (`content_embed_drain_pass_seconds`) is
-  left out, as its rows may wait for the drain's next turn there. Rows the drain settles
-  none of make the backlog unbounded, so with the embedder down the org's turns wait until
-  it answers. An org whose daily token budget is spent is not paused for it: its chunks wait
-  for the next day and stay lexical;
+  under the new model, those with a row under the serving model at their time (the switch
+  queues its own at its step's time), and a namespace waiting for its switch counts none
+  (`content_backpressure.backlog_models`). On each shard the rate counts the minutes that
+  began since its oldest such row there was queued, over the last hour at most: the drain
+  could take each such row, or its chunk's row under the serving model beside it, from its
+  queued time and takes an org's newest rows first, so the org has had rows waiting there
+  since then, and rows settled before then belong to a backlog that had drained. A shard
+  read over less than a drain pass (`content_embed_drain_pass_seconds`) is left out, as its
+  rows may wait for the drain's next turn there. Rows the drain settles none of make the
+  backlog unbounded, so with the embedder down the org's turns wait until it answers. An org
+  whose daily token budget is spent is not paused for it: its chunks wait for the next day
+  and stay lexical;
 - its oldest open job of the ingest and transcribe lanes has waited
   `content_extract_backlog_pause_hours` (1).
 

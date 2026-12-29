@@ -18,8 +18,9 @@ extraction job has waited `content_extract_backlog_pause_hours`:
   ahead of it and its chunks have serving vectors, so a pause for it would hold back the
   org's sync and protect nothing. Nor is a row under a serving model this process cannot
   embed, which waits for its switch's flip: a namespace switching away from one counts the
-  rows the writer queued under the new model instead, and one waiting for its switch counts
-  none (`content_backpressure.judged`). An org whose daily token budget is spent
+  rows the writer queued under the new model instead, beside one under the serving model
+  (the switch queues its own there at its own time), and one waiting for its switch counts
+  none (`content_backpressure.backlog_models`). An org whose daily token budget is spent
   (`embed_drain.budget_spent`) is not paused for it: its chunks wait for the budget and stay
   lexical;
 - the extraction backlog is the age of the org's oldest open job of the ingest and
@@ -57,7 +58,7 @@ from server.knowledge.domain.content_backpressure import (
     UNREAD,
     Pause,
     backlog_hours,
-    judged,
+    backlog_models,
     read_from,
 )
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S, KnowledgeSource
@@ -78,22 +79,23 @@ async def placed(sources: Iterable[KnowledgeSource]) -> set[tuple[str, str]]:
 
 async def _embedding_backlog(org: str) -> float:
     """`org`'s embedding backlog in hours of its share, one statement on each shard that
-    holds a namespace of its with backlog rows (`judged`)."""
+    holds a namespace of its with backlog rows (`backlog_models`)."""
     org_id, places = await content_directory.org_models(org)
     if org_id is None:
         return 0.0
     now = to_naive_utc(utc_now())
+    refusal = settings.content_model_refusal
     shards: list[tuple[int, int, datetime]] = []
     for shard, namespaces in places.items():
-        rows = {
+        counted = {
             ns_id: which
             for ns_id, models, retired in namespaces
-            if (which := judged(models, retired, settings.content_model_refusal))
+            if (which := backlog_models(models, retired, refusal)) is not None
         }
-        if not rows:
+        if not counted:
             continue
         client = await content_directory.writer_client(shard)
-        found = await embed_queue.backlog(client, org_id, rows, read_from(now))
+        found = await embed_queue.backlog(client, org_id, counted, read_from(now))
         if found.oldest is not None:
             shards.append((found.queued, found.settled, found.oldest))
     return backlog_hours(shards, now, float(settings.content_embed_drain_pass_seconds))

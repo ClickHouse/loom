@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch, ch_params
+from server.knowledge.domain.content_backpressure import BacklogModels
 
 # A queued chunk's key, and a version's: (org_id, ns_id, doc_key, content_version, chunk).
 ChunkKey = tuple[int, int, bytes, int, int]
@@ -139,12 +140,12 @@ WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
 """
 _TOKENS_PREFIX = "embedding_tokens:"
 # The queue rows a batch settled per namespace that were its org's backlog
-# (`content_backpressure.judged`): landed, dropped or ended, metered by the minute: at most
-# a row a namespace for each minute the drain settled any such row in. An org's rows settled
-# since its backlog began are its share of the drain over that time. A switch's backfill,
-# queued under the new model alone, is not metered, as it is no backlog of the org's
-# (`backlog`). Kept a day (`016_settled_metering_ttl.sql`): a backlog read sums the last
-# hour.
+# (`content_backpressure.backlog_models`): landed, dropped or ended, metered by the minute:
+# at most a row a namespace for each minute the drain settled any such row in. An org's rows
+# settled since its backlog began are its share of the drain over that time. A switch's
+# backfill, queued under the new model alone, is not metered, as it is no backlog of the
+# org's (`backlog`). Kept a day (`016_settled_metering_ttl.sql`): a backlog read sums the
+# last hour.
 SETTLED_METRIC = "embed_queue_settled"
 
 # How many of a namespace's queue rows, by their key after the namespace less the model,
@@ -180,7 +181,9 @@ _UNDER_MODEL = """
     WHERE org_id = {org_id:UInt64} AND ins_time > toDateTime64(0, 3)
       AND (ns_id, model) IN {served:Array(Tuple(UInt64, String))}
 """
-# Grouped in the key's order (`_IN_ORDER`), so the read holds one group at a time.
+# Grouped in the key's order (`_IN_ORDER`), so the read holds one group at a time. A chunk
+# queued under both at one time is the writer's: a switch away from a serving model this
+# process cannot embed queues its chunks at its own time (`content_vectors.requeue`).
 _UNDER_BOTH = """
     SELECT ins_time AS t FROM embed_queue
     WHERE org_id = {org_id:UInt64} AND ins_time > toDateTime64(0, 3)
@@ -415,25 +418,26 @@ class Backlog:
 async def backlog(
     client: ch.ContentShardClient,
     org_id: int,
-    judged: Mapping[int, tuple[str, str]],
+    counted: Mapping[int, BacklogModels],
     since: datetime,
 ) -> Backlog:
-    """The org's `Backlog` on the shard, its namespaces' backlog rows there `judged`: by
-    namespace id, the model they are under and the model each must have a row under at its
-    queued time, "" for none (`content_backpressure.judged`); its settled rows from the
-    minute `since` at the earliest (`_BACKLOG`); none, with no statement, for no
-    namespace."""
-    if not judged:
+    """The org's `Backlog` on the shard, of the rows of each namespace of `counted` under
+    its `BacklogModels`, and its settled rows from the minute `since` at the earliest
+    (`_BACKLOG`); none, with no statement, for no namespace."""
+    if not counted:
         return Backlog(0, 0)
-    served = sorted((ns_id, model) for ns_id, (model, beside) in judged.items() if not beside)
+    served = sorted((ns_id, m.model) for ns_id, m in counted.items() if m.beside is None)
     pairs = sorted(
-        (ns_id, m) for ns_id, (model, beside) in judged.items() if beside for m in (model, beside)
+        (ns_id, model)
+        for ns_id, m in counted.items()
+        if m.beside is not None
+        for model in (m.model, m.beside)
     )
     params: dict[str, Any] = {
         "org_id": org_id,
         "served": served,
         "pairs": pairs,
-        "ns_ids": sorted(judged),
+        "ns_ids": sorted(counted),
         "since": since.replace(tzinfo=None),
         "metric": SETTLED_METRIC,
     }

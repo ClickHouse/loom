@@ -67,7 +67,7 @@ from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer
 from server.knowledge.app.model_switch import queued_models, serving_model
 from server.knowledge.domain import content_seal, segments
-from server.knowledge.domain.content_backpressure import judged
+from server.knowledge.domain.content_backpressure import backlog_models
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_vectors import int8_of
@@ -920,17 +920,16 @@ async def _backlog_rows(
     batch: _Batch, entry: Entry, rows: Sequence[tuple[int, bytes, int, int, str]]
 ) -> int:
     """How many of the namespace's queue rows `rows` are its org's backlog, which a sync
-    turn's backpressure reads (`content_backpressure.judged`): those under its serving
-    model, or, while this process cannot embed that model, those under the model it switches
-    to that have a row under the serving model at their queued time, read before `rows` are
-    deleted. A switch's backfill under its new model alone is none of them."""
-    found = judged(entry.models, entry.retired, settings.content_model_refusal)
+    turn's backpressure reads (`content_backpressure.backlog_models`): those under its
+    serving model, or, while this process cannot embed that model, those under the model it
+    switches to that have a row under the serving model at their queued time, read before
+    `rows` are deleted. A switch's backfill under its new model alone is none of them."""
+    found = backlog_models(entry.models, entry.retired, settings.content_model_refusal)
     if found is None:
         return 0
-    model, beside = found
-    mine = [r for r in rows if r[-1] == model]
-    if beside and mine:
-        return await store.count_beside(batch.client, entry.org_id, entry.ns_id, mine, beside)
+    mine = [r for r in rows if r[-1] == found.model]
+    if found.beside is not None and mine:
+        return await store.count_beside(batch.client, entry.org_id, entry.ns_id, mine, found.beside)
     return len(mine)
 
 
