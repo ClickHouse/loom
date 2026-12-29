@@ -449,6 +449,106 @@ async def test_tied_callers_outside_the_preview_do_not_inherit_file_order(altern
 _COMPARE = "A parcel carries a handling charge. Where does the tariff round the weight and amount?"
 
 
+@pytest.mark.parametrize(
+    ("first", "other", "keep"),
+    [
+        ({"vector_rank": 1}, 4, True),
+        ({"vector_rank": 1, "body": "1\tdef tariff(\ud800):\n"}, 4, False),
+        ({"vector_rank": 2}, 1, False),
+        ({"vector_rank": 1}, 1, False),
+        ({"vector_rank": 1, "via": "vector"}, 4, False),
+        ({"vector_rank": True}, 4, False),
+        ({"vector_rank": 1, "lexical_rank": 0}, 4, False),
+    ],
+)
+async def test_only_a_shared_search_and_vector_leader_keeps_a_comparison_slot(
+    first: dict[str, Any], other: int, keep: bool
+) -> None:
+    query = "A parcel carries a handling charge. How does parcel weight affect the final amount?"
+    files = _FILES | {
+        "src/price.py": "def price(parcel, amount):\n    return amount + parcel.handling_charge + parcel.weight\n",
+        "src/estimate.py": "def estimate(parcel, amount):\n    return amount + parcel.handling_charge\n",
+    }
+    catalog = _catalog(linked=False, text=files)
+    ordinary = await _choice(query, paths=(_TARGET, _ORIGIN))
+    local = ordinary.candidate_lines(query, sources=catalog, texts=files, expected_commit=_HEAD)
+    assert len(local) == 3 and _TARGET not in dict(local)
+    rows = [
+        dict(_row(_TARGET), lexical_rank=7) | first,
+        dict(_row(_ORIGIN), lexical_rank=2, vector_rank=other),
+    ]
+    choice = await _choice(query, results=rows)
+    before = deepcopy(choice)
+    pair, lines = choice.inspect_preview(query, sources=catalog, texts=files, expected_commit=_HEAD)
+    assert pair is None and not choice.shortlist and choice == before
+    if keep:
+        assert lines[:2] == local[:2] and lines[2][0] == _TARGET and 4 in lines[2][1]
+        stale = files | {_TARGET: files[_TARGET].replace("round", "floor")}
+        assert not choice.candidate_lines(
+            query, sources=catalog, texts=stale, expected_commit=_HEAD
+        )
+    else:
+        assert lines == local
+
+
+@pytest.mark.parametrize(("compound", "third"), [(False, 0.8), (True, 0.6)])
+async def test_vector_leader_cannot_split_a_tie_or_displace_a_compound_match(
+    compound: bool, third: float
+) -> None:
+    local = _catalog(linked=False, text=_FILES | {"src/value.py": "def value(): return 1\n"})
+    request = file_linked_preview.Assessment(
+        _ACTIONS if compound else _COMPARE, local, {_TARGET: ""}
+    )
+    ranked = [
+        Match(_ORIGIN, 1, 3),
+        Match("src/value.py", 0.8, 2),
+        Match("src/spare.py", third, 1),
+        Match(_TARGET, 0.2, 1, {0: 0.2}),
+    ]
+    assert _compare(request, ranked, compound=compound, vector_head=_TARGET) == (ranked[:3], "")
+
+
+@pytest.mark.parametrize(
+    ("comment", "reserve"),
+    [
+        ("", False),
+        (" # amount " + "x" * 125, True),
+    ],
+)
+async def test_leading_vector_hit_does_not_empty_the_comparison(
+    comment: str, reserve: bool
+) -> None:
+    query = "A parcel carries a handling charge. How does parcel weight affect the final amount?"
+    path = "src/adjust_amount.py"
+    body = "def tariff(value):\n    return round(value)" + comment + "\n"
+    files = _FILES | {
+        path: body,
+        "src/price.py": "def price(parcel, amount):\n    return amount + parcel.handling_charge + parcel.weight\n",
+        "src/estimate.py": "def estimate(parcel, amount):\n    return amount + parcel.handling_charge\n",
+    }
+    del files[_TARGET]
+    index = _catalog(linked=False, text=files)
+    row = dict(
+        _row(_TARGET),
+        path=path,
+        end_line=2,
+        lexical_rank=7,
+        vector_rank=1,
+        body="1\tdef tariff(value):\n",
+    )
+    choice = await _choice(query, results=[row, _row(_ORIGIN)])
+    lines = choice.candidate_lines(query, sources=index, texts=files, expected_commit=_HEAD)
+    assert len(lines) == 3
+    if reserve:
+        assert lines[2] == (path, (1,))
+        stale = await _choice(
+            query, results=[dict(row, body=row["body"].replace("value", "money")), _row(_ORIGIN)]
+        )
+        assert not stale.candidate_lines(query, sources=index, texts=files, expected_commit=_HEAD)
+    else:
+        assert path not in dict(lines)
+
+
 async def test_compare_one_question_in_the_verified_catalog() -> None:
     choice = await _choice(_COMPARE)
     assert not choice.shortlist
@@ -804,14 +904,17 @@ async def test_reserving_a_code_match_must_not_split_a_tie() -> None:
     assert not comparison or {"src/aaa.py", "src/bbb.py"} <= set(dict(comparison))
 
 
-async def test_the_reserved_slot_must_show_the_code_even_when_a_comment_scores_higher() -> None:
+@pytest.mark.parametrize("ranks", [{}, {"lexical_rank": 3, "vector_rank": 1}])
+async def test_the_reserved_slot_must_show_the_code_even_when_a_comment_scores_higher(
+    ranks: dict[str, int],
+) -> None:
     files = _messages("A parcel has an extra handling charge and a weight and a monetary amount")
     files[_ORIGIN] = (
         "def total():\n"
         "    # parcel weight handling charge added amount\n"
         "    return parcel.weight + parcel.amount + parcel.handling_charge + order.shipping_and_insurance\n"
     )
-    choice = await _choice(_TEST_QUERY, paths=(_TARGET,))
+    choice = await _choice(_TEST_QUERY, results=[_row(_TARGET) | ranks])
     comparison = choice.candidate_lines(
         _TEST_QUERY, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
     )

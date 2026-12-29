@@ -2175,6 +2175,9 @@ export interface KnowledgeSourceTranscription {
   backfill_days_at_quota: number | null;
   cost_usd_per_window: number | null;
   backfill_cost_usd: number | null;
+  /** On route `remote`, a local transcriber takes some of the hours, which cost nothing:
+   *  the costs price only the remote one's. Absent from an older server. */
+  partly_local?: boolean;
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** A recording source that keeps the store's own meeting transcripts: a counted meeting
    *  that has one is not transcribed. Absent from an older server. */
@@ -6246,16 +6249,23 @@ const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maxi
 const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
-const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
+// The CLI's `_REMOTE_SHARE`: what a cost clause adds when a local transcriber takes some of
+// the hours, which cost nothing.
+const REMOTE_SHARE = " for the hours the remote transcriber takes";
+// The CLI's `_cost`: of a projection some of whose hours a local transcriber takes, the
+// clause says it prices only the rest.
+const projectedCost = (usd: number | null, t: KnowledgeSourceTranscription) =>
+  usd == null ? "" : `, about $${_costFmt.format(usd)}${t.partly_local ? REMOTE_SHARE : ""}`;
 
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
- *  (recording) hours, days and cost, a warning in that line at a daily quota of 0, which
- *  transcribes nothing, and a warning when the quota does not cover a window.
- *  In place of them one warning when no transcriber takes the media (`none`), or not every
- *  process transcribes it yet (`none` with `untranscribed` empty), or when a remote one
- *  with no price takes some of it and the answer, a previous build's, has no
+ *  (recording) hours, days and cost (of the hours the remote transcriber takes, said so
+ *  when a local one takes the rest: `partly_local`), a warning in that line at a daily
+ *  quota of 0, which transcribes nothing, and a warning when the quota does not cover a
+ *  window. In place of them one warning when no transcriber takes the media (`none`), or
+ *  not every process transcribes it yet (`none` with `untranscribed` empty), or when a
+ *  remote one with no price takes some of it and the answer, a previous build's, has no
  *  `untranscribed`; before them one for each reason a kind no file of which is transcribed
  *  is named for (`untranscribed`), and one when a remote transcriber with no price takes
  *  some files though no kind is named for it, these alone when no file was counted
@@ -6316,7 +6326,7 @@ export function transcriptionLines(
         t.audio_hours_per_window == null
           ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
           : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
-            `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
+            `${window}${projectedCost(t.cost_usd_per_window, t)}; ${quota}`,
       warning: false,
     },
   ];
@@ -6325,7 +6335,7 @@ export function transcriptionLines(
     t.backfill_days != null
       ? `First backfill: ${hours} over the last ${projectedDays(t.backfill_days)}`
       : `First sync: ${hours}`;
-  const cost = projectedCost(t.backfill_cost_usd);
+  const cost = projectedCost(t.backfill_cost_usd, t);
   lines.push({
     text:
       t.backfill_days_at_quota == null
@@ -6363,11 +6373,12 @@ const UNPRICED: TranscriptionLine = {
 };
 
 // The CLI's `_ROLLOUT`: on route `none` before every process transcribes a source's media,
-// when the answer names no kind.
+// when the answer names no kind: it reads no route then, so a kind no route takes is named
+// only once every process does.
 const ROLLOUT: TranscriptionLine = {
   text:
     "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
-    "transcribed until every one runs the build that does.",
+    "transcribed for now; a later dry run or check names any kind no transcriber takes.",
   warning: true,
 };
 

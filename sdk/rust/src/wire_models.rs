@@ -76764,6 +76764,8 @@ pub struct KnowledgeSourceTranscription {
     pub cost_usd_per_window: Option<f64>,
     #[serde(default = "default_knowledge_source_transcription_backfill_cost_usd")]
     pub backfill_cost_usd: Option<f64>,
+    #[serde(default = "default_knowledge_source_transcription_partly_local")]
+    pub partly_local: bool,
     pub route: KnowledgeSourceTranscriptionRoute,
     #[serde(default = "default_knowledge_source_transcription_untranscribed")]
     pub untranscribed: Vec<KnowledgeSourceUntranscribed>,

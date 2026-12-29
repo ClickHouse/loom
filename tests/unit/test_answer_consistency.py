@@ -55,7 +55,8 @@ def test_judge_prompt_renders_cyrillic_evidence(premise: bool) -> None:
     excerpt = r'"Code word: \u044f\u043d\u0442\u0430\u0440\u044c" (#code_word)'
     row = SimpleNamespace(memory_key="code_word", content_excerpt=excerpt)
     if premise:
-        prompt = ac.build_premise_prompt("What is the code word?", [row], [])
+        trusted = ac.TrustedRow("code_word", pinned=True)
+        prompt = ac.build_premise_prompt("What is the code word?", row, trusted)
     else:
         prompt = ac.build_user_prompt("What is the code word?", word, [row])
 
@@ -67,6 +68,7 @@ def test_judge_prompt_renders_cyrillic_evidence(premise: bool) -> None:
 @pytest.mark.parametrize("premise", [False, True])
 def test_judge_prompts_fence_every_memory_they_send(premise: bool) -> None:
     # A memory copied from outside Loom is data to the judge, as to memory.ask's synthesis.
+    # The consistency judge reads every cited memory, the premise judge one trusted memory.
     import re
 
     from server.memory.domain.prompt_fence import FENCE_NOTE, QUOTED_NOTE
@@ -76,26 +78,24 @@ def test_judge_prompts_fence_every_memory_they_send(premise: bool) -> None:
         SimpleNamespace(memory_key="m1", content_excerpt=said),
         SimpleNamespace(memory_key="m2", content_excerpt="Deploys run on Fridays."),
     ]
-    if premise:
-        prompt = ac.build_premise_prompt("When do we deploy?", rows, [])
-        system = ac._PREMISE_SYSTEM
-    else:
-        prompt = ac.build_user_prompt("When do we deploy?", "On Fridays.", rows)
-        system = ac._SYSTEM
+
+    def build() -> str:
+        if premise:
+            trusted = ac.TrustedRow("m1", pinned=True)
+            return ac.build_premise_prompt("When do we deploy?", rows[0], trusted)
+        return ac.build_user_prompt("When do we deploy?", "On Fridays.", rows)
+
+    prompt = build()
+    system = ac._PREMISE_SYSTEM if premise else ac._SYSTEM
     fenced = re.findall(r"\[(m\d)\][^\n]*\n<<memory \1 (\w+)>>\n(.*?)\n<</memory \2>>", prompt)
+    sent = rows[:1] if premise else rows
     assert [(key, text) for key, _nonce, text in fenced] == [
-        ("m1", said),
-        ("m2", "Deploys run on Fridays."),
+        (row.memory_key, row.content_excerpt) for row in sent
     ]
     assert len({nonce for _key, nonce, _text in fenced}) == 1
     assert system.endswith(FENCE_NOTE if premise else f"{FENCE_NOTE} {QUOTED_NOTE}")
     # the same prompt renders the same bytes
-    again = (
-        ac.build_premise_prompt("When do we deploy?", rows, [])
-        if premise
-        else ac.build_user_prompt("When do we deploy?", "On Fridays.", rows)
-    )
-    assert again == prompt
+    assert build() == prompt
 
 
 def test_the_judge_reads_the_answer_under_audit_as_quoted_data() -> None:
@@ -131,8 +131,8 @@ def test_judge_prompts_print_a_key_as_the_window_prints_it(premise: bool) -> Non
     a line break or a marker of a key reaches a judge's prompt."""
     rows = [SimpleNamespace(memory_key=_WRITTEN_KEY, content_excerpt="Deploys run on Fridays.")]
     if premise:
-        trusted = [ac.TrustedRow(_WRITTEN_KEY, pinned=True)]
-        prompt = ac.build_premise_prompt("When do we deploy?", rows, trusted)
+        trusted = ac.TrustedRow(_WRITTEN_KEY, pinned=True)
+        prompt = ac.build_premise_prompt("When do we deploy?", rows[0], trusted)
     else:
         prompt = ac.build_user_prompt("When do we deploy?", "On Fridays.", rows)
     assert _WRITTEN_KEY not in prompt
