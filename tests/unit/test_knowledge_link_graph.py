@@ -386,3 +386,34 @@ async def test_unrechecked_linked_passage_is_named_in_coverage(
     assert refs == [first.ref, other.ref]
     notes = permission_recheck.served_notes(answer._coverage_notes, refs)
     assert notes.recheck_unavailable == [other.ref]
+
+
+@pytest.mark.parametrize("same_link", [False, True])
+async def test_replacement_folds_before_displacing_another_hit(
+    monkeypatch: pytest.MonkeyPatch, same_link: bool
+) -> None:
+    from types import SimpleNamespace
+
+    old, new, other = _hit(P), _hit(Q), _hit(R)
+    old.ref, new.ref, other.ref = "old", "new", "other"
+    old.lexical_score = 1
+    if same_link:
+        old.source_link = new.source_link = "https://example.org/plan"
+    out = KnowledgeSearchOutput(results=[old, other], embedding_model="test")
+    checked = SimpleNamespace(
+        output=KnowledgeSearchOutput(results=[new], embedding_model="test"),
+        proofs=None,
+        discard=Mock(),
+    )
+    seed, target = ("pub", P), ("pub", Q)
+    row = {"namespace": "pub", "source_uri": Q, "target_namespace": "pub", "target_uri": P}
+    monkeypatch.setattr(
+        link_graph, "_edges", AsyncMock(return_value={seed: {target: "supersedes"}})
+    )
+    monkeypatch.setattr(link_graph, "_markdown", AsyncMock(side_effect=[{}, {target: []}]))
+    monkeypatch.setattr(link_graph, "_search_neighbors", AsyncMock(return_value=checked))
+    monkeypatch.setattr(link_graph.links_read, "replaces_naming", AsyncMock(return_value=[row]))
+    answer = await link_graph._expand(_input(top_k=2, dedupe=True), out)
+    assert [hit.ref for hit in answer.results] == ["new", "other"]
+    assert [a.ref for a in answer.results[0].alternates] == ["old"]
+    assert not old.alternates

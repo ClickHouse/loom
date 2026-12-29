@@ -9644,7 +9644,9 @@ loom call knowledge.search query="heliotrope" search_mode=lexical link_graph:=tr
 The option is experimental and off by default. It takes one step from the results of a
 present-time search ordered by relevance. It follows local Markdown links from current
 parses, readable replacements and strong item links. The search applies the same document
-filters and access checks to the linked passages. It reuses the query vector to choose
+filters and access checks to the linked passages. As with the glossary, `match: "all"`
+applies to the ordinary results only. A linked passage need not repeat the query words,
+but it must still match `contains` if set. The search reuses the query vector to choose
 passages. A further link from one of those passages adds no result.
 
 At most a quarter of `top_k` slots, rounded down with a minimum of one, can go to linked

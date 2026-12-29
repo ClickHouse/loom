@@ -143,6 +143,7 @@ async def _search_neighbors(
             "glossary_namespaces": [],
             "live_sources": [],
             "search_mode": "semantic",
+            "match": "any",  # Only the seeds need all the query words.
             "rewrite": "off",
             "literal": "off",
             "rerank": "none",
@@ -190,11 +191,6 @@ def _eligible(
 ) -> dict[Document, _SearchHit]:
     revoked = permission_recheck.revoked(current_auth())
     seen = {h.ref for h in output.results} | {a.ref for h in output.results for a in h.alternates}
-    keys = (
-        output._seen_copies | {k for h in output.results for k in hit_copies.copy_keys(h)}
-        if dedupe
-        else set()
-    )
     hits: dict[Document, _SearchHit] = {}
     for hit in checked.output.results:
         key = stored_at(hit)
@@ -206,7 +202,7 @@ def _eligible(
             or hit.noise
         ):
             continue
-        if dedupe and not keys.isdisjoint(hit_copies.copy_keys(hit)):
+        if dedupe and not output._seen_copies.isdisjoint(hit_copies.copy_keys(hit)):
             continue
         hits.setdefault(key, hit)
     return hits
@@ -274,6 +270,35 @@ def _place(
     return kept, added
 
 
+async def _fold_page(
+    input: KnowledgeSearchInput,
+    direct: list[_SearchHit],
+    kept: list[_SearchHit],
+    added: list[_SearchHit],
+) -> list[_SearchHit]:
+    """Fold across passes before giving up a place for a linked passage."""
+    hits = direct + added
+    rows = await links_read.replaces_naming(
+        input.org, list(dict.fromkeys(stored_at(h) for h in hits))
+    )
+    page = hit_copies.fold_copies(
+        [h.model_copy() for h in hits],
+        replaced=hit_copies.replaced_among_hits(hits, rows),
+        lifecycles=None,
+        ranked=True,
+    )
+    # A fold may have freed a slot. Drop only as many of the proposed
+    # displacements as still necessary, starting with the lowest-ranked.
+    protected = {h.ref for h in kept + added}
+    for i in reversed(range(len(page))):
+        if len(page) <= input.top_k:
+            break
+        hit = page[i]
+        if hit.ref not in protected and not any(a.ref in protected for a in hit.alternates):
+            page.pop(i)
+    return page
+
+
 def _alerts(results: list[_SearchHit], edges: Edges) -> None:
     """Only name hits still on the page after folding replacements."""
     refs = {stored_at(h): h.ref for h in reversed(results)}
@@ -328,18 +353,7 @@ async def _expand(
         permission_recheck.without_copies(added, permission_recheck.revoked(current_auth()))
         results = kept + added
         if input.dedupe and added:
-            # Either pass can hold the document the other replaces.
-            rows = await links_read.replaces_naming(
-                input.org, list(dict.fromkeys(stored_at(h) for h in results))
-            )
-            replaced = hit_copies.replaced_among_hits(results, rows)
-            if replaced:
-                results = hit_copies.fold_copies(
-                    [h.model_copy() for h in results],
-                    replaced=replaced,
-                    lifecycles=None,
-                    ranked=True,
-                )
+            results = await _fold_page(input, output.results, kept, added)
     except BaseException:
         if checked:
             checked.discard()

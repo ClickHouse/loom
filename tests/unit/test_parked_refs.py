@@ -2673,9 +2673,9 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     """A hit the search narrowed to a span (`narrow_spans`) is served with that span cut
     from its chunk again at the parked offsets; one it did not narrow has none. Each keeps
     what ranked it, the chunks of its section folded into it and the glossary name that
-    brought it in; a page of a search ordered by date marks its hits unscored. A passage
-    the glossary added, and each copy it lists, is read under the glossary pass's `match:
-    any`, not the request's `match: all`, which its words need not meet."""
+    brought it in; a page of a search ordered by date marks its hits unscored. A glossary
+    or linked passage and each copy it lists are read under `match: any`, since their
+    words need not meet the request's `match: all`."""
     from server.knowledge.app import hit_documents, parked_reads
     from server.knowledge.app.search import ChunkHit
     from server.knowledge.domain.search_order import UNSCORED_SOURCE
@@ -2754,7 +2754,7 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
         ("fusion", 0, "SLO"),
     ]
     assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}
-    assert reads == [("all", [1, 2]), ("any", [3, -1])]
+    assert reads == [("all", [1]), ("any", [2, 3, -1])]
     assert [a.source_uri for a in named.alternates] == ["doc://c-copy"]
     # A page of a search ordered by date serves its hits unscored, as the search did.
     recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")

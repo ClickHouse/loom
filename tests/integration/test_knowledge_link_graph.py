@@ -54,6 +54,16 @@ async def test_knowledge_search_follows_one_hop_within_the_filter(
         plain = await a.call("knowledge.search", query)
         assert [h["source_uri"] for h in plain["results"]] == ["guide/a.md"]
         assert hits[0]["ref"] == plain["results"][0]["ref"]
+        strict = await a.call(
+            "knowledge.search",
+            {**query, "query": "heliotrope plan", "match": "all", "link_graph": True},
+        )
+        assert [h["source_uri"] for h in strict["results"]] == ["guide/a.md", "guide/b.md"]
+        assert strict["results"][1]["ranked_by"] == "link_graph"
+        literal = await a.call(
+            "knowledge.search", {**query, "contains": "heliotrope", "link_graph": True}
+        )
+        assert [h["source_uri"] for h in literal["results"]] == ["guide/a.md"]
         # Both spellings exist. The relative link has only one destination.
         wide = await a.call(
             "knowledge.search", {**query, "uri_prefix": [], "link_graph": True, "top_k": 12}
