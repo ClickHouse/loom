@@ -29,6 +29,7 @@ import {
   PROTECTED_LINE,
   PROTECTION_ENV,
   SHELL_ROOT_ENV,
+  SessionProtectionUnavailable,
   UNKEPT_ROOT,
   bindProtectionAlias,
   createProtectionRoot,
@@ -486,8 +487,13 @@ test("where no root is kept, a Loom tool's answer holds the session's next hook 
   // The session's Stop, in a process of its own, reads the hold the first one wrote.
   const stop = { session_id: payload.session_id, cwd: payload.cwd, hook_event_name: "Stop" };
   assert.equal((await hookProcess(stop, {}, windows)).gate, "protected");
-  // No root was bound to it.
-  assert.equal(findProtectionAlias("claude-code", payload.session_id, { base: base() }), undefined);
+  // No root was bound to it. On Windows itself the look for one refuses.
+  if (!protectionKept())
+    assert.throws(
+      () => findProtectionAlias("claude-code", payload.session_id, { base: base() }),
+      SessionProtectionUnavailable,
+    );
+  else assert.equal(findProtectionAlias("claude-code", payload.session_id, { base: base() }), undefined);
 });
 
 test("a session resumed from another session's shell flags that session whenever it is flagged", POSIX, async () => {

@@ -6,6 +6,13 @@ import { cachePathFor } from "../lib/repo-scope.mjs";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
+/** Remove `dir`, which a detached child of a hook may still have as its working
+ *  directory: Windows refuses that (EBUSY) until the child exits, so the removal
+ *  is tried again for 20 s. It never blocks the event loop, where a test's server
+ *  answers that child. */
+export const removeDir = (dir) =>
+  fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+
 export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
   const deadline = performance.now() + timeoutMs;
   // The flusher removes its job only after its last cursor/recording write,
@@ -23,7 +30,7 @@ export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
     }
     await delay(10);
   }
-  fs.rmSync(box.dir, { recursive: true, force: true });
+  await removeDir(box.dir);
 }
 
 /** What a hook that had nothing to add leaves: no output, and no error. */
