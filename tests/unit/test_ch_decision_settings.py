@@ -210,7 +210,7 @@ from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, GroupEvidence, KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
@@ -3144,8 +3144,6 @@ async def _rolling_homes(client: _SettingsRecorder) -> None:
     """The rolling pass's read of the live mirror a mirrored source's copies live in
     (`rolling_sweep._homed`): a mirror it misses leaves the source with no home, neither
     swept nor counted overdue."""
-    from server.knowledge.domain.sources import MIRRORED_ACCESS
-
     src = KnowledgeSource("acme", "docs", "drive", "gdrive", "s3", access=MIRRORED_ACCESS)
     assert await rolling_sweep._homed([src]) == [src]
     assert len(client.sent) == 1 and "FROM loom.knowledge_mirrors FINAL" in client.sent[0][0]

@@ -172,9 +172,10 @@ SourceKey = tuple[str, str, str, str]  # (org, namespace, name, source id)
 
 
 class PassReads:
-    """The deployment-wide reads a governance pass shares between its sources leg and its
-    catalogue leg (`catalog_leg`), each made once: the active sources, and whether each
-    namespace a leg asks about is inactive. A failed read is not kept."""
+    """The deployment-wide reads a governance pass shares between its legs (the sources,
+    rolling, catalogue and advice legs), each made once: the active sources, and whether
+    each namespace a leg asks about is inactive. A failed read is not kept, so the next
+    leg reads it again."""
 
     __slots__ = ("_inactive", "_sources")
 
