@@ -299,17 +299,18 @@ async def apart[T](read: Awaitable[T]) -> T | None:
     own. Its label scopes are built, their gates checked and their items loaded in memos
     of their own (`namespace_labels.scopes_apart`), with the whole item budget. It reads
     the per-item rows the request serves, under the request's per-item scope, but checks
-    their items as a read that serves none of them (`PerItemScope.checks_rows`): no check
-    marks the request a mirrored read, and nothing it leaves out is counted for the
-    request's per-item entry. It notes no row served (`request_work.uncollected`), no
-    namespace on the request's reach (`reach.noted_apart`) and nothing on the request's
-    open count, since a tally of its own takes it; its degradation notes stay inside it;
-    and a check it could not verify leaves the request's answer verified
-    (`fail_closed.noting_unverified`). None when `read` raised or such a check could not
-    verify: a count that may have missed rows counts nothing."""
+    their items as a read that serves none of them (`PerItemScope.checks_rows`) and counts
+    none it leaves out: no check marks the request a mirrored read, and none runs only to
+    fill a per-item entry that no answer carries. It notes no row served
+    (`request_work.uncollected`), no namespace on the request's reach
+    (`reach.noted_apart`) and nothing on the request's open count, since a tally of its
+    own takes it; its degradation notes stay inside it; and a check it could not verify
+    leaves the request's answer verified (`fail_closed.noting_unverified`). None when
+    `read` raised or such a check could not verify: a count that may have missed rows
+    counts nothing."""
 
     async def isolated() -> T | None:
-        scope = replace(per_item_scope.current(), checks_rows=True)
+        scope = replace(per_item_scope.current(), counts=False, checks_rows=True)
         with (
             request_work.uncollected(),
             per_item_scope.bound(scope, carries=False),

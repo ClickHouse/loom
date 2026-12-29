@@ -190,12 +190,12 @@ audience may not read: such a result is withheld whole and counted in the answer
 coverage under `withheld.audience`
 ([sinks for shared destinations](security.md#sinks-for-shared-destinations)). A
 namespace of the answer's candidates, named or from the default set, that the asker reads
-and the audience does not is never served to the answer: its
-tool calls count, in reads apart from their results, the candidates of it that rank onto
-their pages, and only the answer's coverage counts them, under `withheld.audience`. That
-count is the one read outside the answer's set: it serves nothing, runs only inside this
-answer's tool calls, and a grant revoked during the answer is still counted until it
-ends ([what the audience cut](answer-sets.md#what-the-audience-cut)).
+and the audience does not is never served to the answer: its tool calls count, in reads
+apart from their results, the candidates of it that rank onto their pages, and only the
+answer's coverage counts them, under `withheld.audience`. That count is the one read
+outside the answer's set: it serves nothing, runs only inside this answer's tool calls,
+and a grant revoked during the answer is still counted until it ends
+([what the audience cut](answer-sets.md#what-the-audience-cut)).
 
 ### Support
 

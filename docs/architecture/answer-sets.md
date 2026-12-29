@@ -139,14 +139,15 @@ never into a result the model reads. The answer's coverage counts them under
 When the cut holds a ready live source with an approved spec, the coverage's leg named
 `live` reads skipped for the audience, or partly searched where a search's live section
 searched it whole, unless the request sent `live: false`. A `live` leg in any other state
-(failed, refused for load, partly searched for another reason) keeps its state and
-reason, and the legs of `live.query`, each named for its source, stay as they read. No
-live source is read for the cut, so this note says
-that such a source exists, not that it matched the question: it is the one note an
-asker whose cut matched nothing still gets. Either note tells the asker that the
-audience withheld something (`loom.audience.asker_note`), and neither names a namespace,
-source or title. The count makes the coverage incomplete, and its summary says only that
-an empty result is no evidence of absence.
+(failed, refused for load, skipped or partly searched for another reason) keeps its
+state and reason, and the legs of `live.query`, each named for its source, stay as they
+read. No live source is read for the cut, so this note says that such a source exists,
+not that it matched the question: where the answer's `live` leg is absent, searched
+whole or skipped for the audience, it is the one note an asker whose cut matched nothing
+still gets. Either note tells the asker that the audience withheld something
+(`loom.audience.asker_note`), and neither names a namespace, source or title. The count
+makes the coverage incomplete, and its summary says only that an empty result is no
+evidence of absence.
 
 A name whose check was refused, failed or could not run is never cut. A count that the
 pool has no free slot for, that fails or that runs past `coverage_tally.COUNT_WAIT_S`

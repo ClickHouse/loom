@@ -283,14 +283,13 @@ reads and the audience does not is still searched apart for the answer's coverag
 for its model: the documents and memories in it that would have ranked onto a search's
 page are counted under `coverage.withheld.audience`, and a ready live source with an
 approved spec in it marks the `live` leg skipped for the audience, or partly searched
-where a search's live section searched it whole, unless the request sent `live: false`.
-So
-`coverage.asker_note` tells the asker, and only the asker, that sources were left out; an
-asker whose extra namespaces hold nothing the audience lacks, or nothing that matched,
-gets no note. A live source is the exception: it is not read for the asker, so a ready
-live source in such a namespace marks the `live` leg whether or not it held a match. The
-text, its citations and every tool result the model reads stay as they are, and nothing
-names the namespace
+where a search's live section searched it whole, unless the request sent `live: false`;
+a `live` leg in any other state keeps its own. So `coverage.asker_note` tells the asker,
+and only the asker, that sources were left out; an asker whose extra namespaces hold
+nothing the audience lacks, or nothing that matched, gets no note. A live source is the
+exception: it is not read for the asker, so a ready live source in such a namespace
+marks the `live` leg whether or not it held a match. The text, its citations and every
+tool result the model reads stay as they are, and nothing names the namespace
 ([what the audience cut](../architecture/answer-sets.md#what-the-audience-cut)).
 
 With `outbound_screen_enabled`, an answer whose audience reaches past its asker is
