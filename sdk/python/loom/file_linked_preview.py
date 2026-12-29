@@ -126,8 +126,6 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
     if (
         not parts
         or not sources._passage_links
-        or any(not p.endswith(sources.catalog.extension) for p in preview)
-        or not preview.keys() <= {m.path for m in sources.catalog._modules}
         or _claimed(query, sources.catalog)
         or _file_match(query, preview)
     ):

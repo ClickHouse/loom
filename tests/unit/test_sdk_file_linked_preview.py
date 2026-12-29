@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import ChainMap
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any
@@ -275,3 +276,113 @@ async def test_tied_callers_outside_the_preview_do_not_inherit_file_order(altern
     index = _catalog(text=files)
     assert len(index.catalog._links) == 2
     assert choice.linked_pair(query, sources=index, expected_commit=_HEAD) is None
+
+
+_COMPARE = "A parcel carries a handling charge. Where does the tariff round the weight and amount?"
+
+
+async def test_compare_one_question_in_the_verified_catalog() -> None:
+    choice = await _choice(_COMPARE)
+    assert not choice.shortlist
+    catalog = _catalog()
+    before = deepcopy(choice)
+    lines = choice.candidate_lines(_COMPARE, sources=catalog, texts=_FILES, expected_commit=_HEAD)
+    assert {path for path, _ in lines} == {_ORIGIN, _TARGET}
+    assert 4 in dict(lines)[_TARGET]
+    for path, numbers in lines:
+        assert numbers == tuple(sorted(set(numbers)))
+        assert 1 <= len(numbers) <= 3
+        assert sum(len(_FILES[path].splitlines()[n - 1].strip().encode()) for n in numbers) <= 124
+    assert before == choice
+    assert _COMPARE not in repr(choice)
+
+
+@pytest.mark.parametrize(
+    "source", ["", _FILES[_TARGET].replace("round", "floor"), "\ud800", "a" * 262145]
+)
+async def test_compare_rejects_changed_text_even_with_the_same_length(source: str) -> None:
+    choice = await _choice(_COMPARE)
+    texts = {**_FILES, _TARGET: source}
+    assert not choice.candidate_lines(
+        _COMPARE, sources=_catalog(), texts=texts, expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        _COMPARE.replace("Where", "Skip collect.py. Where"),
+        _COMPARE.replace("Where", "Give me a single file. Where"),
+        _COMPARE.replace("Where", "Only consider one path. Where"),
+        _COMPARE[:-1] + " in a single file?",
+        _COMPARE.replace("Where", "Inspect only the first file. Where"),
+        _COMPARE.replace("round", "round in src/collect.py"),
+        _COMPARE.replace("Where", "Show the documentation. Where"),
+    ],
+)
+async def test_compare_skips_other_intents(query: str) -> None:
+    choice = await _choice(query)
+    assert not choice.candidate_lines(
+        query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+async def test_compare_checks_scope_before_requesting_any_text() -> None:
+    choice = await _choice(_COMPARE)
+    index = _catalog()
+
+    class Unavailable(dict[str, str]):
+        def __getitem__(self, path: str) -> str:
+            raise AssertionError(path)
+
+    texts = ChainMap(Unavailable(_FILES))
+    for changed in (
+        replace(choice, shortlist=(_ORIGIN,)),
+        replace(choice, _namespace="other"),
+        replace(choice, preview=None),
+        await _choice(_COMPARE, org="elsewhere"),
+    ):
+        assert not changed.candidate_lines(
+            _COMPARE, sources=index, texts=texts, expected_commit=_HEAD
+        )
+    assert not choice.candidate_lines(
+        _COMPARE + "?", sources=index, texts=texts, expected_commit=_HEAD
+    )
+    assert not choice.candidate_lines(
+        _COMPARE, sources=index, texts=texts, expected_commit="b" * 40
+    )
+
+
+async def test_reported_absence_is_distinct_from_a_request_exclusion() -> None:
+    query = _COMPARE.replace("handling charge.", "handling charge and no label.")
+    choice = await _choice(query)
+    assert choice.candidate_lines(query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD)
+    skip = query.replace("and no label.", "but skip the second file.")
+    blocked = await _choice(skip)
+    assert not blocked.candidate_lines(
+        skip, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+async def test_matching_passage_can_add_a_file_to_a_single_hit() -> None:
+    query = "A parcel carries a handling charge. Which charge does the parcel round based on its weight and amount?"
+    choice = await _choice(query, paths=(_TARGET,))
+    result = choice.candidate_lines(query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD)
+    assert set(dict(result)) == {_ORIGIN, _TARGET}
+    assert not choice.shortlist
+    assert not choice.candidate_lines(
+        query, sources=_catalog(), texts={_TARGET: _FILES[_TARGET]}, expected_commit=_HEAD
+    )
+
+
+async def test_compare_rejects_a_tie_at_the_last_display_slot() -> None:
+    files = {
+        **_FILES,
+        "src/spare.py": "def spare():\n    return amount\n",
+        "src/other.py": "def spare():\n    return amount\n",
+    }
+    choice = await _choice(_COMPARE)
+    assert not choice.candidate_lines(
+        _COMPARE, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
