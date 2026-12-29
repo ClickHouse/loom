@@ -12,8 +12,9 @@ parent's `everyone` lent their removals. An admin of a collection who is not an 
 is refused, an org admin with no grant on P is answered as for a missing collection, and a
 dry run reads alike whatever a place its caller cannot read holds. Each org turns its
 public grants on first: while they are off a grant to `public` is refused and a stored one
-serves nothing. The command line's pair answers as the HTTP calls do. What a move or the confirm journals is in
-`test_governance_routes.py`, which reads the journal in its own process.
+serves nothing. The command line's pair answers as the HTTP calls do. What a move or the
+confirm journals is in `test_governance_routes.py`, which reads the journal in its own
+process.
 
 The delegated child token's case skips on a server with delegation off, and the strict
 one where the server does not trust `gateway`; the cases that seed a ClickHouse table
@@ -348,6 +349,7 @@ def test_each_audience_is_served_what_it_reads_of_a_public_collection(
     # An org of its own: the matches an audience withholds are then this case's alone.
     org = Org(base=control_plane_url, org=unique_org("public-audience"), mint=mint_test_token)
     ana = org.token("ana", "org_admin", "admin", "writer")
+    org.public_grants(ana, True)
     case = _case(org, ana)
     tag = uuid.uuid4().hex[:6]
     w, word = f"col-w-{tag}", f"zqpub{uuid.uuid4().hex[:10]}"
@@ -500,7 +502,8 @@ def test_a_grant_to_public_serves_only_while_the_org_turns_public_grants_on(
     admin is still refused `public_grant_admin`. Once on, P is granted and served to the
     audience `public`; turned off, the grant stays stored and counted by
     `org.public_grants` but serves nothing to that audience on any process after its next
-    watermark poll; turned on again, it serves P again. Fails when any answer differs."""
+    watermark poll, which refuses a read of P for it as it refuses one of C, never granted;
+    turned on again, it serves P again. Fails when any answer differs."""
     world = Org(base=control_plane_url, org=unique_org("public-switch"), mint=mint_test_token)
     owner = world.token("ana", "org_admin", "admin", "writer")
     case = _case(world, owner)
@@ -519,7 +522,13 @@ def test_a_grant_to_public_serves_only_while_the_org_turns_public_grants_on(
     assert _served_to(world, owner, case) == {case.p}
     world.public_grants(owner, False)
     assert "public" in _subjects(world, owner, case)
-    assert _served_to(world, owner, case) == set()
+
+    def for_public(namespace: str) -> httpx.Response:
+        return world.post(owner, "knowledge.search", {**_searched(namespace), "audience": "public"})
+
+    withheld, never = for_public(case.p), for_public(case.c)
+    assert withheld.status_code == never.status_code != 200, withheld.text[:400]
+    assert case.words[case.p] not in withheld.text, withheld.text[:400]
     read = world.ok(owner, "org.public_grants", {})
     assert (read["enabled"], read["collections"]) == (False, 1), read
     world.public_grants(owner, True)

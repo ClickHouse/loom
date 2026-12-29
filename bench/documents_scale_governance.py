@@ -208,7 +208,10 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 DATABASE: Final = "loom"  # the database every statement here names its tables in
 # The ops and request fields a leg needs beyond what every build serves: it is withheld,
 # naming them, on a server without them.
-PUBLIC_GRANT: Final = {"grants.create": ("dry_run", "preview_sha256")}
+PUBLIC_GRANT: Final = {
+    "grants.create": ("dry_run", "preview_sha256"),
+    "org.set_public_grants": (),
+}
 VECTOR_REPORT: Final = {"knowledge.vector_search_report": ()}
 
 LegName = Literal["failover", "labelled", "governance"]
@@ -1338,8 +1341,10 @@ def new_collection(api: Api, prefix: str) -> tuple[str, str]:
 
 
 def grant_public(api: Api, collection: str, rid: str) -> dict[str, Any]:
-    """A grant to `public` on `collection`, confirmed with its dry run's hash: the
-    confirm's answer. Its journal record's `change_id` is `rid`."""
+    """A grant to `public` on `collection`, confirmed with its dry run's hash, once the
+    org's public grants are on: the confirm's answer. Its journal record's `change_id` is
+    `rid`."""
+    api.ok("org.set_public_grants", {"org": ds.ORG, "enabled": True, "reason": "benchmark"})
     dry = {
         "org": ds.ORG,
         "namespace": collection,

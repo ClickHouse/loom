@@ -389,6 +389,7 @@ def test_a_server_lacking_an_op_or_a_field_is_named() -> None:
     wants = {**gov.PUBLIC_GRANT, **gov.VECTOR_REPORT}
     assert gov.unserved(served, wants) == [
         "grants.create.preview_sha256",
+        "org.set_public_grants",
         "knowledge.vector_search_report",
     ]
     assert gov.unserved({**served, "grants.create": ["dry_run", "preview_sha256"]}, {}) == []
@@ -972,8 +973,9 @@ def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
     monkeypatch.setattr(gov, "zone_trial", lambda *a: pytest.fail("no trial runs"))
     leg = _leg()
     gov.zone_loss(leg, gov.parse_shape(_shape("two_replica")), True)
-    assert leg.parts_withheld == ["zone-loss trials: not built: the server lacks grants.create"]
-    assert leg.measured["zone_loss"] == {"withheld": "not built: the server lacks grants.create"}
+    lacks = "not built: the server lacks grants.create, org.set_public_grants"
+    assert leg.parts_withheld == [f"zone-loss trials: {lacks}"]
+    assert leg.measured["zone_loss"] == {"withheld": lacks}
     assert leg.misses == [] and leg.row()["verdict"] == "withheld"
     shared = _leg()
     gov.zone_loss(shared, gov.parse_shape(_shape("shared")), True)

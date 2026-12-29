@@ -461,6 +461,25 @@ async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await ch.insert("loom.namespace_grants", rows)
 
 
+async def public_grants_on(ch: Any, org: str) -> None:
+    """The org's public grants switch turned on, as `org.set_public_grants` stores it, and
+    every server process told (`public_grants.change`): a grant to `public` serves only
+    while it is on. The switch is ClickHouse's under either authority, written through
+    `ch`, a `server.core.ch` client."""
+    from server.core import public_grants
+
+    row = {
+        "org": org,
+        "enabled": 1,
+        "reason": "",
+        "updated_by": "it",
+        "updated_at": datetime.now(UTC).replace(tzinfo=None),
+        "version": time.time_ns(),
+    }
+    async with public_grants.change(org):
+        await ch.insert(public_grants.TABLE, [row], settings={"async_insert": 0})
+
+
 async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
     """Every grant row of `org` at its latest version, where a server stores it: the head
     under the Postgres authority, else `loom.namespace_grants` read through `ch`."""
