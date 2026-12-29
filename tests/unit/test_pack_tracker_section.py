@@ -4,25 +4,36 @@ bound to the code namespace; absent when unbound, restricted (a code
 namespace's cache must never hold a restricted tracker namespace's rows), or
 unavailable. A binding on Loom's store answers each caller from its own reach: a pack
 leaves its rows out, and a review brief serves them to its caller, is not stored and reads
-no stored brief."""
+no stored brief; the readers of the stored risk fit, of a stored pack's tracker section and
+of the backport report read none over such a binding."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+import server.code.app.backport_gaps as hg
+import server.code.app.context as hc
 import server.code.app.index.packs as packs
 import server.identity.app.namespace_classification as ncls
 import server.tracker.app.binding as binding
+from server.code.api.models_context import CodeContextPackInput
+from server.code.api.models_history import CodeBackportGapsInput
 from server.code.app import review_brief as brief
 from server.code.app import symbol_history
 from server.code.app.index import review_brief as rb
-from server.code.app.index import review_brief_build
+from server.code.app.index import review_brief_build, risk_fit
+from server.code.domain.index import risk_calibration as rc
+from server.code.store import backport_gaps as gr
+from server.core.errors import AuthInsufficientError
 from server.core.field_classes import Declaration
 from server.observability import degradations
 from server.settings import settings
+from server.tracker.domain import backport as bp
 from server.tracker.domain.contract import REL_BACKPORT_OF
 from server.tracker.domain.errors import TrackerUnavailable
 from tests.unit import _tracker_loom as tl
@@ -494,3 +505,470 @@ async def test_a_request_the_binding_refuses_gets_no_tracker_row_in_a_symbol_his
     assert tracker["status"] == rb.FAILED and not tracker.get("rows")
     assert notes[-1] == "code.review_brief: tracker_failed (TrackerUnavailable)"
     assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+# ---- the rows stored of a tracker for every reader of its code namespace alike
+
+
+def _tracker_reads_are_off(mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(settings, "tracker_live_serve", False)
+
+
+# The requests of a binding on Loom's store, and one with tracker reads switched off.
+STORE_REQUESTS = [*REQUESTS, pytest.param(_tracker_reads_are_off, id="tracker_reads_are_off")]
+
+
+class _State:
+    """A code namespace's stored risk fit, which counts 40 merged changes of the author
+    `u1`; `reads` keeps each state key read."""
+
+    def __init__(self) -> None:
+        self.fit: dict[str, Any] = {
+            "coef": {name: 0.1 for name in rc.FEATURE_NAMES},
+            "fit_at": "2026-09-10T00:00:00Z",
+            "n": 400,
+            "positives": 16,
+            "base_rate": 0.04,
+            "authors": {"u1": [40, 4]},
+        }
+        self.reads: list[str] = []
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        self.reads.append(key)
+        return json.dumps(self.fit)
+
+
+async def _risk(org: str, ns: str, state: _State) -> dict[str, Any]:
+    """The risk section a build of PR 42 by `u1` gets, a day after the stored fit."""
+    inp = dataclasses.replace(_inputs(), org=org, ns=ns, author="u1")
+    return await review_brief_build._risk_section(
+        inp, [], state, now=lambda: datetime(2026, 9, 11, tzinfo=UTC)
+    )
+
+
+# The risk section of a namespace with no fit.
+NO_FIT = rb.section(
+    rb.EMPTY,
+    verdict="no_fit",
+    epistemic="prior",
+    causes=["no_fit"],
+    note="priors for ranking hypotheses, never a gate",
+)
+
+PACK_HEAD = [
+    "# PR #42: a change title",
+    "merge commit: mmmmmmmmmmmm · files changed: 1 · symbols touched: 0",
+]
+PACK_TESTS = ["", packs.SECTION_HEADERS["tests"], "- tests/test_x.py"]
+PACK_TRACKER = ["", packs.SECTION_HEADERS["qa"], "- open #7 [critical]: an issue title"]
+PACK_FILES = ["", packs.SECTION_HEADERS["files"], "- src/x.cpp"]
+PACK = "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, *PACK_FILES])
+# The pack with every section but the tracker's.
+PACK_OTHER = "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_FILES])
+
+
+class _Packs:
+    """A code namespace's stored pack of PR 42, whose tracker section holds an open issue's
+    title; `reads` keeps each point read."""
+
+    def __init__(self) -> None:
+        self.reads: list[int] = []
+
+    async def context_pack(self, org: str, ns: str, pr_number: int) -> dict[str, Any]:
+        self.reads.append(pr_number)
+        return {
+            "pack": PACK,
+            "pack_tokens": packs.estimate_tokens(PACK),
+            "merge_commit_sha": "m" * 40,
+        }
+
+
+class _NoPack(_Packs):
+    """A code namespace that holds no stored pack of PR 42; `reads` keeps each point read."""
+
+    async def context_pack(self, org: str, ns: str, pr_number: int) -> Any:
+        self.reads.append(pr_number)
+        return None
+
+
+async def _pack(
+    mp: pytest.MonkeyPatch,
+    org: str,
+    ns: str,
+    sections: list[str] | None = None,
+    *,
+    token_budget: int = 0,
+    stored: _Packs | None = None,
+) -> tuple[Any, _Packs]:
+    """What `code.context_pack` answers for PR 42 of `ns`, and the pack repository it read."""
+    stored = stored or _Packs()
+    mp.setattr(hc, "schedule_code_trace", lambda **kw: None)
+    mp.setattr(hc, "CodeRepo", lambda: stored)
+    out = await hc.handle_code_context_pack(
+        CodeContextPackInput(
+            org=org,
+            namespace=ns,
+            pr_number=42,
+            sections=sections or [],
+            token_budget=token_budget,
+        )
+    )
+    return out, stored
+
+
+class _Report:
+    """The backport report of a trunk: one row of release 26.6, for a fix only the tracker
+    marks, under the tracker's title; `calls` keeps each read of the table."""
+
+    def __init__(self, org: str, code_ns: str) -> None:
+        self.row = gr.build_gap_row(
+            org=org,
+            code_namespace=code_ns,
+            branch_namespace=f"{code_ns}-26-6",
+            pr_number=42,
+            branch="26.6",
+            verdict="gap",
+            wanted_source="tracker",
+            pr_title="a change title",
+        )
+        self.calls: list[str] = []
+
+    async def rows_for_branch(
+        self, org: str, ns: str, branch_ns: str, **kw: Any
+    ) -> list[dict[str, Any]]:
+        self.calls.append("rows_for_branch")
+        return [dict(self.row)]
+
+    async def rows_for_namespace(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+        self.calls.append("rows_for_namespace")
+        return [dict(self.row)]
+
+    async def namespace_stats(self, org: str, ns: str) -> gr.GapStats:
+        self.calls.append("namespace_stats")
+        at = self.row["computed_at"]
+        return gr.GapStats(fixes=1, rows=1, last_computed=at, first_computed=at)
+
+
+@dataclasses.dataclass
+class _Entry:
+    """One configured entry of a repository: a code namespace and the branch it indexes."""
+
+    org: str
+    namespace: str
+    git_branch: str
+    repo: str = tl.REPO
+
+
+@dataclasses.dataclass
+class _ReportWorld:
+    """`code.backport_gaps` over a trunk and its release branch 26.6, each readable: the
+    report it reads, the branch namespaces each call authorized, and whether the
+    authorization refuses."""
+
+    report: _Report
+    authorized: list[list[str]] = dataclasses.field(default_factory=list)
+    refuses: bool = False
+
+
+def _report_world(mp: pytest.MonkeyPatch, org: str, code_ns: str) -> _ReportWorld:
+    import server.code.app.search_fanout as fanout
+    from server.code.domain.index import repos
+
+    world = _ReportWorld(_Report(org, code_ns))
+
+    async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
+        world.authorized.append(list(namespaces))
+        if world.refuses:
+            raise AuthInsufficientError("no")
+
+    async def readable_subset(
+        org: str, namespaces: list[str]
+    ) -> tuple[list[str], list[dict[str, str]]]:
+        return list(namespaces), []
+
+    entries = [_Entry(org, code_ns, "master"), _Entry(org, f"{code_ns}-26-6", "26.6")]
+    mp.setattr(repos, "configured_repos", lambda: entries)
+    mp.setattr(hg, "require_code_intel", lambda: None)
+    mp.setattr(fanout, "authorize", authorize)
+    mp.setattr(fanout, "readable_subset", readable_subset)
+    mp.setattr(hg, "CodeBackportGapsRepo", lambda: world.report)
+    return world
+
+
+async def _gaps(org: str, ns: str, branch: str = "") -> Any:
+    return await hg.handle_code_backport_gaps(
+        CodeBackportGapsInput(org=org, namespace=ns, branch=branch)
+    )
+
+
+def _no_report_row(out: Any) -> bool:
+    """Whether `out` is what `code.backport_gaps` answers when it reads no row of the
+    report: no row, zero counts, empty stamps and `stale`."""
+    none = {"fixes": 0, "rows": 0, "first_computed": "", "last_computed": ""}
+    return (
+        out.rows == []
+        and out.fixes == 0
+        and out.counts == {v: 0 for v in bp.VERDICTS}
+        and out.counts_by_branch == {}
+        and out.computed == none
+        and out.stale is True
+    )
+
+
+@pytest.mark.parametrize("request_of", STORE_REQUESTS)
+async def test_a_brief_s_risk_section_reads_no_fit_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, request_of: Any
+) -> None:
+    """The weekly fit leaves such a namespace out, so a build sends no read of a stored fit:
+    its risk section is the one a namespace with no fit gets, with no note of its own,
+    whatever the request reads of the binding."""
+    if request_of is not None:
+        request_of(monkeypatch)
+    state = _State()
+    with degradations.unit():
+        risk = await _risk(tl.ORG, CODE, state)
+        notes = degradations.current()
+    assert risk == NO_FIT and risk["status"] == rb.EMPTY
+    assert risk["rows"] == [] and risk["rows_total"] == 0
+    assert risk["note"] == review_brief_build.RISK_NOTE
+    assert state.reads == [] and notes == []
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+@pytest.mark.parametrize("request_of", STORE_REQUESTS)
+@pytest.mark.parametrize(
+    ("sections", "served"),
+    [
+        ([], PACK_OTHER),
+        (["qa"], "\n".join(PACK_HEAD)),
+        (["tests", "qa"], "\n".join([*PACK_HEAD, *PACK_TESTS])),
+    ],
+    ids=["every_section", "qa", "tests_and_qa"],
+)
+async def test_a_stored_pack_is_served_without_its_tracker_section_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate,
+    monkeypatch: pytest.MonkeyPatch,
+    request_of: Any,
+    sections: list[str],
+    served: str,
+) -> None:
+    """The binding answers each caller from its own reach, so `code.context_pack` serves a
+    stored pack's header and its other sections, in pack order, and the request's
+    `sections` filter applies to those: `qa` alone answers the header lines."""
+    if request_of is not None:
+        request_of(monkeypatch)
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE, sections)
+    assert out.source == "precomputed" and out.merge_commit_sha == "m" * 40
+    assert packs.SECTION_HEADERS["qa"] not in out.context
+    assert "an issue title" not in out.context
+    assert out.context == served
+    assert out.tokens_used == packs.estimate_tokens(out.context) and not out.truncated
+    assert stored.reads == [42]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+async def test_a_stored_pack_is_cut_before_the_budget_is_applied_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token budget applies to the pack as served: under a budget the stored pack does
+    not fit and the pack without its tracker section does, `code.context_pack` answers
+    that pack whole and not truncated. The case fails when the budget is applied before
+    the tracker section is cut."""
+    budget = packs.estimate_tokens(PACK_OTHER)
+    assert budget < packs.estimate_tokens(PACK)
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE, token_budget=budget)
+    assert out.context == PACK_OTHER and not out.truncated
+    assert out.tokens_used == budget and out.source == "precomputed"
+    assert stored.reads == [42]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+async def test_a_pull_request_with_no_stored_pack_is_answered_without_the_store_check(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store check runs only on a pack that was found: for a pull request with no
+    stored pack `code.context_pack` answers `unavailable` after its one pack read. The
+    case fails when the check is asked for a pull request with no stored pack."""
+    asked: list[tuple[str, str]] = []
+
+    async def check(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(packs, "stored_tracker_rows_unread", check)
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE)
+    assert out.context == PACK_OTHER and asked == [(tl.ORG, CODE)]  # asked for a pack found
+    out, stored = await _pack(monkeypatch, tl.ORG, CODE, stored=_NoPack())
+    assert out.source == "unavailable" and out.merge_commit_sha == "" and not out.truncated
+    assert out.context.startswith(f"No precomputed context pack for PR #42 in {CODE}.")
+    assert out.tokens_used == packs.estimate_tokens(out.context)
+    assert stored.reads == [42] and asked == [(tl.ORG, CODE)]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+@pytest.mark.parametrize("request_of", STORE_REQUESTS)
+@pytest.mark.parametrize("branch", ["", "26.6"], ids=["every_branch", "one_branch"])
+async def test_the_backport_report_reads_no_row_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, request_of: Any, branch: str
+) -> None:
+    """The nightly pass writes no row of such a trunk, so `code.backport_gaps` sends no
+    statement of the report and answers no row, zero counts, empty stamps and `stale`,
+    once every branch namespace is authorized."""
+    if request_of is not None:
+        request_of(monkeypatch)
+    world = _report_world(monkeypatch, tl.ORG, CODE)
+    out = await _gaps(tl.ORG, CODE, branch)
+    assert world.report.calls == [] and _no_report_row(out)
+    assert out.branches == [f"{CODE}-26-6"] and world.authorized == [[f"{CODE}-26-6"]]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+@pytest.mark.usefixtures("on_loom")
+async def test_a_refused_branch_refuses_the_backport_report_with_no_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every branch namespace is authorized before the report is read: a refusal is the
+    call's answer."""
+    world = _report_world(monkeypatch, tl.ORG, CODE)
+    world.refuses = True
+    with pytest.raises(AuthInsufficientError):
+        await _gaps(tl.ORG, CODE, "26.6")
+    assert world.report.calls == [] and world.authorized == [[f"{CODE}-26-6"]]
+
+
+async def test_a_store_check_that_fails_serves_no_stored_tracker_row(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store check that raises is answered as a binding on Loom's store, with a note:
+    no fit, the pack without its tracker section, no report row; a brief built with the
+    note is not stored."""
+
+    async def unread(org: str, ns: str) -> bool:
+        raise RuntimeError("the binding was not read")
+
+    wired(_Source())
+    monkeypatch.setattr(packs, "tracker_on_loom_store", unread)
+    note = ["tracker: store_unread (RuntimeError)"]
+    state = _State()
+    with degradations.unit():
+        risk = await _risk(ORG, NS, state)
+        assert risk == NO_FIT and state.reads == [] and degradations.current() == note
+        assert review_brief_build.mark_held_back({"sections": {"risk": risk}})
+    with degradations.unit():
+        out, stored = await _pack(monkeypatch, ORG, NS)
+        assert out.context == PACK_OTHER and stored.reads == [42]
+        assert out.source == "precomputed" and degradations.current() == note
+    world = _report_world(monkeypatch, ORG, NS)
+    with degradations.unit():
+        out = await _gaps(ORG, NS)
+        assert _no_report_row(out) and world.report.calls == []
+        assert world.authorized == [[f"{NS}-26-6"]] and degradations.current() == note
+
+
+@pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
+async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_tracker_row(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, code_ns: str
+) -> None:
+    """Which tracker a code namespace is bound to is not known on a process that holds no
+    read of the links, so the readers answer as over a binding on Loom's store and ask no
+    source: no fit, the pack without its tracker section, no report row."""
+    src = wired(_Source())
+    _links_unread(monkeypatch)
+    state = _State()
+    with degradations.unit():
+        assert await _risk(ORG, code_ns, state) == NO_FIT and state.reads == []
+    with degradations.unit():
+        out, stored = await _pack(monkeypatch, ORG, code_ns)
+        assert out.context == PACK_OTHER and stored.reads == [42]
+    world = _report_world(monkeypatch, ORG, code_ns)
+    with degradations.unit():
+        assert _no_report_row(await _gaps(ORG, code_ns)) and world.report.calls == []
+    assert src.reads_loom_calls == 0
+
+
+async def test_a_stored_pack_is_served_without_its_tracker_section_while_the_registry_is_unread(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's map binds through the repository registry, so while it is unread the
+    store check answers Loom's store and asks no source: `code.context_pack` for a named
+    namespace serves the stored pack without its tracker section. The case fails when the
+    pack is served whole or the source is asked for its store."""
+    from server.code.domain.index import repos
+
+    src = wired(_Source())
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    out, stored = await _pack(monkeypatch, ORG, NS)
+    assert out.context == PACK_OTHER and out.source == "precomputed"
+    assert stored.reads == [42] and src.reads_loom_calls == 0
+
+
+@pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
+async def test_stored_tracker_rows_are_read_over_an_external_binding_and_with_no_binding(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, code_ns: str
+) -> None:
+    """Every reader of such a code namespace reads its tracker alike: the stored fit scores
+    the risk section, the stored pack is served whole and the report serves its rows."""
+    src = wired(_Source())
+    state = _State()
+    with degradations.unit():
+        risk = await _risk(ORG, code_ns, state)
+        out, stored = await _pack(monkeypatch, ORG, code_ns)
+        world = _report_world(monkeypatch, ORG, code_ns)
+        every, one = await _gaps(ORG, code_ns), await _gaps(ORG, code_ns, "26.6")
+        notes = degradations.current()
+    assert risk["status"] == rb.SERVED and risk["verdict"] == "scored"
+    assert risk["rows"][1]["author"] == "u1" and risk["rows"][1]["merged"] == 40
+    assert state.reads == [risk_fit.STATE_KEY]
+    assert out.context == PACK and out.source == "precomputed" and stored.reads == [42]
+    for report in (every, one):
+        assert [(r["pr_number"], r["title"]) for r in report.rows] == [(42, "a change title")]
+        assert report.rows[0]["wanted_source"] == "tracker" and report.fixes == 1
+        assert report.computed["rows"] == 1 and report.stale is False
+    assert world.report.calls == [
+        "rows_for_namespace",
+        "namespace_stats",
+        "rows_for_branch",
+        "namespace_stats",
+    ]
+    assert notes == [] and src.naming_calls == []
+    # the source is asked for its store once per build, per stored pack found and per report
+    # call; no source is built for a namespace with no binding
+    assert src.reads_loom_calls == (1 + 1 + 2 if code_ns == NS else 0)
+
+
+async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_call(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `NS` bound to a tracker on Loom's store and `code-other` bound to none, the
+    readers of `NS` read no row stored of its tracker (no fit, the pack without its tracker
+    section, no report row) and the readers of `code-other` read theirs. The case fails
+    when a reader asks the store check for another namespace than its call's."""
+    src = wired(_Source())
+    src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
+    state = _State()
+    assert await _risk(ORG, NS, state) == NO_FIT and state.reads == []
+    out, stored = await _pack(monkeypatch, ORG, NS)
+    assert out.context == PACK_OTHER and stored.reads == [42]
+    world = _report_world(monkeypatch, ORG, NS)
+    assert _no_report_row(await _gaps(ORG, NS)) and world.report.calls == []
+
+    risk = await _risk(ORG, "code-other", state)
+    assert risk["status"] == rb.SERVED and state.reads == [risk_fit.STATE_KEY]
+    out, stored = await _pack(monkeypatch, ORG, "code-other")
+    assert out.context == PACK and stored.reads == [42]
+    world = _report_world(monkeypatch, ORG, "code-other")
+    report = await _gaps(ORG, "code-other")
+    assert [(r["pr_number"], r["title"]) for r in report.rows] == [(42, "a change title")]
+    assert world.report.calls == ["rows_for_namespace", "namespace_stats"]
+
+
+def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names() -> None:
+    """The header and every section under a header the build names but the tracker's, in
+    pack order; a section under any other header is left out with it."""
+    assert packs.without_tracker_section(PACK) == PACK_OTHER
+    assert packs.without_tracker_section(PACK_OTHER) == PACK_OTHER
+    other = "\n".join([*PACK_HEAD, "", "## Another header", "- a line", *PACK_FILES])
+    assert packs.without_tracker_section(other) == "\n".join([*PACK_HEAD, *PACK_FILES])
+    head_only = packs.filter_sections(packs.without_tracker_section(PACK), ["qa"])
+    assert head_only == "\n".join(PACK_HEAD)

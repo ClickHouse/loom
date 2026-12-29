@@ -11,7 +11,13 @@ counts. The op's memory leg reads searched when the search counted its fan-out w
 partly searched for the audience otherwise. The fact statement of a cut namespace records
 nothing in the request's vector report, so the op's coverage names the vector method of
 the namespaces the audience reads alone, and a cut namespace ranked by its scan in place
-of its graph is counted as any other.
+of its graph is counted as any other. Under an assistant answer's token the answer's cut
+is read the same way and counted into the answer alone, never into the search's tally; a
+count of it that is not sent, fails or runs past the wait counts and marks nothing, and
+a search under `entity_type` reads none of it. That count runs apart from the request: a
+cut whose label set carries items leaves the op's reply, its coverage block and per-item
+entry, and what the request noted as they were without it, and one whose check could not
+verify counts nothing and leaves the answer verified.
 
 A defect these fail on: a cut memory served or pooled, one ranked below the page counted,
 a cut read scored in another mode than the pool, a memory counted once per matching
@@ -29,6 +35,7 @@ marking it, or a parked page or a scope that counted nothing reading as counted.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -36,10 +43,12 @@ from typing import Any
 
 import pytest
 
+from server.auth import context, fail_closed, namespace_labels, reach
 from server.auth.fanout import AudienceCut, Fanout
-from server.core import label_scope
+from server.core import label_scope, per_item_scope, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.vectors.index import domain as vi
 from server.knowledge.app import coverage_tally, vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
@@ -53,6 +62,8 @@ from server.memory.domain.search_types import SearchHit, SearchQuery
 from server.memory.store import embeddings
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
+from tests.unit.memory_search_fakes import install_search_fakes
+from tests.unit.test_knowledge_audience_count import ANSWER_TOKEN, CUT_SHADOW, GROUP, ItemSets
 from tests.unit.test_memory_vector_leg_plan import _CH as _FactLegCH
 from tests.unit.test_memory_vector_leg_plan import NS as GRAPH_NS
 from tests.unit.test_memory_vector_leg_plan import world as world  # the fixture
@@ -978,3 +989,245 @@ async def test_only_a_live_served_row_of_one_user_in_the_namespaces_asked_answer
     assert run(setup(*elsewhere), sql, params) == []
     served = ("o", "m", "u1", "conflicted", "NULL")
     assert run(setup(*elsewhere, served), sql, params) == [{"held": 1}]
+
+
+@pytest.fixture
+def answer_cut(monkeypatch: pytest.MonkeyPatch) -> coverage_tally.AnswerCut:
+    """An assistant answer's cut, `s` and `j`, held for requests made with its token,
+    which the request here is."""
+    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="ans-1"))
+    return coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+
+
+async def _carried(
+    ctx: SearchContext, held: coverage_tally.AnswerCut, cut: AudienceCut | None = None
+) -> coverage_tally.Tally:
+    with coverage_tally.carrying(held), coverage_tally.collect() as tally:
+        audience_count.launch(ctx, ["k"], cut)
+        await vector_legs._run_vector_legs(ctx, None)
+        await audience_count.count(ctx)
+    return tally
+
+
+async def test_the_answers_cut_is_counted_into_the_answer_alone_and_never_pooled(
+    legs: dict[str, list[str]], user_rows: list[list[str]], answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """A search an answer's tool call makes reads only the answer's set, so its fan-out
+    cuts nothing (`cut` None): the answer's cut is read beside the home legs, the fact
+    leg alone, and the memories ranked at or above the pool's `top_k`-th hit are counted
+    into the answer's cut, never into the search's tally, which reads as counted. Fails
+    when a cut memory is pooled or counted where the search's reply would show it."""
+    degradations.begin()
+    ctx = _ctx(top_k=2)
+    tally = await _carried(ctx, answer_cut)
+    assert legs == {"k": ["fact", "chunk"], "s": ["fact"], "j": ["fact"]}
+    assert [h.memory_key for h in ctx.all_hits] == ["k1", "k2", "k3"]
+    # The pool's second hit scores 0.7: s1, s2 and j1 rank at or above it, s3 below.
+    assert answer_cut.found == {("s", "s1"), ("s", "s2"), ("j", "j1")}
+    assert tally.withheld == {} and not tally.audience_uncounted
+    assert ctx.actual_work["vector_queries"] == 1 and user_rows == []
+    assert degradations.current() == []
+
+
+async def test_a_name_the_search_counts_as_its_own_cut_is_not_counted_again(
+    legs: dict[str, list[str]], answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """Fails when a namespace both the search's own fan-out and the answer's cut hold is
+    read twice, or counted into the answer's cut when the search's reply counts it."""
+    tally = await _carried(_ctx(top_k=2), answer_cut, AudienceCut(("s",)))
+    assert tally.withheld == {"audience": {("s", "s1"), ("s", "s2")}}
+    assert answer_cut.found == {("j", "j1")}
+
+
+async def test_a_request_of_another_token_counts_nothing_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch,
+    legs: dict[str, list[str]],
+    answer_cut: coverage_tally.AnswerCut,
+) -> None:
+    """Only a request made with the answer's own token, in its org, under its audience
+    and an open tally reads its cut; any other reads none of it."""
+    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="x"))
+    await _carried(_ctx(), answer_cut)
+    assert list(legs) == ["k"] and answer_cut.found == set()
+    monkeypatch.setattr(coverage_tally, "current_auth", lambda: SimpleNamespace(token_id="ans-1"))
+    other = coverage_tally.AnswerCut("other-org", "ans-1", ("s",))
+    await _carried(_ctx(), other)
+    assert list(legs) == ["k"] and other.found == set()
+    carried = functools.partial(coverage_tally.carried, besides=(), cap=10)
+    with coverage_tally.carrying(answer_cut):
+        assert carried("acme") == (), "no open tally"
+        with coverage_tally.collect():
+            assert carried("acme") == ("s", "j")
+            assert carried("other-org") == (), "another org"
+            assert coverage_tally.carried("acme", besides={"s"}, cap=10) == ("j",)
+            assert coverage_tally.carried("acme", besides=(), cap=1) == ("s",), "the cap"
+            monkeypatch.setattr(audience_count.reach, "narrowed", lambda: False)
+            assert carried("acme") == (), "no audience"
+    with coverage_tally.collect():
+        assert carried("acme") == (), "no answer's cut held"
+
+
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])
+async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_marks_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, broken: str
+) -> None:
+    """A count of the answer's cut sent into a full pool is not sent, and one that fails or
+    is still running after the wait is stopped: the page is served, nothing is counted,
+    and neither the tally nor the request's notes say anything of it, so the search's
+    reply reads as it would without the cut."""
+    stopped = asyncio.Event()
+
+    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+        if q.namespace != "k" and broken == "fails":
+            raise ConnectionError("store down")
+        if q.namespace != "k" and broken == "slow":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+        return list(HITS[q.namespace])
+
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    monkeypatch.setattr(audience_count, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    degradations.begin()
+    ctx = _ctx(top_k=2)
+    tally = await _carried(ctx, answer_cut)
+    assert [h.memory_key for h in ctx.all_hits] == ["k1", "k2", "k3"]
+    assert answer_cut.found == set() and tally.withheld == {}
+    assert not tally.audience_uncounted and degradations.current() == []
+    assert stopped.is_set() is (broken == "slow")
+
+
+@pytest.mark.parametrize("own", [None, AudienceCut(("j",))], ids=["answer's cut", "both"])
+async def test_a_search_under_entity_type_reads_none_of_the_answers_cut(
+    legs: dict[str, list[str]],
+    user_rows: list[list[str]],
+    answer_cut: coverage_tally.AnswerCut,
+    own: AudienceCut | None,
+) -> None:
+    """`entity_type` leaves the namespaces of an answer's cut unread, as it leaves those
+    of the search's own cut (`own`): their types are not resolved, so an unfiltered count
+    would overstate. The search's own cut marks the tally and the search's `degraded`;
+    the answer's cut, which no reply names, counts and marks nothing. Fails when either is
+    read under `entity_type`, when the answer's cut marks the search's tally or notes, or
+    when the search's own cut goes uncounted without a mark."""
+    degradations.begin()
+    ctx = _ctx(top_k=2)
+    ctx.input = ctx.input.model_copy(update={"entity_type": "person"})
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        assert audience_count.launch(ctx, ["k"], own) == []
+        await audience_count.count(ctx)
+    assert legs == {} and user_rows == [] and ctx.audience_count is None
+    assert answer_cut.found == set() and tally.withheld == {}
+    assert tally.audience_uncounted is (own is not None)
+    noted = ["memory.search: audience_uncounted (entity_type)"] if own is not None else []
+    assert degradations.current() == noted
+
+
+async def _replied(
+    monkeypatch: pytest.MonkeyPatch, cut: coverage_tally.AnswerCut | None
+) -> tuple[Any, ...]:
+    """memory.search's reply to the answer's token for the group, which reads `k`, sent
+    `include_per_item: true`, with `cut` held around it as the answer's tool call holds it:
+    the op and the search it runs (`handle_memory_search`), over the store, embedder and
+    model fakes of `install_search_fakes`, each vector read loading its namespace's label
+    scope as `retrieval.label` does. The reply whole but for its timings, coverage block
+    included, the per-item entry the transport adds to it, and what the request noted
+    beside: whether its answer is verified, the label sets its reads let in, the namespaces
+    its audience cut, the item rows its memo loaded, and whether it read a mirror."""
+    asked = MemorySearchInput(
+        org="acme",
+        namespace="k",
+        agent="a",
+        query="renewal",
+        top_k=2,
+        coverage="full",
+        namespace_scope="this",
+        auto_touch=False,
+    )
+
+    async def vector_search(q: SearchQuery, *, ch: Any = None) -> list[SearchHit]:
+        await label_scope.scope(q.org, [q.namespace])
+        return list(HITS[q.namespace])
+
+    async def no_visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {}
+
+    async def not_ended(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    async def group_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({"k"})
+
+    install_search_fakes(monkeypatch)
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
+    monkeypatch.setattr(reach, "_namespaces", group_reads)
+    context.set_current_auth(ANSWER_TOKEN)
+    request_work.begin()
+    degradations.begin()
+    per_item_scope.bind(PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True))
+    with (
+        reach.bound(GROUP),
+        request_work.collect_served() as served,
+        coverage_tally.carrying(cut),
+    ):
+        out = await handler.handle_memory_search_op(asked)
+        noted = (reach.withheld_namespaces(), served.admitted)
+    reply = out.model_dump(mode="json")
+    # Its timings, which differ from run to run.
+    reply.pop("fallback_elapsed_ms")
+    for timing in ("stage_ms", "loop_lag_ms"):
+        reply["retrieval_work"].pop(timing)
+    return (
+        reply,
+        per_item_scope.applied_entry(),
+        fail_closed.answered_unverified(),
+        noted,
+        namespace_labels._memo().loaded,
+        request_work.mirror_marked(),
+    )
+
+
+async def test_a_count_of_the_answers_cut_leaves_the_memory_search_reply_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer's cut holds a label set that carries items (`ItemSets`): its count loads
+    the set's scope, spends every item row a memo may load, checks the set's items, checks
+    a label namespace the group does not read and leaves the set's document out. None of
+    it reaches the reply, its coverage block or per-item entry, the request's record of
+    what it let in, cut or read through a mirror, or the item rows the request's own reads
+    may load; the memories ranked at or above the pool's `top_k`-th hit are counted into
+    the answer's cut alone. Fails when the count shares the request's label scopes, item
+    memo, reach or per-item scope."""
+    item_sets = ItemSets(monkeypatch)
+    plain = await _replied(monkeypatch, None)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    held = await _replied(monkeypatch, cut)
+    # The pool's second hit scores 0.7: s1 and s2 rank at or above it, s3 below.
+    assert cut.found == {("s", "s1"), ("s", "s2")}, "the count ran"
+    assert held == plain
+    reply, entry, unverified, (withheld, admitted), loaded, mirrored = held
+    assert [hit["memory_key"] for hit in reply["results"]] == ["k1", "k2"]
+    [leg] = reply["coverage"]["legs"]
+    assert leg["state"] == "searched" and reply["coverage"].get("withheld", {}) == {}
+    assert entry is not None and entry.left_out == 0 and not unverified
+    assert withheld == frozenset() and CUT_SHADOW not in admitted and loaded == 0
+    assert not mirrored
+    assert item_sets.loaded_before and set(item_sets.loaded_before) == {0}
+
+
+async def test_a_count_of_the_answers_cut_that_could_not_verify_counts_no_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate check of the count that could not verify leaves the request's answer
+    verified, and the count, which may have missed rows, counts nothing."""
+    ItemSets(monkeypatch, unverified=True)
+    plain = await _replied(monkeypatch, None)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    assert await _replied(monkeypatch, cut) == plain
+    assert cut.found == set() and plain[2] is False

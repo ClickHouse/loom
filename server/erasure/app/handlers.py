@@ -21,6 +21,7 @@ import pydantic
 
 from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
+from server.auth.aliases import WHOLE_TIE_ROWS, TooManySpellings
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
@@ -36,6 +37,7 @@ from server.core.errors import (
     BackendUnavailableError,
     NamespaceNotFoundError,
     OverloadedError,
+    PreconditionFailedError,
     ValidationError,
     unverified_class,
 )
@@ -43,7 +45,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name
+from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -967,19 +969,30 @@ async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | N
 async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _Page:
     """The read receipts of the scope the caller reads, as `audit.reads` decides who reads
     which: a namespace's, a list's names', a user's under each of their spellings
-    (`folded_spellings`), or a person's identifiers in the namespaces the preview searched."""
+    (`folded_spellings`), or a person's identifiers in the namespaces the preview searched.
+    409 `too_many_spellings` for a user id that more pairs of handle and address name
+    than the spellings read takes."""
     request = export.request
     org, scope_type, scope_value = request.org, request.scope_type, request.scope_value
     namespace = scope_value if scope_type == "namespace" else None
     names: list[str] | None = None
     people: list[str] | None = None
-    if scope_type == "user_id":
-        people = await folded_spellings(org, scope_value)
-    elif export.person is not None:
-        names = list(export.person.namespaces)
-        people = await person_export.receipt_people(export.person)
-    elif scope_type == "namespace_list":
-        names = scope_namespaces(scope_type, scope_value)
+    try:
+        if scope_type == "user_id":
+            people = await folded_spellings(org, scope_value)
+        elif export.person is not None:
+            names = list(export.person.namespaces)
+            people = await person_export.receipt_people(export.person)
+        elif scope_type == "namespace_list":
+            names = scope_namespaces(scope_type, scope_value)
+    except TooManySpellings as e:
+        raise PreconditionFailedError(
+            f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name this user id, "
+            "more than an export reads: nothing is read or recorded; release the accounts "
+            "that store the address without holding it (`loom claim-release`), then export "
+            "again",
+            reason="too_many_spellings",
+        ) from e
     return await export_receipts.export_page(
         org,
         namespace=namespace,
@@ -1120,7 +1133,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        auth.subject if auth is not None else "",
+        subject_in(auth, input.org) if auth is not None else "",
         input.org,
         input.scope_type,
         input.scope_value,
@@ -1157,7 +1170,9 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     issued = int(time.time())
     carried = person.loom_users if person is not None else ()
     pages: dict[str, ErasureExportSection] = {}
-    for section in sections:
+    # The receipts first: their directory read can refuse the export (`_receipts_page`),
+    # before another section's rows are read or its high rows audited as read.
+    for section in sorted(sections, key=lambda name: name != export_pages.RECEIPTS):
         rows, nxt = await _section_page(export, section, cursor.after if cursor else None)
         follow = None
         if nxt is not None:
@@ -1166,6 +1181,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         pages[section] = ErasureExportSection(
             rows=rows, count=len(rows), truncated=follow is not None, next=follow
         )
+    pages = {name: pages[name] for name in sections}  # in the answer's order
     _note_exported(input, tuple(section.rows for section in pages.values()))
     counts = {name: section.count for name, section in pages.items()}
     # The answer's sections, and a person's fields beside them on its first page.
@@ -1303,12 +1319,12 @@ async def _authorize_status_read(
         view = await _status_view(auth, row, _detail_reached(detail))
         return False if view is None else view
     if scope_type == "user_id":
-        return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
+        return auth.claims_org(row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's. One that
     # names a namespace an org-wide read hides from the caller is not its to read, as the
     # list leaves it out: its scope would name the namespace.
-    if auth.org not in ("*", row_org) or auth.has_ns_roles():
+    if not auth.claims_org(row_org) or auth.has_ns_roles():
         return False
     try:
         named = parse_namespace_list(str(row["scope_value"]))

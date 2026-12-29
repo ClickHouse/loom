@@ -56,7 +56,7 @@ async def person(org: str) -> str:
     """The person the token stands for, folded onto one spelling; the token's own principal
     when no person stands behind it (an agent's own account); '' with auth off. An unfolded
     person is refused, never stored under a spelling that stops matching once it folds."""
-    found, _ = token_person()
+    found, _ = token_person(org)
     if not found:
         return ""
     try:

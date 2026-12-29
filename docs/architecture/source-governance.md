@@ -39,6 +39,20 @@ write back a row without fields it does not know, dropping a retention the newer
 set. A table no older build reads cannot lose a value that way. All four tables are
 retired with the source's other rows by the erasure step `knowledge_sources.retire`.
 
+A write that changes one control carries the others from the row it reads under the
+sources lease, so it needs a row this build decodes. `knowledge.source.update` refuses a
+change of the secret and author settings, the mining options or switch, the unfurl
+option, the recording links, the opt-out reaction or the disclosure option over controls
+it cannot read, and `knowledge.source.worker_assign` a mining switch sent to a source it
+holds: 409 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, before anything
+is written (`source_controls.stored_for_change`). A read that failed is answered
+`retryable: true`. A row that does not decode is rewritten by a retention save where the
+source takes retention, and waits for the build that reads it where the source takes
+none. One write is taken over such a row: `disclosure: "off"` on a mirrored source whose
+row holds a disclosure value this build writes. Every read of the option reads its
+column alone, and `off` restricts whatever the other columns hold, so the row is written
+back with every other column as stored (`source_controls.write_disclosure_off`).
+
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
 its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
@@ -199,6 +213,20 @@ takes the defaults only, since it takes no `kind_options`: its window is 28 days
 re-derivation on. A rolling source's contract card shows `rolling(N)` as its admin's
 choice, and `modes` for it is refused (reason `rolling_days`).
 
+A source a worker feeds, one assigned to a worker subject, is rolling when its terms in
+force bound its copies: its spec's declared terms, tightened by its card's `terms`
+([source contracts](source-contract.md)), are `bounded` with N days. Loom cannot derive
+such a copy again, since the worker holds the content: the governance pass purges each
+copy past its expire age with no fetch, and a put or batch entry of an item unchanged past
+its re-derive age is written anew. A write of such a copy with new text, or past that
+age, derives it at the write and embeds it again with no stored vector reused, as a native
+rolling source's does; one that changes only its revision, list or bytes keeps the copy's
+`derived_at` and its vectors, in a put and a batch alike. Every check that decides by a
+source's window (the sweep, the release of a copy a legal hold kept, a suite pin, a
+decision sample's draw, a removal's purge and the revocation purge) reads a worker-fed
+source's from its terms (`source_windows.window`), and tells the two kinds of source apart
+the same way.
+
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the
 latest a purge of it could start and still be done by the window's end. Before then it
@@ -306,7 +334,10 @@ age, where the margin leaves less than four hours between the two), once every c
 derived before `rolling_since` is past its expire age, counts in the gauge
 `loom.knowledge.rolling_overdue_sources` ([LoomRollingCopiesOverdue](../operations/alerts.md#loomrollingcopiesoverdue))
 and logs `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`. A strict
-source derives nothing again and is never counted.
+source derives nothing again and is never counted, nor is a source a worker feeds by its
+copies' age: only its worker's next put derives a copy again, and a worker sends no
+unchanged item. Such a source counts only while its org's cards cannot be read, which
+leaves it unswept.
 
 **Removed sources.** No turn reaches a removed source again, so the leg also sweeps each
 removed Drive source whose clock had started, by its last registry row, with the same
@@ -318,14 +349,21 @@ later pass reads more than its state.
 **What a rolling copy feeds.** A decision would outlive the copy it was mined from, so a
 rolling source is mined only once an admin turns mining on for it, and its decisions,
 confirmed or not, and the rows derived from them are purged with its window (below). A
-stored `mine_decisions` never turns mining on for one: an add that does not send it stores
-it off with reason `rolling`, whatever origin default the deployment lists, and only an
-explicit `mine_decisions: true` on add or update mines it, which the server records as
-`mining_enabled_at`; `false` drops that time, and so does an update that leaves the source
-with no window (a terms attestation), so a later withdrawal leaves it unmined until an
-admin turns mining on again. The window must then be at least 4 days (`BAD_CONFIG`, reason
-`mine_decisions`, otherwise), so each decision's stamp falls well after its copy was
-derived. `loom decisions extract` still refuses a copy of a rolling source before any
+stored `mine_decisions` never turns mining on for a native one: an add that does not send
+it stores it off with reason `rolling`, whatever origin default the deployment lists, and
+only an explicit `mine_decisions: true` on add or update mines it, which the server records
+as `mining_enabled_at`; `false` drops that time, and so does an update that leaves the
+source with no window (a terms attestation), so a later withdrawal leaves it unmined until
+an admin turns mining on again. The window must then be at least 4 days (`BAD_CONFIG`,
+reason `mine_decisions`, otherwise), so each decision's stamp falls well after its copy was
+derived. A source a worker feeds keeps its switch in its controls: under a window, a switch
+no admin set, its origin's default included, mines nothing and reads off with reason
+`rolling`; a mirrored one mines nothing whatever its switch, and turning it on is refused
+(`BAD_CONFIG`), since its decisions would live in the namespace's mirror, where the
+window's purge removes none of them. Decisions it mined into the mirror before its terms
+bound its copies stay there
+([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+`loom decisions extract` still refuses a copy of a rolling source before any
 model call: only the decision mining worker, which records each mined revision, mines one.
 Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
@@ -1797,8 +1835,9 @@ owner still grants the credential: the stopped sources keep their restorable ret
 Each trigger first queues the source's restorable retirement, and writes the revocation
 entry only when the source is rolling, or when its mode cannot be read
 (`revocation_purge.rolling_ids`, which a legal hold's placement warning reads too): a
-native source whose sync writes its copies under a window (`rolling.rolling_of`), whatever
-its card computes, or another whose card computes the rung `rolling`. A shared Drive
+source whose copies are kept under a window (`source_windows.windows`: a native source's
+from its kind, a worker-fed source's from its terms in force), whatever its card
+computes, or another whose card computes the rung `rolling`. A shared Drive
 source's card in a team namespace computes `none` while a release does not prove its words,
 and its copies are still kept only for the window. An entry already pending keeps its
 earlier time, its walk and the cause its records name; a revocation from a newer registry

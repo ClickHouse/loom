@@ -3503,6 +3503,34 @@ async def namespace_version(org: str, namespace: str, *, ch: _CHClient | None = 
     return int((rows[0] if rows else {}).get("v") or 0)
 
 
+async def readable_shadow_version(
+    org: str, label: LabelScope, *, kept_sets: Sequence[int] = (), ch: _CHClient | None = None
+) -> int:
+    """The newest memory version among the rows of a namespace's derived shadow that a
+    request under `label`, that namespace's label scope, may read; of the label sets
+    `kept_sets` alone when given, a person's kept rows. It is the part of a list's change
+    watermark that a write stored in the shadow alone moves, for the readers of that write
+    and for no one else. No FINAL, as `namespace_version`: the statement serves no row, and
+    each version is judged by its own label columns, so a version the request may not read
+    never raises the answer. One statement on the sort key's prefix, the shadow's rows. 0
+    when the request reads no row of the shadow."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    where = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params, table="loom.memory", shadows_only=True),
+    ]
+    if kept_sets:
+        params["kept_sets"] = list(kept_sets)
+        where.append("label_set_id IN {kept_sets:Array(UInt64)}")
+    with query_step_tag("readable_shadow_version"):
+        row = await ch.query_one(
+            f"SELECT max(version) AS v FROM loom.memory WHERE {' AND '.join(where)}",
+            params=params,
+        )
+    return int((row or {}).get("v") or 0)
+
+
 async def count_by_namespace(
     identity: Identity,
     *,

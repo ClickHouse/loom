@@ -51,7 +51,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.knowledge.store import sources as sources_store
 from server.memory.app.provenance import acting_actor
-from server.memory.domain.provenance import is_pipeline_actor
+from server.memory.domain.provenance import copied_of, is_pipeline_actor
 from server.memory.domain.worklist import (
     ACCOUNTABLE_PERSON_NEEDED,
     ACKNOWLEDGEMENT_DUE,
@@ -277,6 +277,12 @@ _PROPOSED = _Waiting(
 )
 
 
+# The class a channel entry's label is read by: the channel's name, or its id while no
+# name was read, as its workspace gave them. The sync stores every copy it writes of the
+# channel, the name in its metadata, as `imported`.
+CHANNEL_LABEL_CLASS = "imported"
+
+
 async def _channels(
     org: str, namespace: str, limit: int, waiting: _Waiting, *, mining: bool = False
 ) -> tuple[int, bool, list[Entry]]:
@@ -290,7 +296,8 @@ async def _channels(
     of the kind): one no sync turn has taken yet, or a confirmed offer's. The count
     is exact: a namespace holds few Slack sources, each with a bounded set of channels. An
     entry names the source, the channel's id and name and when it began to wait; never a
-    message."""
+    message. Its label is the workspace's text, so it names `CHANNEL_LABEL_CLASS`, by which
+    a reader fences the label."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
         slack = [
@@ -342,6 +349,7 @@ async def _channels(
             state=state,
             label=f"#{name or cid}"[:LABEL_CHARS],
             waiting_since=to_naive_utc(at),
+            source_class=CHANNEL_LABEL_CLASS,
         )
         for at, source, cid, name, state in rows[:limit]
     ]
@@ -589,9 +597,13 @@ async def stale_sections(
     parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
     at most `limit` of them, the oldest alarm first. Every reader of the namespace is
     answered the same. An entry holds the document's address, the mark's id and worst
-    state, and the section's address; no commit, author, path or name of the code. A
-    withheld document's sections are neither counted nor listed: both statements leave
-    them out, so they take no place of the count or the page."""
+    state, and the section's address; no commit, author, path or name of the code. That
+    address spells headings, so an entry that quotes one names the copied class they are
+    read by (`_heading_class`), by which a reader fences the label: the live document's
+    for a label its section index spelled from the live text, and `imported` for any
+    other, which spells the path the mark stored or an index of another text. A withheld
+    document's sections are neither counted nor listed: both statements leave them out,
+    so they take no place of the count or the page."""
     held = await copy_freshness.withheld(org, [namespace])
     counted = await document_marks.open_count(org, namespace, STALE_COUNT_CAP + 1, exclude=held.sql)
     total, capped = min(counted, STALE_COUNT_CAP), counted > STALE_COUNT_CAP
@@ -601,6 +613,20 @@ async def stale_sections(
     keys = sorted({(namespace, str(r["source_uri"])) for r in rows})
     indexes = await document_parses.section_index(org, keys)
     lookups = {k[1]: SectionLookup(from_record(r["sections"])) for k, r in indexes.items()}
+    labels = [_section_label(lookups.get(str(r["source_uri"])), r) for r in rows]
+    # The heads of the documents whose headings a label spells: the marks read above name
+    # no withheld copy.
+    quoting = sorted(
+        {str(r["source_uri"]) for r, (label, _) in zip(rows, labels, strict=True) if label}
+    )
+    heads = await documents_repo.head_columns(
+        org, namespace, quoting, ("source_class", "content_sha256"), deleted=False
+    )
+
+    def label_class(uri: str, indexed: bool) -> str | None:
+        # A label the index did not spell is read by no index.
+        return _heading_class(heads.get(uri), indexes.get((namespace, uri)) if indexed else None)
+
     entries = [
         Entry(
             kind=STALE_SECTION,
@@ -611,17 +637,51 @@ async def stale_sections(
             ref=str(r["mark_id"]),
             revision=None,
             state=str(r["worst_state"]),
-            label=_section_label(lookups.get(str(r["source_uri"])), r),
+            label=label or WHOLE_DOCUMENT,
             waiting_since=r["since"],
+            source_class=label_class(str(r["source_uri"]), indexed) if label else None,
         )
-        for r in rows
+        for r, (label, indexed) in zip(rows, labels, strict=True)
     ]
     return total, capped, entries
 
 
-def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> str:
-    address = section_address(str(row["section_key"]), row["section_path"], lookup)
-    return address[:LABEL_CHARS] if address else WHOLE_DOCUMENT
+def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> tuple[str, bool]:
+    """The section's address as an entry's label holds it, '' for the document level, and
+    whether `lookup`, the document's section index, spelled it: a section the index does
+    not hold is named by the path its mark stored (`section_address`)."""
+    key = str(row["section_key"])
+    label = section_address(key, row["section_path"], lookup)[:LABEL_CHARS]
+    return label, bool(label) and lookup is not None and lookup.section(key) is not None
+
+
+def _heading_class(
+    head: Mapping[str, Any] | None, index: document_parses.SectionIndexRow | None
+) -> str | None:
+    """The copied class the headings a label spells are read by. A label spelled from
+    `index`, the section index of the text the live `head` holds
+    (`document_parses.is_current`: the same hash, or the same version for a record stored
+    without one), is read by the document's class: `imported` or `external` as the
+    document stores it, `imported` for one that stores no class Loom knows
+    (`provenance.copied_of`), and None for a document written in Loom. Any other label
+    names `imported`: one spelled from the path its mark stored (`index` None), from an
+    index of another text than the head's, or of a document with no live row. The class
+    the head stores describes the live text only, and those headings may be an earlier
+    text's."""
+    if head is None or index is None:
+        return "imported"
+    parsed_from: document_parses.TextStamp = {
+        "content_sha256": index["content_sha256"],
+        "doc_version": index["doc_version"],
+        "tombstoned_at": None,  # `section_index` reads live records only
+    }
+    if not document_parses.is_current(
+        parsed_from,
+        content_sha256=str(head.get("content_sha256") or ""),
+        version=int(head["version"]),
+    ):
+        return "imported"
+    return copied_of(str(head.get("source_class") or "")) or None
 
 
 async def document_drafts_waiting(

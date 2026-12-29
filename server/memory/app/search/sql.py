@@ -24,6 +24,7 @@ from server.memory.domain.search_sql import (
 )
 from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.store.lexical_pool import POOL_SETTINGS
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
 # whitespace characters `stem()` refuses in a word; `translate` maps bytes, so this costs
@@ -443,6 +444,33 @@ def replaced_facts_sql(where_sql: str, names: str) -> str:
         ORDER BY indexOf(replaced, {hit_key})
         LIMIT {{top_k:UInt32}}
         SETTINGS enable_shared_storage_snapshot_in_query = 1, use_query_condition_cache = 0
+    """
+
+
+def superseded_naming_sql(where_sql: str, names: str, uses: str) -> str:
+    """The replaced rows whose excerpt uses a name of the query, nearest first. `where_sql` is
+    the fact leg's own (`_build_where`); `names` holds the namespace's names alone and `uses`
+    the names' test (`names_replaced.naming_sql`), both over bare columns.
+
+    The inner read takes no `FINAL`: it only picks keys, through the text index. The outer
+    one judges the newest version of each, which must still be replaced and use the name."""
+    return f"""
+        SELECT {_HIT_COLUMNS}
+        FROM loom.memory_embeddings AS e FINAL
+        WHERE {where_sql}
+          AND e.status = 'superseded'
+          AND {uses}
+          AND (e.namespace, e.agent, e.user_id, e.session_id, e.memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key
+              FROM loom.memory_embeddings
+              PREWHERE org = {{org:String}} AND {names}
+              WHERE status = 'superseded' AND {uses}
+          )
+        ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
+                 e.agent, e.user_id, e.session_id, e.memory_key
+        LIMIT {{top_k:UInt32}}
+        SETTINGS {POOL_SETTINGS}, enable_shared_storage_snapshot_in_query = 1,
+            use_query_condition_cache = 0
     """
 
 

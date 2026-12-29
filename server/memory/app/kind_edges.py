@@ -81,9 +81,10 @@ async def link_structural(
     `explanation(<to key>)`; the failed ones, each with its error, logged under `op`. An
     edge in `live` (the live stored edges out of `key` by `(to_key, relation)`, never a
     removed one) keeps when it was declared, as a re-link of it through `memory.link` does."""
-    from server.memory.app.ops import edge_author, edge_row, link_edge
+    from server.auth.context import caller_in
+    from server.memory.app.ops import edge_row, link_edge
 
-    author = edge_author()
+    author = caller_in(org)
     failed: dict[str, BaseException] = {}
     for to_key in keys:
         link = edge_input(

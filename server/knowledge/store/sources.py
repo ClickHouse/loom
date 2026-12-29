@@ -104,7 +104,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
-from server.knowledge.domain.source_fields import BYTES_KEY, ITEM_TYPE_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, DERIVED_AT_KEY, ITEM_TYPE_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     ACK_DUE_AT,
@@ -3993,9 +3993,10 @@ async def document_at(
 ) -> dict[str, Any] | None:
     """The live document at `uri`, whoever wrote it: its actor, its title, the revision
     and partition its metadata names, the digest of the bytes it was read from
-    (`BYTES_KEY`, '' for none), its document hash, whether its chunks are live, its access
-    list and its quoted sections (`unfurl_json`, which the unchanged check binds to the
-    hash, so no text is read); None when no live document is there."""
+    (`BYTES_KEY`, '' for none), when it was derived (`DERIVED_AT_KEY`, '' for none), its
+    document hash, whether its chunks are live, its access list and its quoted sections
+    (`unfurl_json`, which the unchanged check binds to the hash, so no text is read); None
+    when no live document is there."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
@@ -4004,7 +4005,13 @@ async def document_at(
         f"SELECT {_held_columns(has_live_chunks)} FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
-        params={"org": org, "ns": namespace, "uri": uri, "bytes_key": BYTES_KEY},
+        params={
+            "org": org,
+            "ns": namespace,
+            "uri": uri,
+            "bytes_key": BYTES_KEY,
+            "derived_key": DERIVED_AT_KEY,
+        },
     )
     return None if row is None else _held_of(row)
 
@@ -4032,7 +4039,13 @@ async def documents_at(
             f"SELECT source_uri, {_held_columns(has_live_chunks)} "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
             "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
-            params={"org": org, "ns": namespace, "n": len(wanted), "bytes_key": BYTES_KEY},
+            params={
+                "org": org,
+                "ns": namespace,
+                "n": len(wanted),
+                "bytes_key": BYTES_KEY,
+                "derived_key": DERIVED_AT_KEY,
+            },
             external_data=listed,
         )
     return {str(row["source_uri"]): _held_of(row) for row in rows}
@@ -4040,12 +4053,13 @@ async def documents_at(
 
 def _held_columns(has_live_chunks: str) -> str:
     """The columns `_held_of` reads, whether the chunks are live from `has_live_chunks`;
-    the statement binds `bytes_key` to `BYTES_KEY`."""
+    the statement binds `bytes_key` to `BYTES_KEY` and `derived_key` to `DERIVED_AT_KEY`."""
     return (
         "actor, title, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         f"{_PARTITION} AS source_partition, "
         "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
+        "JSONExtractString(metadata, {derived_key:String}) AS derived_at, "
         f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json"
     )
 
@@ -4062,6 +4076,8 @@ def _held_of(row: Mapping[str, Any]) -> dict[str, Any]:
         "searchable": bool(row.get("searchable")),
         "access": access_list.from_json(str(row.get("access_json") or "")),
         "unfurl_json": str(row.get("unfurl_json") or ""),
+        # When a rolling copy was derived ('' for none), from which its window counts.
+        "derived_at": str(row.get("derived_at") or ""),
     }
 
 
@@ -4085,6 +4101,31 @@ async def assigned_held(
         },
     )
     return [str(r["source_uri"]) for r in rows]
+
+
+async def count_mailbox_threads(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{mailbox: how many email threads from it the assigned source `source_id` holds at
+    `namespace`} (`assigned_copies`), each thread counted once by its first part, by the
+    mailbox that part names: '' for the threads whose first part names none. A mailbox
+    with none is absent. One statement over the source's key range."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT JSONExtractString(metadata, {mailbox_key:String}) AS mailbox, count() AS n "
+        f"{_ASSIGNED_COPIES} "
+        "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+        f"AND NOT {_LATER_PART} GROUP BY mailbox",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "mailbox_key": email_thread.MAILBOX_KEY,
+            **_THREAD_KEYS,
+            "thread": email_thread.FORMAT,
+        },
+    )
+    return {str(r["mailbox"]): int(r["n"]) for r in rows}
 
 
 async def count_assigned_copies(
@@ -4297,6 +4338,7 @@ __all__ = [
     "count_copies_by_source",
     "count_documents",
     "count_items",
+    "count_mailbox_threads",
     "directory_row",
     "document_at",
     "every_copy",

@@ -132,6 +132,7 @@ from server.erasure.store import (
     steps_held,
     steps_index_vectors,
     steps_knowledge_sources,
+    steps_ledgers,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -175,6 +176,7 @@ from server.knowledge.app import (
     assigned_sources,
     audience_admission,
     copy_freshness,
+    decision_strata,
     findings,
     hold_release,
     item_check,
@@ -186,6 +188,7 @@ from server.knowledge.app import (
     source_access,
     source_locate,
     source_search,
+    source_windows,
     source_worker_turns,
     vector_ivf_maintenance,
 )
@@ -233,6 +236,7 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import composites as composite_store
 from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
@@ -278,7 +282,9 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_lineage_write,
+    decision_mirror,
     decision_moves,
+    decision_orphans,
     decision_people_read,
     decision_purge,
     decision_sample,
@@ -660,6 +666,12 @@ async def _link_check(client: _SettingsRecorder) -> None:
         await source_locate.handle_knowledge_source_locate(body)
     assert any("AS whole_hits" in sql for sql, _ in client.sent)
     assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
+
+
+async def _user_search_traces(client: _SettingsRecorder) -> None:
+    """A zero count skips the deletion of the user's search traces."""
+    assert await steps_ledgers.delete_search_trace_log_by_user("acme", ["ada"]) == 0
+    assert any("FROM loom.search_trace_log" in sql for sql, _ in client.sent)
 
 
 async def _conversation_marks(client: _SettingsRecorder) -> None:
@@ -2274,7 +2286,11 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(repo_admin, "account_change", claim)
         patch.setattr(repo_admin, "_namespace_taken", taken)
-        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(
+            repo_admin,
+            "current_auth",
+            lambda: SimpleNamespace(subject="ada", org="acme", wields_platform_admin=False),
+        )
         patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
         patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
@@ -2528,6 +2544,31 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert any("toString(status) AS state FROM loom.memory_records" in sql for sql in sent), sent
 
 
+async def _orphaned_decisions(client: _SettingsRecorder) -> None:
+    """A collection's orphaned decisions, counted for its admins' worklist entry, read to
+    the first one for a count-only read, listed by id for the purge, and the purge's read
+    of its keys again under the same predicate, then its two reads of their edges, which
+    choose the edges it marks and what it answers queued. The predicate answers one
+    orphaned decision, so the edge reads run."""
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        orphaned = "AS r INNER JOIN" in " ".join(sql.split())
+        return [{"memory_id": "m1", "memory_key": "decision:a"}] if orphaned else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(decision_mirror, "item_mirror", AsyncMock(return_value="acl-m"))
+        patch.setattr(decision_orphans.namespace_write_marks, "touch", lambda *_, **__: None)
+        await decision_orphans.count("acme", "team")
+        await decision_orphans.any_orphaned("acme", "team")
+        await decision_orphans.ids("acme", "team")
+        await decision_orphans.mark("acme", "acl-m", ["decision:a"])
+    assert len(client.sent) == 6, client.sent
+
+
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
@@ -2544,6 +2585,31 @@ async def _decision_sample_rows(client: _SettingsRecorder) -> None:
         served = await decision_sample.served_decisions("acme", "policies", [("decision:k", mid)])
     assert served == set()
     assert len(client.sent) == 2, client.sent
+
+
+async def _decision_sample_admitted_documents(client: _SettingsRecorder) -> None:
+    """Whether a decision sample lists a document item, or releases a claim on it: the
+    copy-freshness read and the document admission read (`decision_strata.admitted`)."""
+    item = {
+        "item_id": "i1",
+        "item_kind": "labelling",
+        "per_item": False,
+        "item_namespace": "policies",
+        "source_uri": "source-doc:s1:https://wiki.example.com/a",
+        "memory_key": "",
+        "memory_id": "",
+    }
+    mirror = dict(
+        item, item_id="i2", per_item=True, item_namespace="acl-mirror", source_uri="doc://sample#s1"
+    )
+    plan = ReadPlan("acme", _bindings=(("acl-mirror", "s1", "policies"),), marked=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        patch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
+        admitted = await decision_strata.admitted("acme", "policies", [item, mirror])
+    assert admitted == set()
+    assert any("access_json" in sql for sql, _ in client.sent), client.sent
+    assert any("FROM loom.documents FINAL" in sql for sql, _ in client.sent), client.sent
 
 
 async def _derived_purge_reads(client: _SettingsRecorder) -> None:
@@ -2968,7 +3034,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
     """The handler's read, under the sources lease, of the digest the source holds: the
     recording client holds no source, so the call is refused."""
     with pytest.MonkeyPatch.context() as patch, invocation.bind({"transport": "mcp"}):
-        patch.setattr(assigned_sources, "current_caller", lambda: ("ada", None))
+        patch.setattr(assigned_sources, "caller_in", lambda _org: "ada")
         request = assigned_sources._request(_ASSIGNMENT)
         with pytest.raises(AuthInsufficientError):
             await assigned_sources._require_bound_over_mcp(request)
@@ -3055,7 +3121,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
+    "orphaned decisions": _orphaned_decisions,
     "decision sample rows": _decision_sample_rows,
+    "decision sample admitted documents": _decision_sample_admitted_documents,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
@@ -3388,6 +3456,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ),
     ),
     "retired version purge candidates": _retired_purge_candidates,
+    # An embedding rebuild's snapshot and publication: the retirements written under its label.
+    "retirements carried to a label": lambda c: chunk_store.carry_retirements("m2", ch=c),  # type: ignore[arg-type]
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,
     "hold release free records": _sequential(
@@ -3639,6 +3709,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure's pending index drops": lambda c: index_state.pending_drops(
         CLASS_INDEXES["conversations"], "acme"
     ),
+    "erased user's search traces": _user_search_traces,
     "erased user's conversation index marks": _conversation_marks,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
@@ -4728,6 +4799,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("notes", "s1")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A worker-fed source's terms in force, which decide its rolling window: a purge, a
+    # release, a refused pin, a draw and whether a put derives its copy again. Read at
+    # sequential consistency, so a card or a declared contract written moments ago bounds it.
+    "worker-fed source's card terms": _sequential(lambda c: source_windows.card_of(_ASSIGNED)),
+    "worker-fed sources' cards": _sequential(
+        lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
+    ),
+    "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
@@ -4757,12 +4836,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 
 # The funnels whose store the unit suite stands in for in every other test
 # (`tests/unit/conftest.py`), by the marker that keeps the real one.
-_STOOD_IN = {
+_STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = {
+    "decision sample admitted documents": (pytest.mark.copy_stamps, pytest.mark.withhold_cards),
     "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "source card acknowledgement fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,
+    "worker-fed source's card terms": pytest.mark.source_controls,
+    "worker-fed sources' cards": pytest.mark.source_controls,
+    "sources' windows": pytest.mark.source_controls,
 }
 
 

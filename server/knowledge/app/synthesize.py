@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, get_args
 import pydantic
 
 from server.core import request_tail
+from server.core.background import gather_or_cancel
 from server.core.ch import query_tag, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -68,7 +69,9 @@ async def handle_knowledge_synthesize(
     before any read), there is nothing to read, the namespace is capped, a dataset's
     schema needs an answer, the model would need to ask first or proposes no plan that
     holds, or the answer is empty as written or once citations of what it did not read
-    are removed, or still changes on the last pass that grounds it."""
+    are removed, or still changes on the last pass that grounds it. A synthesis ends
+    within `corpus_synthesis.BUDGET_S`: what is still in flight then is cancelled and
+    the call abstains `timed_out`."""
     if any(d.kind == "documents" for d in input.datasets):
         raise ValidationError("count documents with knowledge.query", reason="documents_not_served")
     if any(d.kind == "facets" for d in input.datasets):  # before any read
@@ -83,6 +86,22 @@ async def handle_knowledge_synthesize(
 
     if settings.llm_disabled():
         return _abstain("llm_disabled")  # LOOM_LLM_PROVIDER=none: no model writes the answer
+    from server.memory.domain import corpus_synthesis as cs
+
+    try:
+        async with asyncio.timeout(cs.BUDGET_S) as budget:
+            return await _read_and_answer(input)
+    except TimeoutError:
+        if not budget.expired():  # a timeout raised inside is that call's own failure
+            raise
+        degradations.partial("knowledge.synthesize", "timed_out", f"{cs.BUDGET_S} s")
+        return _abstain("timed_out")
+
+
+async def _read_and_answer(input: KnowledgeSynthesizeInput) -> KnowledgeSynthesizeOutput:
+    """The synthesis under the caller's read plan. Its proofs are kept in a publication
+    group that is committed with the answer, so a synthesis cancelled at its bound serves
+    nothing of a copy."""
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else nullcontext():
         try:
@@ -248,8 +267,18 @@ async def _reduce(
     input: KnowledgeSynthesizeInput, llm: Any, notes: list[str], note_tokens: int
 ) -> tuple[str, int]:
     """The notes folded into the answer, in as many rounds as they need (at most
-    nine; past them the best notes so far are the answer), and the rounds."""
+    nine; past them the best notes so far are the answer), and the rounds. The batches
+    of a round are folded together, and their merged notes keep the batches' order."""
     from server.memory.domain import corpus_synthesis as cs
+
+    async def merge(batch: list[str]) -> str:
+        with llm_stage("knowledge_synthesize_reduce"):
+            res = await llm.complete(
+                cs.REDUCE_SYSTEM,
+                cs.reduce_prompt(input.task, batch, final=False),
+                max_tokens=note_tokens,
+            )
+        return (getattr(res, "text", "") or "").strip()
 
     rounds = 0
     answer_tokens = max(128, min(4000, input.max_answer_chars // 4 + 32))
@@ -265,15 +294,7 @@ async def _reduce(
                 )
             answer = (getattr(res, "text", "") or "").strip()
             break
-        merged: list[str] = []
-        for b in batches:
-            with llm_stage("knowledge_synthesize_reduce"):
-                res = await llm.complete(
-                    cs.REDUCE_SYSTEM,
-                    cs.reduce_prompt(input.task, b, final=False),
-                    max_tokens=note_tokens,
-                )
-            merged.append((getattr(res, "text", "") or "").strip())
+        merged = await gather_or_cancel(*(merge(b) for b in batches))
         notes = [n for n in merged if n] or [""]
         if rounds > 8:  # pathological: give the best we have
             answer = "\n\n".join(notes)

@@ -557,6 +557,8 @@ async def test_a_deactivated_accountable_person_closes_the_binding_and_asks_for_
     # The deactivation revokes the lead's own token: another admin explains and lists.
     ops = f"ops{uuid.uuid4().hex[:6]}@example.com"
     await sso_account(w.org, ops)
+    grant = {"org": w.org, "namespace": w.docs, "subject": ops, "role": "admin"}
+    await post_op(w.client, "grants.create", grant, w.admin)
     w.admin = _admin(w.org, w.docs, ops)
     uid = await _deactivate_over_scim(w.lead, monkeypatch)
     try:
@@ -578,13 +580,17 @@ async def test_the_person_the_bot_acts_for_must_be_on_the_list_too(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the bot, a trusted caller acting for a person, misses the admitted copy
-    for a member, or reads it for a person of the org its list leaves out."""
+    for a member, or reads it for a reader of the collection its list leaves out. Each holds
+    a grant of their own: a group's reaches a member only under the handle it lists."""
     from server.settings import settings
 
     w = world
     monkeypatch.setattr(settings, "trusted_callers", f"sa:{w.bot}")
     guest = f"guest{uuid.uuid4().hex[:6]}@example.com"
     await sso_account(w.org, guest)
+    for subject in (w.members[0], guest):
+        grant = {"org": w.org, "namespace": w.docs, "subject": subject, "role": "viewer"}
+        await post_op(w.client, "grants.create", grant, w.admin)
     assert await w.reads(w.bot, "all", acting_for=w.members[0])
     assert not await w.reads(w.bot, "all", acting_for=guest)
 

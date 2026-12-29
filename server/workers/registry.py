@@ -281,6 +281,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.identity.workers.credential_upkeep",
         None,
         3600,
+        first_pass_due="first_pass_due",
     ),
     # Reads its LIVE switch and interval at each pass; the round runs past the pass.
     _Worker(
@@ -1148,6 +1149,41 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_content_term_stats_behind_interval_seconds",
         max_pass_setting="knowledge_content_term_stats_pass_seconds",
     ),
+    # Deletes from each content shard, every hour, the rows of the versions whose heads
+    # ended them since the last run and every row of a dropped namespace (Postgres
+    # authority: content shards). Its first pass runs at start.
+    _Worker(
+        "content_masking",
+        "server.erasure.workers.content_masking",
+        None,
+        "content_masking_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        max_pass_setting="content_masking_pass_seconds",
+    ),
+    # Rewrites content shards' parts without the rows deletes masked, removes erased heads
+    # past their evidence window and recomputes the centres of slices with an erased version
+    # (Postgres authority: content shards): a look every 600 s; a pass starts once an
+    # `erasure_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    _Worker(
+        "content_compaction",
+        "server.erasure.workers.content_compaction",
+        "erasure_reclaim_enabled",
+        600,
+        runs_under="postgres",
+        max_pass_setting="content_compaction_pass_seconds",
+    ),
+    # Backs up the shards of the content warehouses no ClickHouse Cloud service backs up to
+    # content_backup_destination, and deletes the backups no restore in the window needs
+    # (Postgres authority: content shards): a look at each shard every hour, under the
+    # shard's lease.
+    _Worker(
+        "content_backups",
+        "server.knowledge.workers.content_backups",
+        None,
+        3600,
+        runs_under="postgres",
+    ),
     # Raises the probes of each content slice whose sampled recall@10 fell below the floor
     # (Postgres authority: content shards), once a day and at start; it writes only those
     # marks, which its next pass computes again from the recall counts.
@@ -1715,6 +1751,14 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
     "org_delete": "erases the orgs a platform admin deleted: a deletion",
+    "content_masking": (
+        "deletes the rows of ended content versions and of dropped content namespaces: a deletion"
+    ),
+    "content_compaction": (
+        "rewrites content shards' parts without the rows deletes masked, and the centres"
+        " those rows were averaged into: a deletion"
+    ),
+    "content_backups": "backs up content shards whole and deletes their old backups",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
     "key_tables_rewrite": (

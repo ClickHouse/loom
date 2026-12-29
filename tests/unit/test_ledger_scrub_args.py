@@ -925,6 +925,11 @@ _STAMP = (
     "the ledger's own entry, the source the request proved: no argument is copied under it, "
     "and it stays as written"
 )
+_RERANKER = (
+    "a reranker's name, as the call sent it where the op's field takes it and the name is at "
+    "most 200 characters of letters, digits and `._:/-`: the empty name, `none`, a builtin "
+    "alone or with a model's or an alias's name, or a configured endpoint's name"
+)
 # The entries under a kept name that the scrub leaves as written: what each holds, and the
 # ops whose field of that name, of a type that can hold text, was read to say so.
 _REVIEWED: dict[str, tuple[str, str]] = {
@@ -993,7 +998,7 @@ _REVIEWED: dict[str, tuple[str, str]] = {
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),
     "rerank": (
-        _LABEL,
+        _RERANKER,
         "memory.search memory.search_trace knowledge.search search.query code.search code.ask",
     ),
     "route": (_LABEL, "ui.vitals"),

@@ -17,7 +17,7 @@ from loom_chat_app.catalog import first_sentence
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
 
-from core.catalogs import At, journey, replies
+from core.catalogs import At, catalogue, journey
 from core.turns import both_passes, put
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -28,7 +28,7 @@ MEMBER = "member-1"
 async def sources(store: Store, platform: MemoryPlatform, runner: Runner, key: str) -> str:
     await put(store, platform, key, text="sources")
     await both_passes(store, runner)
-    return replies(platform)[-1]
+    return catalogue(platform)[-1]
 
 
 async def test_an_invited_channel_waits_with_its_age_and_leaves_the_list_once_confirmed(
@@ -74,6 +74,6 @@ async def test_an_invited_channel_waits_with_its_age_and_leaves_the_list_once_co
     clock.advance(601)
     reply = await sources(store, platform, runner, "m2")
     assert "#design" not in reply and "Waiting for confirmation" not in reply
-    assert fake_loom.ops == ["knowledge.catalog", "knowledge.catalog"]
+    assert fake_loom.ops == ["knowledge.catalog", "knowledge.source.list"] * 2
 
     # The member saw the channel wait with its age and leave the list once confirmed.

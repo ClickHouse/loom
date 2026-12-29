@@ -199,6 +199,7 @@ OpName = Literal[
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
+    "decision.purge_orphaned",
     "decision.record",
     "decision.review",
     "decision.review_queue",
@@ -574,7 +575,10 @@ OpName = Literal[
     "org.list",
     "org.list_ontology",
     "org.model_calls",
+    "org.owner.get",
+    "org.owner.set",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -843,6 +847,7 @@ OP_NAMES: tuple[str, ...] = (
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
+    "decision.purge_orphaned",
     "decision.record",
     "decision.review",
     "decision.review_queue",
@@ -1218,7 +1223,10 @@ OP_NAMES: tuple[str, ...] = (
     "org.list",
     "org.list_ontology",
     "org.model_calls",
+    "org.owner.get",
+    "org.owner.set",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -3019,6 +3027,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
         every_agent=True,
+    ),
+    "decision.purge_orphaned": OpSpec(
+        "decision.purge_orphaned",
+        "DecisionPurgeOrphanedInput",
+        "DecisionPurgeOrphanedBody",
+        "DecisionPurgeOrphanedOutput",
+        False,
+        "admin",
+        "experimental",
+        2000,
+        True,
+        False,
     ),
     "decision.record": OpSpec(
         "decision.record",
@@ -5199,6 +5219,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        client_timeout_s=300,
         replays=False,
     ),
     "knowledge.update_metadata": OpSpec(
@@ -7601,6 +7622,30 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.owner.get": OpSpec(
+        "org.owner.get",
+        "OrgOwnerGetInput",
+        "OrgOwnerGetBody",
+        "OrgOwnerGetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
+    "org.owner.set": OpSpec(
+        "org.owner.set",
+        "OrgOwnerSetInput",
+        "OrgOwnerSetBody",
+        "OrgOwnerSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
     "org.plan_ontology": OpSpec(
         "org.plan_ontology",
         "OrgPlanOntologyInput",
@@ -7610,6 +7655,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         3000,
+        False,
+        False,
+    ),
+    "org.platform_grants": OpSpec(
+        "org.platform_grants",
+        "OrgPlatformGrantsInput",
+        "OrgPlatformGrantsBody",
+        "OrgPlatformGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
         False,
         False,
     ),
@@ -9453,6 +9510,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
@@ -9580,6 +9641,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
         "audience": "audience",
     },
     "knowledge.source.worker_assign_preview": {
@@ -9590,6 +9655,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "",
         "terms": "",
         "deletion_lag_action": "",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
         "audience": "audience",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": "", "audience": "audience"},
@@ -20486,6 +20555,29 @@ class DecisionPrecedentsOutput(TypedDict, total=False):
     embedding_model: NotRequired[str]
 
 
+class DecisionPurgeOrphanedInput(TypedDict, total=False):
+    "Delete a collection's orphaned decisions by the hash a dry run counted."
+
+    org: Required[str]
+    namespace: Required[str]
+    preview_sha256: NotRequired[str]
+
+
+class DecisionPurgeOrphanedBody(TypedDict, total=False):
+    "Delete a collection's orphaned decisions by the hash a dry run counted."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class DecisionPurgeOrphanedOutput(TypedDict, total=False):
+    count: Required[int]
+    capped: NotRequired[bool]
+    preview_sha256: Required[str]
+    queued: NotRequired[int]
+
+
 class DecisionRecordInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -24685,6 +24777,7 @@ class TermsView(TypedDict, total=False):
     storage: Required[str]
     bounded_days: NotRequired[Optional[int]]
     note: NotRequired[str]
+    outside_bodies: NotRequired[Optional[Literal["allow", "deny"]]]
 
 
 class QualificationView(TypedDict, total=False):
@@ -26833,6 +26926,7 @@ class GraphNode(TypedDict, total=False):
     truncated: NotRequired[Optional[bool]]
     cut: NotRequired[Optional["NodeCut"]]
     live: NotRequired[Optional["EntityLive"]]
+    access: NotRequired[Optional[str]]
 
 
 class NodeCut(TypedDict, total=False):
@@ -29318,6 +29412,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29422,6 +29517,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29513,6 +29609,8 @@ class SearchHit(TypedDict, total=False):
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
     glossary_name: NotRequired[str]
+    link_score: NotRequired[Optional[float]]
+    link_alerts: NotRequired[list["LinkAlert"]]
     noise: NotRequired[bool]
     hidden_spans: NotRequired[int]
     synced_from: NotRequired[Optional["SyncedFrom"]]
@@ -29553,6 +29651,13 @@ class Alternate(TypedDict, total=False):
     title: NotRequired[str]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     why: Required[Literal["same_text", "same_link", "replaced"]]
+
+
+class LinkAlert(TypedDict, total=False):
+    "Another hit in this search supersedes or contradicts this hit."
+
+    relation: Required[Literal["supersedes", "contradicts"]]
+    ref: Required[str]
 
 
 class CodeLink(TypedDict, total=False):
@@ -30423,6 +30528,7 @@ class KnowledgeSourceExposureRoot(TypedDict, total=False):
     title: NotRequired[str]
     kind: Required[str]
     items: NotRequired[Optional[int]]
+    members: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -30843,6 +30949,12 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
@@ -31701,6 +31813,12 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
@@ -32476,6 +32594,10 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
@@ -32507,6 +32629,7 @@ class TermsInput(TypedDict, total=False):
     storage: Required[Literal["allowed", "bounded", "forbidden"]]
     bounded_days: NotRequired[Optional[int]]
     note: NotRequired[str]
+    outside_bodies: NotRequired[Optional[Literal["allow", "deny"]]]
 
 
 class KnowledgeSourceGroupEvidence(TypedDict, total=False):
@@ -32611,6 +32734,10 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
@@ -32640,7 +32767,6 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies: NotRequired[str]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
-    applied: NotRequired[list["Applied"]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
@@ -32655,6 +32781,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     reads_as_preview: NotRequired[Optional[list["ReadsAsLabel"]]]
     preview_sha256: NotRequired[str]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    applied: NotRequired[list["Applied"]]
     profile: NotRequired[Optional["ProfileAnswer"]]
     preview: NotRequired[Optional["ProfilePreview"]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidencePreview"]]
@@ -33034,6 +33161,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     mailbox_evidence: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxEvidence"]]]
+    mailbox_members: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxMembers"]]]
     total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -33056,6 +33184,9 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
     mailbox_refused: NotRequired[int]
+    access_mismatch: NotRequired[int]
+    mailbox_members_unknown: NotRequired[int]
+    acl_too_large: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
     redactions_mask: NotRequired[int]
@@ -33187,6 +33318,15 @@ class KnowledgeSourceWorkerMailboxEvidence(TypedDict, total=False):
     failed: NotRequired[bool]
 
 
+class KnowledgeSourceWorkerMailboxMembers(TypedDict, total=False):
+    "What the worker's own listing of one mailbox's delegates or members found: the"
+
+    address: Required[str]
+    members_sha256: NotRequired[str]
+    members_n: NotRequired[int]
+    complete: NotRequired[bool]
+
+
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
     "One upstream answer that limited the turn's calls: its status and its rate-limit"
 
@@ -33229,6 +33369,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     mailbox_evidence: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxEvidence"]]]
+    mailbox_members: NotRequired[Optional[list["KnowledgeSourceWorkerMailboxMembers"]]]
     total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -33660,6 +33801,10 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33703,6 +33848,10 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33718,6 +33867,8 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     created: NotRequired[bool]
     changed: NotRequired[bool]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
     switch: NotRequired[Literal["", "narrow", "widen"]]
     contract: NotRequired[Optional["ContractView"]]
     applied: NotRequired[list["Applied"]]
@@ -33755,6 +33906,10 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33794,6 +33949,10 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     collection_wide_ack: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    external_senders: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
+    sender_exclusions: NotRequired[Optional[list[str]]]
+    automated_senders: NotRequired[Optional[Literal["include", "exclude"]]]
+    attachment_names: NotRequired[Optional[Literal["on", "off"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33823,6 +33982,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     losing_reach_truncated: NotRequired[bool]
     decisions: NotRequired[Optional["DecisionSwitchPreview"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
+    mail_terms_line: NotRequired[Optional[str]]
+    external_senders_effective: NotRequired[Optional[Literal["include", "omit_bodies", "exclude"]]]
     preview_sha256: NotRequired[str]
     paths: NotRequired[list["KnowledgeSourcePathOffer"]]
     exposure: NotRequired[Optional["KnowledgeSourceExposure"]]
@@ -36969,6 +37130,7 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+    matched_via_superseded: NotRequired[Optional[str]]
     entity_via: NotRequired[Optional[str]]
 
 
@@ -37325,6 +37487,7 @@ class MemoryGetOutput(TypedDict, total=False):
     next: NotRequired[str]
     searched: NotRequired[str]
     namespace: NotRequired[str]
+    access: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     applied: NotRequired[list["Applied"]]
     unchanged: NotRequired[bool]
@@ -39511,6 +39674,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     status: NotRequired[Optional[str]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
+    access: NotRequired[str]
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
@@ -39762,6 +39926,7 @@ class MemoryHistoryOutput(TypedDict, total=False):
     next_cursor: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
     decision_versions: NotRequired[list["DecisionVersionOut"]]
+    access: NotRequired[str]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -40599,6 +40764,7 @@ class MemoryListInput(TypedDict, total=False):
     source_trace: NotRequired[Optional[str]]
     limit: NotRequired[int]
     offset: NotRequired[int]
+    mirror_cursor: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     preview_chars: NotRequired[int]
     sort_by: NotRequired[Literal["recency", "score"]]
@@ -40654,6 +40820,7 @@ class MemoryListBody(TypedDict, total=False):
     source_trace: NotRequired[Optional[str]]
     limit: NotRequired[int]
     offset: NotRequired[int]
+    mirror_cursor: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
     preview_chars: NotRequired[int]
     sort_by: NotRequired[Literal["recency", "score"]]
@@ -40688,6 +40855,7 @@ class MemoryListOutput(TypedDict, total=False):
     entries: Required[list["MemoryListEntry"]]
     truncated: Required[bool]
     rows_read: NotRequired[int]
+    next_mirror_cursor: NotRequired[Optional[str]]
     total: NotRequired[int]
     today: NotRequired[int]
     namespace_version: NotRequired[str]
@@ -40747,6 +40915,7 @@ class MemoryListEntry(TypedDict, total=False):
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     memory_key: Required[str]
+    access: NotRequired[str]
     memory_id: NotRequired[str]
     memory_type: Required[str]
     confidence: Required[float]
@@ -43379,6 +43548,7 @@ class MemoryTimelineEntry(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     namespace: NotRequired[str]
     source_class: NotRequired[str]
+    access: NotRequired[str]
 
 
 class MemoryTouchInput(TypedDict, total=False):
@@ -47399,11 +47569,13 @@ class LostParent(TypedDict, total=False):
 class OrgCreateInput(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
+    owner_email: NotRequired[str]
 
 
 class OrgCreateBody(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
+    owner_email: NotRequired[str]
 
 
 class OrgClaimed(TypedDict, total=False):
@@ -47424,6 +47596,7 @@ class OrgClaimed(TypedDict, total=False):
     deleted_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
+    emailed: NotRequired[bool]
 
 
 class OrgDeleteInput(TypedDict, total=False):
@@ -47816,6 +47989,35 @@ class OrgModelCallsOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
 
 
+class OrgOwnerGetInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgOwnerGetBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgOwnerGetOutput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetInput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetBody(TypedDict, total=False):
+    org: NotRequired[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetOutput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+    changed: Required[bool]
+
+
 class OrgPlanOntologyInput(TypedDict, total=False):
     "Preview what applying a loom-ontology/1 file to the org's vocabulary would change,"
 
@@ -47879,6 +48081,32 @@ class OrgPlanOntologyOutput(TypedDict, total=False):
     offered_per_input: NotRequired[int]
     version: NotRequired[Optional[str]]
     reach: NotRequired[Optional["Reach"]]
+
+
+class OrgPlatformGrantsInput(TypedDict, total=False):
+    org: Required[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsOutput(TypedDict, total=False):
+    org: Required[str]
+    grants: NotRequired[list["PlatformGrantEntry"]]
+    truncated: NotRequired[bool]
+
+
+class PlatformGrantEntry(TypedDict, total=False):
+    namespace: Required[str]
+    subject: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class OrgRegisterOntologyInput(TypedDict, total=False):
@@ -48183,6 +48411,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    owner_email: NotRequired[str]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
@@ -48193,6 +48422,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    owner_email: NotRequired[str]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]

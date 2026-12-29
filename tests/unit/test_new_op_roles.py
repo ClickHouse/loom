@@ -75,6 +75,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "content.screen_terms.list",
             "content.screen_terms.set",
             "credentials.list",
+            "decision.purge_orphaned",
             "delegation.admin_consent.list",
             "delegation.admin_consent.revoke",
             "delegation.admin_consent.set",

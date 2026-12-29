@@ -63,13 +63,30 @@ def test_rows_without_parents_or_evidence_keep_the_placeholders() -> None:
 
 
 def test_import_rows_are_one_per_chunk_per_non_empty_key() -> None:
-    specs = [
-        ("s1", 0, "a" * 64, 1, 10, ["k1", "k2"]),
-        ("s1", 1, "b" * 64, 8, 20, ["k2", ""]),
-        ("s2", 0, "c" * 64, 0, 0, ["k3"]),
+    chunk = dict(
+        org="o",
+        namespace="n",
+        agent="ag",
+        session_id="s1",
+        chunk_index=0,
+        content_sha256="a" * 64,
+        line_start=1,
+        line_end=10,
+        created_at=NOW,
+    )
+    rows = cl.import_link_rows(
+        [
+            ({**chunk, "import_user_id": "a"}, ["k1", "k2", "k1"]),
+            ({**chunk, "import_user_id": "b", "chunk_index": 1}, ["k2", ""]),
+            ({**chunk, "import_user_id": "", "session_id": "s2"}, ["k3"]),
+        ]
+    )
+    assert [(r["import_user_id"], r["memory_key"]) for r in rows] == [
+        ("a", "k1"),
+        ("a", "k2"),
+        ("b", "k2"),
+        ("", "k3"),
     ]
-    rows = cl.import_link_rows(org="o", namespace="n", agent="ag", chunks=specs, now=NOW)
-    assert len(rows) == 4
     assert all(r_["evidence_id"] is None for r_ in rows)
 
 
@@ -84,11 +101,23 @@ class _CH:
 
 
 def test_export_keys_read_per_chunk() -> None:
-    ch = _CH([{"session_id": "s1", "chunk_index": 1, "memory_keys": ["k2", "k1"]}])
-    links = asyncio.run(
-        cl.chunk_memory_keys(ch, org="o", namespace="n", chunks=[("s1", 0), ("s1", 1)])
+    ch = _CH(
+        [
+            {
+                "session_id": "s1",
+                "chunk_index": 1,
+                "import_user_id": "u",
+                "link_hash": "sha",
+                "memory_keys": ["k2", "k1"],
+            }
+        ]
     )
-    assert links == {("s1", 1): ["k1", "k2"]}
+    links = asyncio.run(
+        cl.chunk_memory_keys(
+            ch, org="o", namespace="n", chunks=[("s1", 0, "u", "sha"), ("s1", 1, "u", "sha")]
+        )
+    )
+    assert links == {("s1", 1, "u", "sha"): ["k1", "k2"]}
     sql, params = ch.calls[0]
     assert f"FROM {cl.SOURCES_TABLE} FINAL" in sql and "GROUP BY session_id, chunk_index" in sql
     assert "PREWHERE" not in sql and params["sessions"] == ["s1"]

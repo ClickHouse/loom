@@ -109,6 +109,17 @@ The journal, numbering, runner directives and the rules for writing a migration 
   Lite copies the rows at boot instead: the boot takes time in proportion to the table and
   needs free disk about its size
   ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Imported evidence.** Migration 524 adds the importing user to the replacement keys of
+  `memory_chunks` and `memory_chunk_sources`. On an installation with rows, stop the
+  writers and apply `loom migrate --target 523` to add the columns first. From 1.4 do so
+  after step 5 of [the full stop](#the-full-stop-from-14). Run the table rebuild above
+  for each populated table, then `loom migrate`. Verify the rows and drop each rollback
+  copy with the same tool and `--drop-pre-rebuild --yes` before resuming traffic.
+  Erasure cannot reach those copies. Keep the extended keys once users have imported
+  evidence, since the shorter keys can collapse their copies. The rebuild preserves
+  existing rows and tombstones. It cannot recover a copy already lost in a merge.
+  Restart any evidence export that spans the upgrade. The server refuses an incompatible
+  chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -148,6 +159,11 @@ loom migrate --dry-run --strict    # pending files; exit 1 on ledger-only rows (
 loom migrate                       # apply pending migrations
 loom migrate --target N            # apply through file number N only
 ```
+
+A boot with no file pending sets none of the table settings `loom migrate` sets after the
+files. On self-hosted replicas run `loom migrate` once after an upgrade that brings no file,
+so the tables of sequential quorum inserts keep their empty parts
+([code 289](./troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)).
 
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.
@@ -1521,56 +1537,74 @@ server with auth on does not start without a sealing root. `LOOM_JWT_SECRET_PREV
 the chart's `secrets.jwtSecretPrevious` are removed: the signing root seals no stored
 value, so replacing it reseals nothing.
 
-Loom 1.5.0 introduced the sealing root and still opens values under `LOOM_JWT_SECRET`, so
-upgrade through it. On 1.5.0, before upgrading to this release:
+### ClickHouse Docker deployments on 1.4
 
-1. Set the sealing root. The 1.5.0 installer appends one to a kept `.env` that has none; on
-   Helm set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with
-   the upgrade to 1.5.0, in one roll. On a deployment already at 1.5.0, roll it first as
-   `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never seals, then move it to
-   `LOOM_SEALING_SECRET` in a second roll, so no replica seals under a root another replica
-   does not hold. Replace `LOOM_JWT_SECRET` in a separate upgrade: while a sealing root is
-   set and a replica of an earlier build still runs, the `loom secrets reseal --dry-run` a
-   signing-root publish runs first exits 2.
-2. Once every replica runs 1.5.0, run `loom secrets reseal --to-sealing-root`. It moves
-   every stored value another root opens to the sealing root, keeping its creation time.
-   It exits 2 while a replica still runs an earlier build or the key manager has not
-   answered, and 3 while a model change is pending: run it again. The chart's
-   `post-upgrade` Job runs it on its own, and so does the 1.5.0 installer once it has
-   started the stack; with `LOOM_SKIP_START=1` that installer prints the commands to run
-   after `up`.
-3. Sync every tracker feed repository, as [the rotation
-   steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
-   feed's token.
-4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
-   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
-   grants issued before the reseal: their identity-provider token stays under
-   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
+Keep the deployment on its own ClickHouse for the upgrade. Finish any signing key
+rotation on 1.4 first. Follow [the full stop](#the-full-stop-from-14), including the
+backup in step 5. The 1.4 server seals stored credentials under its signing root.
+Even a deployment without saved provider keys can have an analyst credential that
+`insights.query` needs. Readiness alone does not check that credential.
 
-This release's installer runs that check on the installed 1.5.0 before it changes a file,
-and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
-were. It refuses too while `.env` names no sealing root, asking for the deployment's
-`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
-neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
-1.5.0's own installer, which does both,
-`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
-the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
-and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
-check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
-days after the reseal, while the grants step 4 names lapse.
+If `LOOM_SKIP_START=1` left a 1.4 install with no first boot, finish that boot
+with its installed 1.4 stack before starting the upgrade. Check the ClickHouse
+address and permissions first if a database you expect to hold data looks empty.
 
-Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
-During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
-seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
-release opens none of it. The check names each such value: enter it again. Under the
-Postgres authority a session's refresh grant it names is not entered again: that session
-signs in again at its next refresh.
+With authentication on, confirm the signing root on 1.4 before the stop. Run
+`loom doctor` against the deployment. A deployment without a workers leader may
+have no recorded root. Check for the record with
+`SELECT count() FROM loom.signing_keys FINAL WHERE kid = 'default' AND sealed_key != ''`.
+Only if the count is zero, verify `LOOM_JWT_SECRET` against the deployment's
+original secret and run `loom signing-key record-root` on 1.4. If the record
+disagrees with your key, restore the matching secret. Never overwrite a mismatched
+record. Once migrations start, returning to 1.4 requires restoring the backup.
 
-A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
-first roll back to 1.5.0 with the sealing root still set, then, on its build, set
-`LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll the
-replicas and run `loom secrets reseal`, which moves every value back under
-`LOOM_JWT_SECRET`.
+For an installer deployment, run the destination release's installer at step 6.
+It stops Loom, keeps `LOOM_JWT_SECRET` and adds a separate `LOOM_SEALING_SECRET` to
+`.env` if the deployment has no sealing root. It runs the commands below in the
+destination image before starting Loom. Leave `LOOM_SKIP_START` unset and keep
+the installed ClickHouse settings. Move to other stores [after the
+upgrade](./deployment-moves.md).
+
+For a deployment you manage yourself, keep the same `LOOM_JWT_SECRET`, set a distinct
+`LOOM_SEALING_SECRET` of at least 32 random bytes or configure the
+[key manager](../architecture/security.md#the-sealing-root), and leave
+`LOOM_SEALING_SECRET_PREVIOUS` unset. With every server and worker stopped, run
+these commands in the destination image against the existing ClickHouse. With Compose,
+use the `new_image` function in step 2 of the [upgrade procedure](#upgrade-procedure)
+before each command.
+
+```bash
+loom secrets reseal --from-1-4 --dry-run
+loom migrate --dry-run --strict
+loom migrate
+loom secrets reseal --from-1-4
+loom secrets reseal --check-open
+```
+
+Stop at the first failure. A strict dry run that names a populated `code_chunks`
+table needs the rebuild in step 2 of the upgrade procedure. The credential import
+refuses a live server or an unreadable value. Keep Loom stopped and preserve both
+roots while you resolve the error. Run the installer or the commands again with
+the same settings. A retry leaves credentials already under the sealing root alone.
+The last command checks the result without the 1.4 root. Only then start Loom.
+Rollback requires the backup and the matching 1.4 settings.
+
+Tracker feed tokens live outside this check. On the destination,
+[configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
+under the sealing root.
+
+### Deployments with a sealing root
+
+The offline import is for ClickHouse alone. A deployment already using a separate
+root keeps that root across upgrades. During a rotation, run
+`loom secrets reseal --to-sealing-root` and keep `LOOM_SEALING_SECRET_PREVIOUS`
+until `loom secrets reseal --check` exits 0. Under the Postgres authority a sign-in
+can still need the old root for up to 30 days, until its SSO refresh grant expires.
+
+Before changing images, run `loom secrets reseal --check-open`. This check accepts
+either configured root. For upgrades past 1.5.0 the installer runs it on the
+installed release before replacing its files. The chart runs it in a `pre-upgrade`
+Job ahead of the other hooks. Argo CD skips that Job, so run the check yourself.
 
 ## Derived namespace names and labels
 
@@ -1680,6 +1714,40 @@ which no search reads.
 
 `loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
 migration.
+
+## Retired versions across an embedding rebuild
+
+A read finds a document version retired, a replaced one or a deleted document's, by a
+row of `loom.chunk_supersessions` under the model label of the chunk rows it reads. An
+embedding rebuild publishes every chunk row under its target's label, and this release's
+rebuild writes each retirement again under that label before it publishes
+([publication](../architecture/provider-reconfiguration.md#publication-primitives)).
+
+- **The upgrade.** Migration 520 (`520_chunk_retirements_under_chunk_labels.sql`)
+  writes, under each label the chunk rows hold, the retirements whose rows are under a
+  label no chunk row holds, and nothing where the chunk rows hold every retirement's
+  label. It writes only from rows the table holds: a retirement whose row the
+  retired-version purge deleted is not written again.
+- **Model changes.** Save none until every replica runs this release: the previous
+  release's embedding rebuild writes no retirement under its target's label. A replica
+  of this release takes no part in a model change while an older one serves: it neither
+  drains for it nor runs its steps, so a change saved during the rollout waits, its
+  model work held, until the last older replica stops. Start no replica of the previous
+  release while a change is pending: it can run the steps this release leaves. A rebuild
+  carries the retirements when this release takes its snapshot or publishes it, and
+  carries none when the previous release does both. Where a replica of the previous
+  release did start while a change is pending, stop it before the rebuild publishes:
+  this release goes on from the step the rebuild reached and carries when it publishes.
+  Where the previous release takes the snapshot and publishes with no replica of this
+  release serving, between `loom migrate` and the first replica of this release or after
+  a rollback of every replica, keep every retirement row before the change is saved
+  (`loom settings set knowledge_retired_version_purge_seconds 0`), run the `INSERT` of
+  the migration file again once the change has committed, with the database
+  `LOOM_CH_DATABASE` sets in place of `loom`, and then set the purge window back. Where
+  it published a change it took over, that setting is refused until the change commits:
+  set it and run the `INSERT` as soon as it has. A retirement row the purge deleted
+  first is not written again. The table replaces on its key, so the statement adds the
+  rows that are missing and may run more than once.
 
 ## Run reads
 
@@ -3182,8 +3250,7 @@ Upgrading from 1.4 to the first release after it stops every process of the old 
 any process of the new one starts, under the ClickHouse authority and the Postgres authority
 alike. A patch carries no migration, so every 1.4 build, v1.4.0 to v1.4.2, ends at migration
 119, the `schema_version` its processes write into `loom.instances`, and the release after
-the line starts at 120. The new build's first boot applies the migrations, as on any
-upgrade. The rolling-upgrade
+the line starts at 120. The rolling-upgrade
 [rules](../architecture/rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop)
 spread some changes over several releases, and that release ships them whole, so a 1.4
 process serving beside it would read tables the new build no longer writes. Nothing serves
@@ -3351,6 +3418,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 5. Take a backup of ClickHouse, of Postgres under the Postgres authority, and of a router's
    directory database (`LOOM_ROUTER_PG_DSN`)
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
+   For ClickHouse alone, [import the 1.4 credentials](#clickhouse-docker-deployments-on-14)
+   before the first server starts. The installer does this in step 6.
+
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's

@@ -815,14 +815,18 @@ async def test_accept_moves_to_todo_and_a_poster_cannot_self_accept(
     await _register(fake)
     t = (await _post(fake)).task
     # the poster's own token: refused
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "sa:public-bot")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "sa:public-bot"
+    )
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
             wire.TaskAcceptInput(**_caller("private", "x"), task_id=t.task_id)
         )
     assert e.value.detail["code"] == "TASK_SELF_ACCEPT"
     # a person on the owner side: accepted, with an edit on the way in
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     out = await transitions.handle_task_accept(
         wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, priority=1)
     )
@@ -847,7 +851,9 @@ async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
     # accepted brief is exactly at the cap.
     text = "x" * (wire.TASK_OBJECT_MAX_BYTES - 16 - 19)
     t = (await _post(fake, brief={"objective": text})).task
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     events = len(fake.events)
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
@@ -887,7 +893,9 @@ async def test_accept_names_a_stored_brief_already_past_its_cap(
     t = (await _post(fake)).task
     big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
     fake.tasks[t.task_id]["brief"] = json.dumps(big)
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     events = len(fake.events)
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
@@ -965,11 +973,13 @@ async def test_a_task_and_an_inbox_stored_past_the_caps_still_serve(
 
     poster = "sa:" + "p" * wire.POSTER_MAX_CHARS
     fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:public-bot", poster]
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": poster)
+    patch_handlers(monkeypatch, "_caller_subject", lambda _org, fallback="": poster)
     posted = (await _post(fake, from_subject="")).task
     assert fake.tasks[posted.task_id]["from_subject"] == poster
     fake.tasks[posted.task_id]["brief"] = json.dumps(big)
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "human:alice"
+    )
     moved = await transitions.handle_task_reassign(
         wire.TaskReassignInput(
             **_caller("private", "alice"),

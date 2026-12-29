@@ -24,7 +24,7 @@ async def handle_org_set_model_calls(input: OrgSetModelCallsInput) -> OrgModelCa
     unless it sends `locked`.
     Every process sees a change within `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS`."""
     one_org(input.org)
-    by, platform = caller()
+    by, platform = caller(input.org)
     if input.locked is not None and not platform:
         raise AuthInsufficientError("only a platform admin locks or unlocks model calls")
     return await _set(input.org, input.enabled, input.reason, by, input.locked, platform)

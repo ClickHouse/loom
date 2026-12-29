@@ -38,6 +38,7 @@ from server.core.errors import (
     OverloadedError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.principals import actor_for
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
@@ -81,7 +82,6 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
-from server.memory.domain import trust
 from server.memory.domain.labels import LabelSet
 from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
@@ -1170,6 +1170,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "acl_stale",
                 "withheld_n1",
                 "mailbox_refused",
+                "access_mismatch",
+                "mailbox_members_unknown",
+                "acl_too_large",
                 "fields_dropped",
                 "redactions_domain",
                 "redactions_mask",
@@ -2182,6 +2185,8 @@ class _Library:
         # revision its chunks record.
         self.chunked: set[tuple[str, int]] = set()
         self.chunk_revisions: dict[tuple[str, int], int] = {}
+        # The classes the chunks of each set written here store.
+        self.chunk_classes: dict[tuple[str, int], set[str]] = {}
         self.writes = 0
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
@@ -2205,8 +2210,10 @@ class _Library:
 
     def seed(self, source_id: str, document_id: str, **fields: Any) -> str:
         """A searchable copy of `document_id`, as an earlier turn uploaded it, in the
-        `partition` it names ('' for none)."""
+        `partition` it names ('' for none), under the class a copy stores unless
+        `fields` names another."""
         uri = assigned_uri(source_id, document_id)
+        fields.setdefault("source_class", "imported")
         metadata = {
             "source_document_id": document_id,
             "source_revision": fields.pop("revision", "r1"),
@@ -2265,6 +2272,7 @@ class _Library:
             chunk_set = (str(r["source_uri"]), int(r["doc_version"]))
             self.chunked.add(chunk_set)
             self.chunk_revisions[chunk_set] = int(json.loads(r["chunk_metadata"])["revision"])
+            self.chunk_classes.setdefault(chunk_set, set()).add(str(r.get("source_class", "")))
         return len(batch)
 
     async def bulk_delete(self, input: Any, **_: Any) -> None:
@@ -2346,8 +2354,10 @@ class _Library:
         row = self.docs.get(uri)
         if row is None:
             return None
-        bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
+        metadata = json.loads(row["metadata"])
+        bytes_sha256 = metadata.get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
+        shown["derived_at"] = metadata.get("derived_at", "")
         return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:
@@ -2494,6 +2504,35 @@ def test_same_put_twice_is_one_document(world: _World, library: _Library) -> Non
     assert library.writes == 3 and library.embedder.calls == 1
     assert _put(claim, _upload(text=TEXT + " Low water follows.", revision="r2")).status == "stored"
     assert library.writes == 5 and library.copies(src.source_id) == [uri]
+
+
+@pytest.mark.parametrize("held", ["derived", "asserted", ""])
+def test_a_put_of_the_text_a_copy_holds_under_another_class_is_written_whole(
+    world: _World, library: _Library, held: str
+) -> None:
+    """Fails when a new revision of the text a copy holds is written as the copy's row
+    alone while that row does not store `imported`: a row written alone keeps the class
+    it holds, so such a put is written whole, and the row and its chunks store the class
+    of a copy."""
+    src = world.assign()
+    claim = _claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    assert _put(claim).status == "stored"
+    first = library.docs[uri]
+    assert (first["source_class"], library.chunk_classes[uri, first["version"]]) == (
+        "imported",
+        {"imported"},
+    )
+    first["source_class"] = held
+    assert _put(claim, _upload(revision="r2")).status == "stored"
+    row = library.docs[uri]
+    assert (row["content"], row["source_class"]) == (first["content"], "imported")
+    assert row["version"] > first["version"]
+    assert library.chunk_classes[uri, row["version"]] == {"imported"}
+    # The copy stores the class of a copy again: its next revision is the row alone.
+    writes = library.writes
+    assert _put(claim, _upload(revision="r3")).status == "unchanged"
+    assert library.writes == writes + 1 and library.docs[uri]["source_class"] == "imported"
 
 
 def test_a_put_after_a_cut_write_is_not_unchanged(world: _World, library: _Library) -> None:
@@ -2668,7 +2707,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
     # No token's subject maps to the sync's actor, whatever it is named.
     for subject in ("knowledge-source-sync", domain.SYNC_WORKER_ACTOR):
         for service in (True, False):
-            assert trust.actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
+            assert actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
 
 
 def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _Library) -> None:

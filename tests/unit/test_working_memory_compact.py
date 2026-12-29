@@ -469,6 +469,174 @@ async def test_an_overflow_refusal_names_the_option_only_where_it_archives(
 
 
 @pytest.mark.asyncio
+async def test_an_overflow_refusal_leaves_the_option_out_for_a_slice_over_the_offload_limit(
+    monkeypatch,
+) -> None:
+    """Fails when the 422 of an overflowing append names `on_overflow="compact"` while the
+    slice that option archives is over `context_offload_max_bytes`, which the offload
+    refuses with 413, or leaves the option out for a slice of exactly that many bytes."""
+    ch = StubCH()
+    # No room for a tail beside the pointer and the addition: the slice is the whole block.
+    ch.block_rows = [[_head_row("x" * 190, char_limit=200)]]
+    _patch_ch(monkeypatch, ch)
+    append = WorkingMemoryAppendInput(**_ident(), addition="y" * 20)
+    refusal = "working-memory content length 211 exceeds char_limit 200"
+
+    monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 189)
+    with pytest.raises(HTTPException) as plain:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert plain.value.detail["message"] == refusal
+    with pytest.raises(HTTPException) as asked:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+        )
+    assert asked.value.status_code == 413
+    assert ch.insert_calls == []
+
+    monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 190)
+    with pytest.raises(HTTPException) as named:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert named.value.detail["message"] == refusal + wm_handlers._COMPACT_REMEDY
+    out = await wm_handlers.handle_working_memory_append(
+        append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+    )
+    assert out.archived_chars == 190
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_slice_over_the_offload_limit_is_refused_beside_an_archive_it_could_adopt(
+    monkeypatch, postgres: bool
+) -> None:
+    """Fails when an overflowing append sent with `on_overflow="compact"` adopts a stored
+    archive of a slice over `context_offload_max_bytes`, or reads that archive before it
+    answers 413."""
+    from types import SimpleNamespace
+
+    from server.memory.app import offload_heads
+
+    # No room for a tail beside the pointer and the addition: the slice is the whole block.
+    head = _head_row("x" * 190, char_limit=200)
+    ch = StubCH()
+    ch.block_rows = [[head]]
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: postgres)
+    stored = context_offload._stored
+    reads: list[str] = []
+
+    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+        return decide([head])
+
+    async def offload(identity: Any, **kwargs: Any) -> None:
+        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
+
+    async def fetch(org: str, namespace: str, blob_key: str) -> Any:
+        row = ch.blobs.get((org, namespace, blob_key))
+        return (SimpleNamespace(**row), row["text"]) if row else None
+
+    async def read(request: ContextFetchInput) -> Any:
+        reads.append(request.blob_key)
+        return await stored(request)
+
+    monkeypatch.setattr(pg_working_memory, "write", write)
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    monkeypatch.setattr(context_offload, "_stored", read)
+    append = WorkingMemoryAppendInput(
+        **_ident(), addition="y" * 20, on_overflow="compact", ttl_seconds=60
+    )
+
+    first = await wm_handlers.handle_working_memory_append(
+        append.model_copy(update={"ttl_seconds": 86400}), label=UNLABELLED
+    )
+    key = ("o", "n", first.archived_blob_key)
+    archive = dict(ch.blobs[key])
+    assert first.archived_chars == 190 and reads == [first.archived_blob_key]
+
+    monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 189)
+    with pytest.raises(HTTPException) as refused:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert refused.value.status_code == 413
+    assert reads == [first.archived_blob_key] and ch.blobs[key] == archive
+
+    # At the limit the same append adopts the archive: it reads it and writes none.
+    monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 190)
+    adopted = await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert adopted.archived_blob_key == first.archived_blob_key
+    assert reads == [first.archived_blob_key] * 2 and ch.blobs[key] == archive
+
+
+@pytest.mark.asyncio
+async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_cannot_store(
+    monkeypatch,
+) -> None:
+    """Fails when, under the Postgres authority, the 422 of an overflowing append sent
+    with a `compact_summary` Postgres cannot store names `on_overflow="compact"`, which
+    the offload refuses with 422 naming `summary`; when that refusal reads or writes an
+    archive; or when the 422 leaves the option out for a summary Postgres stores."""
+    from server.core.errors import ValidationError
+    from server.memory.app import offload_heads
+
+    head = _head_row(_OLDER, char_limit=320)
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
+
+    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+        return decide([head])
+
+    async def reached(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("an archive Postgres cannot store reached its store")
+
+    monkeypatch.setattr(pg_working_memory, "write", write)
+    monkeypatch.setattr(offload_heads, "fetch", reached)
+    monkeypatch.setattr(offload_heads, "offload", reached)
+    append = WorkingMemoryAppendInput(
+        **_ident(), addition="extra " * 10, compact_summary="older\x00notes"
+    )
+    refusal = "working-memory content length 361 exceeds char_limit 320"
+
+    with pytest.raises(HTTPException) as plain:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert plain.value.detail["message"] == refusal
+    with pytest.raises(ValidationError) as asked:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+        )
+    assert asked.value.extra["field"] == "summary"
+    assert ch.insert_calls == []
+
+    with pytest.raises(HTTPException) as named:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"compact_summary": "older notes"}), label=UNLABELLED
+        )
+    assert named.value.detail["message"] == refusal + wm_handlers._COMPACT_REMEDY
+
+
+@pytest.mark.asyncio
+async def test_an_overflowing_append_keeps_a_nul_under_the_clickhouse_authority(
+    monkeypatch,
+) -> None:
+    """Fails when an overflowing append whose addition holds a NUL character, which
+    ClickHouse stores, is refused as text Postgres cannot store: its 422 names
+    `on_overflow="compact"`, and sent with it the append archives and stores the
+    addition."""
+    ch = StubCH()
+    ch.block_rows = [[_head_row(_OLDER, char_limit=320)]]
+    _patch_ch(monkeypatch, ch)
+    append = WorkingMemoryAppendInput(**_ident(), addition="extra\x00" * 10)
+
+    with pytest.raises(HTTPException) as named:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert named.value.detail["message"].endswith(wm_handlers._COMPACT_REMEDY)
+    out = await wm_handlers.handle_working_memory_append(
+        append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
+    )
+    [row] = [rows[0] for table, rows in ch.insert_calls if table == "loom.working_memory"]
+    assert out.archived_chars > 0 and row["content"].endswith(append.addition)
+
+
+@pytest.mark.asyncio
 async def test_append_on_overflow_compact_archives_prefix_and_appends(monkeypatch) -> None:
     ch = StubCH()
     lines = [f"entry-{i:02d}: details about step {i}" for i in range(1, 16)]
@@ -1324,14 +1492,18 @@ async def test_erasing_one_archive_owner_preserves_the_other_copy(monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_preflight_refusal_releases_the_archive_for_an_immediate_retry(monkeypatch):
+async def test_a_refused_archive_takes_no_lease_and_its_retry_takes_one(monkeypatch):
+    """Fails when an archive over `context_offload_max_bytes` is refused inside the
+    archive's lease, or when the retry that fits takes no lease or leaves it uncertain."""
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
+    entered = 0
     held = False
 
     @asynccontextmanager
     async def lease(names, **kwargs):
-        assert not held
+        nonlocal entered
+        entered += 1
 
         def mark(value):
             nonlocal held
@@ -1344,10 +1516,10 @@ async def test_preflight_refusal_releases_the_archive_for_an_immediate_retry(mon
     monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 3)
     with pytest.raises(HTTPException) as refused:
         await wm_handlers._offload_slice(arg, "long prefix", "note", 60)
-    assert refused.value.status_code == 413 and not held
+    assert refused.value.status_code == 413 and entered == 0
     monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", 100)
     retried = await wm_handlers._offload_slice(arg, "long prefix", "note", 60)
-    assert retried.archived_chars == 11 and not held
+    assert retried.archived_chars == 11 and entered == 1 and not held
 
 
 @pytest.mark.asyncio

@@ -74,7 +74,7 @@ from server.core.errors import (
     ScopeTooLargeError,
 )
 from server.core.label_scope import ItemRef
-from server.core.principals import bot_of
+from server.core.principals import bot_of, subject_in
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -235,9 +235,10 @@ def request_run() -> str:
 
 
 def claims_of(auth: AuthInfo) -> Claims:
-    """What the writer rule reads of a request's token."""
+    """What the writer rule reads of a request's token, its subject as it is in the org of
+    the request's reach (`subject_in`)."""
     return Claims(
-        subject=str(auth.subject or ""),
+        subject=subject_in(auth, reach.org_of(auth)) if auth.subject else "",
         token_id=str(auth.token_id or ""),
         act=str(auth.act or ""),
         impersonated_by=str(auth.impersonated_by or ""),
@@ -245,7 +246,7 @@ def claims_of(auth: AuthInfo) -> Claims:
         creator=str(auth.creator or ""),
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
-        person=own_namespace.person_behind(auth),
+        person=own_namespace.person_behind(auth, reach.org_of(auth)),
         credential_kind=str(auth.credential_kind or ""),
     )
 
@@ -289,13 +290,14 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
 def person_read_as(auth: AuthInfo) -> str:
     """The person a request's item reads are made as: the person a delegated or strict
     acting-for read reads as, '' for a bot reading under its own roles, else the person
-    of the caller's own credential (`reader_subject`)."""
+    of the caller's own credential as it reads in the org of the request's reach
+    (`reader_in`: an operator in another org is `platform:<subject>` there)."""
     bound = reach.current()
     if bound is not None and bound.mode in ("delegated", "strict"):
         return bound.person
     if bound is not None and bound.mode == "attribution":
         return ""
-    return reader_identity.reader_subject(auth)
+    return reader_identity.reader_in(auth, reach.org_of(auth))
 
 
 def item_reader(auth: AuthInfo) -> str:

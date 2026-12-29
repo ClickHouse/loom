@@ -108,12 +108,18 @@ describe("Library sources", () => {
       phoneLayout(phone);
       show("admin");
       const user = userEvent.setup();
+      if (phone) {
+        const tools = await screen.findByRole("button", { name: "Tools" });
+        expect(tools).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByRole("button", { name: "Query history" })).toBeNull();
+        await user.click(tools);
+        expect(tools).toHaveAttribute("aria-expanded", "true");
+        expect(screen.getByRole("button", { name: "Dates" })).toBeVisible();
+      }
       const toggle = await screen.findByRole("button", { name: "Query history" });
-      const header = toggle.closest("[data-page-header]");
-      expect(!!header).toBe(phone);
       expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("region", { name: "Query history" })).toBeNull();
-      if (phone) expect(toggle).not.toHaveTextContent("Query history");
+      expect(toggle).toHaveTextContent("Query history");
       await user.click(toggle);
       const panel = await screen.findByRole("region", { name: "Query history" });
       const heading = within(panel).getByRole("heading", { name: "Query history" });
@@ -146,6 +152,7 @@ describe("Library sources", () => {
     const resize = phoneLayout();
     show("admin");
     const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Tools" }));
     await user.click(await screen.findByRole("button", { name: "Query history" }));
     await user.click(await screen.findByRole("button", { name: "Connect query history" }));
     const input = screen.getByLabelText("Source name");
@@ -155,7 +162,7 @@ describe("Library sources", () => {
       expect(screen.getByLabelText("Source name")).toHaveValue("Warehouse");
       expect(input).toHaveFocus();
       const toggle = screen.getByRole("button", { name: "Query history" });
-      expect(!!toggle.closest("[data-page-header]")).toBe(next);
+      expect(toggle).toBeVisible();
       expect(toggle).toHaveAttribute("aria-expanded", "true");
     }
     expect(listQueryHistory).toHaveBeenCalledTimes(1);

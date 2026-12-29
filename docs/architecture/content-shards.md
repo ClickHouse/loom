@@ -107,7 +107,7 @@ rebuilds them on its target.
 | `metering`, `writer_epochs`                          | SummingMergeTree `(…, hour, metric)`; MergeTree `(…, writer_bucket, epoch)`                                                          | usage counts; a writer bucket's epochs                                                                                                                   |
 | `held_keys`                                          | ReplacingMergeTree, `(…, doc_key, content_version, hold_no)`                                                                         | a held version's document key, wrapped under its hold's key                                                                                              |
 | `document_blobs`                                     | ReplacingMergeTree(`created_at`), `(…, sha256, hold_no, part)`                                                                       | an original's sealed bytes, one row per part of at most 64 MiB, read back in `part` order                                                                |
-| `pass_marks`, `hold_waits`, `pass_sets`              | ReplacingMergeTree `(…, pass)` and `(…, hold, erasure, doc_key)`; MergeTree `(…, run, kind, doc_key, content_version, head_version)` | the passes' watermarks and marks, the documents a step skipped under a hold, a pass run's keys                                                           |
+| `pass_marks`, `hold_waits`, `pass_sets`              | ReplacingMergeTree `(…, pass)` and `(…, hold, erasure, doc_key)`; MergeTree `(…, run, kind, doc_key, content_version, head_version)` | the passes' watermarks and marks, the documents a step skipped under a hold, a pass run's keys and the restores' markers                                 |
 | the cell's per-document tables of a content document | the cell table's engine, `(org_id, ns_id, …)` with `doc_key` for the address                                                         | through a join with the document's head                                                                                                                  |
 
 The per-document tables are the datasets, discussion turns, parses, anchors, facets, links,
@@ -151,7 +151,9 @@ covers its originals with its other rows.
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
 its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
 by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. `term_changes` is partitioned by hour, so an hour the
+30-day TTL removes an abandoned run's. Its partition 0 holds the restores' markers, which
+neither a `DROP PARTITION` nor the TTL removes: they leave with their namespace's drop ([the
+masking pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the
 term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
 unpartitioned. No table has a projection.
 
@@ -566,9 +568,10 @@ terms per chunk version and group index, and keeps the best C:
 `knowledge_content_lexical_completion_one_namespace` for a search of one namespace,
 `knowledge_content_lexical_completion_more_namespaces` for one of more. After a permission
 change a chunk can sit under two group indexes until the old group's postings are deleted: a
-caller who reads both gets it twice with one score, and the search keeps one. Postings are
-not masked: the page's head check refuses a row whose version ended or whose group is not
-its head's.
+caller who reads both gets it twice with one score, and the search keeps one. The page's
+head check refuses a posting whose version ended or whose group is not its head's, and the
+masking pass deletes an ended version's postings within the hour
+([the masking pass](#the-masking-pass)).
 
 The server's time to plan the statement grows faster than its ranges, so a statement holds
 at most `knowledge_content_lexical_cut_ranges` ranges of reads cut at a level: 64 by
@@ -590,11 +593,11 @@ namespaces' postings between the namespace's cut-off and the range's deepest.
 corpus row and term counts: per (org id, term, namespace id, shard), the term's counted
 chunks, its postings and its crossings, as `term_df` sums them (`stats_sql` in
 `server/knowledge/store/content_postings.py`). It holds term ids and counts, no text, and
-carries the org and namespace names, so an org's deletion takes its rows and a namespace's
-erasure deletes them (`term_aggregates.delete`). It is not partitioned by org: a partition
-per org holds parts no merge joins with another org's
-([partitioning](clickhouse.md#partitioning-and-ttl)), and a read leads its key with the org
-id either way.
+carries the org and namespace names, so an org's deletion takes its rows, and the masking
+pass deletes those of a namespace an erasure dropped ([the masking
+pass](#the-masking-pass)). It is not partitioned by org: a partition per org holds parts no
+merge joins with another org's ([partitioning](clickhouse.md#partitioning-and-ttl)), and a
+read leads its key with the org id either way.
 
 Each shard's materialized view on `term_df` writes every term an insert counts into
 `term_changes`, by the hour the insert landed in, so the recount and a move's rebuild feed
@@ -696,8 +699,8 @@ drift so that the key reads as no correction, so only a later read can find the 
 It inserts the other corrections after re-reading the namespace's `placement` row and its
 org's state: it writes nothing to a namespace no longer `active` at the generation it read
 or whose org stopped taking work. The check reads the postings of the documents written, so
-it relies on the compaction pass leaving an ended version's postings for at least the
-settle time after its end.
+it relies on the masking pass leaving an ended version's postings for at least the settle
+time after its end, which its window's end gives ([the masking pass](#the-masking-pass)).
 
 A namespace's sweep walks its steps in term order and may span passes. A walk that held
 steps is followed by one through the term ranges of the steps it held, adjacent ones joined;
@@ -1557,7 +1560,8 @@ A version whose newest head is `erased` or scrubbed is not read again, so a run 
 completes leaves none to find. A writer's refusal fails the step, which runs again. The
 earlier head rows that still name the user, among them the batch's row below a user's
 `withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
-code rows, stay on the shard, refused by the head check, until a pass removes them.
+code rows, stay on the shard, refused by the head check, until the masking pass deletes them
+([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -1578,12 +1582,13 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
    it; a write that comes first is refused by the head-insert guard and retried. The
    namespace is writable and empty at once.
 
-The old id's rows, sealed and unsealed, stay under its `dropping` row until a pass removes
-them, and so do its lease rows. A namespace being moved or restored fails the step, which
-runs again. The step marks itself in the ledger row in the transaction that deletes the last
-namespace's keys, or alone when no namespace of the scope is on a shard, so a Postgres
-restore that keeps the mark keeps every namespace's drop, and its replay runs the step again
-only for an erasure whose mark the restore lost.
+The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
+drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
+being moved or restored fails the step, which runs again. The step marks itself in the
+ledger row in the transaction that deletes the last namespace's keys, or alone when no
+namespace of the scope is on a shard, so a Postgres restore that keeps the mark keeps every
+namespace's drop, and its replay runs the step again only for an erasure whose mark the
+restore lost.
 
 Until the hold reads on content shards exist, a step that would change a namespace with an
 active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
@@ -1592,6 +1597,234 @@ set `key_step`, under a hold or not, clears it in a transaction of its own under
 claim. A first hold read that finds a hold also clears a `key_step` left by an earlier
 attempt that stopped. So a hold can be placed while the step waits or after the saga stops
 retrying.
+
+## The masking pass
+
+The masking pass (`server/erasure/app/content_masking.py`, the `content_masking` worker)
+runs under the Postgres authority alone, every `content_masking_interval_seconds` (an hour
+by default) and at start, on each shard's writer service, within
+`content_masking_pass_seconds`. A run of a shard reads every namespace's `placement` row. An
+`active` namespace whose directory row names it is masked from its `masking` watermark in
+`pass_marks`; a `dropping` one that no directory row names any more, the old id a namespace
+erasure renumbered, is dropped whole. A namespace with an active legal hold is left as it
+is, as the erasure steps refuse one.
+
+A run stages its keys in one `INSERT … SELECT` into `pass_sets` under a run number drawn at
+random, then reads them back by kind under sequential consistency:
+
+- each version with a head row inserted after its namespace's watermark and up to
+  `knowledge_content_recount_settle_s` before the shard's clock, by its newest head, read
+  under the decision settings: a row of its state unless it is `live`, and for an erased or
+  `withdrawn` version, or one whose newest head names `<erased>` in a person column (a
+  scrub), a `head` row for each head row below its newest. A withdrawn version never heads
+  its document, and an erasure of one leaves the batch's row, which names the user, below
+  its own;
+- each version that has segments but no head row, whose `content_version` falls in its
+  namespace's window less the orphan lag, twice `content_writer_lease_ttl_seconds` plus the
+  send bound: a batch that never reached its head insert, for which no head insert can still
+  land, staged `withdrawn`, as its next holder's closing record would end it;
+- each version that a restore's marker inserted in its namespace's window less the orphan
+  lag names and whose newest head is still `deleted`: a restore that did not land and no
+  longer can, staged `deleted` (below);
+- each dropped namespace, as one `dropping` row.
+
+Each table then gets one lightweight delete, with `allow_nondeterministic_mutations`, that
+reads the run's rows of the states it takes (`census.CONTENT_MASKS`) by its key's leading
+columns, and every row of a dropped namespace's `(org_id, ns_id)`:
+
+| Table                                                        | The versions whose rows go                                                 |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `heads`                                                      | the head rows below the newest of an erased, scrubbed or withdrawn version |
+| `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                                       |
+| `vectors`                                                    | superseded, erased and withdrawn                                           |
+| `vector_codes`, `chunk_terms`, `postings`, `embed_queue`     | superseded, deleted, erased and withdrawn                                  |
+
+A superseded version keeps its head rows and segments for history reads, and a deleted one
+its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
+chunk terms and postings it writes again. A delete that takes deleted versions leaves each
+one whose newest head is `live` when it reads it, or that a restore's marker names at its
+newest head while that restore's head can still land. A writer's restore of a deleted
+version inserts that marker, a `pass_sets` row in partition 0, which no run number takes,
+before the version's rows, and its head after them ([the
+batch](content-writers.md#the-batch)). A delete takes only rows inserted before it reads its
+subquery, so one that could take a restore's rows finds its marker or its head. A delete
+counts only the markers inserted after its run's window end less the orphan lag, by when an
+older marker's restore has landed its head or never will. A restore that did not land leaves
+the version `deleted` at the head its marker names, since its close writes no head for a
+version that has one; the run whose window less the orphan lag holds the marker stages the
+version, and its deletes take the restore's rows and the version's own rows that an earlier
+run left for the marker. A marker stays until its namespace's drop, so that run finds it
+after a legal hold of any length, and a delete reads only its run's namespaces' markers.
+Every other table loses rows only with a dropped namespace: term counts, centres, access
+groups and bitmaps hold no document, an original's rows are shared by every upload of its
+bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
+`chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'` and write a
+patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
+staged keys' first 8 bytes, its `doc_key8`.
+
+Once every delete has returned, each dropped namespace's restore markers, its batch logs and
+term statistics (on the cell's service, [the batch log](content-writers.md#the-batch-log),
+[term statistics](#term-statistics)) and the old id's lease rows are deleted, its
+`placement` row turns `dropped` one generation up with its names cleared, and the rows below
+it are deleted, so a count without `FINAL` finds the `dropped` row alone. Then the run's
+partition is dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks
+advance, to the window's end. A run cut short advances nothing: the next one stages the same
+versions again, and an abandoned run's rows leave with the table's 30-day TTL. A `dropped`
+row whose older rows a cut run left is found at the next run's start.
+
+The window ends the settle time before the shard's clock, so an ended version's postings
+stay at least that long, which the recount's check needs ([the daily
+recount](#the-daily-recount)). While a slice's `training` mark is live
+(`vector_training.live_training`) the namespace's watermark stays. A training records the
+masking watermark when its mark is written; the first run after the mark clears starts from
+it when it is the earlier, and keeps the training's nonce on its own row, so no later run
+goes back again. A version that ended during the re-list so loses the code row the re-list
+wrote for it.
+
+The deletes run under the housekeeping paths `content.masking` and, for the batch logs and
+term statistics, `content.namespace_drop` of the governance journal: the head check already
+refuses every row they remove, and the erasure, head or drop that ended them was recorded.
+
+## The compaction pass
+
+The compaction pass (`server/erasure/app/content_compaction.py`, the `content_compaction`
+worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once an
+`erasure_compaction_interval_hours`: the worker looks every 10 minutes and keeps the last
+pass's start in its cursor, with the shards whose run failed, which each look runs again
+until their run goes through. A pass runs within `content_compaction_pass_seconds`, and a
+run of a shard works on the namespaces the masking pass does:
+
+1. Each slice with a version erased after its `compaction` watermark and up to the earliest
+   head time a masking run can still stage from (its `masking` watermark, or a training's
+   earlier one that no run has started from, above which the training's re-list may have
+   written code rows again), below which the masking pass has deleted the version's code
+   rows for good, gets the centres of every complete generation recomputed
+   (`vector_training.recompute_slice`, [training](#training)). A slice whose training is
+   live keeps its watermark and is recomputed at the first run after its mark clears.
+2. The erased heads inserted after the namespace's `evidence` watermark, more than
+   `pg_erasure_evidence_hours` before the shard's clock, and up to its `compaction`
+   watermark, which step 1 keeps at or below where a masking run starts, are staged in
+   `pass_sets` and deleted by one delete on `heads`. Step 1 and the masking pass find an
+   erased version only through its erased head, and both have read every one below that
+   bound. A version whose erased head is its only head row loses it; one that still has
+   earlier head rows, read under the decision settings, loses those and keeps its erased
+   head for the next run, so an erased head never leaves while a row that holds the
+   version's key could become its head again. The watermark then advances to the window's
+   end, or to just below the earliest erased head left.
+3. The access groups that no head row referenced at this run and at the namespace's newest
+   record at least a day old ([access groups](#access-groups)) are deleted with their
+   members under the writer leases of the namespace's buckets on the shard, each handed over
+   by its live holder or taken once it expired, and each bitmap that holds one of their
+   indexes is rebuilt ([bitmaps](#bitmaps)) before the leases go back. The groups no head
+   row references now are recorded under a run of their own, up to
+   `content_compaction_group_page` a namespace, and the records the run read are dropped.
+4. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
+   `document_blobs` and `held_keys`, whose masked rows are sealed and leave with merges. A
+   part a patch part masks has no mask of its own, so on `heads`, `vectors` and
+   `chunk_terms` the pass sends
+   `ALTER TABLE … DELETE WHERE _row_exists = 0 AND _part IN (…)` over the parts written
+   before a patch part of their partition, those whose data version is below the patch's
+   block, `content_compaction_part_batch` parts a statement: it applies the patches and
+   drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
+   merge pool's pace.
+5. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
+
+Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
+leaves its watermarks, and the next one repeats what it had not finished. The delete on
+`heads` and the patched rewrites run under the housekeeping path `content.compaction` of the
+governance journal, and the deletes on `access_groups` and `access_members` under
+`knowledge.group_deletion`.
+
+A replica's filesystem cache can keep a replaced part's segments until it evicts them, and
+the pass clears no cache key, so under the Postgres authority an erasure whose scope reaches
+an org's content shards, a user's or a namespace's, gets no `storage_clear_at` on its
+receipt (`server/erasure/app/storage_clear.py`).
+
+## Backups
+
+Each shard is backed up whole by its warehouse's services: every table of its database,
+`postings`, `term_df`, the code rows and the holds among them, so a restored shard serves by
+both legs and keeps its holds and its embedding queue. No cell table records a backup: the
+listing of a shard's backups gives each one and its start.
+
+A warehouse whose registry row names its ClickHouse Cloud service (`cloud_service`, [the
+directory's tables](content-directory.md#the-tables)) is backed up by that service, on the
+schedule its backup configuration holds. At start, and in the `content_backups` line of
+`loom doctor`, Loom reads each such service's configuration from the ClickHouse Cloud API
+(`content_cloud_api_url`, in the organization `content_cloud_organization`, with
+`content_cloud_api_key`, a key allowed to view the service's backups). A service falls short
+when it backs up less often than `content_backup_hours`, or keeps a backup less than its
+period and `content_backup_window_days` together: its oldest backup is up to a period
+younger than its retention, and one at or before the window's start must be kept. A
+shortfall is a warning at start and fails the doctor's line, since a change in the Cloud
+console must not stop every replica at its next restart. An API that does not answer is a
+warning in both, and the services after the first are not asked. A Cloud warehouse with no
+API key refuses the start.
+
+Every other warehouse's shards are backed up by the `content_backups` worker
+(`server/knowledge/app/content_backups.py`) to `content_backup_destination`, the prefix of
+a bucket in the URL form ClickHouse's `S3()` takes. Every hour it looks at each shard under
+the shard's lease (`content-backup:<shard>`):
+
+1. It reads the backups the shard's writer service is taking under the destination and the
+   shard's newest backup there (`system.backups`), then lists the shard's backups under
+   `<prefix>/<cell>/<shard>/`, each a directory named by its start on that service's clock,
+   `<start>Z-full` or `<start>Z-incr`. A backup is complete once its `.backup` file, which
+   ClickHouse writes last, is there.
+2. With no backup of the shard running and none complete within `content_backup_hours`, it
+   sends `BACKUP DATABASE … TO S3(…) ASYNC`: a full backup when the newest full one is
+   `content_backup_window_days` old or there is none, else an increment on the newest
+   complete backup. It starts none while `content_backup_concurrency` backups of other
+   shards run on the service, so a warehouse's shards spread over the hours rather than
+   all back up beside its inserts and merges at once.
+3. It deletes the backups no restore in the window needs: one not running and not complete,
+   and every one started before the newest full backup that is a window old, whose chain
+   restores any time in the window. A chain is so kept up to two windows, 14 days by
+   default. A deletion takes the `.backup` file first, so a backup whose deletion stops
+   midway is never read as complete.
+4. It reports a failed leg of the pass when the shard's newest backup on the service ended
+   failed or cancelled, with the service's error, when the shard's newest complete backup
+   started more than twice `content_backup_hours` ago, and when its due backup waits for the
+   others on the service or starts once that newest complete one started
+   `content_backup_hours` and two hours ago. The two hours cover the hour between looks and
+   as long again for the passes, which their 15-minute deadline bounds. Every look checks a
+   due backup, so none that waits or starts later goes unreported. A shard whose backups
+   keep failing or waiting so fails every look, and the worker reads as degraded.
+
+The destination is an object store, not a backup disk: no ClickHouse statement lists or
+deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)
+and the credentials boto3 finds. The shard's service writes with the static keys its `<s3>`
+configuration holds for the endpoint, or with its own credentials (environment, instance
+role) where Loom's ClickHouse user has `s3_allow_server_credentials_in_user_queries`, which
+is off by default; with neither it refuses every backup. Only AWS hosts of the form
+`<bucket>.s3.<region>.amazonaws.com`, with no dot in the bucket's name, or
+`s3.<region>.amazonaws.com/<bucket>` are taken: boto3 lists and deletes at the host named,
+which the outbound host allowlist holds, us-east-1's included rather than the global host
+boto3 sends to by default. The settings refuse any other AWS host, the region-less and
+`s3-<region>` forms included, at which boto3 would reach another host or read the bucket
+wrong. A self-managed shard's database is on one server (a `Replicated` one on more than one
+host is refused, [the schema](#the-schema)), whose `system.backups` lists every backup of
+the shard that is running. On a versioned bucket a deleted backup's objects stay as
+noncurrent versions until the bucket's lifecycle rule expires them. A deployment with such a
+warehouse and no destination, or no boto3 1.36 or later, refuses to start, and the worker
+fails each pass while a warehouse registered later has none. The doctor's line also fails on
+a shard with no complete backup started within twice `content_backup_hours`, one that has
+none included. ClickHouse-only and Loom Lite read none of these settings.
+
+A backup copies the tables one at a time while writes go on, so it has no single point in
+time, and it copies no lightweight-update patch parts: the rows the [masking
+pass](#the-masking-pass) deleted with one are in a backup until the [compaction
+pass](#the-compaction-pass) rewrote their parts, so a restored shard needs masking again. An
+erased document stays in the backups taken before its erasure until they are deleted: up to
+two windows later on a warehouse Loom backs up, after the retention its configuration holds
+on ClickHouse Cloud.
+
+A restore replays the [batch logs](content-writers.md#the-batch-log) from an hour before its
+backup started. The oldest backup the window needs started up to a window, a backup interval
+and two hours ago, as a look reports a backup that waits or starts later (step 4), so with
+the defaults the replay reads logs 8 days and 3 hours old. The batch logs are kept 9 days,
+and the settings refuse a `content_backup_window_days` and `content_backup_hours` whose
+window, interval and three hours do not fit in 9 days.
 
 ## Registries
 

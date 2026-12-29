@@ -1429,8 +1429,7 @@ tr[data-row]:focus-visible {
    stroke; a checked row Click UI's Table row tint, its checkbox carrying the state. The
    scroll margin leaves room for the row's focus ring (2 px out, 2 px wide) when it is
    scrolled to an edge. The browser lays out and paints only the rows in view; a row not
-   drawn yet holds its list's measured height: a thread 73 px, a document 101, a memory 126,
-   and under 640 px, where a row's meta takes its own line, 99, 123 and 148 (below). */
+   drawn yet reserves the same space as its loading placeholder at each width. */
 @layer components {
   .list-row {
     --list-row-height: 73px;
@@ -1480,7 +1479,7 @@ tr[data-row]:focus-visible {
   }
   .list-row[data-doc-row],
   .list-row-skeleton[data-kind="document"] {
-    --list-row-height: 101px;
+    --list-row-height: 104px;
   }
   .list-row[data-card],
   .list-row-skeleton[data-kind="memory"] {
@@ -1505,7 +1504,7 @@ tr[data-row]:focus-visible {
     }
     .list-row[data-doc-row],
     .list-row-skeleton[data-kind="document"] {
-      --list-row-height: 123px;
+      --list-row-height: 102px;
     }
     .list-row[data-card],
     .list-row-skeleton[data-kind="memory"] {

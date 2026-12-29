@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
+from loom import file_class_handlers
 
 from tests.unit.test_sdk_file_scoped_pairs import _COMMIT, _PAIR, _catalog, _listing
 
@@ -180,6 +181,40 @@ def test_names_and_comments_cannot_supply_the_handler() -> None:
     _check(_CHECKS, _CATCH.replace("return convert(item)", 'return "convert(item)"'), _PATTERN, ())
     _check(_READING, _COPY.replace("record.title =", "# record.title ="), _RETRY, ())
     _check("The reader reports invalid ASCII. " + _CHECKS, _CATCH, _PATTERN, ())
+
+
+def test_unrelated_methods_skip_handler_scope_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    sources = {
+        _PAIR[0]: """class Reader:
+    def load(self, item):
+        value = item.raw.title
+        try:
+            return convert(value)
+        except ValueError:
+            return item
+""",
+        _PAIR[1]: """class Predicate:
+    def validate(self, item):
+        self.last = item
+        if item.size is None:
+            raise ValueError()
+        return item
+""",
+    }
+    catalog = _catalog(_listing(sources))
+    for name in ("_bindings", "_scope", "replacements"):
+        monkeypatch.setattr(file_class_handlers, name, Mock(side_effect=AssertionError(name)))
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local and len(local._branches.direct) == 2 and not local._handlers
+
+
+def test_a_match_in_an_else_arm_still_checks_writes_in_other_classes() -> None:
+    text = _PATTERN.replace(
+        "if self.pattern", "if empty(value): return None\n        elif self.pattern"
+    )
+    _check(_CHECKS, _CATCH, text, _PAIR)
+    change = "class Setup:\n    def install(self):\n        Predicate.validate = other\n"
+    _check(_CHECKS, _CATCH, text + change, ())
 
 
 def test_nested_and_competing_methods_do_not_resolve_the_action() -> None:
