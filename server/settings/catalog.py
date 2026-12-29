@@ -6385,11 +6385,13 @@ class MemoryAskSettings(BaseModel):
     # servable on that fast path (a bound on rank drift, not staleness); 0 = no bound.
     memory_ask_precedents_fast_max_age_hours: Annotated[int, LIVE] = 1
 
-    # Exact-prompt LLM response cache for every memory.ask synthesis-path call, keyed by
+    # Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by
     # sha256(org, system, user, max_tokens, response_format) per model in
-    # loom.llm_response_cache; a miss writes fire-and-forget. The evidence is in the key, so
-    # a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a
-    # per-request llm_cache wins (benches measuring synthesis send false).
+    # loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds a
+    # raw session turn, and the consistency judge of an ask that read one, skip the cache.
+    # The evidence is in the key, so a changed memory misses.
+    # `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins
+    # (benches measuring synthesis send false).
     memory_ask_llm_cache_default: Annotated[bool, LIVE] = True
     # Comma-separated fnmatch namespace globs the LLM cache default applies to; '' = all.
     memory_ask_llm_cache_namespaces: Annotated[str, LIVE] = ""

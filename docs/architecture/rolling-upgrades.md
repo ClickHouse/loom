@@ -26369,6 +26369,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
       check N's side, and the mixed-version gate does not check this rule.
 
+1053. **A model call of `memory.ask` whose prompt holds a raw session turn or a source
+      passage skips the response cache** (no migration; no wire field added or removed; a
+      cache row keeps its shape). N sends such a call to the provider without reading
+      `loom.llm_response_cache` and stores no row for it: a synthesis whose window holds
+      a turn that joined the pool as a hit (a turn of a batch still waiting for
+      extraction, or one that states the value a count question names) or a fact shown
+      as its source passage (`bodies: "source"`), or that reads turns beside the window
+      (the turns of an ordering question's time window, the dated turns of the second
+      reading, the source turns of the deep pass), the deep pass's selector when a
+      candidate is such a hit, the premise check when a trusted row it reads is one, and
+      the consistency judge once a synthesis of the ask read a turn or a passage. A user
+      erasure and `memory.redact` delete a cache row by the memory keys it lists
+      (`window_keys`), and a memory key names a memory row, never the evidence row a turn
+      or a passage is the text of. N-1 caches these calls: its row lists a turn hit under
+      a key that names no stored row, a passage under the key of the fact it is shown
+      for and a block of turns under none, so those two delete it only where its window
+      held a memory key they match. While both builds serve, such a call is cached on an
+      N-1 replica, which can serve it a row N-1 stored, and goes to the provider on N,
+      which reads no row for it, one N-1 stored included. The answer's `llm_cache_hits`
+      and `llm_cache_misses` count the calls that went through the cache, so they count
+      such a call on N-1 and not on N; `llm_cache` answers the same on both. Every other
+      model call of an ask is cached by both builds under one key. Once every replica
+      runs N, no build reads the rows N-1 stored for such prompts: each expires by the
+      table's TTL, at a merge once 7 days have passed since it was written, and an
+      erasure of its namespace deletes it before that on either build. No operator step
+      is needed. After a rollback N-1 caches these calls and serves the rows it stored
+      that have not expired; a rollback needs no step.
+      `tests/unit/test_ask_raw_turn_cache.py` checks N's side, and the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

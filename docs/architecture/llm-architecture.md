@@ -910,7 +910,12 @@ user's memories (tagged `consolidated` and `src:<key>`), since that summary quot
 under another identity's key. A `memory.ask` whose plan source access marks answers
 under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls
 neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
-mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers.
+mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
+model call of `memory.ask` whose prompt holds a raw conversation turn or a source passage
+runs outside the cache the same way (`server/memory/app/ask/synthesis.py`): a memory key
+names a memory row, never the evidence row a turn or a passage is the text of, so
+`window_keys` cannot name what such a response was written from
+([`memory.ask`](../features/memory/search-and-ask.md#memoryask)).
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

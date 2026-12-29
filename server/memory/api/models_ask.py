@@ -168,9 +168,11 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None
-    # Exact-prompt LLM response cache: every synthesis-path
+    # Exact-prompt LLM response cache: a synthesis-path
     # call is read from loom.llm_response_cache by the sha256 of its full
-    # prompt before the provider is called. The evidence is in the key, so a
+    # prompt before the provider is called, unless its prompt holds a raw
+    # session turn or it judges an ask that read one.
+    # The evidence is in the key, so a
     # changed memory misses by construction. None = the deployment default
     # (LOOM_MEMORY_ASK_LLM_CACHE_DEFAULT, scoped by
     # LOOM_MEMORY_ASK_LLM_CACHE_NAMESPACES); False forces provider calls (a

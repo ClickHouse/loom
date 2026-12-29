@@ -1023,7 +1023,19 @@ source turns behind the selected facts are the evidence of memories the caller r
 caller who reads fewer turns gets an answer written from fewer turns, never a refusal;
 when the namespace directory cannot be read, the ask reads none of the turns its reach
 decides and `degraded` names the drop. An ask that read a raw turn on any of these paths
-stores no answer, so its answer is served to no later ask.
+stores no answer, so its answer is served to no later ask. Nor does the ask keep, in the
+LLM response cache, a model response written from one of these turns or from a source
+passage (`bodies: "source"`): erasure and `memory.redact` delete a cached response by the
+memory keys of the rows its prompt held, and a memory key names a memory row, never a raw
+turn or the evidence row a passage is the text of. So a model call of the ask whose
+prompt holds one neither reads nor writes the cache: a synthesis whose window holds a
+turn or a fact shown as its source passage, or that reads turns beside the window; the
+choice of the facts whose source turns to open, when one is among its candidates; the
+premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`), when one is among the trusted rows it
+reads; and the consistency check (`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once
+a synthesis of the ask read one. The other model calls of the ask are cached under the
+request's `llm_cache` and the rules of the
+[response cache](../../architecture/llm-architecture.md#response-cache).
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

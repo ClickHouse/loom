@@ -12,6 +12,7 @@ from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _by_keys, _keys_of
+from server.memory.app.ask.synthesis import _holds_raw_turn, _uncached_when
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,9 @@ def _answer_chars(
 
 async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any, str]:
     """The premise check against the pinned or human-verified
-    rows in the window. Returns (the premise verdict, its system note)."""
+    rows in the window. Returns (the premise verdict, its system note). Its prompts print
+    those rows as the window holds them, so when one holds a raw session turn its calls
+    skip the response cache (`synthesis._uncached_when`)."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
     premise_rows: list[Any] = []
@@ -123,11 +126,13 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
         if premise_rows:
             from server.memory.app import answer_consistency as _acp
 
-            with endpoint_posture.carrying(run.read_from()):
+            trusted = _by_keys(run.memories, [t.memory_key for t in premise_rows])
+            uncached = _uncached_when(_holds_raw_turn(trusted))
+            with endpoint_posture.carrying(run.read_from()), uncached:
                 premise = await _acp.premise_check(
                     llm_cheap if llm_cheap is not None else llm,
                     run.query_text,
-                    _by_keys(run.memories, [t.memory_key for t in premise_rows]),
+                    trusted,
                     premise_rows,
                 )
     premise_system = ""

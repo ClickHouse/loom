@@ -6699,7 +6699,7 @@
         "memory_ask_llm_cache_default": {
           "default": true,
           "type": "boolean",
-          "description": "Exact-prompt LLM response cache for every memory.ask synthesis-path call, keyed by sha256(org, system, user, max_tokens, response_format) per model in loom.llm_response_cache; a miss writes fire-and-forget. The evidence is in the key, so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins (benches measuring synthesis send false)."
+          "description": "Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by sha256(org, system, user, max_tokens, response_format) per model in loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds a raw session turn, and the consistency judge of an ask that read one, skip the cache. The evidence is in the key, so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins (benches measuring synthesis send false)."
         },
         "memory_ask_llm_cache_namespaces": {
           "default": "",
