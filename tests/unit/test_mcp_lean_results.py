@@ -314,6 +314,32 @@ def test_a_lean_reply_leaves_out_an_empty_result_set_s_rows_and_constants() -> N
     }
 
 
+def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole() -> None:
+    """An entity's live read holds the rows its live operation read, one object a row,
+    keyed by the source's columns. Fails when the lean reply leaves out a column the
+    source names as a diagnostic key, an empty cell or a key inside a cell; or when it
+    keeps the read's own empty field."""
+    rows = [
+        {"name": "a", "session_id": "s1", "verified": False, "note": None},
+        {"name": "b", "session_id": "", "verified": True, "note": {"distance": 1, "kept": []}},
+    ]
+    fresh = {
+        "read_at": "2026-01-01T00:00:00Z",
+        "changed": False,
+        "state": "present",
+        "title": None,
+        "rows": rows,
+        "rows_cut": False,
+    }
+    assert lean({"found": True, "fresh": fresh})["fresh"] == {
+        "read_at": "2026-01-01T00:00:00Z",
+        "changed": False,
+        "state": "present",
+        "rows": rows,
+        "rows_cut": False,
+    }
+
+
 def test_a_record_that_names_its_columns_without_types_is_trimmed_as_before() -> None:
     """Only a result set read from a live source is sent whole. A table of Loom's own
     hits names its columns alone, and its rows are Loom's fields: a diagnostic key inside

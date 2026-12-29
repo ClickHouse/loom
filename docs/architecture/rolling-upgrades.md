@@ -26774,23 +26774,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       seconds. `tests/unit/test_change_requests.py` checks N's side, and the
       mixed-version gate does not check this rule.
 
-1064. **Over MCP a `live.query` call's rows, and a table's `constants`, are sent as the
+1064. **Over MCP the rows of a live read, and a table's `constants`, are sent as the
       source returned them** (no schema, statement or wire field changes). The lean pass
       of an MCP reply (`server/transport/lean_results.py`) leaves out Loom's diagnostic
-      fields and its empty ones. N-1 applies it inside a call's result set too: it leaves
-      out a table's constant whose value is null, an empty string, an empty list or an
-      empty object, or whose column is named as a diagnostic field (`session_id`,
-      `verified`, `distance`), so a reader that puts the constants back at their places
-      in `columns` reads a row's cells under other columns; in the `objects` format it
-      leaves such a column out of every row, and in either format an empty value or such
-      a key inside a cell. N sends the `rows` and the `constants` of a call whose
-      `columns` name each column with its type as the call holds them, and still leaves
-      out an empty `rows` and an unset `constants`. While both builds serve, what a
-      call's reply holds depends on the replica that answered it; `columns` and
-      `row_count` are the same on both, and HTTP and the SDKs send the full result on
-      both. **Rollback**: N-1 trims a result set again; nothing is stored.
-      `tests/unit/test_mcp_lean_results.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      fields and its empty ones. N-1 applies it inside a `live.query` call's result set
+      too: it leaves out a table's constant whose value is null, an empty string, an
+      empty list or an empty object, or whose column is named as a diagnostic field
+      (`session_id`, `verified`, `distance`), so a reader that puts the constants back at
+      their places in `columns` reads a row's cells under other columns; in the `objects`
+      format it leaves such a column out of every row, and in either format an empty
+      value or such a key inside a cell. N sends the `rows` and the `constants` of a call
+      whose `columns` name each column with its type as the call holds them, and still
+      leaves out an empty `rows` and an unset `constants`. The `rows` of an entity's live
+      read (`fresh` on a fetched item) are trimmed by N-1 the same way, one object a row,
+      and sent as they are by N. While both builds serve, what a call's reply holds
+      depends on the replica that answered it; `columns` and `row_count` are the same on
+      both, and HTTP and the SDKs send the full result on both. **Rollback**: N-1 trims
+      the rows again; nothing is stored. `tests/unit/test_mcp_lean_results.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

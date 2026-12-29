@@ -162,6 +162,22 @@ def _is_result_set(payload: dict[str, Any]) -> bool:
     )
 
 
+# The rows of an entity's live read (`server.core.fresh.Fresh`): one object a row, keyed by
+# the source's column names.
+_LIVE_READ_VALUES = frozenset({"rows"})
+
+
+def _source_values(payload: dict[str, Any]) -> frozenset[str]:
+    """The keys of `payload` whose values a live source returned: the rows and constants
+    of a result set (`_is_result_set`), and the rows of an entity's live read, which
+    stand beside when they were read (`read_at`) and the item's `state`."""
+    if _is_result_set(payload):
+        return _RESULT_VALUES
+    if "read_at" in payload and "state" in payload:
+        return _LIVE_READ_VALUES
+    return frozenset()
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -176,10 +192,11 @@ def _has_memory_address(row: dict[str, Any]) -> bool:
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
-    collections), order kept. The rows and constants of a result set read from a live
-    source (`_is_result_set`) are sent as they are: a column the source names as a
-    diagnostic key is the source's, and a table's row is read by the columns that
-    `constants` does not hold, so a constant left out would shift every cell after it.
+    collections), order kept. What a live source returned (`_source_values`: the rows
+    and constants of a result set, the rows of an entity's live read) is sent as it is:
+    a column the source names as a diagnostic key is the source's, and a table's row is
+    read by the columns that `constants` does not hold, so a constant left out would
+    shift every cell after it.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -187,7 +204,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         drop_stage = _drops_stage(payload)
-        whole = _RESULT_VALUES if _is_result_set(payload) else frozenset()
+        whole = _source_values(payload)
         for k, v in payload.items():
             if (
                 k in DIAGNOSTIC_KEYS
