@@ -5,6 +5,8 @@
 
 - the step's own;
 - org deletion's;
+- `loom cell retire`'s count of a deleted org's tables, which repeats the deletion's
+  (`cell_retire.TAG`);
 - a user erasure's delete of the rows a copy left, for a table it erases
   (`steps_principals.ALIASES_TAG`);
 - the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a delete already masked
@@ -65,6 +67,7 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
     passed, but those the module docstring exempts; a table ClickHouse does not hold is
     named too, so a misnamed step cannot pass."""
     from server import boot
+    from server.cli import cell_retire
     from server.erasure.app import org_delete
     from server.erasure.store import steps_principals
     from server.erasure.workers import reclaim
@@ -72,8 +75,13 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
 
     # The tag of a user erasure's step that deletes the rows a copy left, by copying step.
     erased = {"table_copied:person_aliases": steps_principals.ALIASES_TAG}
-    # Org deletion and the held-bytes count may name any copied table, whatever the step.
-    any_step_tags = [f"worker.{org_delete.WORKER}", f"worker.{usage_cost_rollup.WORKER}"]
+    # Org deletion, retire's repeat of its count and the held-bytes count may name any
+    # copied table, whatever the step.
+    any_step_tags = [
+        f"worker.{org_delete.WORKER}",
+        cell_retire.TAG,
+        f"worker.{usage_cost_rollup.WORKER}",
+    ]
     client.command("SYSTEM FLUSH LOGS query_log")
     found = []
     for step in boot.MODE_STEPS:

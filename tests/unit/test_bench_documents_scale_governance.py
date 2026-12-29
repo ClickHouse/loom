@@ -45,8 +45,8 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.domain.chunk_terms import VERSION_ID_SQL
 from server.memory.app import decision_cascade
-from server.memory.app.decisions import decision_key
 from server.memory.domain import lineage, refusals, run_reads
+from server.memory.domain.decision_scope import decision_key
 from server.memory.store import label_sets_pg
 from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS

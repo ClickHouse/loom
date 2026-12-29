@@ -879,7 +879,7 @@ def postgres_directory(monkeypatch: pytest.MonkeyPatch) -> tuple[_Fetches, Recor
         fetched.append((sql, args))
         if "FROM loom.person_aliases" in sql:
             return _stored_aliases(sql, {"addresses": args[1], "persons": args[2]})
-        if "SELECT DISTINCT" in sql:
+        if "AS verified" in sql:  # the holders read alone says whether an email is verified
             return _stored_accounts(sql, {"names": args[1], "addresses": args[2]})
         # A tie keeps the rows its ClickHouse statement keeps: active accounts where the
         # text keeps them, verified emails where the text keeps them.

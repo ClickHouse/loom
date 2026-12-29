@@ -3778,13 +3778,13 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
     control_plane_url, seed, tokens, mint_test_token, namespace
 ) -> None:
     """The gate checks no namespace for a blank or "-" one, only the caller's role
-    across the org. Run there, a write by a token claimed to namespace B, or by an
-    org-wide token claimed to a namespace of another name, would land in a namespace
+    across the org. Run there, a write by a token claimed to namespace B, or by a
+    token of the org claimed to a namespace of another name, would land in a namespace
     no claim or grant names, and a token claimed to namespace A would read it back.
     The call is refused as missing its namespace instead, for a write and a read
     alike, before its handler runs."""
-    org_wide = mint_test_token(
-        org="*", namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
+    fleet = mint_test_token(
+        org=seed.org, namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
     )
     body = {
         "org": seed.org,
@@ -3796,10 +3796,10 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
         ("b_writer", "memory.set", {**body, "value": "v"}),
         ("a_writer", "memory.get", body),
         ("b_viewer", "memory.search", {**body, "query": "q"}),
-        ("org_wide", "memory.set", {**body, "value": "v"}),
+        ("fleet", "memory.set", {**body, "value": "v"}),
     ]
     for who, op, payload in calls:
-        r = _post(control_plane_url, {**tokens, "org_wide": org_wide}[who], op, payload)
+        r = _post(control_plane_url, {**tokens, "fleet": fleet}[who], op, payload)
         assert r.status_code == 422, f"{who} {op}: {r.text[:200]}"
         detail = r.json()["detail"]
         assert detail["code"] == "VALIDATION_FAILED", r.text[:200]
@@ -3849,7 +3849,7 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
         "-",
     )
     assert (row["actor"], row["source_class"], row["memory_type"]) == (
-        "process:leak-platform",
+        "platform:leak-platform",
         "asserted",
         "semantic",
     )
@@ -29483,7 +29483,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
     monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
     scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf)
-    plan = content_bm25.lexical_plan(scope, terms, 1.0)
+    plan = content_bm25.lexical_plan(scope, terms, {a.ns_id: 1.0})
     assert plan.summed == after
     # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
     params: dict[str, Any] = {"org_id": a.org_id, "rg": [0]}
@@ -29594,6 +29594,88 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
     assert await shard_segments.text_at(a, "team", later) == {
         _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
     }
+
+
+async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
+    content_shards: _content_shards.Shards | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two orgs with a `docs` namespace on one pooled shard, and only org B's defining
+    Phoenix with the other name `payment migration`: org A's content search for payment
+    migration compares its own definitions and adds no name, while org B's adds Phoenix (the
+    positive control). A `glossary_namespaces` naming a namespace the token cannot read is
+    refused (403) before any definition or shard is read. The definitions are the term leg's
+    match, faked by (org, namespace) as it serves them."""
+    if content_shards is None:
+        return
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
+    from server.knowledge.app import content_search, glossary_search
+    from server.knowledge.domain.access_groups import principals
+    from server.knowledge.domain.content_postings import term_id
+    from server.knowledge.store import content_search as search_store
+    from server.memory.app.search.term_leg import NamedDefinitions
+    from server.memory.domain.definition_check import SharedDefinition
+    from server.operations.base import Role
+
+    # The planner reads the cell's term statistics.
+    await get_client().connect()
+    a, b = unique_org("leak-gloss-a"), unique_org("leak-gloss-b")
+    shard = content_shards.pooled[0]
+    for org in (a, b):
+        await _content_place(org, "docs", shard)
+    value = {"term": "Phoenix", "aliases": ["payment migration"]}
+    asked: list[tuple[str, str]] = []
+
+    async def named_definitions(org: str, namespace: str, query: str) -> NamedDefinitions:
+        asked.append((org, namespace))
+        if (org, namespace) != (b, "docs"):
+            return NamedDefinitions("complete")
+        found = SharedDefinition(
+            "definition/phoenix", value, (b, "docs"), datetime.now(UTC), "ev", 1, "c" * 64
+        )
+        return NamedDefinitions(
+            "complete", [found], {found.memory_key: ["Phoenix", "payment migration"]}
+        )
+
+    sent: list[dict[str, Any]] = []
+    real = search_store.candidates
+
+    async def candidates(
+        client: Any, shard: int, org_id: int, sql: str, params: Any, s: Any
+    ) -> Any:
+        sent.append(params)
+        return await real(client, shard, org_id, sql, params, s)
+
+    monkeypatch.setattr(glossary_search, "named_definitions", named_definitions)
+    monkeypatch.setattr(search_store, "candidates", candidates)
+
+    async def search(org: str, **kw: Any) -> Any:
+        sent.clear()
+        return await content_search.search(
+            org, ["docs"], "payment migration", principals(), limit=5, glossary=True, **kw
+        )
+
+    theirs = await search(a)
+    assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
+    # Org A's statement has its lexical leg, and no name in it.
+    assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
+    own = await search(b)
+    assert own.glossary.status == "expanded"
+    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
+    # A compared namespace the token cannot read: refused before anything is read.
+    viewer = AuthInfo(
+        subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
+    )
+    asked.clear()
+    held = current_auth_var.set(viewer)
+    try:
+        with pytest.raises(AuthInsufficientError):
+            await search(a, glossary_namespaces=["docs", "private"])
+    finally:
+        current_auth_var.reset(held)
+    assert asked == [] and sent == []
 
 
 @pytest.fixture

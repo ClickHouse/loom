@@ -262,8 +262,10 @@ def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
     }
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
     assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "off"
-    # One statement a read, for the mirrored source alone; the inspect's is sequential.
-    assert [read for read in asked if NAME in read[0]] == [([NAME], False), ([NAME], True)]
+    # For the mirrored source alone, each read sends one statement for its mining view and
+    # one for the option. An inspect sends both sequentially.
+    plain, sequential = ([NAME], False), ([NAME], True)
+    assert [read for read in asked if NAME in read[0]] == [plain, plain, sequential, sequential]
     # A row of an earlier source of the name is not this source's option.
     stale = {NAME: {"source_id": "other", "disclosure": "off"}}
 
@@ -272,6 +274,36 @@ def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
 
     monkeypatch.setattr(controls_store, "read_controls", read_stale)
     assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "declassify_role"
+
+
+# Fails when an inspect that follows an update reads the mining switch of the source's row, or
+# the options of its governance view, from a replica behind that write.
+def test_an_inspect_reads_a_namespace_source_and_its_governance_sequentially(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import source_controls
+
+    src = fake.rows[(ORG, NS, NAME)]
+    fake.rows[(ORG, NS, NAME)] = dataclasses.replace(src, access=NAMESPACE_ACCESS)
+    seen: dict[str, list[bool]] = {}
+
+    def record(module: Any, name: str) -> None:
+        read = getattr(module, name)
+
+        async def recorded(*args: Any, **kw: Any) -> Any:
+            seen.setdefault(name, []).append(sequential_reads_active())
+            return await read(*args, **kw)
+
+        monkeypatch.setattr(module, name, recorded)
+
+    record(app.store, "get_source")
+    record(source_controls.store, "read_controls")
+    record(source_controls.gov_store, "read_states")
+    record(source_controls.rules_store, "read_active")
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
+    asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert set(seen) == {"get_source", "read_controls", "read_states", "read_active"}
+    assert seen["get_source"][0] and all(all(v) for k, v in seen.items() if k != "get_source")
 
 
 # Fails when a read of a namespace that holds no mirrored source reads the controls for
@@ -307,7 +339,8 @@ def test_a_controls_read_that_fails_answers_off_and_is_noted(
         _read(app.handle_knowledge_source_list, KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
     assert [e.disclosure for e in listed.sources] == ["off"]
-    assert noted == [unread]
+    # The mining view reads the same row, and notes its own loss.
+    assert noted == ["knowledge.source.list: mining_unread (RuntimeError)", unread]
     inspected, noted = asyncio.run(
         _read(
             app.handle_knowledge_source_inspect,
@@ -315,7 +348,7 @@ def test_a_controls_read_that_fails_answers_off_and_is_noted(
         )
     )
     assert inspected.disclosure == "off"
-    assert noted == [unread]
+    assert noted == ["knowledge.source.inspect: mining_unread (RuntimeError)", unread]
 
 
 # Fails when a list or an inspect of a mirrored source whose controls store a value this

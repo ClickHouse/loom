@@ -71,7 +71,8 @@ _BYPASS: contextvars.ContextVar[bool] = contextvars.ContextVar("llm_cache_bypass
 @contextlib.contextmanager
 def bypass() -> Iterator[None]:
     """Calls inside skip the response cache (read and write): for a caller
-    that found a cached reply unusable and needs the provider's own answer."""
+    that found a cached reply unusable and needs the provider's own answer,
+    and for a call whose reply the cache must not keep."""
     token = _BYPASS.set(True)
     try:
         yield

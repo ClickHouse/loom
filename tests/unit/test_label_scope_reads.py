@@ -89,9 +89,10 @@ _REDACTION = (
     "before the caller is authorized on the key's namespace"
 )
 _RESOLVER = (
-    "the conflict resolver's reads of the pairs it judges and settles, and the assertion "
-    "order a reviewed accept checks with it: each decides an action and serves no row, and "
-    "each settle it writes carries the row's label columns"
+    "the conflict resolver's reads of the pairs it judges and settles, the assertion order "
+    "a reviewed accept checks with it, and the settled comparisons that keep a "
+    "consolidation's candidates out of its merge: each decides an action and serves no "
+    "row, and each settle it writes carries the row's label columns"
 )
 _GUARD = (
     "a guard that withholds, such as a 'high' version that keeps an item back or audits a "
@@ -137,6 +138,11 @@ _LABEL_HEADS = (
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+)
+_MOVE = (
+    "a decision's move between the stores of its collection, which copies every version, "
+    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "and serves none"
 )
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
@@ -770,9 +776,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "administers each collection named"
     ),
     "server.knowledge.store.documents:held_items": (
-        "a consolidation's count of the items a registration holds, or another source an "
-        "offered grant opens at or under the survivor's collection: it serves no row, and "
-        "it answers an org admin who administers each collection named"
+        "a consolidation's count of the items a registration holds, or of another source "
+        "every reader of its namespace reads that an offered grant opens, in a collection "
+        "at or under the survivor's that the caller reads (`authz.readable_among`): it "
+        "serves no row, and it answers an org admin who administers each collection named"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -879,6 +886,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.conflict_resolver:cluster_peers",
             "server.memory.store.conflict_resolver:dead_flags",
             "server.memory.store.conflict_resolver:event_flags",
+            "server.memory.store.conflict_resolver:kept_session_ids",
             "server.memory.store.conflict_resolver:protected_ids",
         ),
         _RESOLVER,
@@ -1246,7 +1254,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _PAIR,
     ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.decision_moves:chunk_rows",
+            "server.memory.store.decision_moves:embedding_rows",
+            "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:versions",
+            "server.memory.store.records:writer_record_ids",
+        ),
+        _MOVE,
+    ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.records:any_decision_record": (
+        "whether a mirror holds a decision record, which only says whether its decisions are "
+        "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "
+        "no row"
+    ),
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never
@@ -1301,7 +1324,9 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "
         "record whatever its writer may read, so a hidden one still moves the link and "
-        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "retracts the stale confirmations, the link carrying its removals, and the decision "
+        "extractor finds the key a decision of its scope stands at as the record write that "
+        "revises it does, so a hidden one is never met by a second decision; the links read "
         "and the confirmation take the request's scope"
     ),
     "server.memory.store.records:held_decision_record_history": (

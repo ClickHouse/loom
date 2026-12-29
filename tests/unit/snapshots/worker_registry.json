@@ -5755,6 +5755,46 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 3000.0,
+   "due_scope": null,
+   "first_pass_due": {
+    "id": "server.erasure.workers.content_masking:first_pass_due"
+   },
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": true,
+   "idle_interval_seconds": null,
+   "interval_seconds": 3600,
+   "max_pass_live": null,
+   "max_pass_seconds": 3000.0,
+   "name": "content_masking",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.erasure.workers.content_masking:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 7200.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": 7200.0,
+   "name": "content_compaction",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.erasure.workers.content_compaction:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": {

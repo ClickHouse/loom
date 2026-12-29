@@ -349,7 +349,7 @@ describe("The Library on a trunk", () => {
       expect(screen.queryByTestId("library-empty-drop")).toBeNull();
       expect(screen.queryByRole("button", { name: "Add document" })).toBeNull();
       expect(screen.queryByText(/Upload/)).toBeNull();
-      expect(screen.queryByText("Nothing has been added yet. Its members who write can add documents.")).toBeNull();
+      expect(screen.queryByText("A writer or admin can add documents here.")).toBeNull();
       await waitFor(() => expect(screen.queryByText(/No documents yet/)).toBeNull());
     });
   }

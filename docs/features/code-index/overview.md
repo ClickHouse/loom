@@ -617,6 +617,28 @@ which it does when a commit changes a `.go`, `go.mod` or `go.sum` file of the mo
 memory linked to a top-level Go definition follows it to its new name the next time its file
 changes, and its link reads `moved`.
 
+A Python implementation with an undotted filename stem at the repository root
+keeps the full filename in its scope. The definition of `save` in `receipt.py` is
+`/receipt.py::save`. The slash marks the repository root. A user can still look up
+`receipt.save`. If a native namespace also defines `receipt::save`, use
+`receipt.py:receipt.save` to choose the Python file. A compiler reference takes the
+root name only when the defining document establishes it. A reference with
+competing definitions has no single target. For a Python import, a sibling
+package with an initializer takes precedence over the module. The resolver
+checks the nearest fixture file, including `conftest.py` at the root.
+
+After every replica runs this build, let the paced repair finish. It refreshes
+Python symbols and the shared edge, chunk and guard stages across languages.
+Allow time for this work. Refresh each affected Python compiler index
+with `loom code scip-full`. In a mixed repository where a native definition could
+share the name and signature, re-read those native files at the indexed commit
+with `loom code backfill --paths-file` and `--embed`. Re-read callers with
+`--edges-second-pass` once the definitions are present. See
+[repairs](../../operations/code-index-operations.md#repairs). Until both passes
+finish, a definition hidden by a shared key can be missing and a caller can
+still name the shared key. Check pinned symbol names and ids, including
+vocabulary entries such as `receipt.py#/receipt.py::save`.
+
 ## How an agent uses it
 
 ```mermaid

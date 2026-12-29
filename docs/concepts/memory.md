@@ -1158,8 +1158,8 @@ The links are read where the code is:
 - The first page of a `memory.list` also carries the caller's own
   [private notes](../features/namespaces-and-sharing.md#private-notes) about the namespace, in
   `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
-  only that the namespace's own memories did not change, and a saved note does not move
-  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  only that `namespace_version` is still the one the caller sent, and a saved note does not
+  move it, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
 - A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries

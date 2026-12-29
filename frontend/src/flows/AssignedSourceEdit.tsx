@@ -226,7 +226,8 @@ function copyLines(out: AssignmentPreview): string[] {
 
 /** What a reviewed switch of who reads the copies does, as of the review; none for no switch. */
 function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
-  if (out.switch === "widen") return [ASSIGN_WORDS.widens(out.copies ?? 0, out.readers ?? 0, noun)];
+  if (out.switch === "widen")
+    return [ASSIGN_WORDS.widens(out.copies ?? 0, out.readers ?? 0, noun), ...decisionLines(out, noun)];
   if (out.switch === "narrow") {
     const lines: string[] = [ASSIGN_WORDS.narrows];
     // An older server answers neither.
@@ -235,6 +236,14 @@ function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
     return lines;
   }
   return [];
+}
+
+/** What a widening does with the decisions mined from the copies; none when it moves and
+ *  retires none, or the server counts none. */
+function decisionLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
+  const move = out.decisions?.move ?? 0;
+  const retire = out.decisions?.retire ?? 0;
+  return move || retire ? [ASSIGN_WORDS.decisionsSwitch(move, retire, noun)] : [];
 }
 
 function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {

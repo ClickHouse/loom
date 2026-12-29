@@ -288,12 +288,12 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="review",
         reason=(
-            "The item is under stewardship and its review needs a person: no review is "
-            "recorded, the content changed since the last one, the last one asked for a "
-            "correction or for evidence, the review ran out, or the item is unavailable. A "
-            "signed-in person who can write the namespace records a review; an agent's "
-            "token cannot. An unavailable item leaves the list when it is live again or an "
-            "admin ends its stewardship."
+            "An admin scheduled a check of this memory or document. The review owner "
+            "follows up. Any signed-in writer or admin with access can record a review. "
+            "A service account cannot. Open Owners & review dates to see why a review is due. "
+            "The item may be new, changed, overdue or unavailable. A previous reviewer "
+            "may have requested a correction or evidence. An admin can stop the schedule "
+            "if the item is gone."
         ),
         settle_op="stewardship.review",
         settle_role="writer",
@@ -831,9 +831,10 @@ class Listed:
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
     thing it names but the names it quotes (under `NAMES_REPLACED` those of its mark, in
-    `replaced`; under `DECISION_OWNER_INACTIVE` the owner's, in `label`), and no count
-    but an entity kind's open suggestions or a decision kind's open decisions, in
-    `open_count`."""
+    `replaced`; in `label`, under `DECISION_OWNER_INACTIVE` the owner's, under
+    `definition_dispute` the names its definitions hold, under the channel kinds the
+    channel's and under `STALE_SECTION` the section's headings), and no count but an
+    entity kind's open suggestions or a decision kind's open decisions, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -879,11 +880,19 @@ class Entry:
     # kind.
     replaced: Mapping[str, Any] | None = None
     # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
-    # copied memory's mark. Under `DECISION_OWNER_INACTIVE`, the class the owner's name in
-    # its `label` is read by, by which the fence tells that label: the copied class of the
-    # decision that quotes it, else `imported` for an owner a source named; None there for
-    # an owner a writer or a person signed in gave of a decision written in Loom, and for
-    # a label that quotes none. None under every other kind.
+    # copied memory's mark. Under a kind whose `label` quotes a name
+    # (`prompt_fence.QUOTED_LABEL_KINDS`), the class that name is read by, by which the
+    # fence tells that label. `DECISION_OWNER_INACTIVE`: the copied class of the decision
+    # that quotes the owner, else `imported` for an owner a source named; None for an
+    # owner a writer or a person signed in gave of a decision written in Loom, and for a
+    # label that quotes none. `definition_dispute`: the strictest copied class of the
+    # dispute's definitions; None when each was written in Loom. `CHANNEL_PENDING_NOTICE`
+    # and `CHANNEL_PROPOSED`: `imported`, the class of every copy the sync stores of the
+    # channel. `STALE_SECTION`: the class the headings the label spells are read by: the
+    # document's copied class for a label the section index of its live text spelled,
+    # `imported` where that document stores no class, and `imported` for any other label;
+    # None for an index-spelled label of a document written in Loom and for an entry of
+    # the whole document. None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.

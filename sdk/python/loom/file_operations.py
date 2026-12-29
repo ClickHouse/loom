@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_passages
 from loom.file_intent import LocationPair, paired_locations
 from loom.file_links import Link
 from loom.file_options import (
@@ -177,6 +178,27 @@ def _request(query: str) -> _Request | None:
             return None
         return _Request(check[1], False, check[2], check[3], effect, subject)
     return None
+
+
+_INHERITED = re.compile(rf"\b(?:shares|uses the same)\b|\b{_READ} {_OWNER}'s ")
+_ATTACHED = re.compile(
+    r"\bis .*\b(?:attached|stored|added|registered|appended|set up|established|made|created)\b"
+)
+# The field that is copied belongs to the item that was attached.
+_COPIED = re.compile(rf"\b(?:its|their|{_OWNER}['’]s) .*\b(?:copied|cloned|duplicated)\b")
+
+
+def requested(catalog: FileCatalog, query: str) -> bool:
+    """An inherited field, its link and a copy form one request, whoever owns the field."""
+    # Only a Go call can answer it. The same words describe ordinary sharing elsewhere.
+    if not any(m.path.endswith(".go") for m in catalog._modules):
+        return False
+    if _request(query):
+        return True
+    if not (parts := file_passages.actions(query) or paired_locations(query)):
+        return False
+    report, first, second = (part.lower() for part in parts)
+    return bool(_INHERITED.search(report) and _ATTACHED.search(first) and _COPIED.search(second))
 
 
 def _candidate(link: Link, request: _Request) -> bool:

@@ -19,6 +19,7 @@ from server.memory.app import decisions as svc
 from server.memory.app import kind_records
 from server.memory.domain import decision_statement as stmt
 from server.memory.domain.decision_schema import SCHEMA_FIELDS
+from server.memory.domain.decision_scope import decision_key
 from server.memory.domain.edge_relations import canonical_link_relation
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.files import detect_value_files
@@ -29,10 +30,10 @@ from tests.unit.memory_store import heads_from
 
 
 def test_decision_key_is_the_record_plane_identity_key() -> None:
-    k1 = svc.decision_key("deploy", "Roll back or hotfix the 26.5 image?")
-    k2 = svc.decision_key("Deploy", "roll back or hotfix the 26.5 image")
+    k1 = decision_key("deploy", "Roll back or hotfix the 26.5 image?")
+    k2 = decision_key("Deploy", "roll back or hotfix the 26.5 image")
     assert k1.startswith("decision:") and k1 == k2  # canonicalised identity
-    assert svc.decision_key("deploy", "another scenario") != k1
+    assert decision_key("deploy", "another scenario") != k1
 
 
 def test_record_fields_mark_absent_optionals_and_join_alternatives() -> None:
@@ -361,7 +362,7 @@ def env(monkeypatch):
 def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     ch, calls, h = env
     out = asyncio.run(h.handle_decision_record(record_input()))
-    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
     assert out.memory_key == key and out.record_id == "rec-1" and out.superseded_prior is False
     assert len(calls["schema"]) == 1 and calls["schema"][0].name == "decision"
     assert [f.name for f in calls["schema"][0].fields] == [s["name"] for s in SCHEMA_FIELDS]
@@ -385,6 +386,55 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     # second write for the same scenario: schema not re-registered, prior reported
     again = asyncio.run(h.handle_decision_record(record_input(outcome="hotfix forward")))
     assert again.superseded_prior is True and len(calls["schema"]) == 1
+
+
+def test_a_per_item_decision_keeps_the_key_and_scope_it_was_given(env, monkeypatch) -> None:
+    """Fails when the extractor's key for a per-item decision is replaced by the namespace
+    key, its record names no list origin or item, a new decision whose key the
+    namespace's other store holds is not disambiguated, or the decision standing at the
+    disambiguated key is not the one a later record revises once that store lets go of
+    the key."""
+    from server.memory.domain import decision_scope
+
+    ch, calls, h = env
+    mirror = "acl-0123456789abcdef01234567"
+    item = decision_scope.item_scope("eng", mirror, "C0456", "slack://T1/C2/1.000100#s")
+    key = item.key("Deploy", "Roll back or hotfix the 26.5 image?")
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(namespace=mirror),
+            key=key,
+            scope=item,
+            origin_item="slack://T1/C2/1.000100#s",
+        )
+    )
+    assert out.memory_key == key == calls["record"][0].memory_key
+    fields = calls["record"][0].fields
+    assert (fields["scope"].value, fields["origin_item"].value) == (
+        "C0456",
+        "slack://T1/C2/1.000100#s",
+    )
+    # A wire call keeps the namespace key, with no scope, until the mirror holds it.
+    wide = asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["record"][1].fields["scope"].state == "absent"
+    moved = decision_key("Other", "Moved into the mirror?")
+    mirror_holds = {moved}
+
+    async def recorded(org: str, k: str, scope: Any) -> tuple[str, Any]:
+        # As `recorded_key`: the disambiguated key while the mirror holds `k` or a
+        # decision stands under it.
+        free = decision_scope.disambiguated(k, scope)
+        own = await h.active_record(org, scope.store, "decision", free, ch=ch)
+        return (free, own) if own is not None or k in mirror_holds else (k, None)
+
+    monkeypatch.setattr(h, "recorded_key", recorded)
+    asked = record_input(category="Other", scenario="Moved into the mirror?")
+    out = asyncio.run(h.handle_decision_record(asked))
+    assert out.memory_key == decision_scope.disambiguated(moved, decision_scope.scope_of("n"))
+    assert wide.memory_key != out.memory_key and not out.superseded_prior
+    mirror_holds.clear()
+    again = asyncio.run(h.handle_decision_record(asked.model_copy(update={"outcome": "hotfix"})))
+    assert again.memory_key == out.memory_key and again.superseded_prior
 
 
 def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
@@ -462,8 +512,8 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     from server.memory.app.decision_supersede import SupersedeResult
 
     ch, calls, h = env
-    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
-    old = svc.decision_key("Deploy", "Ship on Fridays?")
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    old = decision_key("Deploy", "Ship on Fridays?")
     held = {"memory_id": "held-row", "status": "active"}
     asked = _publication_pending(monkeypatch, h, {key: held})
     behind: list[Any] = []
@@ -495,7 +545,7 @@ def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
     from server.core import pg_lease
 
     ch, calls, h = env
-    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
     held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
     _publication_pending(monkeypatch, h, {key: held})
     with pytest.raises(pg_lease.PublicationPending):
@@ -534,7 +584,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     from server.memory.app.decision_supersede import SupersedeResult
 
     ch, calls, h = env
-    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
     asked: list[Any] = []
     if pending:
         again = {"memory_id": "written-again", "status": "active"}
@@ -625,8 +675,8 @@ def test_a_scenario_without_latin_letters_records_under_its_own_key(env) -> None
             record_input(category="хранение", scenario="Срок хранения журналов")
         )
     )
-    assert out.memory_key == svc.decision_key("хранение", "срок хранения журналов")
-    assert out.memory_key != svc.decision_key("хранение", "Срок хранения отчётов")
+    assert out.memory_key == decision_key("хранение", "срок хранения журналов")
+    assert out.memory_key != decision_key("хранение", "Срок хранения отчётов")
     assert calls["record"][0].memory_key == out.memory_key == calls["set"][0].memory_key
 
 
@@ -774,7 +824,7 @@ def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, m
     from server.memory.app.decision_supersede import SupersedeResult
 
     ch, calls, h = env
-    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    old = decision_key("Deploy", "Hotfix forward on a bad image?")
     named: list[list[str]] = []
 
     async def supersede(input, *, new_key, new_row, follows):
@@ -813,7 +863,7 @@ def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
     from server.memory.app.decision_supersede import SupersedeResult
 
     ch, calls, h = env
-    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    old = decision_key("Deploy", "Hotfix forward on a bad image?")
     first = asyncio.run(h.handle_decision_record(record_input()))
     ch.resting = _resting_one()
     linked = h.link_structural
@@ -904,7 +954,7 @@ def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypat
     from server.observability import degradations
 
     ch, calls, h = env
-    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    old = decision_key("Deploy", "Hotfix forward on a bad image?")
 
     async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
@@ -949,7 +999,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     from server.observability import degradations
 
     ch, calls, h = env
-    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    old = decision_key("Deploy", "Hotfix forward on a bad image?")
     page = ("a", "doc://made-up/one")
 
     async def supersede(input, *, new_key, new_row, follows):

@@ -15,11 +15,6 @@ import numpy as np
 from server.core import ch
 from server.knowledge.domain.content_vectors import Int8Vector, StoredVector
 
-# A delete on `vectors` writes a patch part, never a rewrite of the compact part it deletes
-# from, and fails rather than fall back to one
-# (docs/architecture/content-shards.md#a-change-of-model).
-PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
-
 # The vectors of one version of a document under one model: the reuse read, which names
 # the version's key prefix, so it reads only the parts holding that version's rows.
 _OF_VERSION = (
@@ -276,7 +271,7 @@ async def delete_space(
     Each delete names `(org_id, ns_id, model)`, so it reads the namespace's partition,
     other namespaces' rows in it included, once a switch."""
     params = _space(org_id, ns_id, model)
-    await client.execute(_DELETE_VECTORS, params, settings=PATCH_DELETE)
+    await client.execute(_DELETE_VECTORS, params, settings=ch.SHARD_PATCH_DELETE)
     await client.execute(_DELETE_QUEUED, params)
     await client.execute(_DELETE_CENTRES, params)
     await client.execute(_DELETE_CODES, params)

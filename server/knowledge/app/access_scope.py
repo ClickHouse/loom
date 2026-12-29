@@ -55,7 +55,9 @@ _lists: TtlCache[tuple[int, int, bytes], StoredList] = TtlCache(
 
 
 def reset() -> None:
-    """Tests only."""
+    """This process's cached principals and access lists forgotten, as a process just
+    started holds none: tests start from it, and so do the content scale ladder's fully cold
+    searches (`bench/content_scale_load.py`)."""
     _principals.clear()
     _lists.clear()
 

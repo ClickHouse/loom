@@ -111,7 +111,7 @@ from server.core.label_scope import (
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
-from server.core.principals import EVERYONE, PUBLIC
+from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
 from server.settings import settings
@@ -1982,6 +1982,27 @@ def _items_memo_apart() -> Iterator[None]:
         items_memo.reset(token)
 
 
+@contextmanager
+def scopes_apart() -> Iterator[None]:
+    """Inside the block, the request's label scopes are built in memos of their own: the
+    scopes (`scope_memo`), the gate checks of their label namespaces (`reach_memo`) and the
+    items they load (`_items_memo_apart`). For a count that serves no row: it neither
+    spends nor waits on what the request's reads load, and the request's reads never take
+    a scope or a check it made, whose notes stayed with it. The tasks the block starts
+    share its memos. A request with no principal keeps no scope."""
+    from server.auth import context
+
+    auth = context.current_auth()
+    scopes = scope_memo.set(None if auth is None else (auth, {}))
+    gates = reach_memo.set(GateChecks())
+    try:
+        with _items_memo_apart():
+            yield
+    finally:
+        reach_memo.reset(gates)
+        scope_memo.reset(scopes)
+
+
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:
     """The request's scope over the targets of the shadows `sets` names, read apart from the
     request, for a count that serves no row: it checks the items of those label sets alone,
@@ -2481,15 +2502,16 @@ async def _person_context(
 ) -> tuple[str, str, str]:
     """Whom a request reads as for a person entry (its person's login handle,
     lower-cased: a person's own or personal token, a delegation's person, the person a
-    strict caller acts for; '' for a bot's own token and an attribution caller), its run
-    family when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
+    strict caller acts for; `platform:<subject>` for an operator in another org
+    (`person_behind`); '' for a bot's own token and an attribution caller), its run family
+    when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
     from server.auth.own_namespace import person_behind
 
     if auth.impersonated_by:
         reader = auth.subject if auth.bot_flags.acting_for == "strict" else ""
     else:
-        reader = person_behind(auth)
-    if "@" in reader:
+        reader = person_behind(auth, org)
+    if "@" in reader and not is_platform(reader):
         reader = await _reader_handle(org, reader)
     audience = bound.audience.wire() if bound is not None else ""
     return reader.lower(), _bot_of(auth), audience.lower()
@@ -3071,7 +3093,7 @@ async def requested(org: str) -> Requested:
         return memo[org]
     try:
         with label_scope.per_item_ceiling(Rows.NONE):
-            found = await open_requests_for(org, str(auth.subject or ""))
+            found = await open_requests_for(org, subject_in(auth, org))
             held = await bounded_gather(REQUEST_CHECKS_AT_ONCE, (check(org, r) for r in found))
         kept = tuple(r for r, ok in zip(found, held, strict=True) if ok)
     except Exception as e:  # noqa: BLE001 — a request that cannot be read or checked admits nobody

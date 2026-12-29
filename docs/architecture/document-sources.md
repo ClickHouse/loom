@@ -1675,8 +1675,10 @@ tags, stay live under the new row, and the next `stored` lists the copy as searc
 the upload's revision. With a title or a text that differs in what the hash folds, or
 with other tags, the copy is written again whole, so it holds the text as uploaded and
 the title as `put` stores it, and the chunks a tag filter reads carry the tags of the
-row. A listing that changes every revision and no text, such as a site deploy, therefore
-costs one document row a document.
+row. So is a copy whose row does not store `imported`: a row written alone keeps the
+class it holds, and the whole write stores `imported` on the row and on each chunk. A
+listing that changes every revision and no text, such as a site deploy, therefore costs
+one document row a document.
 
 The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count
@@ -3392,9 +3394,12 @@ offers, and reads the item names, labelled rows and decisions only once its hash
 - the grants it offers: each subject the caller may list granted read on a retiring
   copy's lineage whose people include someone losing reach, offered at viewer on the
   survivor's own namespace, a group's or `everyone`'s only when that is a collection,
-  with the other active sources at and under it that the consolidation does not retire
-  and their item counts, and the renewal dry run `grants.create` takes for it
-  (`collection_wide_ack.renew_for_grant`), read side by side. The grants are separate
+  with the other active sources at and under it that every reader of their namespace
+  reads (`source_passes.counts_shown`) and the consolidation does not retire, in the
+  namespaces the caller reads (`authz.readable_among`), and their item counts, and the
+  renewal dry run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`),
+  read side by side. A source read per item or by its owner alone is not listed: a
+  grant opens of its copies only those an item's list admits. The grants are separate
   widenings, confirmed through `grants.create`: each keeps its own acknowledgement
   renewal, person check and audit row, and changes the grants the consolidation's hash
   covers, so the dialog runs the dry run again after it. A public grant is not offered;
@@ -3950,18 +3955,17 @@ the public fallback. No reranking provider receives the provisional pools.
   tell existence. A count of the copies a call's per-item scope leaves out reads the
   mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
   check admits, runs as private work, and its number reaches the answer's `applied`
-  entry alone, so it leaves the request unmarked whatever the mirror holds ([which reads
-  serve per-item
-  content](access-lists.md#which-reads-serve-per-item-content)). Nor is the check of a
-  row's per-item entries for a request that answers with no row another writer drew from
-  a copy (`include_per_item: "own"` or `false`, the scope a read that counts binds
-  included, `PerItemScope.checks_rows`): it serves no copy, runs as private work, and
-  decides only which rows the caller wrote are served and which rows are counted, so it
-  leaves the request unmarked too. A plan for that check that cannot be prepared marks
-  the request all the same, and a check whose read fails admits nothing. A call
-  addressed by a row's id that answers as for an id no namespace holds serves no row, so
-  the marks set since its lookup by the id began are dropped and its answer carries the
-  flag only for a mark set before that lookup
+  entry alone, so it leaves the request unmarked whatever the mirror holds
+  ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+  Nor is the check of a row's per-item entries for a request that answers with no row
+  another writer drew from a copy (`include_per_item: "own"` or `false`, the scope a
+  read that counts binds included, `PerItemScope.checks_rows`): it serves no copy, runs
+  as private work, and decides only which rows the caller wrote are served and which
+  rows are counted, so it leaves the request unmarked too. A plan for that check that
+  cannot be prepared marks the request all the same, and a check whose read fails admits
+  nothing. A call addressed by a row's id that answers as for an id no namespace holds
+  serves no row, so the marks set since its lookup by the id began are dropped and its
+  answer carries the flag only for a mark set before that lookup
   ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
   accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
@@ -5697,28 +5701,32 @@ A read channel's entry records whether the notice its members were last told nam
 decision mining (`mining_notice`: `named`, `not_named`, or `pending` once the source's
 mining was turned on over it). The call that confirms a notice sets it: an add, an update
 naming channels to add or read again, from the notice it attested; an entry a sync turn
-places, from the source's mining, which its confirmation's notice named; a member-access
-source's turn, `not_named`, since nothing of the mirror is mined. An entry an older build
-wrote holds none, and a turn writes `named` for it on a source that mines and `not_named`
-otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's mining.
+places, from the source's mining, which its confirmation's notice named: a member-access
+source's by the switch in its controls (`slack_sources.notice_mines`). An entry an older
+build wrote holds none, and a turn writes `named` for it on a source that mines and
+`not_named` otherwise (`slack.normalize_mining_notice`), so the upgrade changes no
+channel's mining; no older build mined a member-access source, and turning its mining on
+marks such an entry `pending` first.
 An entry that holds no walk keeps none: it is set again when the channel is read.
 
-Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
-every entry that holds a walk and is not `named` as `pending` under the namespace's sources
-lease and records when (`mining_on_at`). A turn already running writes its entries back as
-it read them, so the waiting state is derived rather than stored: a channel of a source
-that mines that is read now (a channel item's own entry with status `ok`, or a followed or
-offered channel being read) and whose entry is not `named` shows status
-`mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
-`not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
-in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes. It
-builds the notice before the sources lease, so a source whose mining changed by the time
-it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
-`named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
-Answers, the work list and the decision mining worker count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
-follow limit, archived, or the app removed from it) keeps them unmined, and is neither
-listed nor confirmed: once read again it is listed, or `named` at once by a read again
-that attested the notice that names mining.
+Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`, and
+for a member-access source, whose switch is sent alone into its controls,
+`slack_sources.mining_turned_on`) marks every entry that holds a walk and is not `named` as
+`pending` under the namespace's sources lease and records when (`mining_on_at`). A turn
+already running writes its entries back as it read them, so the waiting state is derived
+rather than stored: a channel of a source that mines that is read now (a channel item's own
+entry with status `ok`, or a followed or offered channel being read) and whose entry is not
+`named` shows status `mining_pending_notice` (`slack_sources.mining_waiting`), whichever of
+`pending` and `not_named` it holds. `confirm_channels` takes such a channel and stores its
+confirmation in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn
+writes. It builds the notice before the sources lease, so a source whose mining changed by
+the time it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the
+entry `named` when the confirmation is not older than the entry's `read_from`, keeping its
+walk. Answers, the work list and the decision mining worker count an untaken confirmation
+at once. A channel whose copies stay and that is not read now (past the follow limit,
+archived, or the app removed from it) keeps them unmined, and is neither listed nor
+confirmed: once read again it is listed, or `named` at once by a read again that attested
+the notice that names mining.
 
 One predicate, `mining.notice_hold`, says whether a model may read a Slack document: not
 when the source records no entry for its channel or its address names no channel
@@ -6708,7 +6716,9 @@ namespace only on a person's statement that its readers are the channels' audien
   a source whose cycle does not complete lets the copies age to admitting nobody rather
   than serve a list that may be stale. The access list stores no `checked_at` of its own,
   since the listing row is its time, so an unchanged list compares equal between turns.
-  Mirrored copies are never mined.
+  Mirrored copies are mined only while the source's switch, in its controls, is on: each
+  decision is stored in the mirror and read only by the people its item's list admits
+  ([per-item decisions](decision-lineage.md#per-item-decisions)).
 - **Namespace access** (`access: "namespace"`) keeps the row in the namespace and needs
   `audience_attested`, a person-only option stored as the SHA-256 of its fixed text and
   the time (`kinds.slack.AUDIENCE_ATTESTATION`); the add's audit row holds the hash.

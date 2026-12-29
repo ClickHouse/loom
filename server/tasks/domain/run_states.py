@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
 from server.core.datetimes import iso_utc_ms, to_naive_utc
-from server.memory.domain.trust import PROCESS_PREFIX
+from server.core.principals import PROCESS_PREFIX
 from server.tasks.domain.run_summary import stored_requirements
 
 StateLabel = Literal[

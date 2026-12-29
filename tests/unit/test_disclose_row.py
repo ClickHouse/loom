@@ -3,9 +3,9 @@ disclosure takes are refused alone, a disclosure publishes the row as it is, a r
 its person's personal collection has no target to publish to, a row the caller is not
 served answers as a missing id, a kept row whose value cannot be written back as it is is
 refused at its preview, a preview stores nothing, a confirm stores the set its record names
-before its write, a kept row's copy is a write of its key into the target, and a copy the
-target already states in another row records nothing. Each refusal comes before anything
-is stored."""
+before its write, a kept row's copy is a write of its key into the target, a copy the
+target already states in another row records nothing, and a confirm sent again under its
+idempotency key reaches the handler again. Each refusal comes before anything is stored."""
 
 from __future__ import annotations
 
@@ -24,7 +24,10 @@ from server.memory.api.models_labels import Disclosure, DisclosurePreview
 from server.memory.app import disclose_row, disclosure
 from server.memory.domain.labels import RevisedRow
 from server.memory.domain.provenance import class_from_trace
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.memory_rows import memory_head
+from tests.unit.nesting_transports import wire
 
 PERSON = "ana@acme.example"
 P = ItemRef("kb-docs", "https://wiki.acme.example/p")
@@ -232,11 +235,17 @@ def _published(monkeypatch: pytest.MonkeyPatch, target: str = "t", **cols: Any) 
 def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    copy = _published(monkeypatch, agent="a", user_id="ana", tags=["plan"])
+    row = {"agent": "a", "user_id": "ana", "session_id": "s1", "memory_type": "episodic"}
+    copy = _published(monkeypatch, tags=["plan"], **row)
     assert (copy.org, copy.namespace, copy.agent, copy.user_id) == ("acme", "t", "a", "ana")
+    assert (copy.session_id, copy.memory_type) == ("s1", "episodic")
     assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
     # The copy carries the row's label without its kept entry, and the items it discloses.
     assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
+    # The namespace alone is named over the row's own: any other field of the row is not.
+    head = memory_head(org="acme", namespace="t~derived", memory_key="deploy-day")
+    with pytest.raises(TypeError):
+        disclose_row.set_input_from_row(head, namespace="t", memory_key="other")
 
 
 # Fails when a kept row's copy stores text from outside Loom as text its publisher stated,
@@ -348,3 +357,42 @@ def test_a_preview_stores_nothing(
     out = _disclose(_input(disclosure=Disclosure(target="t"), **fields))
     assert (out.updated, out.dry_run, out.disclosure_preview) == (False, True, preview)
     assert kept["stored"] == [] and kept["written"] == [] and kept["recorded"] == []
+
+
+# Fails when a disclosure's confirm sent again under its idempotency key is served a stored
+# answer in place of the handler's.
+def test_a_keyed_confirm_sent_again_reaches_the_handler_again(
+    kept: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.update_by_id` as the registry declares it, its handler included, over HTTP
+    behind the gates a probe passes (a viewer's write that leaves no audit row and asks no
+    session protection): both sends reach `handle_memory_update_by_id`, which decides,
+    copies and records each, the replay store holds nothing, and neither answer is marked
+    a replay."""
+    from server.memory.app.update import handle_memory_update_by_id
+
+    op = dataclasses.replace(
+        OPERATIONS_BY_NAME["memory.update_by_id"],
+        required_role=Role.VIEWER,
+        writes=True,
+        audit=False,
+        session_content=False,
+    )
+    assert op.handler is handle_memory_update_by_id
+    wired = wire(monkeypatch, [op])
+    body = {
+        "org": "o",
+        "memory_id": "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10",
+        "disclosure": {"target": "t", "disclose_items": ["p"]},
+        "preview_sha256": "0" * 64,
+    }
+
+    first, again = wired.post(op, body, "k"), wired.post(op, body, "k")
+
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert first.json()["updated"] is True and again.json()["updated"] is True
+    assert "X-Idempotent-Replay" not in first.headers
+    assert "X-Idempotent-Replay" not in again.headers
+    assert wired.stored == {}
+    assert kept["decided"] == [False, False] and kept["written"] == ["t", "t"]
+    assert kept["recorded"] == [("m2", 41), ("m2", 41)]

@@ -2202,10 +2202,12 @@ async def target_facts(
 
 
 def _person_writer(ctx: WriteContext) -> str:
-    """The person the write's credential acts as when its writer follows the person rules
-    (`own_namespace.person_behind`); '' for any other writer."""
+    """The person the write's credential acts as in its org when its writer follows the
+    person rules (`own_namespace.person_behind`); '' for any other writer."""
     p = ctx.principal
-    return own_namespace.person_behind(ctx.auth) if p is not None and p.rule == "person" else ""
+    if p is None or p.rule != "person":
+        return ""
+    return own_namespace.person_behind(ctx.auth, ctx.org)
 
 
 async def _target_facts(
@@ -2224,7 +2226,9 @@ async def _target_facts(
         public_reachable=g.public_reachable,
         granted_public=g.granted_public,
         granted_everyone=everyone,
-        mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
+        # The target itself is no source its label carries (`rules.compute` drops it): a
+        # decision mined from a mirror's document into that mirror names no mirror.
+        mirrors=frozenset(n for n in names if naming.is_mirror_name(n) and n != target),
         personal_collection=await _personal_collection(org, person, names),
         label_person_writes=person_reads,
     )

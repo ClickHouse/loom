@@ -6,11 +6,13 @@ valid UTF-8 or is past the bound on listed names is written `NAME_NOT_SHOWN`, ne
 each quote mark, backslash, control character, separator and character that renders as
 nothing written as an escape. A refusal names the org and namespace a request sent as one
 such name (`quoted_scope`), and lists several names together or not at all
-(`quoted_names`). The transports bound the argument names an answer lists with the same
-rule (`names_fit`), and write them in its header one way (`header_names`). An error's
-place in a call's arguments ends at the parent of a key that cannot be listed, and its
-message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line that holds a place within a
-bound ends it the same way (`line_place`).
+(`quoted_names`). A log line, which no caller reads, lists the leading names of a list
+within the same bound and counts the rest (`leading_names`). The transports bound the
+argument names an answer lists with the same rule (`names_fit`), and write them in its
+header one way (`header_names`). An error's place in a call's arguments ends at the
+parent of a key that cannot be listed, and its message then says so (`shown_loc`,
+`KEY_NOT_SHOWN`); a line that holds a place within a bound ends it the same way
+(`line_place`).
 """
 
 from __future__ import annotations
@@ -178,6 +180,27 @@ def quoted_names(names: Iterable[Any]) -> str | None:
     listed = ", ".join(quoted)
     fits = len(listed.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
     return listed if fits else None
+
+
+def leading_names(written: Iterable[str]) -> tuple[str, int]:
+    """What a log line lists of `written`, each a name as `quoted_name` writes it or
+    several such names written as one address: the leading ones, with `, ` between them,
+    and how many follow them unlisted. The list as written is within the bound
+    `quoted_name` holds one name to and ends between two entries, never inside one. An
+    entry that is past the bound alone ends the list before it, so as the first entry it
+    leaves the list empty and every entry counted. An answer lists names together or not
+    at all (`quoted_names`); a log line, whose list has no other bound, names the first
+    of them and counts the rest."""
+    entries = list(written)
+    listed: list[str] = []
+    left = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    for entry in entries:
+        size = len(entry.encode()) + (_NAME_SEPARATOR_BYTES if listed else 0)
+        if size > left:
+            break
+        left -= size
+        listed.append(entry)
+    return ", ".join(listed), len(entries) - len(listed)
 
 
 def quoted_scope(org: str, namespace: str | None) -> str:

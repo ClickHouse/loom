@@ -11,7 +11,8 @@ same names reads none of it; a key the target holds locked takes no labelled wri
 reads check no label; `memory.promote` refuses to copy it to the shared layer, which
 carries no label (docs/architecture/labels.md); and `memory.instructions_plan` lists it
 for a reader of every namespace it came from and answers any other reader as it does when
-no such memory exists.
+no such memory exists. A `memory.list` poll that sends `known_version` answers changed to
+a reader of the write and `unchanged` to a reader who may not read it.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, and on a server that does not enforce auth
 (an auth-off server labels no write). The ClickHouse reads of where a row is stored skip
@@ -37,6 +38,8 @@ VALUE = "The r1 incident review names three follow-ups for the platform team."
 OWN_VALUE = "The platform team tracks each incident review follow-up on one board."
 CITED_VALUE = "Two of the review's follow-ups are owned by the storage team this quarter."
 ONWARD_VALUE = "The storage team reviews the platform board's incident items each week."
+# A row of the target's own, on a subject no labelled row shares.
+PLAIN_VALUE = "The office kitchen is restocked every Friday morning."
 
 
 @dataclass
@@ -212,6 +215,37 @@ def test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both(
     if not _postgres(w.base):
         [(value, _, entries)] = _stored(ch_client, w.org, f"{w.r1}{SHADOW}", "onward")
         assert (value, entries) == (ONWARD_VALUE, [f"{w.c}#0"])
+
+
+@pytest.mark.slow
+def test_a_poll_answers_changed_only_to_a_reader_of_the_labelled_write(world: World) -> None:
+    """A labelled write is stored in the target's shadow alone and leaves the target's own
+    newest version as it was. A `known_version` poll of the target lists the write for a
+    reader of the namespace it came from, whose change watermark it moves, and answers
+    `unchanged` to a reader of the shadow's other rows who may not read it."""
+    w = world
+    w.set(w.token(w.c), w.c, "kitchen", value=PLAIN_VALUE, labels=[])
+    reader = w.token(w.c, w.r1, role="viewer")
+    asked = {"namespace": w.c, "agent": "x"}
+    known = w.ok(reader, "memory.list", asked)["namespace_version"]
+    assert known, "the target holds a row"
+
+    _summary(w)
+    polled = w.ok(reader, "memory.list", {**asked, "known_version": known})
+    assert not polled.get("unchanged"), polled
+    assert "summary" in [e["memory_key"] for e in polled["entries"]], polled
+    moved = polled["namespace_version"]
+    assert moved and int(moved) > int(known), (known, moved)
+
+    # A write labelled `r2` is stored in the same shadow. The reader of `r1` reads rows of
+    # that shadow and not this one; a reader of both namespaces reads it.
+    _summary(w, CITED_VALUE, key="other", read=w.r2)
+    same = w.ok(reader, "memory.list", {**asked, "known_version": moved})
+    assert (same.get("unchanged"), same["namespace_version"]) == (True, moved), same
+    every = w.token(w.c, w.r1, w.r2, role="viewer")
+    polled = w.ok(every, "memory.list", {**asked, "known_version": moved})
+    assert not polled.get("unchanged") and int(polled["namespace_version"]) > int(moved), polled
+    assert {"summary", "other"} <= {e["memory_key"] for e in polled["entries"]}, polled
 
 
 # A ticket number the labelled row holds: memory.ask's identifier lookup reads the row

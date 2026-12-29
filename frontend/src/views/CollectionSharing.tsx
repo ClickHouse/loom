@@ -15,7 +15,6 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
-import { IconButton } from "../components/IconButton";
 import { LoadingSkeleton } from "../components/ui";
 import { type InheritedAccess, MembersDialog } from "../flows/MembersDialog";
 import { collectionPath, type HiddenPart, hiddenWhat } from "./LibraryHierarchy";
@@ -112,7 +111,7 @@ export function whoCanSee({
   }
   if (others.length === 0 && unseen.length === 0 && !cut) {
     return {
-      who: subjects.length > 0 ? "Only you" : "No one is named on it",
+      who: subjects.length > 0 ? "Only you" : "No members listed",
       how: subjects.length > 0 ? "Not shared with anyone" : "",
       onlyYou: subjects.length > 0,
     };
@@ -208,6 +207,7 @@ export function useAudience({
   byName,
   repeated,
   truncated = false,
+  inheritedOnly = false,
   empty = false,
   retryFocus = focusViewHeading,
 }: {
@@ -221,6 +221,8 @@ export function useAudience({
   repeated: Set<string>;
   /** The list of collections was cut short: a parent missing from it may be past its end. */
   truncated?: boolean;
+  /** Preview the grants a new child would inherit. */
+  inheritedOnly?: boolean;
   /** It holds no documents yet. */
   empty?: boolean;
   /** Where Retry sends the focus: the page's heading, as a list's Retry does. */
@@ -290,7 +292,16 @@ export function useAudience({
   const hiddenWords = above ? hiddenWhat(truncated) : null;
   const words =
     collection && !readsNoGrants && read
-      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, empty })
+      ? whoCanSee({
+          grants: inheritedOnly
+            ? read.map((at) => ({ ...at, rows: at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT) }))
+            : read,
+          me: whoami?.subject ?? "",
+          org,
+          titleOf,
+          above: hiddenWords,
+          empty,
+        })
       : null;
 
   let line: ReactNode = null;
@@ -491,14 +502,13 @@ export function useCollectionSharing({
 
 function Line({ children, busy = false }: { children: ReactNode; busy?: boolean }) {
   return (
-    // Its words wrap in its own column, so the figures beside it keep their line. A read
-    // again keeps them, marked busy.
+    // Reserve room for the audience so the session invitation wraps before it crowds out the names.
     // biome-ignore lint/a11y/useSemanticElements: a named group of words, not form controls, so not a fieldset
     <div
       role="group"
       aria-label="Who can see it"
       aria-busy={busy || undefined}
-      className="flex min-w-0 flex-1 basis-64 items-center gap-1.5"
+      className="flex min-w-0 flex-1 basis-40 sm:basis-64 items-center gap-1.5"
     >
       {children}
     </div>
@@ -518,14 +528,17 @@ function Words({ icon, who, how, busy }: { icon: "lock" | "users"; who: string; 
 }
 
 /** **Share** for an admin of the collection shown, **See who** for anyone else: both open
- *  the members dialog, which gives a non-admin its list with its controls unavailable. On a phone,
- *  where the header has no room for another label, its icon alone with a tooltip. */
+ *  the members dialog, which gives a non-admin its list with its controls unavailable. */
 export function ShareButton({ collection, onOpen }: { collection: CollectionEntry; onOpen: () => void }) {
   const phone = useMedia(PHONE_QUERY);
   const label = collection.role === "admin" ? "Share" : "See who";
-  if (phone) return <IconButton icon="users" label={label} onClick={onOpen} />;
   return (
-    <Button type="secondary" htmlType="button" iconLeft="users" onClick={onOpen}>
+    <Button
+      type={phone ? "empty" : "secondary"}
+      htmlType="button"
+      iconLeft={phone ? undefined : "users"}
+      onClick={onOpen}
+    >
       {label}
     </Button>
   );

@@ -4,6 +4,8 @@ and a deployment tunes an entry without editing it."""
 from __future__ import annotations
 
 import logging
+import sys
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
@@ -29,6 +31,24 @@ def test_an_op_reads_its_budget_from_the_table() -> None:
     assert by_name["code.symbol"].shape_budgets_p99_ms == OP_SHAPE_BUDGETS_P99_MS["code.symbol"]
     assert by_name["memory.get"].shape_budgets_p99_ms == OP_SHAPE_BUDGETS_P99_MS["memory.get"]
     assert by_name["memory.search"].shape_budgets_p99_ms == {}
+
+
+def test_shape_pricing_works_without_loading_handlers() -> None:
+    from server.observability.budget_shape import budget_shape_var
+    from server.observability.budgets import declared_budget_ms
+
+    with patch.dict(sys.modules, {"server.operations.registry": None}):
+        token = budget_shape_var.set("hybrid")
+        try:
+            # A shape noted for one operation must leave an unrelated budget intact.
+            assert declared_budget_ms("code.files", 137) == 137
+            assert declared_budget_ms("missing", 139) == 139
+            for op in ALL_OPERATIONS:
+                for shape, expected in op.shape_budgets_p99_ms.items():
+                    budget_shape_var.set(shape)
+                    assert declared_budget_ms(op.name, op.budget_p99_ms) == expected
+        finally:
+            budget_shape_var.reset(token)
 
 
 def test_an_evidence_write_is_priced_by_its_shape() -> None:
@@ -115,7 +135,7 @@ def test_an_unusable_budget_stops_startup(raw: str) -> None:
     """The refusal names the op, never the value. The field is not live, so the settings
     file and the environment are the only ways in."""
     with pytest.raises(ValidationError) as caught:
-        Settings(_env_file=None, latency_budget_overrides=raw)  # type: ignore[call-arg]
+        Settings(_env_file=None, latency_budget_overrides=raw)
     assert "memory.search" in str(caught.value)
     assert "lots" not in str(caught.value) and "-5" not in str(caught.value)
 
@@ -125,7 +145,7 @@ def test_an_op_this_build_lacks_is_logged_and_ignored(
 ) -> None:
     """Builds N-1 and N read one settings file: an op one of them lacks must not stop it."""
     raw = '{"memory.search": 900, "memory.a_later_op": 50}'
-    Settings(_env_file=None, latency_budget_overrides=raw)  # type: ignore[call-arg]
+    Settings(_env_file=None, latency_budget_overrides=raw)
     monkeypatch.setattr(settings, "latency_budget_overrides", raw)
     with caplog.at_level(logging.WARNING):
         assert BudgetOverrides().effective("memory.search", 300) == 900

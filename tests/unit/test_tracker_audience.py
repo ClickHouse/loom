@@ -9,6 +9,7 @@ import dataclasses
 import json
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -608,7 +609,8 @@ def test_a_remembered_duplicate_check_is_not_replayed_once_an_audience_it_read_c
 
     spec = {"repos": ["acme/a"], "restricted": True, "audience": {"containers": ["acme/a"]}}
     ts.configure(monkeypatch, {PRIVATE: spec})
-    monkeypatch.setattr("server.auth.context.current_caller", lambda: ("alice", ts.ORG))
+    alice = SimpleNamespace(subject="alice", org=ts.ORG, wields_platform_admin=False)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: alice)
     draft = "reader crash after the widget upgrade"
     dupcheck._RECENT.clear()
     try:

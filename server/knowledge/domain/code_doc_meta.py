@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 from server.code.domain import draft_doc
 
@@ -26,6 +26,11 @@ class CodeDocMeta:
     paths: tuple[str, ...]  # the scope it covers; "/" for the repository root
     tree_root: str  # "" for a call on one path; the tree call's scope otherwise
     purpose: str  # the first purpose sentence without its citation; "" for none
+    # Where the purpose the draft prints came from, as its drafted row names it
+    # (`draft_doc.PurposeFrom`): `docstring` or `readme` for one quoted from the
+    # repository, `model` for one a model wrote from the facts, `none` for a draft that
+    # prints none; "" for an object that records no origin
+    purpose_from: str = ""
 
 
 def meta_of(metadata: object) -> CodeDocMeta | None:
@@ -56,6 +61,7 @@ def meta_of(metadata: object) -> CodeDocMeta | None:
         value = raw.get(key)
         return value if isinstance(value, str) else ""
 
+    origin = text("purpose_from")
     return CodeDocMeta(
         digest=digest,
         commit=commit,
@@ -63,6 +69,7 @@ def meta_of(metadata: object) -> CodeDocMeta | None:
         paths=tuple(paths),
         tree_root=text("tree_root"),
         purpose=text("purpose")[:PURPOSE_LINE_CHARS_MAX],
+        purpose_from=origin if origin in get_args(draft_doc.PurposeFrom) else "",
     )
 
 
@@ -76,6 +83,7 @@ def meta_json(m: CodeDocMeta) -> dict[str, Any]:
             "paths": list(m.paths),
             "tree_root": m.tree_root,
             "purpose": m.purpose,
+            "purpose_from": m.purpose_from,
         }
     }
 

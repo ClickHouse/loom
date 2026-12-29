@@ -24,7 +24,9 @@ than its `iat`, so even a redelivery ends nothing issued after the event, and a 
 revokes only what was issued before it. The receiver acts on no caller's org and reads no
 bearer. It logs no subject and no event: it counts outcomes in `loom.auth.security_events`.
 An unset setting answers 404; keys or stores that cannot be read answer 503 with
-`Retry-After`, which a transmitter retries.
+`Retry-After`, which a transmitter retries, and so does an email that more pairs of handle
+and address name than the directory read takes (`aliases.TooManySpellings`), once every
+listed org was revoked in.
 """
 
 from __future__ import annotations
@@ -58,6 +60,9 @@ SESSION_REVOKED: Final = "https://schemas.openid.net/secevent/caep/event-type/se
 MAX_SET_BYTES: Final = 65536  # not a setting: an event is a few hundred bytes
 # The oldest event accepted: a transmitter retries for hours, not days.
 MAX_AGE_S: Final = 86400  # not a setting: the replay bound of a stolen event
+# The retry hint of an event that revoked what it reaches and left pairs unread: each
+# delivery repeats the revocation and its audit rows in every listed org.
+OVER_BOUND_RETRY_S: Final = 3600  # not a setting: a directory change ends it, not a wait
 _ALGORITHMS: Final = frozenset({"RS256", "PS256", "ES256", "EdDSA"})
 _MAX_EMAIL: Final = 320  # not a setting: the longest address an email may be (RFC 5321)
 
@@ -181,7 +186,10 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     whose directory has an account with the email verified, `ignored` otherwise and for
     one handled before. Raises BackendUnavailableError when whether an org is held, its
     directory or the revocations cannot be read or written, revoking what it could, and
-    Busy when the mark of handled events cannot."""
+    Busy when the mark of handled events cannot. Raises `aliases.TooManySpellings` when
+    more pairs name the email in an org than its directory read takes: every listed org
+    is revoked in first, that org under what a revocation reaches past that bound
+    (`subject_revocation.revoke_in_org`), and the event is not marked handled."""
     from server.auth.oauth import store
 
     event = session_revoked(claims)
@@ -193,6 +201,7 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
         return "ignored"
     reason = f"session revoked at the identity provider ({issuer})"
     applied = False
+    over: aliases.TooManySpellings | None = None
     for org in t.orgs:
         if not await tenancy.is_held(org, unread_raises=True):
             continue  # another cell's org
@@ -200,10 +209,17 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
         _, held = await aliases.verified_tie(org, event.email, with_aliases=False)
         if not held:
             continue
-        await subject_revocation.revoke_in_org(
-            org, event.email, by=f"security-event:{issuer}", reason=reason, at=event.at
-        )
+        try:
+            await subject_revocation.revoke_in_org(
+                org, event.email, by=f"security-event:{issuer}", reason=reason, at=event.at
+            )
+        except aliases.TooManySpellings as e:
+            # This org holds the email as written. The orgs after it are revoked in too,
+            # and the raise below leaves the event unmarked.
+            over = e
         applied = True
+    if over is not None:
+        raise over
     # Kept while the event verifies; written last, so a failed delivery is retried in full.
     until = int(claims["iat"]) + MAX_AGE_S + settings.jwt_leeway_seconds + 1
     await store.use_once(seen, until)
@@ -246,6 +262,13 @@ async def receive(request: Request) -> Response:
         metrics.record_security_event(outcome="unavailable")
         log.warning("security event not applied, the transmitter retries: %s", type(e).__name__)
         return Response(status_code=503, headers={"Retry-After": "30"})
+    except aliases.TooManySpellings:
+        metrics.record_security_event(outcome="unavailable")
+        log.warning(
+            "security event applied in part, the transmitter retries: more pairs of handle"
+            " and address name its email in a listed org than a revocation reads"
+        )
+        return Response(status_code=503, headers={"Retry-After": str(OVER_BOUND_RETRY_S)})
     metrics.record_security_event(outcome=outcome)
     return Response(status_code=202)
 

@@ -3360,9 +3360,10 @@ async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
     page whose map names its blocks' authors) that quote a person an entry of the namespace
-    keeps out, judged at its head by the entry's match there, and in each version below it a
-    decision cites as the release judges them (`_judged_at_head`, not a mirror's): memory is
-    not held, so they go now. Those whose current version quotes the person are purged
+    keeps out (of the namespace it mirrors, for a mirror's copy, which holds no entry),
+    judged at its head by the entry's match there, and in each version below it a decision
+    cites as the release judges them (`_head_match`, `_judged_at_head`): memory is not
+    held, so they go now. Those whose current version quotes the person are purged
     (`_reached`): their keys are written on the document's wait row first, and the keys
     that row names already, which an earlier purge left unconfirmed and no read finds
     again, are purged with them. Those only an earlier version or a proposal of which
@@ -3371,10 +3372,13 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     SpeakerPurgeIncomplete when a key is still unconfirmed or a kept decision's change is
     left: the mining try fails, and the next one tries again, as the release does for the
     row's keys. Answers the keys purged: 0, with one keyed read, in a namespace with no
-    entry; 0 for a head that is absent, deleted or not turn-mapped, also when the entries
-    cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
+    entry (a mirror's registry read before it); 0 for a head that is absent, deleted or
+    not turn-mapped, also when the entries cannot be read (SuppressionUnreadable only for
+    a turn-mapped head)."""
+    home = await mirrors.home_of(org, namespace)
+    mirror = home != namespace
     try:
-        sup = await suppression.suppressor(org, namespace)
+        sup = await suppression.suppressor(org, home)
     except suppression.SuppressionUnreadable:
         if not await _discussion_head(org, namespace, source_uri):
             return 0
@@ -3384,13 +3388,12 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     d = (await speaker_documents.load_current(org, namespace, [source_uri])).get(source_uri)
     if d is None:
         return 0
-    address = address_sha256(source_uri)
     hold_ids: tuple[int, ...] | None = None
     # Each entry with the keys it purges, those it keeps changed (`_quoting_earlier`) and
     # the person's turns.
     found: list[tuple[SuppressionEntry, set[MemoryKey], dict[MemoryKey, frozenset[str]], int]] = []
     for hit in sup.hits(_item(d)):
-        m = match_turn_map(hit.person, d.turn_map, d.text, selected=hit.selected_for(address))
+        m = _head_match(hit, d, mirror=mirror)
         if not m.turn_ids:
             continue
         if hold_ids is None:
@@ -3404,9 +3407,9 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
         if not hold_ids:
             return 0
-        se = await speaker_entries.entry(org, namespace, hit.entry_id)
+        se = await speaker_entries.entry(org, home, hit.entry_id)
         if se is not None:
-            judged = await _judged_at_head(org, namespace, d, m, se, mirror=False)
+            judged = await _judged_at_head(org, namespace, d, m, se, mirror=mirror)
             reach = _reached(se, judged)
             found.append((se, reach, _quoting_earlier(se, judged, reach), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
@@ -3580,26 +3583,33 @@ def _release_retitle(se: SuppressionEntry, d: LoadedDoc, *, mirror: bool) -> dat
     return speaker_text.neutral_title_time(d.turn_map, d.row.ingested_at)
 
 
-def _release_plan(
-    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool
-) -> tuple[DocMatch, datetime | None]:
-    """What the release changes in a head: the person's turns and participants, and the
-    time of a neutral title (None: the title stays). In an included mirror, as
-    `plan_document` judges a mirror's document: none is listed, narrowed or given a title
-    choice (the entry's choices are those of the namespace it mirrors, by address, and
+def _head_match(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool = False
+) -> DocMatch:
+    """The person's turns and participants in the head `d` as the release judges them. In
+    an included mirror, as `plan_document` judges a mirror's document: none is listed or
+    narrowed (the entry's choices are those of the namespace it mirrors, by address, and
     leave a copy at the same address alone), and a match by a name alone is none, since
     another person may share the name. In a scope namespace by the entry's choices: the
     entry does not say which documents the preview listed, so a match by a name alone
     counts there, in a held document the saga planned to rewrite, but not in one it
     recorded `erased` (`erased`), whose head held none of the person's selected turns: the
     saga keeps such a head when it names them by a name alone, and so does the release."""
-    if mirror:
-        m = match_turn_map(se.person, d.turn_map, d.text, selected=None)
-    else:
-        address = address_sha256(d.source_uri)
-        m = match_turn_map(se.person, d.turn_map, d.text, selected=se.selected_for(address))
-    if m.basis == "name_only" and (mirror or erased):
-        return _NO_MATCH, None
+    selected = None if mirror else se.selected_for(address_sha256(d.source_uri))
+    m = match_turn_map(se.person, d.turn_map, d.text, selected=selected)
+    return _NO_MATCH if m.basis == "name_only" and (mirror or erased) else m
+
+
+def _release_plan(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool
+) -> tuple[DocMatch, datetime | None]:
+    """What the release changes in a head: the person's turns and participants
+    (`_head_match`), and the time of a neutral title (None: the title stays, as it does
+    for a match by a name alone that counts as none). In an included mirror no title
+    choice is given (`_release_retitle`)."""
+    m = _head_match(se, d, mirror=mirror, erased=erased)
+    if m is _NO_MATCH:
+        return m, None
     return m, _release_retitle(se, d, mirror=mirror)
 
 

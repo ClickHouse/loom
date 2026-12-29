@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Final
+
 SUPERSESSIONS_TABLE = "loom.chunk_supersessions"
+# The migration from which an embedding rebuild carries every retirement to its target's
+# label (`chunks.carry_retirements`;
+# schemas/migrations/520_chunk_retirements_under_chunk_labels.sql): this build takes part
+# in a rebuild only once every live replica runs it
+# (`provider_coordinator.coordinate_once`). Tied to the file by
+# tests/unit/test_schema_baseline.py.
+RETIREMENTS_CARRIED_MIGRATION: Final = 520
 # The key of a retired ingestion, in the side table's sort order.
 _INGESTION = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
 
