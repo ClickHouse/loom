@@ -133,7 +133,8 @@ def test_a_refusal_at_start_names_the_profile_file(tmp_path: Path, password: Pat
 
 async def test_access_columns_a_namespace_table_ignores_are_never_read(password: Path) -> None:
     """Fails when a namespace profile that maps access columns under `acl_columns:
-    ignore` reads one of them, or a put of its source carries a list."""
+    ignore` reads one of them, a put of its source carries a list, or a commit of the
+    turn does not say the profile ignores them."""
     rows = _rows(2, acl_emails=["pat@example.com"], acl_checked_at=START_MS)
     table, loom = Table(rows), _Held()
     report = await _turn(loom, table, profile(password, *ACCESS_COLUMNS, acl_columns="ignore"))
@@ -141,6 +142,9 @@ async def test_access_columns_a_namespace_table_ignores_are_never_read(password:
     for _, statement, _ in table.sent:
         assert "acl_" not in statement
     assert all("access" not in put for put in loom.sent("put"))
+    commits = loom.sent("commit")
+    assert commits
+    assert all(commit["table_contract"]["acl_columns"] == "ignore" for commit in commits)
 
 
 async def test_a_profile_serves_only_an_assignment_of_its_access_mode(

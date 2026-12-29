@@ -17512,6 +17512,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_withheld_at?: string;
   /** With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_delete_at?: string;
+  /** What the update stored that the call did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when an attestation… */
+  applied?: Applied[];
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   read_floor_days?: number | null;
@@ -17803,6 +17805,8 @@ export interface KnowledgeSourceWorkerTableContract {
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;
+  /** What the profile does with the access columns the table holds: `use` reads them, `ignore` reads none, so a source read by every reader of the namespace needs a… */
+  acl_columns?: string | null;
   /** What the turn's contract checks found; none before they ran. */
   kit?: KnowledgeSourceWorkerTableKit | null;
 }
@@ -17886,7 +17890,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
-  /** With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this… */
+  /** From a table or push reader: the contract it reads under and what its contract checks found, stored with `done` and shown on the source while it is assigned on… */
   table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's… */
   held?: boolean;

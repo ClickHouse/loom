@@ -16348,6 +16348,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Copies            *string                                       `json:"copies,omitempty"`
 	CopiesWithheldAt  *string                                       `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt    *string                                       `json:"copies_delete_at,omitempty"`
+	Applied           *[]Applied                                    `json:"applied,omitempty"`
 	Channels          *[]KnowledgeSourceChannel                     `json:"channels,omitempty"`
 	BackfillDays      Optional[int64]                               `json:"backfill_days,omitempty"`
 	ReadFloorDays     Optional[int64]                               `json:"read_floor_days,omitempty"`
@@ -17031,6 +17032,7 @@ type KnowledgeSourceWorkerTableContract struct {
 	Access         string                                  `json:"access"`
 	DeletionMode   string                                  `json:"deletion_mode"`
 	PermissionLagS Optional[int64]                         `json:"permission_lag_s,omitempty"`
+	ACLColumns     Optional[string]                        `json:"acl_columns,omitempty"`
 	Kit            Optional[KnowledgeSourceWorkerTableKit] `json:"kit,omitempty"`
 }
 

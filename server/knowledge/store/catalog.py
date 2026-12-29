@@ -73,6 +73,9 @@ CARD_DEFAULTS: dict[str, Any] = {
     "owner_webhook": "",
     "derived": False,
     "mail": "",
+    # What the table profile a worker source's turn last reported does with the access
+    # columns its table holds (`exposure.HONOURED_ACL`); '' for none reported.
+    "acl_columns": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -141,6 +144,7 @@ class CardRow(TypedDict):
     owner_webhook: str
     derived: bool
     mail: str
+    acl_columns: str
 
 
 def card_row(

@@ -129,8 +129,9 @@ class Cards:
     # The contract columns each card's row holds, which the contract view reads; never
     # served as they are.
     contracts: dict[str, CardContract] = dataclasses.field(default_factory=dict)
-    # The sources whose card names mail, which a worker source's acknowledgement counts
-    # (`collection_wide_ack.state`).
+    # The sources whose card says they need the acknowledgement, naming mail or ignored
+    # access columns, which a worker source's acknowledgement counts
+    # (`exposure.card_needs_ack`, `collection_wide_ack.state`).
     mailed: set[str] = dataclasses.field(default_factory=set)
 
 
@@ -661,7 +662,7 @@ async def cards_of(
         out.summaries[name].tags_pending = pending.get(name)
         out.summaries[name].lifecycle = archive
         out.contracts[name] = contract_choice.card_contract(row)
-        if row is not None and exposure.names_mail(row.get("mail")):
+        if exposure.card_needs_ack(row):
             out.mailed.add(name)
     return out
 

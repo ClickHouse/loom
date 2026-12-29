@@ -7,7 +7,9 @@ answers what the source exposes (`Exposure`, from the kind's own read or `stored
 and the readers who would read it, and `ack_hash` binds both, so a confirmation after the
 roots or the readers changed is refused, while a page added under a known root is not. A
 worker, push or table source declares instead whether its upstream restricts items at all
-(`upstream_rights`), and acknowledges only when it says `per_item`.
+(`upstream_rights`), and acknowledges only when it says `per_item` or its card says it
+reads past per-item rights (`card_needs_ack`); a source running a mapped spec declares
+nothing and always acknowledges.
 
 A source that takes an acknowledgement or a declaration it lacks is due (`ack_state`). Its
 deadline is its stored `ack_due_at`: before it the source serves, from it the source is
@@ -25,7 +27,8 @@ from typing import Any, Final, Literal
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import sha256_text
 from server.knowledge.domain import kinds
-from server.knowledge.domain.assigned_source import with_ack_options
+from server.knowledge.domain.assigned_source import runs_mapped_spec, with_ack_options
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, Support, exposure_of
 from server.knowledge.domain.source_contract import Word
 from server.knowledge.domain.sources import (
@@ -51,6 +54,11 @@ COLLECTION_WIDE_ACK_MIGRATION: Final = 514
 PER_ITEM_RIGHTS: Final = "per_item"
 NO_RIGHTS: Final = "none"
 RIGHTS: Final = (PER_ITEM_RIGHTS, NO_RIGHTS)
+# A source card's `acl_columns`: what the table profile its worker last reported does with
+# the access columns its table holds. `use` reads them, '' is none reported yet; any other
+# value (`ignore`, or one a later build writes) reads none of them, so every reader of the
+# collection reads every row whatever access its upstream gives it.
+HONOURED_ACL: Final = frozenset({"", "use"})
 
 # The roots an acknowledgement keeps of the exposure it was given for, the largest first;
 # the rest are counted.
@@ -79,36 +87,48 @@ def caps_of(kind: str) -> Mapping[Word, Support]:
 
 def needs_declaration(src: KnowledgeSource) -> bool:
     """Whether `src` must declare `upstream_rights`: a source assigned to a worker whose
-    copies every reader of the namespace reads, with no declaration stored."""
-    return is_assigned(src) and src.access == NAMESPACE_ACCESS and not src.upstream_rights
+    copies every reader of the namespace reads, with no declaration stored, unless it runs
+    a mapped spec, which needs the acknowledgement whatever it would declare."""
+    return (
+        is_assigned(src)
+        and src.access == NAMESPACE_ACCESS
+        and not src.upstream_rights
+        and not runs_mapped_spec(src)
+    )
 
 
 def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
     """Whether `src`, as it stands, needs a person's acknowledgement before its copies are
     read collection-wide. A source read per item or observed never does, nor one read
-    under its owner's account or a crawl. A source assigned to a worker does when it
-    declared `per_item` rights or carries `mail`. A native source holding its own
-    credential does when its kind's `document_permissions` cell (`caps`) says its
-    upstream can restrict items, unless it reads only what the upstream shows the whole
-    workspace (a chat or tracker source with no private container)."""
+    under its owner's account or a crawl. A source assigned to a worker does when it runs
+    a mapped spec, declared `per_item` rights, or its card says it reads past per-item
+    rights (`mail`: the card names mail or ignored access columns, `card_needs_ack`). A
+    native source holding its own credential does when its kind's `document_permissions`
+    cell (`caps`) says its upstream can restrict items, unless it reads only what the
+    upstream shows the whole workspace: a chat or tracker source with no private
+    container, or a code-host source no person attested private repositories for, which
+    reads public ones alone."""
     if src.access in MIRROR_ACCESS:
         return False
     if is_assigned(src):
-        return src.upstream_rights.get("value") == PER_ITEM_RIGHTS or mail
+        return src.upstream_rights.get("value") == PER_ITEM_RIGHTS or mail or runs_mapped_spec(src)
     if not served(src) or caps.get("document_permissions", _WHOLE_NAMESPACE) == _WHOLE_NAMESPACE:
         return False
     if has_private_containers(src.kind):
         return private_access(src.kind, src.kind_options) == NAMESPACE_ACCESS
+    if src.kind == github.SPEC.kind:
+        return github.attested(src.kind_options)
     return True
 
 
 def takes_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
     """Whether `src`, as its stored row says, takes the acknowledgement: read
     collection-wide, a native source while its kind (`caps`) and options need one
-    (`needs_ack`), a source assigned to a worker while it declares per-item rights, its
-    card names `mail`, or it holds an acknowledgement or a due stamp: a caller that did
-    not read the card still finds a source a registration stored due for its mail, and an
-    assignment or a declaration that ends its need clears what it holds."""
+    (`needs_ack`), a source assigned to a worker while it needs one (`needs_ack`, its
+    card's say in `mail`), or it holds an acknowledgement or a due stamp: a caller that
+    did not read the card still finds a source a registration or a turn stored due for
+    what its card says, and an assignment or a declaration that ends its need clears what
+    it holds."""
     if src.access != NAMESPACE_ACCESS:
         return False
     if is_assigned(src):
@@ -173,6 +193,23 @@ def names_mail(mail: Any) -> bool:
     """Whether a source card's `mail` column, as stored or as an assignment writes it,
     names mail."""
     return bool(json_object(mail) if isinstance(mail, str) else mail)
+
+
+def ignores_acl(acl_columns: Any) -> bool:
+    """Whether a source card's `acl_columns` records a table profile that reads none of
+    its table's access columns: any value but `use` or none (`HONOURED_ACL`), a value this
+    build does not know included."""
+    return str(acl_columns or "") not in HONOURED_ACL
+
+
+def card_needs_ack(card: Mapping[str, Any] | None) -> bool:
+    """Whether a source card says its source, assigned to a worker and read
+    collection-wide, needs the acknowledgement: it names mail, or the table profile its
+    worker last reported ignores the table's access columns (`ignores_acl`). No card says
+    nothing."""
+    if card is None:
+        return False
+    return names_mail(card.get("mail")) or ignores_acl(card.get("acl_columns"))
 
 
 def item_roots(items: Sequence[Mapping[str, Any]]) -> list[ExposureRoot]:
@@ -262,6 +299,7 @@ def with_ack(
 __all__ = [
     "COLLECTION_WIDE_ACK_MIGRATION",
     "DUE_STATES",
+    "HONOURED_ACL",
     "NO_RIGHTS",
     "PER_ITEM_RIGHTS",
     "RIGHTS",
@@ -272,8 +310,10 @@ __all__ = [
     "ack_state",
     "adds_root",
     "caps_of",
+    "card_needs_ack",
     "due_at",
     "due_counts",
+    "ignores_acl",
     "item_roots",
     "names_mail",
     "needs_ack",

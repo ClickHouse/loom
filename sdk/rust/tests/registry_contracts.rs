@@ -8172,6 +8172,11 @@ fn knowledge_source_update() {
         "knowledge.source.update:copies_delete_at"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.update:applied"
+    );
+    assert_eq!(
         encoded["channels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:channels"

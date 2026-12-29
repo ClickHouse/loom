@@ -4,6 +4,7 @@ grant that widens an acknowledged source renews it."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ from server.core import governance_fields
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    BadConfigError,
     LoomServerError,
     PreconditionFailedError,
     ValidationError,
@@ -1516,3 +1518,303 @@ async def test_an_assignment_reads_the_held_cards_mail_when_the_call_read_no_car
     made = assigned_sources._Plan("wiki", held, created=True, changed=True)
     assert not await assigned_sources._held_mail(made, None)
     assert reads == ["wiki"]
+
+
+# -- a code host's private repositories, a table's access columns, a mapped spec
+
+_REPO = {"type": "repository", "id": "acme/widgets", "repository": "acme/widgets"}
+# A person's attestation of the source's private repositories, as an update stores it.
+_ATTESTED = {
+    "private_repositories_attested": {
+        "at": "2026-01-01T00:00:00+00:00",
+        "sha256": "0" * 64,
+        "repository_ids": [7],
+    }
+}
+
+
+def _code_host(**fields: Any) -> KnowledgeSource:
+    return _native("github", items=[_REPO], **fields)
+
+
+def test_a_code_host_source_needs_one_only_once_it_reads_private_repositories() -> None:
+    """Fails when a code-host source that reads only public repositories, which anyone can
+    open upstream, needs the acknowledgement, or one a person attested private
+    repositories for does not: a private repository no attestation covers is never read.
+    A due stamp a public source holds withholds it no longer."""
+    caps = exposure.caps_of("github")
+    public, attested = _code_host(), _code_host(kind_options=_ATTESTED)
+    assert not exposure.needs_ack(public, caps) and exposure.needs_ack(attested, caps)
+    assert cwa.state(public) is None and cwa.state(attested) == "ack_due"
+    assert not cwa.withheld(replace(public, ack_due_at=_PAST))
+    assert cwa.withheld(replace(attested, ack_due_at=_PAST))
+
+
+async def test_an_update_attesting_private_repositories_takes_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when an update that stores the attestation on a code-host source that read
+    only public repositories, which then shows its private ones to every reader of its
+    collection, lands without the acknowledgement: a person's call without the dry run's
+    hash is refused, a bot's is stored withheld at once, with no grace period, and named
+    in `applied`, and a person's with the hash stores the acknowledgement. An update that
+    leaves the source needing what it needed asks nothing, and refuses a hash."""
+    from server.knowledge.app import sources as source_ops
+
+    public, attested = _code_host(), _code_host(kind_options=_ATTESTED)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await source_ops._acknowledged_update(public, attested, None)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+    answer = await source_ops._update_ack_answer(public, attested)
+    assert answer["reader_count"] == 3 and [r.id for r in answer["exposure"].roots] == [
+        "acme/widgets"
+    ]
+    out = await source_ops._acknowledged_update(public, attested, answer["ack_hash"])
+    assert out.acknowledged and cwa.state(out.src) == "ok" and not out.applied
+    assert out.src.collection_wide_ack["reader_count"] == 3
+    _gate(monkeypatch, person=False, keeping=True)
+    out = await source_ops._acknowledged_update(public, attested, None)
+    assert cwa.withheld(out.src) and exposure.due_at(out.src.ack_due_at) == _NOW
+    assert [(a.field, a.reason) for a in out.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+    assert (await source_ops._acknowledged_update(attested, attested, None)).src is attested
+    assert (await source_ops._acknowledged_update(public, public, None)).src is public
+    assert await source_ops._update_ack_answer(attested, attested) == {}
+    with pytest.raises(BadConfigError) as nothing:
+        await source_ops._acknowledged_update(attested, attested, answer["ack_hash"])
+    assert nothing.value.extra["reason"] == "nothing_to_acknowledge"
+
+
+async def test_an_attestation_carries_its_acknowledgement_in_its_own_call() -> None:
+    """Fails when an update that attests a code-host source's private repositories with
+    the acknowledgement's hash, or its dry run, is taken as the source card's Renew and
+    refused for sending another change, or when such a call sends a change beside its
+    items and options."""
+    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+    from server.knowledge.app import sources as source_ops
+
+    key = {"org": "acme", "namespace": "docs", "name": "wiki"}
+    attest = {"private_repositories_attested": True}
+    for extra in ({"collection_wide_ack": "a" * 64}, {"dry_run": True}):
+        sent = KnowledgeSourceUpdateInput(**key, kind_options=attest, **extra)
+        assert source_ops._attesting(_code_host(), sent)
+        assert await source_ops._set_acknowledgement(_code_host(), sent) is None
+        source_ops._require_attestation_call(sent)
+        with pytest.raises(ValidationError) as alone:
+            source_ops._require_attestation_call(
+                KnowledgeSourceUpdateInput(**key, kind_options=attest, mine_decisions=True, **extra)
+            )
+        assert alone.value.extra["reason"] == "collection_wide_ack_alone"
+    plain = KnowledgeSourceUpdateInput(**key, kind_options=attest)
+    source_ops._require_attestation_call(
+        KnowledgeSourceUpdateInput(**key, kind_options=attest, mine_decisions=True)
+    )
+    assert not source_ops._attesting(_native("gdrive"), plain)
+
+
+def test_a_table_profile_that_ignores_its_access_columns_needs_one() -> None:
+    """Fails when a worker source whose card records a table profile that reads none of
+    its table's access columns (`acl_columns: ignore`) needs no acknowledgement, whatever
+    it declares, when one whose profile honours them, or whose worker reported nothing,
+    needs one for it, or when a value this build does not know is read as honouring
+    them."""
+    declined = _assigned(upstream_rights={"value": "none"})
+    for card, needed in (
+        ({"mail": "", "acl_columns": "ignore"}, True),
+        ({"mail": "", "acl_columns": "later"}, True),
+        ({"mail": "", "acl_columns": "use"}, False),
+        ({"mail": "", "acl_columns": ""}, False),
+        ({"mail": ""}, False),
+        ({"mail": '{"shape": "email"}', "acl_columns": "use"}, True),
+    ):
+        said = exposure.card_needs_ack(card)
+        assert said is needed
+        assert exposure.needs_ack(declined, {}, mail=said) is needed
+        assert exposure.takes_ack(declined, {}, mail=said) is needed
+    assert not exposure.card_needs_ack(None)
+
+
+async def test_the_stored_card_counts_ignored_access_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker source's stored card that records ignored access columns does
+    not make it need the acknowledgement at a later decision (a declaration of `none`, a
+    Renew), or when a card that cannot be read answers that it needs none."""
+    from server.knowledge.app import catalog_admin
+
+    card: list[Any] = [{"mail": "", "acl_columns": "ignore"}]
+
+    async def stored_card(src: KnowledgeSource) -> Any:
+        if isinstance(card[0], Exception):
+            raise card[0]
+        return card[0]
+
+    monkeypatch.setattr(catalog_admin, "stored_card", stored_card)
+    declined = _assigned(upstream_rights={"value": "none"})
+    assert await cwa.stored_mail(declined) and await cwa._needs_now(declined)
+    card[0] = {"mail": "", "acl_columns": "use"}
+    assert not await cwa._needs_now(declined)
+    card[0] = ConnectionError("cards unread")
+    with pytest.raises(ConnectionError):
+        await cwa._needs_now(declined)
+
+
+async def test_a_turn_reporting_ignored_access_columns_withholds_the_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a table source's turn that reports its profile ignores the table's
+    access columns leaves a source read collection-wide with no acknowledgement serving,
+    gives it a grace period, or does not record the report on its card for later
+    decisions; when an acknowledged or mirrored source, or a report that honours them over
+    a card that records nothing, is stamped or written; or when a card that cannot be read
+    lets the commit land with nothing stamped. A progress commit of a source that needs no
+    stamp reads no card."""
+    from server.knowledge.app import catalog_admin
+
+    card: list[Any] = [None]
+    reads: list[str] = []
+    rows: list[KnowledgeSource] = []
+    cards: list[dict[str, Any]] = []
+
+    async def stored_card(src: KnowledgeSource) -> Any:
+        reads.append(src.name)
+        if isinstance(card[0], Exception):
+            raise card[0]
+        return card[0]
+
+    async def write_changes(src: KnowledgeSource, stored: Any, changes: Any) -> None:
+        cards.append(dict(changes))
+
+    async def write(row: KnowledgeSource) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(catalog_admin, "stored_card", stored_card)
+    monkeypatch.setattr(catalog_admin, "write_changes", write_changes)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa.copy_freshness, "forget_due", lambda *_: None)
+    _gate(monkeypatch, person=False, keeping=True)
+    declined = _assigned(upstream_rights={"value": "none"})
+    await cwa.table_reported(declined, "ignore", done=False)
+    [row] = rows
+    assert cwa.withheld(row) and exposure.due_at(row.ack_due_at) == _NOW
+    assert cards == [{"acl_columns": "ignore"}]
+    # A deadline ahead, as a stamp pass gives, is no grace for it either.
+    rows.clear(), cards.clear()
+    card[0] = {"mail": "", "acl_columns": "ignore"}
+    await cwa.table_reported(replace(declined, ack_due_at=_LATER), "later", done=True)
+    assert [exposure.due_at(r.ack_due_at) for r in rows] == [_NOW] and cards == []
+    # Acknowledged, or stamped already: the done commit records the card alone.
+    rows.clear(), reads.clear()
+    card[0] = None
+    acked = replace(declined, collection_wide_ack={"at": "2026-01-01T00:00:00+00:00"})
+    for held in (acked, replace(declined, ack_due_at=_PAST)):
+        await cwa.table_reported(held, "ignore", done=False)
+        await cwa.table_reported(held, "ignore", done=True)
+    assert rows == [] and reads == ["wiki", "wiki"]
+    assert cards == [{"acl_columns": "ignore"}] * 2
+    # Honoured over a card that records nothing: nothing stamped or written.
+    cards.clear()
+    await cwa.table_reported(declined, "use", done=True)
+    assert rows == [] and cards == []
+    # Over a card that recorded `ignore`: the card says so now.
+    card[0] = {"mail": "", "acl_columns": "ignore"}
+    await cwa.table_reported(declined, "use", done=True)
+    assert rows == [] and cards == [{"acl_columns": "use"}]
+    # Mirrored: each copy is read by its own list.
+    cards.clear(), reads.clear()
+    card[0] = None
+    await cwa.table_reported(replace(declined, access=domain.MIRRORED_ACCESS), "ignore", done=False)
+    assert rows == [] and cards == [] and reads == []
+    # A card that cannot be read refuses the commit before any write.
+    card[0] = ConnectionError("cards unread")
+    with pytest.raises(ConnectionError):
+        await cwa.table_reported(declined, "ignore", done=False)
+    assert rows == [] and cards == []
+
+
+async def test_an_assignment_reads_ignored_access_columns_beside_the_mail_it_writes() -> None:
+    """Fails when an assignment that writes a card's mail fields drops the access columns
+    its worker reported ignored, so the source would need no acknowledgement once its
+    mail is removed."""
+    from server.knowledge.app import assigned_sources
+
+    ignoring: Any = {"mail": '{"shape": "email"}', "acl_columns": "ignore"}
+    assert assigned_sources._carries_mail(True, {"mail": ""}, ignoring)
+    assert not assigned_sources._carries_mail(True, {"mail": ""}, {**ignoring, "acl_columns": ""})
+    assert assigned_sources._carries_mail(False, {"mail": '{"shape": "email"}'}, None)
+    assert assigned_sources._carries_mail(True, {}, None)
+
+
+def _mapped(reader: str = "mcp_mapped", **fields: Any) -> KnowledgeSource:
+    """A source assigned to a worker running `reader`."""
+    config = {
+        "version": 1,
+        "reader": reader,
+        "ref": "acme-wiki",
+        "generation": 1,
+        "profile_digest": "a" * 64,
+        "selection": "selected",
+        "changed_since": False,
+        "max_documents": 10,
+        "paused": False,
+    }
+    raw = json.dumps({"worker_assignment": json.dumps(config)})
+    history = WorkerSourceHistory("", "mcp", raw, '[{"id": "page-1"}]', "{}")
+    return _native(
+        "mcp",
+        credential_mode="worker",
+        worker_subject="sa:acme:reader",
+        worker_history=history,
+        **fields,
+    )
+
+
+def test_a_worker_source_running_a_mapped_spec_needs_one_and_declares_nothing() -> None:
+    """Fails when a source assigned to a worker that reads its upstream through a mapped
+    spec is asked for `upstream_rights`, or needs the acknowledgement only when it
+    declares `per_item`: the spec's upstream keeps per-item rights its copies read
+    collection-wide show to every reader. A table source still declares."""
+    for reader in ("mcp_mapped", "http_mapped"):
+        src = _mapped(reader)
+        assert exposure.needs_ack(src, {}) and not exposure.needs_declaration(src)
+        assert exposure.needs_ack(_mapped(reader, upstream_rights={"value": "none"}), {})
+        assert cwa.state(src) == "ack_due"
+        assert not exposure.needs_ack(_mapped(reader, access=domain.MIRRORED_ACCESS), {})
+    table = _mapped("table")
+    assert exposure.needs_declaration(table) and not exposure.needs_ack(table, {})
+    assert exposure.needs_declaration(_assigned())
+
+
+async def test_a_mapped_spec_takes_no_upstream_rights(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when an assignment of a mapped spec stores the `upstream_rights` it sends, or
+    does not name it ignored in `applied`, when a person's call without the hash is
+    refused for a declaration rather than the acknowledgement, or when an update sends
+    one to such a source unrefused."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    made = assigned_sources._Plan("wiki", _mapped(), created=True, changed=True)
+    sent: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
+    _gate(monkeypatch, person=False, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        made, sent, mail=False, held_mail=False
+    )
+    assert after.row.upstream_rights == {} and cwa.withheld(after.row)
+    assert [(a.field, a.requested, a.reason) for a in registered.applied] == [
+        ("upstream_rights", "none", "mapped_spec"),
+        ("collection_wide_ack", None, "acknowledgement_due"),
+    ]
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await assigned_sources._acknowledged(made, sent, mail=False, held_mail=False)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+    assert cwa.declared(_mapped(), "per_item") == _mapped()
+    with pytest.raises(BadConfigError) as rights:
+        cwa.require_rights_target(_mapped(), "none")
+    assert rights.value.extra["reason"] == "upstream_rights"
+    cwa.require_rights_target(_mapped("table"), "none")

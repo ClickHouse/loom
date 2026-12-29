@@ -86294,6 +86294,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub copies_withheld_at: String,
     #[serde(default = "default_knowledge_source_update_output_copies_delete_at")]
     pub copies_delete_at: String,
+    #[serde(default = "default_knowledge_source_update_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_source_update_output_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_update_output_backfill_days")]
@@ -89608,6 +89610,12 @@ pub struct KnowledgeSourceWorkerTableContract {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub acl_columns: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub kit: Option<Option<KnowledgeSourceWorkerTableKit>>,
 }
 impl KnowledgeSourceWorkerTableContract {
@@ -89622,6 +89630,7 @@ impl KnowledgeSourceWorkerTableContract {
             access,
             deletion_mode,
             permission_lag_s: None,
+            acl_columns: None,
             kit: None,
         }
     }
@@ -89635,6 +89644,14 @@ impl KnowledgeSourceWorkerTableContract {
     }
     pub fn permission_lag_s_null(mut self) -> Self {
         self.permission_lag_s = Some(None);
+        self
+    }
+    pub fn acl_columns(mut self, acl_columns: impl Into<String>) -> Self {
+        self.acl_columns = Some(Some(acl_columns.into()));
+        self
+    }
+    pub fn acl_columns_null(mut self) -> Self {
+        self.acl_columns = Some(None);
         self
     }
     pub fn kit(mut self, kit: KnowledgeSourceWorkerTableKit) -> Self {

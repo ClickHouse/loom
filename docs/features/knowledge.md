@@ -4172,6 +4172,15 @@ store, can still be read by every reader of its collection. A person adds it tha
 after confirming what it exposes and how many people read it, and a grant that adds
 readers later renews that confirmation.
 
+Read collection-wide, these sources take the acknowledgement: a shared drive or page
+store, a code host source that reads private repositories
+(`private_repositories_attested`), a mail source on any engine, a worker source that runs
+a mapped spec, and a worker, push or table source that declares `upstream_rights:
+per_item` or whose table profile reads none of the table's access columns (`acl_columns:
+ignore`). A chat source of public
+channels, a sitemap, a code host source of public repositories alone, and a worker, push
+or table source that declares `upstream_rights: none` take none.
+
 A dry run of `knowledge.source.add` (the dashboard's **Check**) answers `paths`, the Who
 reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the column's
 "Collection-wide"), `mirrored` ("Per item") where the kind keeps each item's permission
@@ -4193,11 +4202,14 @@ dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_require
 (`knowledge.source.worker_assign`), and a push or table source, declares its
 upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
 too, or `none`. One that reads mail needs it whatever it declares, from the assignment
-that adds the mailboxes. A person's assignment without a declaration is refused 422
-`upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment is
-stored due and withheld at once, until a person acknowledges or declares it (`applied`
-names `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
-`declaration_due`), though a shared `notion` add from any caller still names its path
+that adds the mailboxes. A worker source that runs a mapped spec (reader `mcp_mapped` or
+`http_mapped`) needs it whatever its upstream keeps and declares nothing: an assignment
+that sends `upstream_rights` stores none and names it in `applied` with reason
+`mapped_spec`, and an update that sends it is refused 422 `upstream_rights`. A person's
+assignment without a declaration is refused 422 `upstream_rights_missing`. An agent's, a
+service account's or a bot's add or assignment is stored due and withheld at once,
+until a person acknowledges or declares it (`applied` names `collection_wide_ack` with
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared `notion` add from any caller still names its path
 ([a shared page store's paths](#a-shared-page-stores-paths)). Until every live process
 runs the build that keeps acknowledgements, an add or assignment without a valid hash or
 declaration is stored due with no deadline ([the grace
@@ -4206,6 +4218,18 @@ period](#the-grace-period-of-a-due-source)), and refused for nobody, except that
 versions the live processes run cannot be read, an add or assignment without them, from
 any caller, is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and
 nothing is written; a person's with the valid hash and the declaration it needs is not.
+
+A table source's worker reports with each commit of a turn what its profile does with the
+table's access columns ([the table
+profile](../guides/document-worker-as-a-service.md#the-table-profile)), and the server
+keeps it on the source's card. From the first commit that says the profile reads none of
+them, a collection-wide source no person acknowledged is withheld at once, with no grace
+period, whatever it declared, until a person acknowledges it; a value the server does not
+know counts as reading none, and a later turn whose profile reads them again leaves the
+source withheld until a person acknowledges it or declares `none`. A card that cannot be
+read refuses the commit that would record it, and the registrations and declarations that
+read it, so no decision is made without it. A turn from a worker that reports nothing
+leaves the declaration to decide.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
@@ -4230,9 +4254,18 @@ otherwise). An update takes no `access`, so it never widens a source. The hash b
 roots the source exposes, so an assignment that adds an item to an acknowledged source asks
 again, as the first one did (a person's call without the preview's `ack_hash` is refused
 422 `acknowledgement_required`, a bot's is stored withheld), and an update that adds an
-item naming a new root withholds the source until the card's Renew. Until every live
-process runs the build that keeps acknowledgements, both store the source due with no
-deadline instead and drop the acknowledgement it outgrew ([the grace
+item naming a new root withholds the source until the card's Renew. An update of a code
+host source that stores `private_repositories_attested` takes the acknowledgement too,
+since every reader of the collection then reads the private repositories: its dry run,
+sent with the attestation and the items, answers `exposure`, `reader_count` and
+`ack_hash`, and the update that sends them with `collection_wide_ack` stores both. Such a
+call changes nothing but the source's items and kind options (422
+`collection_wide_ack_alone` otherwise). A person's update without the hash is refused 422
+`acknowledgement_required`, and one from a bot or a service token is stored withheld at
+once, with no grace period, its `applied` naming `collection_wide_ack` with
+`acknowledgement_due`. A hash sent with an update that makes no such change is refused
+422 `nothing_to_acknowledge`. Until every live process runs the build that keeps
+acknowledgements, both store the source due with no deadline instead and drop the acknowledgement it outgrew ([the grace
 period](#the-grace-period-of-a-due-source)). Removing items keeps the
 acknowledgement. `upstream_rights`
 sent to a source not assigned to a worker is refused 422 `upstream_rights`, a dry run's

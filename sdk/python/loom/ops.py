@@ -32639,6 +32639,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies: NotRequired[str]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
+    applied: NotRequired[list["Applied"]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
@@ -33163,6 +33164,7 @@ class KnowledgeSourceWorkerTableContract(TypedDict, total=False):
     access: Required[Literal["namespace", "per_document"]]
     deletion_mode: Required[Literal["column", "snapshot", "listing"]]
     permission_lag_s: NotRequired[Optional[int]]
+    acl_columns: NotRequired[Optional[str]]
     kit: NotRequired[Optional["KnowledgeSourceWorkerTableKit"]]
 
 

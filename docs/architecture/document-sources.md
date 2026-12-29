@@ -5422,11 +5422,16 @@ lets a person make it only knowingly, and keeps the count of readers they accept
 `server/knowledge/app/collection_wide_ack.py` decides it. `exposure.needs_ack` holds for
 a source stored collection-wide that holds its own credential and whose kind's
 `document_permissions` capability says the upstream can restrict items (a chat or
-tracker source with no private container excepted), and for a source assigned to a
-worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
-or carries mail. A dry run answers what it exposes (read through the source's credential
-for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots
-its items name and the copies it stores, `exposure.stored_exposure`), its readers
+tracker source with no private container, and a code host source no person attested
+private repositories for, `github.attested`, excepted), and for a source assigned to a
+worker (its reader a worker, a push or a table) that runs a mapped spec
+(`assigned_source.runs_mapped_spec`), declared `per_item` upstream rights, or whose card
+says it carries mail or reads a table past its access columns
+(`exposure.card_needs_ack`). A mapped spec's source declares nothing
+(`needs_declaration`), since its spec, not the upstream, decides what each item exposes.
+A dry run answers what it exposes (read through the source's credential for a kind
+`_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots its items
+name and the copies it stores, `exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
 collections above it as `sharing.reach_map` reads them, each group expanded through its
 members, a grant whose role ranks no read left out, a grant to `everyone` read as every
@@ -5516,8 +5521,13 @@ states the acknowledgement the row is stored with until a person sends the hash,
 the same decision (`assigned_sources._asks`). An update that does (a native source's
 item change, a chat source's channels) stamps the source due in the same row
 (`regrown`), since an update takes no acknowledgement beside another change. Removing
-roots keeps the acknowledgement. Every such stamp, a registration's and a grant's too,
-goes through `stored_due`: once every live process keeps acknowledgements it stores
+roots keeps the acknowledgement. An update that makes a source need an acknowledgement
+it did not (`sources._newly_needs`: an attestation of a code host source's private
+repositories) is the one exception: it runs the registration rule on the row it writes
+(`sources._acknowledged_update`, `register`), so a person's call carries its own dry
+run's hash beside the attestation and the items, and any other call stores the row due
+now, withheld with no grace period. Every such stamp, a registration's and a grant's
+too, goes through `stored_due`: once every live process keeps acknowledgements it stores
 `ack_due_at` now, which withholds the source at once; before that it stores no deadline
 and drops the acknowledgement the source outgrew, since one held with no deadline reads
 `ok`, so no replica withholds a source an older one serves, and the first stamp pass
@@ -5536,6 +5546,24 @@ a root's title is the upstream's content and the person accepts the count.
 `tests/unit/test_grant_writes_ack.py` walks the server's code for every grant write,
 into ClickHouse or the Postgres authority's grant rows, and fails on one that is not
 listed with the class it takes.
+
+What the server cannot see in a worker source's row it reads from the source's card
+(`loom.knowledge_source_cards`): `mail`, which an assignment writes, and `acl_columns`,
+which a table reader's commits report in `table_contract` with every commit of a turn.
+`collection_wide_ack.table_reported` runs under the commit's sources lease before the
+commit writes anything else: a report that the profile reads none of the access columns
+(`exposure.ignores_acl`, which counts any value but `use` or none as ignoring) of a
+collection-wide source that holds no acknowledgement and no deadline that has come
+stores it due (`stored_due`), withheld at once with no grace period once every live
+process keeps acknowledgements, and the card records the value whenever what it decides
+changes. The source row write ends the turn, as any does. Every decision that counts the
+card (`stored_mail`, the assignment's `_held_mail`) reads both through `card_needs_ack`,
+and a card that cannot be read raises there, so no registration, declaration or stamp
+decides without it; the `access_rule` a list or an inspect answers reads them through
+`catalog_admin.cards_of`, which notes `cards_unread` in `degraded` instead. An older
+build (N-1) ignores the report (an extra key of the commit's model) and never reads the
+column, which `rmt_carry` keeps through its card writes; its assignment or declaration
+can clear a stamp, and N's next commit stores it again.
 
 ### Threat model
 

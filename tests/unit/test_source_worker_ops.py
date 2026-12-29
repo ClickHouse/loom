@@ -1999,6 +1999,30 @@ def test_a_done_commit_stores_the_table_contract_shown_on_its_profile_alone(
             )
 
 
+def test_a_commit_reports_ignored_access_columns_from_any_commit_to_the_card(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit's report of what the table profile does with its access columns
+    is not passed on (`collection_wide_ack.table_reported`) from a progress commit as from
+    the last, when a report that names none is, or when the source's sync state stores it
+    beside the contract."""
+    reported: list[tuple[str, bool]] = []
+
+    async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
+        reported.append((acl_columns, done))
+
+    monkeypatch.setattr(turns.collection_wide_ack, "table_reported", table_reported)
+    world.assign()
+    claim = _claim().claim
+    _commit(claim, 1, table_contract=_CONTRACT)
+    assert reported == []
+    ignoring = {**_CONTRACT, "acl_columns": "ignore"}
+    _commit(claim, 2, table_contract=ignoring)
+    _done(claim, 3, table_contract=ignoring)
+    assert reported == [("ignore", False), ("ignore", True)]
+    assert "acl_columns" not in world.detail()["table_contract"]
+
+
 def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     """Fails when a worker's polls or commits draw the namespace's knowledge.add bucket,
     or one org's fleet is held to three namespaces' worth of polls."""

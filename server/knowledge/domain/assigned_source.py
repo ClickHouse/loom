@@ -74,6 +74,8 @@ _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
 TABLE_READER: Final = "table"
 PUSH_READER: Final = "push"
 OWNER_READERS: Final = (TABLE_READER, PUSH_READER)
+# The worker readers that read an upstream through an approved mapped spec.
+MAPPED_READERS: Final = frozenset({"mcp_mapped", "http_mapped"})
 # The profile digest every push source is assigned with: the push contract has no spec
 # file, so its version stands for one. A worker that claims push turns lists it.
 PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
@@ -378,6 +380,18 @@ def assigned_config(config_json: str) -> AssignedSourceConfig:
         raise AssignedSourceRefused("assigned source unavailable") from None
 
 
+def runs_mapped_spec(source: KnowledgeSource) -> bool:
+    """Whether `source` is assigned to a worker reader that reads its upstream through an
+    approved mapped spec (`MAPPED_READERS`); not one whose config does not decode."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        return False
+    try:
+        return assigned_config(history.config_json).reader in MAPPED_READERS
+    except AssignedSourceRefused:
+        return False
+
+
 def holds_owner_data(source: KnowledgeSource) -> bool:
     """Whether `source`, active or retired, is an assigned source of a reader whose copies
     the owner keeps in its own system (`OWNER_READERS`)."""
@@ -564,6 +578,7 @@ __all__ = [
     "ASSIGNMENT",
     "COPY_ADDRESSES",
     "DEFAULT_MAX_DOCUMENTS",
+    "MAPPED_READERS",
     "MAX_ASSIGNED_DOCUMENTS",
     "MAX_ASSIGNED_ITEMS",
     "MAX_ITEM_ID_BYTES",
@@ -585,6 +600,7 @@ __all__ = [
     "holds_owner_data",
     "is_copy_address",
     "outside_copies_sql",
+    "runs_mapped_spec",
     "stated_bound_s",
     "with_ack_options",
     "with_audience_admission",

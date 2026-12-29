@@ -84,6 +84,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import exposure, kinds
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.assigned_source import runs_mapped_spec
 from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
 from server.knowledge.domain.kinds import Exposure, PathOffer
 from server.knowledge.domain.sources import KnowledgeSource
@@ -504,11 +505,20 @@ async def update_answer(src: KnowledgeSource, *, rights: str | None) -> dict[str
 
 
 def require_rights_target(src: KnowledgeSource, rights: str | None) -> None:
-    """422 unless `rights`, when sent, declares a source assigned to a worker: a native
-    kind's rights come from its capability record."""
-    if rights is not None and not domain.is_assigned(src):
+    """422 unless `rights`, when sent, declares a source assigned to a worker that runs no
+    mapped spec: a native kind's rights come from its capability record, and a mapped
+    spec's upstream keeps per-item rights, so its source needs the acknowledgement."""
+    if rights is None:
+        return
+    if not domain.is_assigned(src):
         raise BadConfigError(
             "upstream_rights applies to a source assigned to a worker", reason="upstream_rights"
+        )
+    if runs_mapped_spec(src):
+        raise BadConfigError(
+            "upstream_rights: a source that runs a mapped spec takes no declaration; it needs "
+            "the acknowledgement",
+            reason="upstream_rights",
         )
 
 
@@ -596,8 +606,8 @@ async def regrown(held: KnowledgeSource, row: KnowledgeSource) -> KnowledgeSourc
 
 def declared(src: KnowledgeSource, rights: str | None) -> KnowledgeSource:
     """`src` with the upstream rights declaration `rights` made now; as it stands when none
-    was sent or it holds that one already."""
-    if rights is None or src.upstream_rights.get("value") == rights:
+    was sent, it holds that one already, or it runs a mapped spec, which takes none."""
+    if rights is None or src.upstream_rights.get("value") == rights or runs_mapped_spec(src):
         return src
     return exposure.with_ack(src, rights={"value": rights, "at": _now()})
 
@@ -616,13 +626,59 @@ async def _needs_now(src: KnowledgeSource) -> bool:
 
 async def stored_mail(src: KnowledgeSource) -> bool:
     """Whether the stored card of `src`, a source assigned to a worker read
-    collection-wide, names mail; False for any other source."""
+    collection-wide, says it needs the acknowledgement: it names mail or ignored access
+    columns (`exposure.card_needs_ack`). False for any other source; a card that cannot be
+    read raises, so no decision is made without it."""
     if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
         return False
     from server.knowledge.app import catalog_admin  # it imports the sources module
 
+    return exposure.card_needs_ack(await catalog_admin.stored_card(src))
+
+
+async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
+    """Record what a commit of a turn of `src`, a source assigned to a worker, reports of
+    its table profile's access columns (`acl_columns`), under the namespace's sources lease
+    its caller holds, before the commit writes anything else. A report that ignores them
+    (`exposure.ignores_acl`), of a source read collection-wide that holds no
+    acknowledgement and no deadline that has come, first stores the source due from now
+    (`stored_due`), as a bot's registration that needs one is stored: withheld from every
+    reader until a person acknowledges it, with no grace period, since every reader would
+    read every row whatever access its upstream gives it. Builds that cannot be read stamp
+    as after the mark, the narrower answer. Then the card records the value where its
+    need differs from the one stored (`write_changes`), so every later decision counts it
+    (`stored_mail`): the turn's last commit (`done`) records it, and so does one that
+    stamped. A progress commit of a source that needs no stamp reads nothing. A card that
+    cannot be read raises, refusing the commit with nothing written."""
+    if src.access != domain.NAMESPACE_ACCESS:
+        return
+    stamp = exposure.ignores_acl(acl_columns) and _unacknowledged(src)
+    if not done and not stamp:
+        return
+    from server.knowledge.app import catalog_admin  # it imports the sources module
+
     card = await catalog_admin.stored_card(src)
-    return card is not None and exposure.names_mail(card["mail"])
+    if stamp:
+        try:
+            kept = await keeping()
+        except BackendUnavailableError:
+            kept = True
+        row = stored_due(src, kept=kept)
+        if ack_fields(row) != ack_fields(src):
+            await _write(row)
+            copy_freshness.forget_due(src.org, src.namespace)
+            log.info("table source stamped due for its ignored access columns")
+    held = None if card is None else card.get("acl_columns")
+    if exposure.ignores_acl(held) != exposure.ignores_acl(acl_columns):
+        await catalog_admin.write_changes(src, card, {"acl_columns": acl_columns})
+
+
+def _unacknowledged(src: KnowledgeSource) -> bool:
+    """Whether `src` holds no acknowledgement and no deadline that has come: what a report
+    that makes it need one stamps due from now."""
+    if src.collection_wide_ack.get("at"):
+        return False
+    return not (src.ack_due_at and exposure.past_due(src.ack_due_at, utc_now()))
 
 
 def state(src: KnowledgeSource, *, mail: bool = False) -> exposure.State | None:
@@ -1249,6 +1305,7 @@ __all__ = [
     "state",
     "stored_due",
     "stored_mail",
+    "table_reported",
     "update_answer",
     "widened_by",
     "wire_exposure",

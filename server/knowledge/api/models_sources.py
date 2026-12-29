@@ -3936,7 +3936,8 @@ _UPSTREAM_RIGHTS = (
     "Of a worker, push or table source read by every reader of the namespace: whether its "
     "upstream restricts items per reader (`per_item`, which then needs collection_wide_ack) "
     "or not (`none`). A person's assignment without one is refused (422 "
-    "upstream_rights_missing) once every live process keeps declarations."
+    "upstream_rights_missing) once every live process keeps declarations. A source running "
+    "a mapped spec takes none: it needs collection_wide_ack."
 )
 
 
@@ -4736,7 +4737,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "to 200 stored items; "
         "alone, on a source read by every reader of its collection that needs an "
         "acknowledgement: answer its exposure, reader count and the ack_hash that renews "
-        "it as collection_wide_ack. Each writes nothing.",
+        "it as collection_wide_ack; with a github source's private_repositories_attested "
+        "and its item changes alone: answer the probe and, when the attestation makes the "
+        "source need an acknowledgement, the exposure, reader count and ack_hash its "
+        "confirm sends. Each writes nothing.",
     )
     collection_wide_ack: str | None = Field(
         default=None,
@@ -4744,7 +4748,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         description="Namespace admins only, sent with no other change: "
         + _ACK_HASH
         + " It acknowledges or renews the source as it stands, at the reader count its "
-        "collection has now.",
+        "collection has now. Beside a github source's private_repositories_attested and its "
+        "item changes alone, it acknowledges the source as that update leaves it, which a "
+        "source that read public repositories alone needs; such an update from anyone else "
+        "stores the source withheld.",
     )
     upstream_rights: Literal["per_item", "none"] | None = Field(
         default=None,
@@ -4926,6 +4933,15 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default="",
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="What the update stored that the call did not ask for: an "
+        "acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, "
+        "when an attestation of a github source's private repositories made it need one and "
+        "came from a bot or a service token, or before every live process keeps "
+        "acknowledgements; left out when empty.",
     )
     # Slack only: each channel as now stored, as the caller may see it
     # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
