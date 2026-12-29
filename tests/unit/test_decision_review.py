@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store import ledger as erasure_ledger
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
@@ -26,6 +28,7 @@ from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
 from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_memory_verify import _sha, _token, _wire
 
 MID = "22222222-2222-4222-8222-222222222222"
@@ -735,10 +738,7 @@ def ledger(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Ledger:
     monkeypatch.setattr(dr, "_erasure_reaching", _REAL_REACHING)
     monkeypatch.setattr(dr.ledger_reads, "unfinished_reaching", led.unfinished)
 
-    async def spellings(org: str, subject: str) -> list[str]:
-        return [subject, subject.upper()]
-
-    monkeypatch.setattr(dr.aliases, "spellings", spellings)
+    monkeypatch.setattr(dr.aliases, "spellings", _two_spellings)
     return led
 
 
@@ -779,6 +779,43 @@ async def test_an_erased_attesters_record_is_stored_by_the_sentinel(
     assert stored.review_id == _upgrade().review_id
 
 
+async def _past_the_read(org: str, subject: str) -> list[str]:
+    raise dr.aliases.TooManySpellings
+
+
+async def _two_spellings(org: str, subject: str) -> list[str]:
+    return [subject, subject.upper()]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("past_the_read", [False, True])
+async def test_a_completed_erasure_of_the_attester_is_met_through_the_ledgers_statement(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, past_the_read: bool
+) -> None:
+    """The first read of a store takes the user erasures the ledger holds from its start,
+    completed ones too, through the ledger's own statement on clickhouse-local: an
+    attester whose erasure completed is stored by the sentinel, and one past the
+    spellings read is not stored."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    # Stamped from ClickHouse's clock: a merge drops a row past the ledger's TTL.
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests"
+        " (id, org, scope_type, scope_value, requester, status, requested_at, completed_at,"
+        " version) VALUES (generateUUIDv4(), 'o', 'user_id', 'carol', 'r', 'completed',"
+        " now() - toIntervalSecond(1200), now() - toIntervalSecond(600), 2)"
+    )
+    monkeypatch.setattr(dr, "_erasure_reaching", _REAL_REACHING)
+    monkeypatch.setattr(erasure_ledger, "_default_client", lambda: ch)
+    spellings = _past_the_read if past_the_read else _two_spellings
+    monkeypatch.setattr(dr.aliases, "spellings", spellings)
+    stored = await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip")
+    if past_the_read:
+        assert stored is None and world.records == []
+    else:
+        assert stored is not None and stored.actor == ERASED
+        assert [r.actor for r in world.records] == [ERASED]
+
+
 async def test_an_erasure_that_began_meanwhile_replaces_the_stored_record(
     world: _World, ledger: _Ledger
 ) -> None:
@@ -801,10 +838,6 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_stores_nothing(
         await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
     assert e.value.to_detail().get("retry_after_s", 2) == 2
     assert world.records == []
-
-
-async def _past_the_read(org: str, subject: str) -> list[str]:
-    raise dr.aliases.TooManySpellings
 
 
 # A user erasure of the org that names another person than the upgrade record's actor.
