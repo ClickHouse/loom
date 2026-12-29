@@ -443,6 +443,18 @@ for (const named of [{ namespaces: ["r1"] }, { setting: "label_person_writes" }]
   });
 }
 
+test("a refused chat memory write names the node and the item that supplied the memory", async () => {
+  const { context } = harness({ refusal: { ...UNDECLARED, namespaces: ["r1"] } });
+  const node = { name: "Trip history", typeVersion: 1 };
+  const { response: memory } = await new LoomMemory().supplyData.call(context({}, { getNode: () => node }), 3);
+  await assert.rejects(memory.saveContext({ input: "where to sit" }, { output: "aisle" }), (error) => {
+    assert.equal(error.name, "NodeOperationError");
+    assert.equal(error.node.name, node.name);
+    assert.equal(error.context.itemIndex, 3);
+    return true;
+  });
+});
+
 test("user whitespace is normalized before history and action requests", async () => {
   const { context, calls } = harness();
   const memoryNode = new LoomMemory();
