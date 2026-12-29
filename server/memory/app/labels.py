@@ -3252,10 +3252,10 @@ def audited_refs(label: LabelSet) -> list[str]:
     out. A stored write whose own read resolves a citation to a per-item item carries that
     item (`resolve_outcome`); one it does not resolve, as of an item whose list no longer
     admits the writer, adds no item, as a missing document adds none. A reference names
-    its document by an address, which can end in an upstream title's
-    words, while `loom.audit_log` outlives the item and every erasure. The label does not
-    say which reference reached which item, so every document reference of such a write is
-    left out; one of any other write stays, for the cited items of `governance.labelled_list`
+    its document by an address, which can end in an upstream title's words, while
+    `loom.audit_log` outlives the item and every erasure. The label does not say which
+    reference reached which item, so every document reference of such a write is left
+    out; one of any other write stays, for the cited items of `governance.labelled_list`
     (`declassify.cited`). A memory key stays."""
     if not label.items:
         return list(label.derived_from)

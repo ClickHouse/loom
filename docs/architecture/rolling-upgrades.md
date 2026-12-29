@@ -27302,8 +27302,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       A namespace snapshot's audit tail leaves out every `knowledge:` reference of
       `derived_from` on both builds (`audit_label.without_items`); a `knowledge:`
       `source_resource_id` of an N-1 row it leaves out on N and keeps on N-1. N-1 serves N's
-      rows as stored. A rollback leaves N's rows stored: N-1 serves N's read rows to nobody
-      until N serves again, and N's write rows without the references N never stored.
+      write rows as stored. A rollback leaves N's rows stored: N-1 serves N's read rows to
+      nobody until N serves again, and N's write rows without the references N never stored.
       `tests/unit/test_audit_label.py` checks both readings of the entry and the stored form
       of both rows; the mixed-version gate does not check this rule.
 

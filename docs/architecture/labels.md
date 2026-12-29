@@ -1348,18 +1348,19 @@ the item and every erasure. So the row of a write whose label carries per-item i
 write's does whose own read resolves a citation to a per-item item, keeps its memory keys
 and no document reference (`labels.audited_refs`), at the top level and in each entry of a
 bulk write's `labels`: the label does not say which reference reached which item. The row
-of any other write keeps every reference it sent, which the cited items of
-[labelled outputs](#labelled-outputs) are read from. A citation the write's read does not
-resolve, as of an item whose list no longer admits the writer or under an audience, which
-reads no mirror, adds no item and stays, as a citation of a missing document does. No row keeps a `source_resource_id`
-that cites a document (`knowledge:`), as `decision.record` and `memory.move` take it and
-the decision miner writes it (`audit_label.stored_subject`). A namespace snapshot's audit
-tail serves no document reference of either field (`audit_label.without_items`), for a
-row of any write and any build. An op that names a document by its address in an input
-field (`source_uri`, `source_uris`) keeps the address as sent, as an input subject keeps
-every naming field (`audit.input_subject`). `loom doctor --rollback-to` reads the
-writer rule of these rows, those of the bulk ops and of source uploads included, to find
-the bots that wrote.
+of any other write keeps every reference it sent, which the cited items of [labelled
+outputs](#labelled-outputs) are read from. A citation the write's read does not resolve
+(an item whose list no longer admits the writer, or a read under an audience other than a
+bot's bound group audience, which reads no mirror) adds no item, as a missing document
+adds none, and stays unless another read of the write puts an item on the label. No row
+keeps a `source_resource_id` that cites a document (`knowledge:`), as `decision.record`
+and `memory.move` take it and the decision miner writes it (`audit_label.stored_subject`).
+A namespace snapshot's audit tail serves no document reference of either field
+(`audit_label.without_items`), for a row of any write and any build. An op that names a
+document by its address in an input field (`source_uri`, `source_uris`) keeps the address
+as sent, as an input subject keeps every naming field (`audit.input_subject`). `loom
+doctor --rollback-to` reads the writer rule of these rows, those of the bulk ops and of
+source uploads included, to find the bots that wrote.
 
 ### Each entry of a bulk write
 
@@ -2208,26 +2209,24 @@ own audit row of the key or address is listed as it would be with no such versio
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
 serve such a row only when the caller's label scope of each entry's target admits the
 entry, as it would admit the row (`label_scope.admits`), and serve no subject with
-`row_labels` in it. An entry that names `items` is judged by them alone: the row is served
-only when the current list of each item admits the caller, checked as a label's per-item
-entries are (`label_scope.item_check`), once for the items of a page, and only to a request
-whose per-item scope serves the rows its check admits (a namespace snapshot only with
-`include_per_item: true`; a compliance report, whose route binds no per-item scope,
-never) and that is its caller's own read under no audience, the one read a per-item
-decision is served to (`source_access.serves_copies`, installed as
-`audit_label.install_copies_check`): a bot's read under a group audience, which the item
-check admits when every person its bindings name is on the list, is served no such row.
-No role reaches past the item's list: an admin of the collection the list leaves out is
-served neither the decision nor the row. The check marks nothing and runs as private
-work, so a refusal adds nothing to the answer's `Server-Timing`, and the answer is marked
-as one that read a mirror once an item is admitted. A check that cannot verify its
-answer, or fails, admits none. A build that does not read `items` judges the entry by its
-columns, which no label scope admits, and so serves the row to nobody. An entry that
-cannot be read serves the row to nobody, and a scope that cannot be loaded fails the
-call. A request with no caller reads the plain filter, so it is served no row whose entry
-names a shadow. A page of `audit.list` is paged by the rows it read, served or not, so it
-keeps its cursor when the caller is served none of its rows, and `erasure.export` counts
-the rows it serves.
+`row_labels` in it. An entry that names `items` is judged by the decision its subject
+names, as [the read of a per-item decision](#audit-rows-of-labelled-rows) above says: the
+row is served only to a caller the decision's own check admits while the decision governs
+from the item the entry names, and only to a request whose per-item scope serves the rows
+its check admits (a namespace snapshot only with `include_per_item: true`; a compliance
+report, whose route binds no per-item scope, never) and that is its caller's own read
+under no audience, the one read a per-item decision is served to
+(`source_access.serves_copies`, installed as `audit_label.install_copies_check`). No role
+reaches past the item's list: an admin of the collection the list leaves out is served
+neither the decision nor the row. The check runs as private work, so a refusal adds
+nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
+mirror once a decision is admitted. A check that fails admits none. A build that does not
+read `items` judges the entry by its columns, which no label scope admits, and so serves
+the row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A page of `audit.list` is paged by the rows it
+read, served or not, so it keeps its cursor when the caller is served none of its rows,
+and `erasure.export` counts the rows it serves.
 
 ### The request ledger of labelled rows
 
