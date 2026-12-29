@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -173,13 +174,24 @@ def _mark_sole_calls(
         and _digest(edge.target.name) in caller.calls
         and _member_words(edge.target.name)
     }
-    if len(names) > 64:
+    if not names or len(names) > 64:
         return
+    # Python normalizes identifiers before binding them. Bound normalization
+    # work on long combining sequences and leave the caller open if uncertain.
+    normalized = {}
+    for path, text in sources.items():
+        if text.isascii():
+            continue
+        if re.search(r"[^\x00-\x7f]{512}", text):
+            return
+        normalized[path] = unicodedata.normalize("NFKC", text)
     unique = {
         _digest(name)
         for name, origin, destination in names
         if not any(
-            name in text for file, text in sources.items() if file not in (origin, destination)
+            name in text or name in normalized.get(file, "")
+            for file, text in sources.items()
+            if file not in (origin, destination)
         )
     }
     for qualified, site in sites.items():

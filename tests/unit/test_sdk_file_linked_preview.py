@@ -204,6 +204,8 @@ async def test_a_distant_action_cannot_nominate_an_unseen_caller() -> None:
         "helper only",
         "wrapped rival",
         "interpolation",
+        "normalized rival",
+        "long combining sequence",
         "long rival",
         "nearby noun",
         "split rival",
@@ -243,6 +245,12 @@ async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand
             .partition("def set_precision")[0]
             + "def inspect(self, charge): return charge\n"
         )
+    if variant == "normalized rival":
+        files["src/spare.py"] = (
+            "from . import collect\n\ndef other(box): return collect.\uff52ound_parcel_weight(box, 1)\n"
+        )
+    if variant == "long combining sequence":
+        files["src/spare.py"] = "def history(): return 42\n# " + "\u0300" * 512 + "\n"
     if variant == "interpolation":
         files["src/spare.py"] = (
             "from . import collect\n\ndef other(box): return f'{collect.round_parcel_weight(box, 1)}'\n"
