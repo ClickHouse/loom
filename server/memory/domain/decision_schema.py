@@ -86,6 +86,16 @@ def is_decision_key(text: str) -> bool:
     return DECISION_KEY.fullmatch(text) is not None
 
 
+# A per-item decision's key carries its list origin's digest after the namespace key.
+_ITEM_KEY: Final = re.compile(rf"~[0-9a-f]{{{ITEM_KEY_HEX}}}(?:~|$)")
+
+
+def is_item_key(text: str) -> bool:
+    """Whether `text` is a per-item decision's key: a decision key with a list origin's
+    digest (`decision_scope.item_key`)."""
+    return is_decision_key(text) and _ITEM_KEY.search(text) is not None
+
+
 def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_session_id: str) -> bool:
     """Whether a new decision's writer may retire a decision row of (`user_id`,
     `session_id`) at another key: a team row, or the writer's own, of its user in no

@@ -276,6 +276,10 @@ request still runs (`in_progress`) or holds other arguments (`conflict`); a refu
 the key is noted (an unparsed body, the early charge, the org's slot) keeps no argument and
 carries no mark. So does an `assistant.ask` refused as a repeat of its turn key, in any org
 ([the request ledger of labelled rows](../../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+A call whose arguments or answer name a per-item decision's key, which carries the digest
+of the list its decision was mined from, keeps no payload either and carries
+`args_withheld`, whether it was served or refused
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
 
 `session_id` is the session the call names or its token is pinned to, else the
 conversation its client declared (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP
