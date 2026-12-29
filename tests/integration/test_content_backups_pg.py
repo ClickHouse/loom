@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -45,6 +46,9 @@ _DERIVED = {
     "term_df",
     "chunk_terms",
 }
+# The engines that fold rows when parts merge: a count without FINAL depends on which parts
+# merged yet, and the shard and its restored copy merge theirs at their own times.
+_FOLDING = re.compile(r"(Replacing|Summing|Aggregating|Collapsing|Coalescing)MergeTree$")
 
 
 @pytest.fixture
@@ -87,13 +91,14 @@ async def _ended(c: ch.ContentShardClient, backup_id: str) -> dict[str, Any]:
 
 async def _counts(c: ch.ContentShardClient, database: str) -> dict[str, int]:
     rows = await c.query_all(
-        "SELECT name FROM system.tables WHERE database = {d:String} AND NOT is_temporary",
+        "SELECT name, engine FROM system.tables WHERE database = {d:String} AND NOT is_temporary",
         {"d": database},
     )
     counts = {}
     for row in rows:
         table = f"{quote_identifier(database)}.{quote_identifier(row['name'])}"
-        found = await c.query_one(f"SELECT count() AS n FROM {table}")
+        final = " FINAL" if _FOLDING.search(str(row["engine"])) else ""
+        found = await c.query_one(f"SELECT count() AS n FROM {table}{final}")
         counts[str(row["name"])] = int((found or {})["n"])
     return counts
 
