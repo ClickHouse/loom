@@ -20,7 +20,7 @@ import pytest
 from annotated_types import Ge, Le
 
 from scripts.codegen import content_schema
-from server.core import ch, org_quota
+from server.core import ch, content_load, org_quota
 from server.knowledge.app import content_metering as app
 from server.knowledge.app import content_quotas
 from server.knowledge.domain import content_metering as cm
@@ -364,6 +364,108 @@ def test_stored_rows_meter_each_namespace_of_an_org_that_takes_work() -> None:
     assert rows[0]["namespace"] == "docs-1" and rows[0]["hour"] == HOUR.replace(tzinfo=None)
 
 
+def test_chunk_rows_count_each_metered_namespaces_segments_rows() -> None:
+    spaces = _spaces((5, 1, "active", "acme"), (5, 2, "dropping", "acme"), (5, 3, "active", "acme"))
+    segments = [
+        store.TableShare(5, 2, 7, 70),
+        store.TableShare(5, 1, 10, 800),
+        store.TableShare(5, 3, 0, 0),
+    ]
+    rows = app.chunk_rows(segments, spaces, HOUR)
+    assert [(r["ns_id"], r["metric"], r["value"]) for r in rows] == [(1, cm.CHUNKS, 10)]
+    assert (rows[0]["org"], rows[0]["hour"]) == ("acme", HOUR.replace(tzinfo=None))
+
+
+def test_total_rows_count_every_tables_rows_and_leave_out_a_zero() -> None:
+    """The stored total counts the namespaces not metered and the worker's own rows too; a
+    total of 0 is left out, as the table would drop it."""
+    shares = {
+        "segments": [store.TableShare(5, 1, 10, 800), store.TableShare(6, 1, 3, 30)],
+        "metering": [store.TableShare(0, 0, 4, 9)],
+    }
+    rows = app.total_rows(shares, written=120, search_cpu=0, hour=HOUR)
+    assert [(r["org_id"], r["ns_id"], r["metric"], r["value"]) for r in rows] == [
+        (0, 0, content_load.STORED, 839),
+        (0, 0, content_load.WRITTEN, 120),
+    ]
+    assert {r["hour"] for r in rows} == {HOUR.replace(tzinfo=None)}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_shards_usage_reads_the_hours_writes_and_the_newest_metered_cpu() -> None:
+    """Written bytes of the given hour over every namespace; search CPU of the newest hour
+    its marker names, an older hour's left out; the shard's own rows left out."""
+    h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
+    rows = [
+        (5, 1, h1, cm.WRITTEN_BYTES, 40),
+        (6, 1, h1, cm.WRITTEN_BYTES, 2),
+        (5, 1, h2, cm.WRITTEN_BYTES, 1000),
+        (5, 1, HOUR, cm.SEARCH_CPU, 900),
+        (5, 1, h1, cm.SEARCH_CPU, 30),
+        (6, 1, h1, cm.SEARCH_CPU, 5),
+        (0, 0, HOUR, cm.marker(cm.SEARCH_CPU), 1),
+        (0, 0, h1, cm.marker(cm.SEARCH_CPU), 1),
+        (0, 0, h1, content_load.WRITTEN, 77),
+    ]
+    setup = [_ddl("metering"), *(_metering(r) for r in rows)]
+    params = {
+        "cpu_marker": cm.marker(cm.SEARCH_CPU),
+        "written": cm.WRITTEN_BYTES,
+        "cpu": cm.SEARCH_CPU,
+        "written_hour": h1.replace(tzinfo=None),
+    }
+    [found] = clickhouse_local.run(setup, store._SHARD_USAGE, params)
+    assert (int(found["written_bytes"]), int(found["search_cpu_us"])) == (42, 35)
+    # No hour metered and none written: nothing.
+    [empty] = clickhouse_local.run([_ddl("metering")], store._SHARD_USAGE, params)
+    assert (int(empty["written_bytes"]), int(empty["search_cpu_us"])) == (0, 0)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_an_orgs_chunks_are_summed_at_the_newest_hour_of_stored_bytes() -> None:
+    h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
+    rows = [
+        (5, 1, h1, cm.CHUNKS, 100),
+        (5, 1, h2, cm.CHUNKS, 120),
+        (5, 2, h2, cm.CHUNKS, 30),
+        (5, 2, h2, cm.STORED_BYTES, 9000),
+        (0, 0, h1, cm.marker(cm.STORED_BYTES), 1),
+        (0, 0, h2, cm.marker(cm.STORED_BYTES), 1),
+    ]
+    setup = [_ddl("metering"), *(_metering(r) for r in rows)]
+    params = {"stored_marker": cm.marker(cm.STORED_BYTES), "chunks": cm.CHUNKS}
+    found = clickhouse_local.run(setup, store._ORG_CHUNKS, params)
+    assert [(r["org"], int(r["chunks"])) for r in found] == [("acme", 150)]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_placement_reads_the_shards_totals_of_the_newest_stored_hour() -> None:
+    """Every total at the newest hour of a stored total: two rows of one hour sum, a total
+    with no row at that hour, which the table drops at 0, reads 0 rather than an older
+    hour's, and a namespace's rows are not totals."""
+    h1, h2 = HOUR + timedelta(hours=1), HOUR + timedelta(hours=2)
+    rows = [
+        (0, 0, h1, content_load.STORED, 500),
+        (0, 0, h1, content_load.WRITTEN, 70),
+        (0, 0, h1, content_load.SEARCH_CPU, 9),
+        (0, 0, h2, content_load.STORED, 600),
+        (0, 0, h2, content_load.STORED, 5),
+        (0, 0, h2, content_load.SEARCH_CPU, 3),
+        (5, 1, h2, content_load.WRITTEN, 1),
+    ]
+    setup = [_ddl("metering"), *(_metering(r) for r in rows)]
+    params = {
+        "metrics": [content_load.STORED, content_load.WRITTEN, content_load.SEARCH_CPU],
+        "stored": content_load.STORED,
+    }
+    found = clickhouse_local.run(setup, content_load._READ, params)
+    assert {r["metric"]: int(r["value"]) for r in found} == {
+        content_load.STORED: 605,
+        content_load.SEARCH_CPU: 3,
+    }
+    assert clickhouse_local.run([_ddl("metering")], content_load._READ, params) == []
+
+
 def test_search_rows_split_each_statements_cpu_over_the_namespaces_it_read() -> None:
     """To the org of its quota key: all of it to the one namespace its tag names, split by
     chunks over several, and over every one of the org's namespaces on the shard when its
@@ -404,6 +506,10 @@ class Shard:
         self.failing: set[str] = set()
         self.reads: list[tuple[Any, ...]] = []
         self.inserts: list[tuple[list[dict[str, Any]], str]] = []
+        # What the shard's namespaces wrote in an hour and its newest hour's search CPU, and
+        # the hours their reads named.
+        self.usage = (0, 0)
+        self.usage_hours: list[datetime] = []
 
     async def markers(self, c: Any) -> dict[str, datetime]:
         return dict(self.marked)
@@ -426,12 +532,17 @@ class Shard:
         self.reads.append(("cpu", lo))
         return self.cpu
 
+    async def shard_usage(self, c: Any, written_hour: datetime) -> tuple[int, int]:
+        assert c == "writer"
+        self.usage_hours.append(written_hour)
+        return self.usage
+
     async def insert(self, c: Any, rows: list[dict[str, Any]], token: str) -> None:
         ch._check_attempt()
         assert c == "writer"
         self.inserts.append((rows, token))
         for r in rows:
-            if r["org_id"] == 0:
+            if r["metric"].startswith(cm.MARKER_PREFIX):
                 measure = r["metric"].removeprefix(cm.MARKER_PREFIX)
                 self.marked[measure] = r["hour"]
 
@@ -439,7 +550,16 @@ class Shard:
 @pytest.fixture
 def shard(monkeypatch: pytest.MonkeyPatch) -> Iterator[Shard]:
     s = Shard()
-    for name in ("markers", "placements", "tables", "table_shares", "search_cpu", "insert"):
+    names = (
+        "markers",
+        "placements",
+        "tables",
+        "table_shares",
+        "search_cpu",
+        "shard_usage",
+        "insert",
+    )
+    for name in names:
         monkeypatch.setattr(store, name, getattr(s, name))
 
     async def writer(shard: int) -> str:
@@ -475,19 +595,33 @@ def _now(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
 async def test_a_pass_meters_each_due_hour_once_with_its_marker(
     shard: Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each due hour of search CPU, then the hour's stored bytes, each in one insert with
-    its marker under its own token, the chunks the CPU split read reused for the stored
-    bytes; a later pass in the same hour meters nothing and is idle; the next hour's reads
-    the chunks the CPU split needs and every table's bytes, each within the scan bound."""
+    """Each due hour of search CPU, then the hour's stored bytes with the namespaces' chunks
+    and the shard's totals, each in one insert with its marker under its own token, the
+    chunks the CPU split read reused for the stored bytes; a later pass in the same hour
+    meters nothing and is idle; the next hour's reads the chunks the CPU split needs and
+    every table's bytes, each within the scan bound."""
     _now(monkeypatch, HOUR + timedelta(minutes=10))
+    shard.usage = (70, 50)
     result = await app.meter([3])
     assert (result.shards, result.stored_hours, result.search_hours) == (1, 1, 2)
     metrics = [[r["metric"] for r in rows] for rows, _ in shard.inserts]
     assert metrics == [
         [cm.SEARCH_CPU, cm.marker(cm.SEARCH_CPU)],
         [cm.SEARCH_CPU, cm.marker(cm.SEARCH_CPU)],
-        [cm.STORED_BYTES, cm.marker(cm.STORED_BYTES)],
+        [
+            cm.STORED_BYTES,
+            cm.CHUNKS,
+            content_load.STORED,
+            content_load.WRITTEN,
+            content_load.SEARCH_CPU,
+            cm.marker(cm.STORED_BYTES),
+        ],
     ]
+    stored = {r["metric"]: r["value"] for r in shard.inserts[2][0]}
+    assert (stored[cm.CHUNKS], stored[content_load.STORED]) == (4, 400)
+    assert (stored[content_load.WRITTEN], stored[content_load.SEARCH_CPU]) == (70, 50)
+    # The writes read are the hour's before the stored bytes'.
+    assert shard.usage_hours == [HOUR - timedelta(hours=1)]
     tokens = [token for _, token in shard.inserts]
     assert len(set(tokens)) == 3 and all(t.startswith("metering:") for t in tokens)
     hours = [HOUR - timedelta(hours=2), HOUR - timedelta(hours=1)]

@@ -25,6 +25,10 @@ SEARCH_CPU: Final = "search_cpu_us"
 # The namespace's bytes on disk, summed over the shard's tables, at the hour the worker read
 # them: a level.
 STORED_BYTES: Final = "stored_bytes"
+# The namespace's chunks on the shard, its `segments` rows, at the hour the worker read its
+# stored bytes: a level, which the operator's status sums by org
+# (docs/architecture/content-directory.md#dedicated-shards).
+CHUNKS: Final = "chunks"
 # The worker's own row of each hour it metered a measure: `org_id` and `ns_id` 0, which
 # no directory id takes, under `metered:<measure>`, inserted with the hour's rows.
 MARKER_PREFIX: Final = "metered:"

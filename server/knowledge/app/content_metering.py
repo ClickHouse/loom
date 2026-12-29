@@ -12,8 +12,11 @@ org that takes work and whose `placement` row is not dropping or dropped:
   of the org's namespaces there, such as one of private work, whose tag is empty, is split
   so over every one of them;
 - then, once an hour, its bytes on disk summed over the shard's tables, each table's
-  apportioned by the namespace's row share of each part, as the level of the hour it reads
-  them in. An hour whose reads fail is tried again the next hour.
+  apportioned by the namespace's row share of each part, and its chunks, its `segments`
+  rows, as the levels of the hour it reads them in, with the shard's totals that placement
+  reads (`content_load`): every table's bytes, the text bytes written in the hour before and
+  the search CPU of the newest hour metered. An hour whose reads fail is tried again the
+  next hour.
 
 Each table read, including the chunks read for the search CPU split, runs at most
 `content_metering_scan_seconds` and starts only while the pass has that long left. What a
@@ -35,7 +38,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from server.core import ch, content_directory, org_registry
+from server.core import ch, content_directory, content_load, org_registry
 from server.core.datetimes import utc_now
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.store import content_metering as store
@@ -138,6 +141,37 @@ def stored_rows(
     ]
 
 
+def chunk_rows(
+    segments: Sequence[store.TableShare], spaces: _Namespaces, hour: datetime
+) -> list[dict[str, object]]:
+    """The hour's `chunks` rows: one a metered namespace with chunks, its `segments` rows."""
+    return [
+        store.row(
+            s.org_id, s.ns_id, *spaces.names[(s.org_id, s.ns_id)], cm.CHUNKS, s.rows, hour=hour
+        )
+        for s in sorted(segments, key=lambda s: (s.org_id, s.ns_id))
+        if (s.org_id, s.ns_id) in spaces.names and s.rows > 0
+    ]
+
+
+def total_rows(
+    shares: Mapping[str, Sequence[store.TableShare]],
+    written: int,
+    search_cpu: int,
+    hour: datetime,
+) -> list[dict[str, object]]:
+    """The shard's totals of the hour (`content_load`): the bytes of every table's rows,
+    those of namespaces not metered and the worker's own included, `written` and
+    `search_cpu`. A total of 0 is left out, as the table would drop it."""
+    stored = sum(s.bytes for found in shares.values() for s in found)
+    totals = (
+        (content_load.STORED, stored),
+        (content_load.WRITTEN, written),
+        (content_load.SEARCH_CPU, search_cpu),
+    )
+    return [store.row(0, 0, "", "", metric, n, hour=hour) for metric, n in totals if n > 0]
+
+
 def search_rows(
     found: Sequence[store.SearchCpu],
     chunks: Mapping[Key, int],
@@ -229,10 +263,10 @@ async def _meter_stored(
     segments: list[store.TableShare] | None,
     result: Result,
 ) -> bool:
-    """The hour's stored bytes, `segments` as the search CPU split read them, if it did.
-    False, with nothing written, when the pass has too little time left for a table's read
-    (`_has_time`): the tables read by then are kept for the next pass in the hour, and a
-    read that fails ran its whole bound."""
+    """The hour's stored bytes and chunks, with the shard's totals, `segments` as the
+    search CPU split read them, if it did. False, with nothing written, when the pass has
+    too little time left for a table's read (`_has_time`): the tables read by then are kept
+    for the next pass in the hour, and a read that fails ran its whole bound."""
     read_in, shares = _stored_read.pop(shard, (hour, {}))
     if read_in != hour:
         shares = {}
@@ -246,7 +280,13 @@ async def _meter_stored(
             _stored_read[shard] = (hour, shares)
             return False
         shares[table] = await _table_shares(writer, table, settings.content_metering_scan_seconds)
-    rows = [*stored_rows(shares, spaces, hour), store.marker_row(cm.STORED_BYTES, hour)]
+    written, search_cpu = await store.shard_usage(writer, hour - _HOUR)
+    rows = [
+        *stored_rows(shares, spaces, hour),
+        *chunk_rows(shares.get(_CHUNKS, []), spaces, hour),
+        *total_rows(shares, written, search_cpu, hour),
+        store.marker_row(cm.STORED_BYTES, hour),
+    ]
     with ch.checked_attempts(pass_context.check_stop):
         await store.insert(writer, rows, _token(shard, cm.STORED_BYTES, hour))
     result.stored_hours += 1
@@ -323,4 +363,13 @@ async def meter(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-__all__ = ["Result", "meter", "meter_shard", "search_hours", "search_rows", "stored_rows"]
+__all__ = [
+    "Result",
+    "chunk_rows",
+    "meter",
+    "meter_shard",
+    "search_hours",
+    "search_rows",
+    "stored_rows",
+    "total_rows",
+]

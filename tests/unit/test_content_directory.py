@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, grant_cache, naming
+from server.core import content_directory, content_load, content_placement, grant_cache, naming
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
@@ -358,7 +358,8 @@ def test_a_namespaces_writer_leases_name_each_bucket() -> None:
 
 class _Conn:
     """A transaction's connection over registry rows: the statements `_pick` and
-    `register_shard` send."""
+    `register_shard` send. Every warehouse a statement names is registered with the writer
+    and search services."""
 
     def __init__(self, shards: Sequence[Shard] = (), warehouses: Sequence[str] = ()) -> None:
         self.shards = list(shards)
@@ -366,6 +367,8 @@ class _Conn:
         self.inserted: list[tuple[Any, ...]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.content_warehouses" in sql:
+            return [{**_warehouse_row([WRITER, SEARCH]), "warehouse": name} for name in args[0]]
         if "WHERE warehouse = $1" in sql:
             return [vars(s) for s in self.shards if s.warehouse == args[0]]
         assert "kind = 'pooled'" in sql
@@ -418,17 +421,90 @@ async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
     assert await content_directory.serving_shards() == [1, 3]
 
 
-async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
+Load = content_load.Load
+
+
+@pytest.fixture
+def loads(monkeypatch: pytest.MonkeyPatch) -> dict[int, Load | Exception]:
+    """Each shard's newest totals as placement reads them, by shard (none read: 0), or the
+    error its read raises; the shards read are recorded under key 0."""
+    found: dict[int, Any] = {0: []}
+
+    async def load(shard: Shard, warehouse: Warehouse | None) -> Load:
+        assert warehouse is not None and warehouse.name == shard.warehouse
+        found[0].append(shard.shard)
+        got = found.get(shard.shard, Load())
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    monkeypatch.setattr(content_directory, "_load", load)
+    return found
+
+
+async def test_place_takes_the_orgs_dedicated_shard_first(loads: dict[int, Any]) -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
+    # One candidate: no load is read.
+    assert loads[0] == []
     # Never another org's dedicated shard: an org with none goes to a pooled one.
     assert (await content_directory._pick(conn, "initech", None)).shard == 1
+    assert loads[0] == [1, 2]
 
 
-async def test_with_no_metering_place_takes_the_first_pooled_shard() -> None:
+async def test_with_no_metering_place_takes_the_first_pooled_shard(loads: dict[int, Any]) -> None:
     assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 1
     with pytest.raises(ShardRefused, match="no active content shard"):
         await content_directory._pick(_Conn(), "initech", None)
+
+
+async def test_place_takes_the_candidate_with_the_most_free_capacity(
+    loads: dict[int, Any],
+) -> None:
+    """Of the pooled shards, or of an org's dedicated shards, the least used takes the
+    namespace: by stored bytes against its target, or by its share of the writes or of the
+    search CPU."""
+    conn = _Conn(SHARDS)
+    loads[1] = Load(stored_bytes=1 << 29)
+    assert (await content_directory._pick(conn, "initech", None)).shard == 2
+    # Shard 2 holds less, but takes nine tenths of the writes.
+    loads[2] = Load(stored_bytes=1 << 28, written_bytes=900)
+    loads[1] = Load(stored_bytes=1 << 29, written_bytes=100)
+    assert (await content_directory._pick(conn, "initech", None)).shard == 1
+    # And the search CPU counts as the writes do.
+    loads[2] = Load(stored_bytes=1 << 28, search_cpu_us=10)
+    loads[1] = Load(stored_bytes=1 << 28, search_cpu_us=90)
+    assert (await content_directory._pick(conn, "initech", None)).shard == 2
+    dedicated = (*SHARDS, _shard(5, "dedicated", "acme", "w2"))
+    loads[3] = Load(stored_bytes=1 << 29)
+    assert (await content_directory._pick(_Conn(dedicated), "acme", None)).shard == 5
+
+
+async def test_a_shard_whose_load_is_unread_is_passed_over(loads: dict[int, Any]) -> None:
+    """A candidate that does not answer is passed over; with none answering, the first
+    one's failure refuses the placement."""
+    loads[1] = BackendUnavailableError("shard 1 did not answer")
+    loads[2] = Load(stored_bytes=1 << 29)
+    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 2
+    loads[2] = BackendUnavailableError("shard 2 did not answer")
+    with pytest.raises(BackendUnavailableError, match="shard 1 did not answer"):
+        await content_directory._pick(_Conn(SHARDS), "initech", None)
+
+
+def test_a_shards_use_is_the_largest_of_its_fractions() -> None:
+    rank = content_load.by_free_capacity
+    assert rank([(2, 100, Load()), (1, 100, Load())]) == [1, 2]
+    assert rank([(1, 100, Load(stored_bytes=60)), (2, 100, Load(stored_bytes=40))]) == [2, 1]
+    # 50 of 100 is fuller than 60 of 1,000.
+    assert rank([(1, 100, Load(stored_bytes=50)), (2, 1000, Load(stored_bytes=60))]) == [2, 1]
+    # Three quarters of the writes outweigh six tenths of the target.
+    busy = Load(stored_bytes=10, written_bytes=3)
+    assert rank([(1, 100, busy), (2, 100, Load(stored_bytes=60, written_bytes=1))]) == [2, 1]
+    cpu = Load(stored_bytes=10, search_cpu_us=3)
+    assert rank([(1, 100, cpu), (2, 100, Load(stored_bytes=60, search_cpu_us=1))]) == [2, 1]
+    # A shard past its target is the fullest whatever the others' shares.
+    full = Load(stored_bytes=120)
+    assert rank([(1, 100, full), (2, 100, Load(written_bytes=1, search_cpu_us=1))]) == [2, 1]
 
 
 async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:
@@ -1014,6 +1090,7 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
 # until it is pinned here with the role its statements need.
 CALLER_ROLES = {
     ("server/core/content_directory.py", "_refuse_held"): "writer",
+    ("server/core/content_directory.py", "_load"): "writer",
     ("server/core/content_directory.py", "writer_client"): "writer",
     ("server/core/content_directory.py", "search_client"): "search",
     ("server/core/content_placement.py", "insert_placement"): "writer",
@@ -1026,6 +1103,8 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_read"): "writer",
+    ("server/knowledge/app/content_shard_add.py", "add"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
@@ -1091,6 +1170,7 @@ _RAW = {"content_shard_client", "ContentShardClient", "apply_at"}
 RAW_CLIENTS = {
     ("server/core/ch.py", "content_shard_client"),
     ("server/core/content_directory.py", "_refuse_held"),
+    ("server/core/content_directory.py", "_load"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.
@@ -1102,6 +1182,8 @@ RAW_CLIENTS = {
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
+    # A shard's registration makes its tables before the shard is registered.
+    ("server/knowledge/app/content_shard_add.py", "add"),
 }
 
 
@@ -1156,13 +1238,17 @@ def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolve
     assert set(_server_calls(_RAW)) == RAW_CLIENTS
 
 
-def test_only_a_restore_applies_the_shard_schema() -> None:
-    """Of the server, only a shard's restore imports the shard schema's runner, for the
-    database it restored from a backup an older build may have taken; no boot makes a
-    content database, and the switch to content shards adds its caller."""
+def test_only_a_restore_and_a_registration_apply_the_shard_schema() -> None:
+    """Of the server, only a shard's restore, for the database it restored from a backup an
+    older build may have taken, and a shard's registration, for the database it registers,
+    import the shard schema's runner; no boot makes a content database, and the switch to
+    content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == {"server/knowledge/app/content_restore.py"}
+    assert importers == {
+        "server/knowledge/app/content_restore.py",
+        "server/knowledge/app/content_shard_add.py",
+    }

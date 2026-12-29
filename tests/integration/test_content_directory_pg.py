@@ -17,12 +17,15 @@ import json
 import os
 import sys
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
 
 from server.core import (
+    ch,
     content_directory,
+    content_load,
     content_placement,
     leases,
     namespace_creation,
@@ -32,6 +35,8 @@ from server.core import (
 )
 from server.core.content_directory import NamespaceNotPlaced, ShardRefused
 from server.core.errors import ErasureRunningError
+from server.knowledge.app import content_shard_add
+from server.knowledge.store import content_metering as store
 from server.knowledge.store import pg_knowledge_mirrors
 from server.settings import settings
 from tests.integration._content_shards import SEARCH_REPLICAS, Shards, own_shards
@@ -177,6 +182,112 @@ async def test_place_takes_the_dedicated_shard_first_and_refuses_another_orgs(
         async with content_directory.writing() as w:
             warehouse = (await content_directory.get_shard(shards.dedicated)).warehouse
             await content_directory.register_shard(w, "dedicated", other, warehouse, "x_db", 1)
+
+
+async def _drop_database(shards: Shards, database: str) -> None:
+    host, _, port = shards.writer.rpartition(":")
+    admin = ch.ContentShardClient(host, int(port), "default")
+    await admin.connect_once()
+    try:
+        await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+    finally:
+        await admin.disconnect()
+
+
+async def _tables(shard: int) -> set[str]:
+    client = await content_directory.writer_client(shard)
+    rows = await client.query_all(
+        "SELECT name FROM system.tables WHERE database = currentDatabase()"
+    )
+    return {str(r["name"]) for r in rows}
+
+
+async def test_shard_add_registers_a_new_warehouse_the_shards_tables_and_the_shard_once(
+    shards: Shards,
+) -> None:
+    """A dedicated shard of a new warehouse: the warehouse row, the shard's tables, then
+    the shard, which the org's next namespace starts on while another org's goes pooled;
+    a rerun registers nothing."""
+    org = unique_org("cd-shard-add")
+    prefix = shards.databases[0].rpartition("_")[0]
+    warehouse, database = f"{prefix}-own", f"{prefix}_own"
+    shard = 0
+    try:
+        run = await content_shard_add.plan(warehouse, database, org=org, writer=shards.writer)
+        assert (run.kind, run.org, run.new_warehouse, run.shard, run.target_bytes) == (
+            "dedicated",
+            org,
+            True,
+            0,
+            settings.content_shard_target_bytes,
+        )
+        shard = (await content_shard_add.add(run)).shard
+        assert await content_directory.get_warehouse(warehouse) == content_directory.Warehouse(
+            warehouse, shards.writer, shards.writer
+        )
+        assert [
+            tuple(r)
+            for r in await shards.fetch(
+                "SELECT shard, kind, org, database, state, target_bytes FROM loom.content_shards "
+                "WHERE warehouse = $1",
+                warehouse,
+            )
+        ] == [(shard, "dedicated", org, database, "active", run.target_bytes)]
+        # Every table the fixture's shards have, which the content migrations made.
+        assert await _tables(shard) == await _tables(shards.pooled[0])
+        again = await content_shard_add.plan(warehouse, database, org=org)
+        assert (again.shard, again.new_warehouse) == (shard, False)
+        assert await content_shard_add.add(again) == again
+        assert (
+            len(
+                await shards.fetch(
+                    "SELECT 1 FROM loom.content_shards WHERE warehouse = $1", warehouse
+                )
+            )
+            == 1
+        )
+        assert (await _place(org, "team")).shard_ids() == (shard,)
+        other = unique_org("cd-shard-add-other")
+        assert (await _place(other, "team")).shard_ids() == (shards.pooled[0],)
+        with pytest.raises(ShardRefused, match="dedicated to another org"):
+            await _place(other, "second", shard=shard)
+    finally:
+        if shard:
+            await shards.fetch(
+                "UPDATE loom.content_shards SET state = 'closed' WHERE shard = $1", shard
+            )
+        await _drop_database(shards, database)
+
+
+async def _totals(shard: int, hour: datetime, **metrics: int) -> None:
+    client = await content_directory.writer_client(shard)
+    rows = [store.row(0, 0, "", "", metric, n, hour=hour) for metric, n in metrics.items()]
+    await client.insert("metering", rows)
+
+
+async def test_a_new_namespace_goes_on_the_pooled_shard_with_the_most_free_capacity(
+    shards: Shards,
+) -> None:
+    """Each pooled shard's use is the largest of its stored bytes over its target and its
+    shares of the pooled shards' written bytes and search CPU, at the newest hour of its
+    totals; the least used takes the namespace."""
+    a, b = shards.pooled
+    hour = datetime(2001, 2, 3, 4, tzinfo=UTC)
+    target = (await content_directory.get_shard(a)).target_bytes
+    # An older hour, which would fill b, is not read.
+    await _totals(b, hour - timedelta(hours=1), **{content_load.STORED: target})
+    await _totals(a, hour, **{content_load.STORED: target // 2})
+    await _totals(b, hour, **{content_load.STORED: target // 4})
+    org = unique_org("cd-capacity")
+    assert (await _place(org, "stored")).shard_ids() == (b,)
+    # b writes nine tenths of the bytes written: a, half full, takes the next.
+    await _totals(a, hour, **{content_load.WRITTEN: 100})
+    await _totals(b, hour, **{content_load.WRITTEN: 900})
+    assert (await _place(org, "written")).shard_ids() == (a,)
+    # a runs 95% of the search CPU.
+    await _totals(a, hour, **{content_load.SEARCH_CPU: 950})
+    await _totals(b, hour, **{content_load.SEARCH_CPU: 50})
+    assert (await _place(org, "searched")).shard_ids() == (b,)
 
 
 async def test_ids_carry_the_cells_number_and_are_never_reused(
