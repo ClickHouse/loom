@@ -27211,7 +27211,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       decisions reads it, so its assignment of such a source, or a person's declaration of
       `none` on it, can clear the due stamp N stored (`_unneeded_cleared`,
       `collection_wide_ack.acknowledge`), and N stamps the source again at its next commit
-      that N serves. N-1's commit model ignores `table_contract.acl_columns` and does not
+      that N serves. N's source card names that declaration beside Renew for a due source
+      that declares `none`, the way out once its card no longer needs the acknowledgement,
+      and a person who follows it while N-1 serves may clear the stamp on N-1 as above.
+      N-1's commit model ignores `table_contract.acl_columns` and does not
       name it in `ignored_args`, which lists top-level keys only, and N-1 stores the
       contract of a turn's last commit alone, as N does without that key. An N-1 worker
       reports nothing, and N reads an empty `acl_columns` as nothing reported
@@ -27228,8 +27231,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       acknowledgement of a table source that declares `none` (an update's dry run 422
       `nothing_to_preview`, a hash 422 `nothing_to_acknowledge`), so from the mark such a
       source whose profile reads none of the access columns is withheld from that worker's
-      first commit until an admin renews it on its card; one declared `per_item` in its
-      assignment beforehand holds the acknowledgement that assignment's review stored, and
+      first commit until an admin renews it on its card; one declared `per_item`
+      beforehand holds the acknowledgement stored with that declaration, by an admin's
+      update with the dry run's hash (`collection_wide_ack.acknowledge`) or by a person's
+      assignment of a source that person assigned (`collection_wide_ack.register`), and
       the report stamps nothing (`_unacknowledged`). Builds that cannot be read refuse
       such a commit, and such an update without a valid hash, with a retryable 503
       (`fleet_unread`), and nothing is written. N-1 reports
@@ -27281,7 +27286,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's follow-up,
       `frontend/src/flows/AssignedSourceEdit.test.tsx` and
       `frontend/src/flows/sourceDetail/Acknowledgement.test.tsx` a mapped spec's forms and
-      Renew, and `source_worker/tests/test_table_reader.py` and
+      Renew and the card's declaration of `none` beside Renew, and `source_worker/tests/test_table_reader.py` and
       `source_worker/tests/test_table_contract.py` the worker's report in every commit and
       before the first upload; the mixed-version gate does not check this rule.
 

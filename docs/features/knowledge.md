@@ -4281,14 +4281,21 @@ acknowledged is withheld, with no grace period, whatever it declared, until a pe
 acknowledges it, so none of the turn's copies reaches every reader first; a value the
 server does not know counts as reading none, an empty one reports nothing, and a later
 turn whose profile reads them again leaves the source withheld until a person
-acknowledges it or declares `none`. Until every live process runs the build that keeps
-acknowledgements, the source is due with no deadline instead; after that the stamp pass
+acknowledges it. Until every live process runs the build that keeps acknowledgements, the
+source is due with no deadline instead; after that the stamp pass
 gives it the grace period's deadline from its card, and its worker's next such commit
 withholds it. While the versions the live processes run cannot be read, that commit is
 refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`) and nothing is
 written. A card that cannot be read refuses the commit that would record it, and the
 registrations and declarations that read it, so no decision is made without it. A turn
-from a worker that reports nothing leaves the declaration to decide.
+from a worker that reports nothing, such as one of an older build, leaves the card as it
+is: the card keeps what a worker last recorded there, and a source whose card records
+nothing is decided by its declaration. A source withheld for ignored access columns that
+declares `none` and reads no mail takes no acknowledgement once a later turn reads them
+again, so its update's dry run, and so its card's **Renew**, answers 422
+`nothing_to_preview`. A person with the admin role ends its withhold by declaring `none`
+again, as the card's banner says beside **Renew**:
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`.
 
 No acknowledgement can be given ahead of that first report to a table source that
 declares `none`, since until then it takes none: its update's dry run answers 422
@@ -4298,9 +4305,15 @@ such a source whose profile reads none of them is withheld from that worker's fi
 commit until an admin acknowledges it with **Renew** on its card.
 `loom worklist --namespace <ns> --kind acknowledgement_due` lists it, as does the
 dashboard's Worklist card, and its card's banner says it is withheld. A source whose
-table holds access columns can instead be declared `per_item` in its **Edit
-assignment** beforehand: the review asks for the acknowledgement and the save stores it,
-so the first report withholds nothing.
+table holds access columns can instead be declared `per_item` beforehand, which stores
+the acknowledgement with the declaration, so the first report withholds nothing: an admin
+runs
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+then the same command without `--dry-run` and with `--collection-wide-ack` and the
+printed hash. A person who assigned the source can instead declare it in its **Edit
+assignment**, whose review asks for the acknowledgement and whose save stores it; an
+assignment by a bot or a service account stores none, so one that declares `per_item`
+leaves the source withheld until a person acknowledges it.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers

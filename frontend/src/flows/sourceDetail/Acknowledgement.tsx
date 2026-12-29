@@ -18,8 +18,10 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * acknowledgement the declaration needs; one that has shows its declaration, who made it
  * and when. A source running a mapped spec declares nothing: Renew acknowledges it.
  * A due source names its deadline in a banner every reader sees, and one past it is
- * withheld: the banner says it serves nothing until an admin acts. Any other source shows
- * no row.
+ * withheld: the banner says it serves nothing until an admin acts. One that declares
+ * `none` takes the acknowledgement only for what its card says, which the rule does not
+ * carry, so its banner also names the declaration that ends a stamp it no longer takes
+ * once Renew finds nothing to acknowledge. Any other source shows no row.
  */
 export function Acknowledgement({
   org,
@@ -50,6 +52,12 @@ export function Acknowledgement({
   if (!rule || !state || (!rule.acknowledged_at && !admin && !banner)) return null;
   // A withheld worker source with no declaration waits for that first, which Renew cannot give.
   const undeclared = state === "declaration_due" || (state === "withheld" && declares && !rule.upstream_rights);
+  // Its card (mail, ignored access columns) may no longer say it needs the acknowledgement:
+  // a stamp left then takes none, and only a declaration of `none` again ends it.
+  const redeclare =
+    declares && rule.upstream_rights === "none"
+      ? `loom knowledge source update --namespace ${namespace} --name ${name} --upstream-rights none`
+      : "";
   const renew = async () => {
     setBusy(true);
     setError(null);
@@ -78,7 +86,7 @@ export function Acknowledgement({
         <Alert
           role="status"
           state={state === "withheld" ? "danger" : "warning"}
-          text={bannerWords(rule, state === "withheld", undeclared)}
+          text={bannerWords(rule, state === "withheld", undeclared, redeclare)}
         />
       )}
       <span>{acknowledgementWords(rule, state, undeclared)}</span>
@@ -94,12 +102,16 @@ export function Acknowledgement({
 }
 
 /** The banner of a source with a deadline: by when it must be acknowledged or declared,
- *  or, past it, since when it is withheld; and what keeps it serving. */
-function bannerWords(rule: AccessRule, withheld: boolean, undeclared: boolean): string {
+ *  or, past it, since when it is withheld; and what keeps it serving, with `redeclare`,
+ *  the command that declares `none` again, for a source that declares it. */
+function bannerWords(rule: AccessRule, withheld: boolean, undeclared: boolean, redeclare: string): string {
   const due = rule.acknowledgement_due_at ? listTimeTitle(rule.acknowledgement_due_at) : "";
+  const renews = "an admin renews its acknowledgement";
   const act = undeclared
     ? "its upstream rights are declared in Edit assignment"
-    : "an admin renews its acknowledgement";
+    : redeclare
+      ? `${renews} or, where Renew finds nothing to acknowledge, declares its upstream rights again with \`${redeclare}\``
+      : renews;
   if (!withheld) {
     return `${undeclared ? "Declaration" : "Acknowledgement"} due by ${due}: from then it serves nothing until ${act}.`;
   }

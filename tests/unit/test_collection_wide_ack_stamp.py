@@ -300,7 +300,7 @@ def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamp
     plan = assigned_sources._Plan("wiki", wider, created=False, changed=True, held=held)
     sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
     after, _ = asyncio.run(
-        assigned_sources._acknowledged(plan, sent, mail=None, held_mail=None, acl=False)
+        assigned_sources._acknowledged(plan, sent, card=cwa.CardSays(), held_card=cwa.CardSays())
     )
     assert cwa.state(after.row) == "ack_due" and not after.row.ack_due_at
     registry = _Registry(monkeypatch, [after.row])

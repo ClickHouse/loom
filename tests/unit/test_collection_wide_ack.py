@@ -1333,29 +1333,31 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     plan = assigned_sources._Plan("wiki", acked, created=False, changed=False, held=acked)
     resent: Any = SimpleNamespace(upstream_rights="per_item", collection_wide_ack=None)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=None, held_mail=None, acl=False
+        plan, resent, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
     declined: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
     with pytest.raises(AuthInsufficientError) as refused:
-        await assigned_sources._acknowledged(plan, declined, mail=None, held_mail=None, acl=False)
+        await assigned_sources._acknowledged(
+            plan, declined, card=cwa.CardSays(), held_card=cwa.CardSays()
+        )
     assert refused.value.extra["refused_action"] == "upstream_rights"
     monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
     after, registered = await assigned_sources._acknowledged(
-        plan, declined, mail=None, held_mail=None, acl=False
+        plan, declined, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert after.changed and after.row.upstream_rights["value"] == "none"
     assert not after.row.collection_wide_ack and not after.row.ack_due_at
     # Its mail still needs one: the acknowledgement stays.
     after, _ = await assigned_sources._acknowledged(
-        plan, declined, mail=_HELP, held_mail=_HELP, acl=False
+        plan, declined, card=cwa.CardSays(_HELP), held_card=cwa.CardSays(_HELP)
     )
     assert after.row.collection_wide_ack["reader_count"] == 3
     # A source a bot stored due, holding no acknowledgement, is cleared of its stamp too.
     due = _assigned(upstream_rights={"value": "per_item"}, ack_due_at="2026-02-01T00:00:00")
     plan = assigned_sources._Plan("wiki", due, created=False, changed=False, held=due)
     after, registered = await assigned_sources._acknowledged(
-        plan, declined, mail=None, held_mail=None, acl=False
+        plan, declined, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], True, "")
     assert after.row.upstream_rights["value"] == "none"
@@ -1377,11 +1379,13 @@ async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowled
     resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
-        await assigned_sources._acknowledged(plan, resent, mail=_HELP, held_mail=None, acl=False)
+        await assigned_sources._acknowledged(
+            plan, resent, card=cwa.CardSays(_HELP), held_card=cwa.CardSays()
+        )
     assert refused.value.extra["reason"] == "acknowledgement_required"
     _gate(monkeypatch, person=False, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=_HELP, held_mail=None, acl=False
+        plan, resent, card=cwa.CardSays(_HELP), held_card=cwa.CardSays()
     )
     assert after.changed and after.row.ack_due_at and not after.row.collection_wide_ack
     assert [(a.field, a.reason) for a in registered.applied] == [
@@ -1389,7 +1393,7 @@ async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowled
     ]
     _gate(monkeypatch, person=True, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=_HELP, held_mail=_HELP, acl=False
+        plan, resent, card=cwa.CardSays(_HELP), held_card=cwa.CardSays(_HELP)
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
 
@@ -1416,11 +1420,13 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
-        await assigned_sources._acknowledged(plan, resent, mail=None, held_mail=None, acl=False)
+        await assigned_sources._acknowledged(
+            plan, resent, card=cwa.CardSays(), held_card=cwa.CardSays()
+        )
     assert refused.value.extra["reason"] == "acknowledgement_required"
     _gate(monkeypatch, person=False, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=None, held_mail=None, acl=False
+        plan, resent, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert cwa.state(after.row) == "withheld" and after.row.collection_wide_ack == ack
     assert [(a.field, a.reason) for a in registered.applied] == [
@@ -1430,7 +1436,7 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     # acknowledgement it outgrew dropped, so the first stamp pass after the mark sets one.
     _gate(monkeypatch, person=False, keeping=False)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=None, held_mail=None, acl=False
+        plan, resent, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "") and after.changed
     assert cwa.state(after.row) == "ack_due" and cwa._due_unstamped(after.row, by_card=False)
@@ -1440,7 +1446,7 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     narrower = assigned_sources._Plan("wiki", held, created=False, changed=True, held=plan.row)
     _gate(monkeypatch, person=True, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        narrower, resent, mail=None, held_mail=None, acl=False
+        narrower, resent, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert (registered.applied, after.row.ack_due_at) == ([], "")
 
@@ -1464,14 +1470,14 @@ async def test_an_assignments_preview_states_the_acknowledgement_its_write_store
         carried = assigned_sources._carried(plan)
         row = cwa.declared(carried, rights)
         shown = await assigned_sources._as_stored(
-            plan, carried, row, mail=mail, held_mail=None, acl=False
+            plan, carried, row, card=cwa.CardSays(mail), held_card=cwa.CardSays()
         )
         return cwa.state(shown, by_card=mail is not None)
 
     async def written(plan: Any, mail: MailConfig | None = None) -> Any:
         sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
         after, _ = await assigned_sources._acknowledged(
-            plan, sent, mail=mail, held_mail=None, acl=False
+            plan, sent, card=cwa.CardSays(mail), held_card=cwa.CardSays()
         )
         return cwa.state(after.row, by_card=mail is not None)
 
@@ -1878,14 +1884,14 @@ async def test_an_assignment_counts_ignored_access_columns_beside_the_mail_it_wr
     _gate(monkeypatch, person=False, keeping=True)
     # The call removes the mail; the access columns still need the acknowledgement.
     after, registered = await assigned_sources._acknowledged(
-        plan, sent, mail=None, held_mail=said.mail, acl=said.ignores_acl
+        plan, sent, card=said._replace(mail=None), held_card=said
     )
     assert cwa.withheld(after.row)
     assert [(a.field, a.reason) for a in registered.applied] == [
         ("collection_wide_ack", "acknowledgement_due")
     ]
     after, registered = await assigned_sources._acknowledged(
-        plan, sent, mail=None, held_mail=said.mail, acl=False
+        plan, sent, card=cwa.CardSays(), held_card=cwa.CardSays(said.mail)
     )
     assert not cwa.withheld(after.row) and registered.applied == []
 
@@ -1947,7 +1953,7 @@ async def test_a_mapped_spec_takes_no_upstream_rights(
     sent: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
     _gate(monkeypatch, person=False, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        made, sent, mail=None, held_mail=None, acl=False
+        made, sent, card=cwa.CardSays(), held_card=cwa.CardSays()
     )
     assert after.row.upstream_rights == {} and cwa.withheld(after.row)
     assert [(a.field, a.requested, a.reason) for a in registered.applied] == [
@@ -1956,7 +1962,9 @@ async def test_a_mapped_spec_takes_no_upstream_rights(
     ]
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
-        await assigned_sources._acknowledged(made, sent, mail=None, held_mail=None, acl=False)
+        await assigned_sources._acknowledged(
+            made, sent, card=cwa.CardSays(), held_card=cwa.CardSays()
+        )
     assert refused.value.extra["reason"] == "acknowledgement_required"
     assert cwa.declared(_mapped(), "per_item") == _mapped()
     with pytest.raises(BadConfigError) as rights:
@@ -1985,12 +1993,12 @@ async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
         await assigned_sources._acknowledged(
-            plan, resent, mail=_HELP_SALES, held_mail=_HELP, acl=False
+            plan, resent, card=cwa.CardSays(_HELP_SALES), held_card=cwa.CardSays(_HELP)
         )
     assert refused.value.extra["reason"] == "acknowledgement_required"
     _gate(monkeypatch, person=False, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=_HELP_SALES, held_mail=_HELP, acl=False
+        plan, resent, card=cwa.CardSays(_HELP_SALES), held_card=cwa.CardSays(_HELP)
     )
     assert cwa.state(after.row, by_card=True) == "withheld" and after.row.collection_wide_ack == ack
     assert [(a.field, a.reason) for a in registered.applied] == [
@@ -1998,26 +2006,26 @@ async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again
     ]
     row = assigned_sources._carried(plan)
     stored = await assigned_sources._as_stored(
-        plan, row, row, mail=_HELP_SALES, held_mail=_HELP, acl=False
+        plan, row, row, card=cwa.CardSays(_HELP_SALES), held_card=cwa.CardSays(_HELP)
     )
     assert cwa.state(stored, by_card=True) == "withheld"
     _gate(monkeypatch, person=False, keeping=False)
     after, _ = await assigned_sources._acknowledged(
-        plan, resent, mail=_HELP_SALES, held_mail=_HELP, acl=False
+        plan, resent, card=cwa.CardSays(_HELP_SALES), held_card=cwa.CardSays(_HELP)
     )
     assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "")
     assert cwa.state(after.row, by_card=True) == "ack_due"
     stored = await assigned_sources._as_stored(
-        plan, row, row, mail=_HELP_SALES, held_mail=_HELP, acl=False
+        plan, row, row, card=cwa.CardSays(_HELP_SALES), held_card=cwa.CardSays(_HELP)
     )
     assert cwa.state(stored, by_card=True) == "ack_due"
     _gate(monkeypatch, person=True, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=_HELP, held_mail=_HELP_SALES, acl=False
+        plan, resent, card=cwa.CardSays(_HELP), held_card=cwa.CardSays(_HELP_SALES)
     )
     assert (registered.applied, after.row.ack_due_at) == ([], "")
     stored = await assigned_sources._as_stored(
-        plan, row, row, mail=_HELP, held_mail=_HELP_SALES, acl=False
+        plan, row, row, card=cwa.CardSays(_HELP), held_card=cwa.CardSays(_HELP_SALES)
     )
     assert cwa.state(stored, by_card=True) == "ok"
 

@@ -901,11 +901,7 @@ async def handle_knowledge_source_worker_assign(
         await _require_switch_writable(plan, mined)
         held = await _held_card(plan, stored)
         plan, ack = await _acknowledged(
-            plan,
-            input,
-            mail=mail.after or held.mail,
-            held_mail=held.mail,
-            acl=held.ignores_acl,
+            plan, input, card=_card_after(held, mail.after), held_card=held
         )
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
@@ -1130,6 +1126,15 @@ async def _held_card(plan: _Plan, stored: CardRow | None) -> collection_wide_ack
     )
 
 
+def _card_after(
+    held: collection_wide_ack.CardSays, mail: MailConfig | None
+) -> collection_wide_ack.CardSays:
+    """What the source's card says after an assignment, `held` before it: the mail fields
+    the call writes (`mail`), else those `held` names, and the access columns as `held`
+    records them, which an assignment never writes."""
+    return held._replace(mail=mail or held.mail)
+
+
 def _carried(plan: _Plan) -> KnowledgeSource:
     """The plan's row with the held source's acknowledgement, declaration and due stamp,
     which an assignment encoded again from what it sends does not carry."""
@@ -1145,21 +1150,20 @@ async def _acknowledged(
     plan: _Plan,
     input: WorkerAssignFields,
     *,
-    mail: MailConfig | None,
-    held_mail: MailConfig | None,
-    acl: bool,
+    card: collection_wide_ack.CardSays,
+    held_card: collection_wide_ack.CardSays,
 ) -> tuple[_Plan, collection_wide_ack.Registered]:
     """`plan` with the acknowledgement rule applied (`collection_wide_ack.register`) where
     the assignment asks for it (`_asks`): the row carries the held source's
     acknowledgement fields, the declaration sent, and the acknowledgement or the due stamp
-    the rule decides. `mail` and `held_mail` are the mail fields the source's card names
-    after the assignment and before it, and `acl` whether it records a table profile that
-    ignores the access columns (`collection_wide_ack.CardSays`), which an assignment
-    never changes. A source that needs neither an acknowledgement nor a declaration (its
-    declaration, its mail or its access changed) drops the acknowledgement and the due
-    stamp it holds. A source that runs a mapped spec stores no declaration, and `applied`
-    names the one sent as ignored (`mapped_spec`). A changed field makes the plan write the
-    row."""
+    the rule decides. `card` and `held_card` are what the source's card says after the
+    assignment and before it (`collection_wide_ack.CardSays`, `_card_after`): its mail
+    fields, and whether it records a table profile that ignores the access columns, which
+    an assignment never changes. A source that needs neither an acknowledgement nor a
+    declaration (its declaration, its mail or its access changed) drops the
+    acknowledgement and the due stamp it holds. A source that runs a mapped spec stores no
+    declaration, and `applied` names the one sent as ignored (`mapped_spec`). A changed
+    field makes the plan write the row."""
     carried = _carried(plan)
     row = collection_wide_ack.declared(carried, input.upstream_rights)
     ignored = (
@@ -1176,15 +1180,15 @@ async def _acknowledged(
     )
     _require_declarer(carried, row)
     sent = input.collection_wide_ack
-    asks = _asks(plan, carried, row, sent=sent, mail=mail, held_mail=held_mail, acl=acl)
-    row = _unneeded_cleared(row, by_card=mail is not None or acl)
+    asks = _asks(plan, carried, row, sent=sent, card=card, held_card=held_card)
+    row = _unneeded_cleared(row, by_card=card.needs)
     registered = (
         await collection_wide_ack.register(
             row,
             sent=sent,
-            needs=exposure.needs_ack(row, {}, by_card=mail is not None or acl),
+            needs=exposure.needs_ack(row, {}, by_card=card.needs),
             declaration_missing=exposure.needs_declaration(row),
-            mailboxes=named_mailboxes(mail),
+            mailboxes=named_mailboxes(card.mail),
         )
         if asks
         else collection_wide_ack.Registered(row, [])
@@ -1216,18 +1220,17 @@ def _asks(
     row: KnowledgeSource,
     *,
     sent: str | None,
-    mail: MailConfig | None,
-    held_mail: MailConfig | None,
-    acl: bool,
+    card: collection_wide_ack.CardSays,
+    held_card: collection_wide_ack.CardSays,
 ) -> bool:
     """Whether the assignment of `plan` asks for the acknowledgement rule on `row`,
     `carried` with the declaration sent made: where it makes the source, widens who reads
     it, changes its declaration, sends an acknowledgement (`sent`), adds a root to what an
     acknowledged source exposes (`collection_wide_ack.outgrown`, a mailbox for a mail
     source) or makes it need the acknowledgement the held source did not (the mail it
-    adds). `mail` and `held_mail` are the mail fields the source's card names after the
-    assignment and before it, and `acl` whether it ignores the access columns. A
-    declaration the source holds already asks nothing, so a re-send keeps its state."""
+    adds). `card` and `held_card` are what the source's card says after the assignment
+    and before it. A declaration the source holds already asks nothing, so a re-send
+    keeps its state."""
     if plan.created or row is not carried or sent is not None:
         return True
     if plan.switch is not None and plan.switch.way == "widen":
@@ -1235,13 +1238,13 @@ def _asks(
     held = plan.held
     if held is not None and collection_wide_ack.outgrown(
         held,
-        _unneeded_cleared(row, by_card=mail is not None or acl),
-        held_mailboxes=named_mailboxes(held_mail),
-        mailboxes=named_mailboxes(mail),
+        _unneeded_cleared(row, by_card=card.needs),
+        held_mailboxes=named_mailboxes(held_card.mail),
+        mailboxes=named_mailboxes(card.mail),
     ):
         return True
-    needed = held is not None and exposure.needs_ack(held, {}, by_card=held_mail is not None or acl)
-    return exposure.needs_ack(row, {}, by_card=mail is not None or acl) and not needed
+    needed = held is not None and exposure.needs_ack(held, {}, by_card=held_card.needs)
+    return exposure.needs_ack(row, {}, by_card=card.needs) and not needed
 
 
 def _unneeded_cleared(row: KnowledgeSource, *, by_card: bool) -> KnowledgeSource:
@@ -1257,42 +1260,38 @@ async def _as_stored(
     carried: KnowledgeSource,
     row: KnowledgeSource,
     *,
-    mail: MailConfig | None,
-    held_mail: MailConfig | None,
-    acl: bool,
+    card: collection_wide_ack.CardSays,
+    held_card: collection_wide_ack.CardSays,
 ) -> KnowledgeSource:
     """`row`, `carried` with the declaration sent made, as the assignment stores it for a
     call that sends no hash, which a preview's `access_rule` states: cleared of what it no
     longer needs (`_unneeded_cleared`), and, where the assignment asks for the
-    acknowledgement rule (`_asks`, a mailbox added to a mail source's card naming `mail`
-    after the call and `held_mail` before, `acl` whether it ignores the access columns) and
-    the source needs an acknowledgement or a
-    declaration, stored due as the rule stores it for any call but a person's with the
+    acknowledgement rule (`_asks`, a mailbox added to a mail source's card, which says
+    `card` after the call and `held_card` before) and the source needs an acknowledgement
+    or a declaration, stored due as the rule stores it for any call but a person's with the
     hash (`collection_wide_ack.stored_due`)."""
-    cleared = _unneeded_cleared(row, by_card=mail is not None or acl)
-    if not _asks(plan, carried, row, sent=None, mail=mail, held_mail=held_mail, acl=acl):
+    cleared = _unneeded_cleared(row, by_card=card.needs)
+    if not _asks(plan, carried, row, sent=None, card=card, held_card=held_card):
         return cleared
-    needs = exposure.needs_ack(cleared, {}, by_card=mail is not None or acl)
+    needs = exposure.needs_ack(cleared, {}, by_card=card.needs)
     if not needs and not exposure.needs_declaration(cleared):
         return cleared
     return collection_wide_ack.stored_due(cleared, kept=await collection_wide_ack.keeping())
 
 
 async def _who_reads(
-    row: KnowledgeSource, *, mail: MailConfig | None, acl: bool, readers: _Readers
+    row: KnowledgeSource, *, card: collection_wide_ack.CardSays, readers: _Readers
 ) -> dict[str, Any]:
-    """A preview's Who reads answer for `row`, the declaration sent made, its card naming
-    `mail` and ignoring the access columns or not (`acl`): the offers (`paths`) and, when
-    an offer needs the acknowledgement, what the source exposes (a mail source's
-    mailboxes), its readers and the hash that acknowledges both."""
+    """A preview's Who reads answer for `row`, the declaration sent made, its card saying
+    `card` after the assignment: the offers (`paths`) and, when an offer needs the
+    acknowledgement, what the source exposes (a mail source's mailboxes), its readers and
+    the hash that acknowledges both."""
     mirrors_on = source_ops.mirror_refusal("access: mirrored") is None
-    offers = await collection_wide_ack.assign_paths(
-        row, by_card=mail is not None or acl, mirrors_on=mirrors_on
-    )
+    offers = await collection_wide_ack.assign_paths(row, by_card=card.needs, mirrors_on=mirrors_on)
     answer: dict[str, Any] = {"paths": collection_wide_ack.wire_paths(offers)}
     if any(o.needs_ack for o in offers):
         shown = await collection_wide_ack.preview(
-            row, adding=True, mailboxes=named_mailboxes(mail), readers=await readers()
+            row, adding=True, mailboxes=named_mailboxes(card.mail), readers=await readers()
         )
         answer |= shown.answer()
     return answer
@@ -1428,16 +1427,14 @@ async def handle_knowledge_source_worker_assign_preview(
     carried = _carried(plan)
     declared = collection_wide_ack.declared(carried, input.upstream_rights)
     held = await _held_card(plan, stored)
-    after_mail = mail.after or held.mail
+    after = _card_after(held, mail.after)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(
-        await _as_stored(
-            plan, carried, declared, mail=after_mail, held_mail=held.mail, acl=held.ignores_acl
-        ),
+        await _as_stored(plan, carried, declared, card=after, held_card=held),
         items_shown=True,
         assignment=config,
-        by_card=after_mail is not None or held.ignores_acl,
+        by_card=after.needs,
     )
     limits: dict[str, Any] = (
         {
@@ -1452,7 +1449,7 @@ async def handle_knowledge_source_worker_assign_preview(
         input.org, input.namespace, [config.profile_digest], judged_on=plan.row
     )
     readers = _Readers(plan.row.org, plan.row.namespace)
-    who_reads = await _who_reads(declared, mail=after_mail, acl=held.ignores_acl, readers=readers)
+    who_reads = await _who_reads(declared, card=after, readers=readers)
     return KnowledgeSourceWorkerAssignPreviewOutput(
         name=plan.name,
         # A new source's id is made by the assignment.

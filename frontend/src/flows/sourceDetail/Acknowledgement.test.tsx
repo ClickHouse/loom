@@ -138,6 +138,29 @@ describe("Acknowledgement", () => {
     expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
   });
 
+  // Fails when a withheld source that declares `none`, whose card may no longer need the
+  // acknowledgement its stamp waits for, names Renew alone as the way out, which then finds
+  // nothing to acknowledge, or when one declaring `per_item` is told to declare `none`.
+  it("names the declaration of none again beside Renew for a source that declares it", () => {
+    const withheld: AccessRule = {
+      ...WIDE,
+      acknowledged_at: null,
+      acknowledgement: "withheld",
+      acknowledgement_due_at: DUE,
+      upstream_rights: "none",
+    };
+    card(withheld, false, vi.fn(), true);
+    expect(
+      screen.getByText(
+        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until an admin renews its acknowledgement or, where Renew finds nothing to acknowledge, declares its upstream rights again with \`loom knowledge source update --namespace docs --name handbook --upstream-rights none\`.`,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    card({ ...withheld, upstream_rights: "per_item" }, true, vi.fn(), true);
+    expect(screen.getByText(/until an admin renews its acknowledgement\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
+  });
+
   // Fails when a worker source's declaration is not shown with who made it and when, or
   // names someone when the audit row that names them could not be read.
   it("shows a worker source's declaration, who made it and when", () => {

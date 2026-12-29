@@ -1319,9 +1319,13 @@ the administrator who approves the profile approves them too.
   ([acknowledging a collection-wide source](../features/knowledge.md#acknowledging-a-collection-wide-source)).
   A source that declares `none` takes no acknowledgement before that first report, so
   once its worker runs a build that sends it, an admin acknowledges the withheld source
-  with **Renew** on its card; declaring `per_item` in its **Edit assignment** beforehand
-  stores the acknowledgement with the review instead, and nothing is withheld. A server
-  of an older build ignores the report, and the declaration decides.
+  with **Renew** on its card. Declaring `per_item` beforehand stores the acknowledgement
+  with the declaration instead, and nothing is withheld: an admin runs
+  `loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+  then the same command without `--dry-run` and with `--collection-wide-ack` and the
+  printed hash, or a person who assigned the source declares it in its **Edit
+  assignment**, whose review asks for the acknowledgement. A server of an older build
+  ignores the report, and the declaration decides.
 - `per_document`: each row says who reads its copy, in `acl_emails`, `acl_groups`,
   `acl_domains` and `acl_anyone`, and when that list was read upstream, in
   `acl_checked_at`. The profile maps all five and sets `permission_lag_s`. Such a source

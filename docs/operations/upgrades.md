@@ -2265,10 +2265,13 @@ Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement
 `--kind declaration_due` list them, each with its deadline. Within the period an admin
 acknowledges one with **Renew** on its card,
 or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
-`--collection-wide-ack` with the printed hash, and declares a worker source's upstream in
-its Edit assignment. The `LoomCollectionWideAckDue` alert fires while a source is due
-within `knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources
-and the ones withheld.
+`--collection-wide-ack` with the printed hash, and declares a worker source's upstream
+with `--upstream-rights` on the same command: alone where the declaration leaves the
+source needing no acknowledgement, else beside the dry run and then its hash. A person
+who assigned the source can declare it in its **Edit assignment** instead. The
+`LoomCollectionWideAckDue` alert fires while a source is due within
+`knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources and the
+ones withheld.
 
 A rollback leaves the acknowledgements and deadlines in each source's options until an
 older build rewrites the source, which drops them from a source holding its own
@@ -2285,9 +2288,14 @@ workers upgrade in either order. A table source read collection-wide that declar
 acknowledgement until its worker reports that, so it is withheld from the first commit
 of an upgraded worker to an upgraded server until an admin acknowledges it with
 **Renew** on its card; `loom worklist --namespace <ns> --kind acknowledgement_due` lists
-it. To keep such a source serving, declare it `per_item` in its **Edit assignment**
-before its worker is upgraded: the review asks for the acknowledgement and the save
-stores it.
+it. To keep such a source serving, declare it `per_item` before its worker is upgraded,
+which stores the acknowledgement with the declaration: an admin runs
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+then the same command without `--dry-run` and with `--collection-wide-ack` and the
+printed hash. A person who assigned the source can instead use its **Edit assignment**,
+whose review asks for the acknowledgement and whose save stores it; an assignment by a
+bot or a service account stores none, so one that declares `per_item` leaves the source
+withheld until a person acknowledges it.
 
 ## Bots bound to team audiences
 
