@@ -8,12 +8,12 @@ for the destination gives a namespace the destination reads (its target: `group:
 `user:<person>` as the answer's token spells it) reaches it, but for a namespace the read
 refined from `labelled`, which reads `labelled` here. `members` and
 `restricted:<namespace>` reach a group or a person only when the destination reads the
-namespace, which the app layer asks. `personal`, `labelled` and `unknown`
-never reach a shared destination, nor does a label this build does not know: a labelled
-row's label set is not in `_meta.ifc`, so nothing here can show the destination reads it.
-An item a content result serves with no label is admitted: the read was answered under the
-token's audience, as the echo shows. An `item_access` item reaches a group only from a
-namespace of whose per-item copies the read admitted one for it. Pure
+namespace, which the app layer asks. An `item_access` item reaches a group only when the
+read served it from a per-item copy it admitted for the group. `personal`, `labelled` and
+`unknown` never reach a shared destination, nor does a label this build does not know: a
+labelled row's label set is not in `_meta.ifc`, so nothing here can show the destination
+reads it. An item a content result serves with no label is admitted: the read was answered
+under the token's audience, as the echo shows. Pure
 (docs/architecture/security.md#sinks-for-shared-destinations).
 """
 
@@ -114,7 +114,7 @@ def check(
     content_op: bool,
     allowed: AbstractSet[str] = frozenset(),
     refined: AbstractSet[str] = frozenset(),
-    admitted: AbstractSet[str] = frozenset(),
+    admitted: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> SinkCheck:
     """What a tool result labelled `ifc` (None for no `_meta.ifc`) that echoed `echoed`
     holds that `destination` may not read. A result not read for the destination
@@ -124,7 +124,8 @@ def check(
     labelled the destination's target in one of `refined`, the namespaces whose `labelled`
     label the read refined for the destination, reads `labelled`; one that names no
     namespace reads so whenever the read refined any. An `item_access` item is admitted to a
-    group in one of `admitted`, the namespaces a copy of which the read admitted for it."""
+    group when `admitted`, the (namespace, ref) of each item the read served from a copy it
+    admitted for the group, holds it."""
     items = _items(ifc)
     if unechoed(echoed, destination, content_op=content_op):
         unlabelled = _count(ifc.get("unlabelled")) if isinstance(ifc, Mapping) else 0
@@ -136,7 +137,9 @@ def check(
         if label == destination.target and refined and (not namespace or namespace in refined):
             label = LABELLED
         if label == ITEM_ACCESS:
-            admits: bool | None = destination.kind == "group" and namespace in admitted
+            admits: bool | None = destination.kind == "group" and (
+                (namespace, str(item.get("ref") or "")) in admitted
+            )
         else:
             admits = label_admits(label, destination)
         if admits is None:

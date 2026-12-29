@@ -37,12 +37,12 @@ async def withheld_items(
     *,
     content_op: bool,
     refined: AbstractSet[str] = frozenset(),
-    admitted: AbstractSet[str] = frozenset(),
+    admitted: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> sink.SinkCheck:
     """What a result of `op` labelled `ifc` that echoed `echoed` holds that `audience`
     may not read (`sink.check`); `refined`: the namespaces whose `labelled` label its
     read refined for the audience (`audience_label.watch_refined_labelled`); `admitted`:
-    those a per-item copy of which it admitted for the audience (`watch_admitted_items`). A
+    the items it served from a copy it admitted for the audience (`watch_admitted_items`). A
     result not read for the audience (`sink.unechoed`) is withheld whole before any reach is
     read. Raises `AssistantUpstreamError` (`tool_failed`) when what the audience reads
     cannot be read."""

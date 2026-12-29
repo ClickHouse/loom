@@ -775,7 +775,7 @@ class Tools:
 
         # The tool's cost and its waits on model providers are the answer's too.
         async def requested() -> tuple[
-            LabelledReply, CostWatch, endpoint_posture.Quotes, set[str], set[str]
+            LabelledReply, CostWatch, endpoint_posture.Quotes, set[str], set[tuple[str, str]]
         ]:
             with (
                 watch_costs() as watch,
@@ -864,13 +864,13 @@ class Tools:
         reply: dict[str, Any],
         ifc: dict[str, Any] | None,
         refined: AbstractSet[str],
-        admitted: AbstractSet[str],
+        admitted: AbstractSet[tuple[str, str]],
     ) -> int:
         """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
         destination may not read (`sink.withheld_items`), `refined` naming the namespaces
-        whose `labelled` label its read refined for the destination and `admitted` those a
-        per-item copy of which it admitted for it; 0 for an answer to its asker alone, which
-        checks nothing."""
+        whose `labelled` label its read refined for the destination and `admitted` the
+        items it served from a per-item copy it admitted for it; 0 for an answer to its asker
+        alone, which checks nothing."""
         if not self.narrowed:
             return 0
         op = self.operations[tool]

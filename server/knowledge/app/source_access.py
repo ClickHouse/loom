@@ -555,8 +555,8 @@ class ReadPlan:
 
     def _note_admitted(self, items: Sequence[Admitted]) -> None:
         """Note each copy admitted under a bound group audience with the digest of its
-        group's member set, which the copy's read receipt records, and its namespace for a
-        caller that checks the reply's labels (`audience_label.watch_admitted_items`)."""
+        group's member set, which the copy's read receipt records, and for a caller that
+        checks the reply's labels (`audience_label.watch_admitted_items`)."""
         from server.memory.app import read_receipts
 
         for item in items:
@@ -564,7 +564,7 @@ class ReadPlan:
             bound = (self.admission or {}).get((evidence.namespace, evidence.source_id))
             if bound is not None:
                 read_receipts.note_admitted(*_address(item), bound.digest)
-                audience_label.note_admitted_items((item.namespace,))
+                audience_label.note_admitted_copy(_address(item))
 
     def _presents(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether an observed copy admits the plan's reader: a person, never a bot on its

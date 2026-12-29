@@ -595,16 +595,43 @@ def test_an_admitted_copys_receipt_records_the_member_digest() -> None:
     assert read_receipts._with_admission([(copy, noted)], {}) == [(copy, noted)]
 
 
-def test_an_admitted_copys_namespace_is_noted_for_an_answers_check() -> None:
-    """The namespace the reply names, never the mirror. A copy the plan binds by no
-    audience, as its own reader's, notes none."""
-    row = {"namespace": MIRROR, "source_uri": "doc#" + SOURCE, "tags": ["source-id:" + SOURCE]}
-    copy = Admitted(NS, candidate=row, document=row)
+async def test_an_admitted_copy_is_noted_for_an_answers_check(
+    lists: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check notes the copies whose lists admit everyone, and an item of the reply
+    counts only once it is served from one: not the copy a list refuses, not an admitted
+    copy the reply leaves out, and none of a plan that binds no audience."""
+
+    def copy(uri: str, *emails: str) -> Admitted:
+        row = {
+            "namespace": MIRROR,
+            "source_uri": f"{uri}#{SOURCE}",
+            "tags": [f"source-id:{SOURCE}"],
+        }
+        return Admitted(NS, candidate=row, document=row, access=AccessList(emails=emails))
+
+    every, refused, unserved = (
+        copy("a", ANN, BO, CY),
+        copy("b", ANN, BO),
+        copy("c", ANN, BO, CY),
+    )
+    monkeypatch.setattr(ReadPlan, "_refresh_scope", AsyncMock())
+    monkeypatch.setattr(ReadPlan, "_items", AsyncMock(return_value=[every, refused, unserved]))
+    monkeypatch.setattr(source_access, "now", lambda: AT)
+
+    def served() -> None:
+        for uri in ("a", "b"):
+            audience_label.note_served_item((MIRROR, f"{uri}#{SOURCE}"), NS, uri)
+
     with audience_label.watch_admitted_items() as admitted:
-        ReadPlan(ORG)._note_admitted([copy])
+        assert await _plan(BOUND)._check([], chunks=False) == [every, unserved]
         assert admitted == set()
-        _plan(BOUND)._note_admitted([copy])
-    assert admitted == {NS}
+        served()
+    assert admitted == {(NS, "a")}
+    with audience_label.watch_admitted_items() as own:
+        ReadPlan(ORG)._note_admitted([every])
+        served()
+    assert own == set()
 
 
 def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:

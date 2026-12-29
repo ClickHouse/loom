@@ -3,8 +3,7 @@ destination may not read (`server.assistant.domain.sink`): the result is withhel
 the model reads how many of its items the destination may not read, the answer's coverage
 counts them under `withheld.audience`, and a citation of a withheld item is not verified.
 An item the read refined from `labelled` for the destination is withheld as `labelled`. A
-per-item copy is read by a group alone, from a namespace a copy of which the read admitted
-for it. A
+per-item copy is read by a group alone, once the read admitted it for the group. A
 content result that does not echo the destination is withheld too, and one that echoes it
 with no label, as an op that labels no item answers, is read. A withheld result leaves the
 model nothing to read on and widens no later search. A person audience is checked as the
@@ -164,24 +163,29 @@ def test_an_item_the_read_refined_from_labelled_reads_labelled() -> None:
     )
 
 
-def test_a_per_item_copy_reaches_a_group_only_where_the_read_admitted_one() -> None:
+def test_a_per_item_copy_reaches_a_group_only_when_the_read_admitted_it() -> None:
     """A read for a group a bot's bindings name judges each copy by its own list for every
-    member. A copy of a namespace the read admitted none of, or an admitted one going to any
-    other destination, is withheld."""
-    ifc = result_label([_item(ITEM_ACCESS, "docs-a")], 0)
+    member. An item served from no copy the read admitted, beside an admitted one of the
+    same namespace too, or an admitted one going to any other destination, is withheld."""
+    ref = "kb://a.md"
+    ifc = result_label([_item(ITEM_ACCESS, "docs-a", ref)], 0)
     for name, destination in DESTINATIONS.items():
         echo = destination.echo
-        found = sink.check(ifc, echo, destination, content_op=True, admitted={"docs-a"})
+        found = sink.check(ifc, echo, destination, content_op=True, admitted={("docs-a", ref)})
         assert found.withheld == (0 if name == GROUP else 1), name
-        for other in (frozenset[str](), {"docs-b"}):
-            other_ns = sink.check(ifc, echo, destination, content_op=True, admitted=other)
-            assert other_ns == sink.SinkCheck(1, (ITEM_ACCESS,)), (name, other)
-    # A namespace a copy of which was admitted: its other labels decide as before.
+        for other in (frozenset[tuple[str, str]](), {("docs-b", ref)}, {("docs-a", "kb://b.md")}):
+            unread = sink.check(ifc, echo, destination, content_op=True, admitted=other)
+            assert unread == sink.SinkCheck(1, (ITEM_ACCESS,)), (name, other)
     group = DESTINATIONS[GROUP]
+    both = result_label([_item(ITEM_ACCESS, "docs-a", r) for r in (ref, "kb://b.md")], 0)
+    beside = sink.check(both, GROUP, group, content_op=True, admitted={("docs-a", ref)})
+    assert beside == sink.SinkCheck(1, (ITEM_ACCESS,))
+    # Any other label of an admitted item decides as before.
     for label in (LABELLED, PERSONAL, UNKNOWN):
-        one = result_label([_item(label, "docs-a")], 0)
-        assert sink.check(one, GROUP, group, content_op=True, admitted={"docs-a"}).withheld == 1
-    assert sink.check(ifc, "", group, content_op=True, admitted={"docs-a"}).withheld == 1
+        one = result_label([_item(label, "docs-a", ref)], 0)
+        held = sink.check(one, GROUP, group, content_op=True, admitted={("docs-a", ref)})
+        assert held == sink.SinkCheck(1, (label,))
+    assert sink.check(ifc, "", group, content_op=True, admitted={("docs-a", ref)}).withheld == 1
 
 
 @pytest.mark.parametrize(
@@ -204,12 +208,12 @@ def _search(
     *,
     echo: str = GROUP,
     refined: frozenset[str] = frozenset(),
-    admitted: frozenset[str] = frozenset(),
+    admitted: frozenset[tuple[str, str]] = frozenset(),
 ) -> ToolAnswer:
     """Each document search answers the deploy hit, labelled `label` (no label for None)
     and echoing `echo` ('' for none), its read having refined `refined` from `labelled`
-    and admitted a per-item copy of each of `admitted`; any other read answers nothing, echoing
-    `echo`."""
+    and served the items of `admitted` from copies it admitted; any other read answers
+    nothing, echoing `echo`."""
 
     def answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any] | Labelled:
         result: dict[str, Any] = {
@@ -346,7 +350,7 @@ def test_a_labelled_row_the_read_refined_for_the_group_never_reaches_the_model(
 def test_a_per_item_copy_the_read_admitted_for_the_group_reaches_the_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    admitted = frozenset({NAMESPACE})
+    admitted = frozenset({(NAMESPACE, HIT["source_uri"])})
     answer, _, scripted, counted = _answer(monkeypatch, _search(ITEM_ACCESS, admitted=admitted))
     assert all(r.withheld == 0 for r in _searches(answer))
     assert HIT["content"] in _read(scripted) and counted == []

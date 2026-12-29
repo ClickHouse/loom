@@ -4792,8 +4792,7 @@ An answer that goes beyond its asker, to a group, a person, everyone or the publ
 bound to that audience, so each read serves only what the asker and the audience both
 read. The assistant also checks each tool result against its own label (`_meta.ifc`,
 [result labels](#result-labels)) before the model reads it, so a labelled item a read
-served past that bound still never reaches the answer, but for an `item_access` item of a
-namespace a copy of which the read admitted (below):
+served past that bound still never reaches the answer:
 
 - **A result holding an item the audience may not read is withheld whole.** The model
   reads `{"withheld_for_audience": <n>}`, how many of its items the audience may not
@@ -4810,7 +4809,7 @@ namespace a copy of which the read admitted (below):
   | `internal`                                                        | withheld | read       | read                                                                        |
   | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
   | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
-  | `item_access`                                                     | withheld | withheld   | read by a group when the read admitted a copy of its namespace for it       |
+  | `item_access`                                                     | withheld | withheld   | read by a group when served from a copy the read admitted for it; else withheld |
   | `labelled`, `personal`, `unknown`, any other label                | withheld | withheld   | withheld                                                                    |
 
   A label refined from `labelled` reads `labelled`, whichever audience it names: a read
@@ -4822,14 +4821,14 @@ namespace a copy of which the read admitted (below):
   one of them, or naming no namespace while the read noted any, is withheld as
   `labelled`.
 
-  An `item_access` item is a per-item copy, a per-item decision or a live source's
-  operation. An answer for a group reads the first alone, from a bot's read under a group
-  its [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names, once
-  the copy's list admits every member, the accountable person and the person the bot acts
-  for. The read notes the namespace of each copy it admits so
-  (`audience_label.note_admitted_items`), and an `item_access` item of any other namespace
-  is withheld. The check is per namespace: a hit's label names no address, so in a
-  namespace the read admitted a copy of, only the read keeps the other per-item items out.
+  An `item_access` item reaches an answer for a group only as a per-item copy that a
+  bot's read admitted under a group its
+  [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names: the
+  copy's list admits every member, the accountable person and the person the bot acts for.
+  The read notes each copy it admits (`audience_label.note_admitted_copy`) and, as it labels
+  its reply, each item it serves from one, by the namespace and ref the label names
+  (`note_served_item`). Any other `item_access` item, of the same namespace too, is
+  withheld.
 
   Whether the audience reads a namespace is looked up once per result for all its
   `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the
