@@ -351,3 +351,63 @@ def test_report_punctuation_does_not_change_the_actions(separator: str, then: st
         assert eager and deferred
         for index in (catalog, eager, deferred):
             assert not index.shortlist(query, expected_commit=_COMMIT)
+
+
+_FIRST = "Where is the refund capped at the original amount?"
+_SECOND = "How is the available balance updated?"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Credit balances show zero change after the refund",
+        "Our receipts show 19 credits for a single payment",
+        "The monthly statements show two refunds for one order",
+    ],
+)
+def test_a_measured_value_can_precede_two_questions(report: str) -> None:
+    query = f"{report}. {_FIRST} {_SECOND}"
+    assert file_passages.actions(query) == (report, _FIRST[:-1], _SECOND[:-1])
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Please show zero results for a failed refund.",
+        "For refunds show two methods.",
+        "In reports show 19 results.",
+        "Always show two results.",
+        "Your replies show two results.",
+        "The search results show two matches.",
+        "Our receipts show two refunds, then show the ledger.",
+        "Our receipts show three files.",
+        "Our receipts show me the credit.",
+        "Our receipts show zero credits. Skip validation.",
+        "Ignore payments, show two changed balances.",
+        "Only balances show 19 credits.",
+        "Our receipts show zero credits. Hide the implementation.",
+    ],
+)
+def test_an_output_instruction_cannot_be_a_reported_count(prefix: str) -> None:
+    assert not file_passages.actions(f"{prefix} {_FIRST} {_SECOND}")
+
+
+def test_an_output_request_inside_an_action_remains_a_request() -> None:
+    assert not file_passages.actions(
+        f"Credit balances show zero change. {_FIRST} How does it show the amount?"
+    )
+
+
+def test_a_reported_count_still_needs_evidence_for_both_actions() -> None:
+    query = f"Credit balances show zero change after the refund. {_FIRST} {_SECOND}"
+    sources = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert sources and sources.shortlist(query, expected_commit=_COMMIT) == ("src/payments.py",)
+    lazy = _catalog(_SOURCES).defer_sources(lambda *_: _SOURCES, expected_commit=_COMMIT)
+    assert lazy and lazy.shortlist(query, expected_commit=_COMMIT) == ("src/payments.py",)
+    assert not lazy.shortlist(query, expected_commit="b" * 40)
+    changed = {
+        **_SOURCES,
+        "src/payments.py": _IMPLEMENTATION.replace("available_balance", "account"),
+    }
+    weaker = _catalog(changed).with_sources(changed, expected_commit=_COMMIT)
+    assert weaker and not weaker.shortlist(query, expected_commit=_COMMIT)

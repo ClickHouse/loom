@@ -282,6 +282,18 @@ def actors(question: str) -> list[str]:
     return result
 
 
+# In a report, "show" can connect a plural subject to a measured value.
+# Only mask the verb during the request check. Rank the original observation.
+_MEASUREMENT = re.compile(
+    r"^(?!(?:in|at|on|by|for|to|from|about|with|under|please|kindly|always|"
+    r"only|just|now|first|then|can|could|may|should|would|must|also)\b)"
+    rf"((?:(?!(?:{_NOT_A_SYMPTOM})\b)[a-z][\w-]* ){{0,2}}"
+    rf"(?!(?:{_NOT_A_SYMPTOM})\b)[a-z][\w-]+s )show "
+    r"(?=(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)",
+    re.I,
+)
+
+
 def actions(query: str) -> tuple[str, str, str] | None:
     """Split a report and two questions without reinterpreting owner or scope requests."""
     if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
@@ -294,7 +306,6 @@ def actions(query: str) -> tuple[str, str, str] | None:
         or "=" in query
         # Identifying a specific callee needs the verified handoff.
         or re.search(r"\bwhich (?:helper|lookup|method|function|module)\b", query, re.I)
-        or _DIFFERENT_REQUEST.search(query)
         or _OTHER_OWNER.search(query)
         or _context_only(query)
         or _requested_count(query)
@@ -310,6 +321,9 @@ def actions(query: str) -> tuple[str, str, str] | None:
     left = query[first.start(1) : second.start()].strip(" ,;?")
     right = query[second.start(1) : -1].strip()
     if not _observed(context):
+        return None
+    request = _MEASUREMENT.sub(r"\1", context) + " " + query[first.start(1) :]
+    if _DIFFERENT_REQUEST.search(request):
         return None
     if not re.search(
         r"\b(?:and|plus|also|then)\b|[?;]", query[second.start() : second.start(1)], re.I
