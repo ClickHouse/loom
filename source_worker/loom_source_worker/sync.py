@@ -306,6 +306,7 @@ from .sync_types import (
     ReaderCode,
     ReaderError,
     ReadsMailboxes,
+    ReadsMailboxMembers,
     ReadsThreads,
     RemovalNeedsProof,
     ReportsContract,
@@ -435,6 +436,14 @@ _COUNTS = (
     # Email threads not sent, or not stored, as the source's guard does not admit their
     # mailbox.
     "mailbox_refused",
+    # Email threads of a mirrored source not stored: their list hashes otherwise than
+    # their mailbox's latest member report (a member change the next pass sends again),
+    # no complete report of it is stored yet, or the list is past the server's entry cap.
+    # A thread whose mailbox this turn listed incompletely is not sent, and counts
+    # `mailbox_members_unknown`.
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
     # the copies' derives held back or found invalid.
@@ -476,6 +485,9 @@ _PUT_COUNTED = frozenset(
         "over_budget",
         "access_missing",
         email_thread.MAILBOX_REFUSED,
+        email_thread.ACCESS_MISMATCH,
+        email_thread.MEMBERS_UNKNOWN,
+        "acl_too_large",
     }
 )
 # What a put of a file may answer besides `stored`, `upload_required` and
@@ -1324,6 +1336,12 @@ class _Turn(_Paced):
         # reader reports of each.
         self._mail = MAIL_SOURCES in features and isinstance(self._mailboxes_named, list)
         self._mailbox_evidence: list[dict[str, Any]] | None = None
+        # Whether the server checks a thread's list against its mailbox's member report and
+        # reads `outside_bodies`; then each mapped mailbox's members as the evidence calls
+        # read them (None for a listing that was not complete), and when.
+        self._mail_terms = email_thread.MAIL_TERMS in features
+        self._members: dict[str, tuple[str, ...] | None] | None = None
+        self._members_read_at = ""
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
         # reads copies by their lists, and whether the put was stored.
@@ -1512,6 +1530,9 @@ class _Turn(_Paced):
             return "partial"
         if self._mail:
             self._mailbox_evidence = await self._mailboxes(reader)
+            if self._mail_terms and isinstance(reader, ReadsMailboxMembers):
+                self._members = reader.mailbox_members()
+                self._members_read_at = _utc_now().isoformat()
         return await self._sync(reader)
 
     def _gate_absence(self, reader: SourceReader) -> None:
@@ -1703,7 +1724,9 @@ class _Turn(_Paced):
             arguments["canary_put"] = self._canary_put
         if done and self._contract is not None:
             # A revision's contract is the source's only once an admin approves it.
-            arguments["revision_contract" if self._revision_turn else "contract"] = self._contract
+            arguments["revision_contract" if self._revision_turn else "contract"] = (
+                self._declared_contract()
+            )
         if done and self._links:
             arguments["link_pattern"] = self._backend.link_pattern(self._binding)
         if done and self._cursor_held:
@@ -1712,6 +1735,11 @@ class _Turn(_Paced):
             arguments["failed_reasons"] = dict(self._failed_reasons)
         if done and self._mailbox_evidence is not None:
             arguments["mailbox_evidence"] = self._mailbox_evidence
+        if done and self._members is not None:
+            arguments["mailbox_members"] = [
+                email_thread.member_report(address, members)
+                for address, members in self._members.items()
+            ]
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:
@@ -2361,6 +2389,15 @@ class _Turn(_Paced):
         ):
             counts[email_thread.MAILBOX_REFUSED] += 1
             return
+        if document.mime_type == email_thread.MEDIA_TYPE and self._mail_terms and self._mirrored:
+            # Every thread of a mailbox is read by its delegates or members, as this turn
+            # listed them. A mailbox whose listing was not complete sends none of its
+            # threads: its report says so, and the server stores none of them.
+            access = self._mailbox_access(document.mailbox)
+            if access is None:
+                counts[email_thread.MEMBERS_UNKNOWN] += 1
+                return
+            document = dataclasses.replace(document, access=access)
         if unsent := self._count_unsent(held):
             self._moved(retires, unsent)
             return
@@ -2560,6 +2597,26 @@ class _Turn(_Paced):
             self._observed.append((retires, "gone"))
         elif status == "over_cap":
             self._counts["over_cap_moved"] += 1
+
+    def _declared_contract(self) -> dict[str, Any]:
+        """The contract the last commit declares: the spec's, without `terms.outside_bodies`
+        unless the server lists `mail_terms`, since a server of the release before refuses
+        the whole commit for a key its terms do not know. Left out, the server reads the
+        terms as not saying, and stores no outside sender's body."""
+        contract = dict(self._contract or {})
+        terms = contract.get("terms")
+        if not self._mail_terms and isinstance(terms, dict) and "outside_bodies" in terms:
+            contract["terms"] = {k: v for k, v in terms.items() if k != "outside_bodies"}
+        return contract
+
+    def _mailbox_access(self, mailbox: str) -> SyncAccess | None:
+        """The list a mirrored source's thread of `mailbox` is put with: the mailbox's
+        delegates or members as this turn's complete listing found them; None when the
+        listing was not complete, and the thread is not sent."""
+        members = (self._members or {}).get(mailbox)
+        if members is None:
+            return None
+        return SyncAccess(emails=members, checked_at=self._members_read_at)
 
     def _count_put(self, status: object, counted: frozenset[str]) -> None:
         """Count a put's answer `status`: `stored`, or one of `counted`, each a count of

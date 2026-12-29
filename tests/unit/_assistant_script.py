@@ -51,11 +51,14 @@ class Labelled:
     """A tool's structured `result` with the label the MCP transport sends beside it, its
     `_meta.ifc` (`server.core.ifc.result_label`). `refined`: the namespaces whose
     `labelled` label the read refined for the answer's audience, noted as such a read
-    notes them (`audience_label.note_refined_labelled`)."""
+    notes them (`audience_label.note_refined_labelled`). `admitted`: the
+    items, by namespace and ref, it served from copies it admitted for the audience, noted
+    the same way."""
 
     result: dict[str, Any]
     ifc: dict[str, Any]
     refined: frozenset[str] = frozenset()
+    admitted: frozenset[tuple[str, str]] = frozenset()
 
 
 def unlabelled(
@@ -187,6 +190,9 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
             return got
         if isinstance(got, Labelled):
             audience_label.note_refined_labelled(got.refined)
+            for item in got.admitted:
+                audience_label.note_admitted_copy(item)
+                audience_label.note_labelled_item(item, *item)
             result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
         else:
             result = {"content": [], "structuredContent": got}

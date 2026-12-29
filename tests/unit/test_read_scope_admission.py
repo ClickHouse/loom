@@ -260,6 +260,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.bulk_set",
         "memory.delete",
         "memory.delete_version",
+        "memory.import_evidence",
         "memory.pin",
         "memory.lock",
         "memory.touch",
@@ -292,6 +293,17 @@ def test_a_write_naming_no_user_writes_as_the_pinned_one() -> None:
     assert (out.user_id, out.session_id) == ("u1", "s1")
     # A namespace-scoped token writes what the body says.
     assert gates.read_scope(OPERATIONS_BY_NAME["memory.set"], _auth(), body) is body
+
+
+def test_import_evidence_under_a_pinned_token_pins_the_user() -> None:
+    from server.memory.api.models_evidence_transfer import MemoryImportEvidenceInput
+
+    body = MemoryImportEvidenceInput(org="o", namespace="n", agent="a")
+    assert body.user_id == "-"
+    out = gates.read_scope(OPERATIONS_BY_NAME["memory.import_evidence"], PINNED, body)
+    assert out.user_id == "u1"
+    # A namespace-scoped token's body is left unchanged.
+    assert gates.read_scope(OPERATIONS_BY_NAME["memory.import_evidence"], _auth(), body) is body
 
 
 def test_a_versioned_delete_under_a_pinned_token_deletes_as_the_pinned_user() -> None:
@@ -334,6 +346,7 @@ _ACTS_AS_A_USER = [
     "memory.delete",
     "memory.delete_version",
     "memory.import",
+    "memory.import_evidence",
     "memory.lock",
     "memory.outcome",
     "memory.pin",

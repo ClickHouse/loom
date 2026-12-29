@@ -566,6 +566,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "scope; it links no category, since a link has no user axis and "
         "memory.assign_category is refused to such a token"
     ),
+    "memory.import_evidence": (
+        "a write: chunks and digests land as the pinned user, and digest source proof "
+        "reads only that user's rows"
+    ),
     "memory.set_from_messages": (
         "a write: the facts it extracted from the caller's messages; a bot rule it "
         "files is a learnings candidate, never a memory: for the token's signed agent "

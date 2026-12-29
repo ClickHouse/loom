@@ -482,6 +482,18 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " and a failed read stamps none of the receipts it was read for"
         ),
     ),
+    # The backups of the shards Loom backs up, whose cases (cases.PLAN) land with the
+    # restore.
+    Mechanism(
+        name="content shard backups",
+        protects="a content shard restores to any time in the backup window",
+        code=("server/knowledge/app/content_backups.py",),
+        tests=(),
+        cases={},
+        leases=("content-backup",),
+        workers=("content_backups",),
+        owner="content-backup-restore",
+    ),
 )
 
 _UNLOGGED = re.compile(r"CREATE\s+UNLOGGED\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(loom\.\w+)", re.I)

@@ -505,6 +505,25 @@ def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later(
 
 
 @pytest.mark.parametrize(
+    ("question", "supported"),
+    [
+        ("What checks the address and packs the parcel?", False),
+        ("Who packs the parcel and checks the address?", False),
+        ("What signs the payload and packs the parcel?", True),
+        ("Who packs the parcel and the receipt?", True),
+    ],
+)
+def test_a_filename_matching_one_verb_cannot_answer_both_actions(
+    question: str, supported: bool
+) -> None:
+    module = _file("pkg/pack.py", _symbol("pack_payload"), _symbol("sign_payload"))
+    catalog = _catalog(module, _file("pkg/queue.py", _symbol("submit")))
+    query = "My outgoing parcel has no tracking number. " + question
+    expected = ("pkg/pack.py",) if supported else ()
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
     ("name", "others", "expected"),
     [
         ("gallery", ("resize_thumbnails",), ()),
@@ -1304,3 +1323,14 @@ def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str)
     action = "open channels" if verb == "channel" else verb
     query = pattern.format(action)
     assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+def test_a_filename_and_declaration_for_one_object_only_count_once() -> None:
+    module = _file("pkg/parcel.py", _symbol("pack_parcel"))
+    catalog = _catalog(module, _file("pkg/queue.py", _symbol("submit")))
+    query = (
+        "My outgoing parcel has no tracking number. What checks the address and packs the parcel?"
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    supported = _file("pkg/parcel.py", _symbol("pack_parcel"), _symbol("check_address"))
+    assert _catalog(supported).shortlist(query, expected_commit=_HEAD) == ("pkg/parcel.py",)

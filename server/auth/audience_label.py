@@ -42,7 +42,10 @@ a person, and its own reads, read its working namespace under an audience that d
 read it, which only the namespace's label admits (docs/architecture/labels.md, "Working
 for"), so it keeps `labelled` there. `public` and `internal` already say who reads;
 `personal`, `item_access` and `unknown` stay as they are, since a narrowed read leaves
-such items out and one that arrives must stay refusable.
+such items out and one that arrives must stay refusable. The one exception is a bot's read
+under a group its bindings name, which serves the per-item copies every member may read:
+they keep `item_access`, and a caller that checks the served labels again watches which
+items were served from a copy the read admitted (`watch_admitted_items`).
 
 A namespace another org holds, such as a tracker a code scope names, never reads as the
 audience, which was resolved in the request's org, and with an audience or without one
@@ -94,9 +97,24 @@ _KIND_TARGETS: Final[dict[str, str | None]] = {
     "everyone": INTERNAL,
     "public": PUBLIC,
 }
+
+
+class _AdmittedItems(NamedTuple):
+    """The per-item copies a watched request admitted for its group audience, each by the
+    mirror row that stores it, and the items of its reply served from them and from any
+    other row, each by the namespace and the ref the reply's label names it by."""
+
+    copies: set[tuple[str, str]]
+    served: set[tuple[str, str]]
+    others: set[tuple[str, str]]
+
+
 # The namespaces whose `labelled` label a request made inside `watch_refined_labelled`
 # refined for its audience; None outside a watch.
 _refined_labelled: ContextVar[set[str] | None] = ContextVar("loom_refined_labelled", default=None)
+# What a request made inside `watch_admitted_items` admitted and served for its audience;
+# None outside a watch.
+_admitted_items: ContextVar[_AdmittedItems | None] = ContextVar("loom_admitted_items", default=None)
 
 
 class _Lookup(NamedTuple):
@@ -150,6 +168,44 @@ def note_refined_labelled(targets: Iterable[str]) -> None:
     for the caller watching (`watch_refined_labelled`); nothing outside a watch."""
     if (seen := _refined_labelled.get()) is not None:
         seen.update(targets)
+
+
+@contextlib.contextmanager
+def watch_admitted_items() -> Iterator[set[tuple[str, str]]]:
+    """The items the requests made inside served from a per-item copy they admitted for
+    their group audience, by the copy's own list for every member
+    (`source_access.ReadPlan`): each as (namespace, ref), as the reply's label names it
+    (`ifc.ResultItemLabel`). For the same caller as `watch_refined_labelled`: any other
+    `item_access` item was not read for the audience."""
+    seen = _AdmittedItems(set(), set(), set())
+    token = _admitted_items.set(seen)
+    try:
+        yield seen.served
+    finally:
+        _admitted_items.reset(token)
+
+
+def note_admitted_copy(stored: tuple[str, str]) -> None:
+    """Note a per-item copy a read admitted for its group audience, by the namespace and
+    address that store it, for the caller watching (`watch_admitted_items`); nothing outside
+    a watch. A copy the reply leaves out is no item of it (`note_labelled_item`)."""
+    if (seen := _admitted_items.get()) is not None:
+        seen.copies.add(stored)
+
+
+def note_labelled_item(stored: tuple[str, str], namespace: str, ref: str) -> None:
+    """Note the item a reply serves from the row `stored`, under the `namespace` and `ref`
+    it names, when that row is a copy the request admitted (`note_admitted_copy`). Two
+    copies of one address in a namespace share a name: one served from any other row takes
+    the name off."""
+    if (seen := _admitted_items.get()) is None:
+        return
+    named = (namespace, ref)
+    if stored not in seen.copies:
+        seen.others.add(named)
+        seen.served.discard(named)
+    elif named not in seen.others:
+        seen.served.add(named)
 
 
 def _noted(labels: dict[str, str], refined: dict[str, str]) -> dict[str, str]:
@@ -300,8 +356,11 @@ __all__ = [
     "audience_target",
     "look_up",
     "looking_up",
+    "note_admitted_copy",
+    "note_labelled_item",
     "note_refined_labelled",
     "refine",
     "row_label",
+    "watch_admitted_items",
     "watch_refined_labelled",
 ]

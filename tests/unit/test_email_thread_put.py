@@ -28,7 +28,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
 )
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
-from server.knowledge.app import discussion_writes, mail_guard, worker_mail
+from server.knowledge.app import discussion_writes, mail_access, mail_guard, worker_mail
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.item_links_write import normalised
@@ -165,6 +165,17 @@ def maps(monkeypatch: pytest.MonkeyPatch) -> dict[str, TurnMap]:
 
     monkeypatch.setattr(discussion_writes, "record_turn_map", record_turn_map)
     return stored
+
+
+@pytest.fixture(autouse=True)
+def inside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org verified example.com, so every sender of these threads is inside it and
+    each message keeps its body."""
+
+    async def inside_domains(org: str) -> frozenset[str]:
+        return frozenset({"example.com"})
+
+    monkeypatch.setattr(mail_access, "inside_domains", inside_domains)
 
 
 @pytest.fixture

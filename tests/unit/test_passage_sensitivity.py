@@ -570,7 +570,13 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
     held_on_write = overlaps_high(text, ranges)
     assert held_on_write == [True, True, False]
     stored = [
-        {"session_id": "s", "chunk_index": i, "content": c, "embedding_dim": 0 if h else 2}
+        {
+            "session_id": "s",
+            "import_user_id": "",
+            "chunk_index": i,
+            "content": c,
+            "embedding_dim": 0 if h else 2,
+        }
         for i, (c, h) in enumerate(zip(contents, held_on_write, strict=True))
     ]
 
@@ -578,7 +584,7 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
         async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
             return stored
 
-    async def no_links(*_: Any, **__: Any) -> dict[tuple[str, int], list[str]]:
+    async def no_links(*_: Any, **__: Any) -> dict[tuple[str, int, str, str], list[str]]:
         return {}
 
     async def no_marks(*_: Any, **__: Any) -> memory_repo.EvidenceMarks:
@@ -880,3 +886,14 @@ async def test_the_when_evidence_pass_recalls_no_turn_that_reads_as_a_credential
         {"org": "o", "namespace": "n", "agent": "*", "query": "standup"}, held_out=True
     )
     assert [t.content for t in turns] == [_PLAIN]
+
+
+async def test_another_users_chunk_at_one_index_keeps_the_first_users_hold() -> None:
+    from server.memory.api.models_evidence_transfer import EvidenceChunk
+    from server.memory.app.evidence_transfer import _read_hold
+
+    def part(user: str, index: int, text: str) -> EvidenceChunk:
+        return EvidenceChunk(session_id="shared", user_id=user, chunk_index=index, content=text)
+
+    pieces = [part("one", 0, _KEY_HEAD), part("two", 0, _PLAIN), part("one", 1, _KEY_TAIL)]
+    assert await _read_hold(pieces) == [True, False, True]

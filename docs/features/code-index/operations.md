@@ -303,9 +303,12 @@ model or retrieving history or memory.
   A `source_unverified` boundary means Loom could not verify the call in
   current source. A parser match can still name the wrong target. Coverage
   is a lower bound.
-- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
-  up to eight possible dispatch sites and gaps in the evidence. A literal key
-  can help locate the missing implementation. Neither status proves absence.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The frontier
+  lists up to eight symbols where the walk stopped, including callers whose
+  only calls lead back to visited symbols. Match a boundary's `owner` to a
+  symbol ID. The reply lists up to eight possible dispatch sites and gaps in
+  the evidence. A literal key can help locate the missing implementation.
+  Neither status proves absence.
   The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
   spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
@@ -329,9 +332,10 @@ model or retrieving history or memory.
 `indexed_commit`. Its `source` prefixes each physical line with its one-based
 line number and a tab. Use `code.read` with that commit as `expected_commit`
 for raw text or `omitted_lines`. `include_related_source: false` limits
-numbered source to the starting definition. Compiler overrides of a method
-on the path appear separately as `siblings`. Three or more implementations
-of one method get signatures only outside the path. A flow with no positive
+numbered source to the starting definition. Exact, current compiler overrides
+of a method on the path appear separately as `siblings`. When the walk finds
+at least three distinct source ranges for implementations of one method,
+it returns only signatures for those outside the path. A flow with no positive
 `token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
 the budget, the error gives the minimum.
 

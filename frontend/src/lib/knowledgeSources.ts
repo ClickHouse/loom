@@ -959,6 +959,9 @@ export interface KnowledgeSource {
    *  verdict, decided on the worker's last report. Absent to anyone else and for any other
    *  source. */
   mailboxes?: MailboxVerdict[];
+  /** Of a mail source, to a namespace admin alone: the line its card shows for its terms,
+   *  in the server's words, printed unchanged. */
+  mail_terms_line?: string | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -2227,9 +2230,11 @@ export interface PathOffer {
 }
 
 /** What a source exposes to every reader of its collection: its roots, the largest first,
- *  and the counts. */
+ *  and the counts. A mail source's roots are its mailboxes (`kind` mailbox), each with
+ *  the people its worker last listed as reading it (`members`, null before a complete
+ *  listing) and its threads as `items`. */
 export interface SourceExposure {
-  roots: { id: string; title: string; kind: string; items?: number | null }[];
+  roots: { id: string; title: string; kind: string; items?: number | null; members?: number | null }[];
   more_roots: number;
   other: number;
   counted: number;
@@ -2445,16 +2450,29 @@ export function readerPolicyShort(rule: AccessRule | null | undefined): string {
   return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
 }
 
-/** The source card's Renew confirm: what the source exposes and who reads it now. */
+/** Whether `exposure` is a mail source's: its roots are mailboxes. */
+export function namesMailboxes(exposure: SourceExposure | null): boolean {
+  return exposure?.roots.some((r) => r.kind === "mailbox") ?? false;
+}
+
+/** A root as the Renew confirm names it: its title, and a mailbox's members when its worker
+ *  listed them in full. */
+function renewRoot(r: SourceExposure["roots"][number]): string {
+  const name = r.title || r.id;
+  if (r.kind !== "mailbox" || typeof r.members !== "number") return name;
+  return `${name} (${fmtInt(r.members)} ${r.members === 1 ? "member" : "members"})`;
+}
+
+/** The source card's Renew confirm: what the source exposes (a mail source's mailboxes, with
+ *  their members) and who reads it now. */
 export function renewMessage(readers: number, exposure: SourceExposure | null): string {
   const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
-  const named = exposure?.roots
-    .slice(0, 5)
-    .map((r) => r.title || r.id)
-    .join("; ");
+  const named = exposure?.roots.slice(0, 5).map(renewRoot).join("; ");
+  const [one, many] = namesMailboxes(exposure) ? ["mailbox", "mailboxes"] : ["root", "roots"];
+  const noun = roots === 1 ? one : many;
   return [
     `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
-    roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
+    roots ? `It exposes ${fmtInt(roots)} ${noun}${named ? `: ${named}` : ""}.` : "",
     "Renewing records you as acknowledging it at this count.",
   ]
     .filter(Boolean)
@@ -7176,6 +7194,7 @@ export const ASSIGNED_ROWS = {
   derived: "Derived",
   ownerWebhook: "Erasure notice",
   mailboxes: "Mailboxes",
+  terms: "Terms",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";

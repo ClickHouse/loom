@@ -189,6 +189,7 @@ from server.knowledge.app import (
     item_links_write,
     legal_holds,
     link_checks,
+    mail_access,
     mail_guard,
     mining_view,
     mirror_readiness,
@@ -211,6 +212,7 @@ from server.knowledge.app import (
     source_titles,
     source_unfurl,
     source_unread,
+    source_windows,
     sources_queue,
     sync_health,
 )
@@ -598,30 +600,64 @@ def options_shown(src: KnowledgeSource, *, shown: bool = True) -> dict[str, Any]
     }
 
 
-def _purged_on_removal(src: KnowledgeSource) -> bool:
-    """Whether removing `src` purges every copy it wrote once the fleet finishes such a
-    purge: an active rolling source."""
-    return src.active and rolling.rolling_of(src) is not None
+# The contract columns of a card not read: no terms of the admin's.
+_NO_CARD = CardContract()
 
 
-async def _removals_purge(srcs: Sequence[KnowledgeSource]) -> bool:
+def windows_shown(
+    srcs: Sequence[KnowledgeSource],
+    details: Mapping[str, Mapping[str, Any]],
+    contracts: Mapping[str, CardContract],
+) -> dict[str, rolling.Rolling | None]:
+    """{name: window} of one namespace's sources (`source_windows.window`), from the sync
+    states and cards' contract columns by name an answer already read; a card not read
+    reads as one that sets no terms."""
+    return {
+        s.name: source_windows.window(s, details.get(s.name, {}), contracts.get(s.name) or _NO_CARD)
+        for s in srcs
+    }
+
+
+def _purged_on_removal(src: KnowledgeSource, window: rolling.Rolling | None) -> bool:
+    """Whether removing `src`, whose window is `window`, purges every copy it wrote once
+    the fleet finishes such a purge: an active rolling source."""
+    return src.active and window is not None
+
+
+async def _windowed(
+    srcs: Sequence[KnowledgeSource],
+    details: Mapping[str, Mapping[str, Any]],
+    contracts: Mapping[str, CardContract],
+) -> tuple[dict[str, rolling.Rolling | None], bool]:
+    """The windows of `srcs` (`windows_shown`) and whether removing a rolling one of them
+    purges its copies (`_removals_purge`), read once for an answer's entries."""
+    windows = windows_shown(srcs, details, contracts)
+    return windows, await _removals_purge(srcs, windows)
+
+
+async def _removals_purge(
+    srcs: Sequence[KnowledgeSource], windows: Mapping[str, rolling.Rolling | None]
+) -> bool:
     """Whether every live process finishes a removed rolling source's purge
     (TERMS_ATTESTATION_MIGRATION), read once from the process's fleet cache, and only
-    when one of `srcs` is such a source."""
-    if not any(_purged_on_removal(s) for s in srcs):
+    when one of `srcs`, under its window in `windows` (by name), is such a source."""
+    if not any(_purged_on_removal(s, windows[s.name]) for s in srcs):
         return False
     return await instances.fleet_at_cached(domain.TERMS_ATTESTATION_MIGRATION)
 
 
-def _terms_shown(src: KnowledgeSource, *, shown: bool, purge: bool) -> dict[str, Any]:
+def _terms_shown(
+    src: KnowledgeSource, window: rolling.Rolling | None, *, shown: bool, purge: bool
+) -> dict[str, Any]:
     """An entry's `terms_attested_at`, to a caller `shown` the items, and
-    `removal_purges`: whether removing the source deletes every copy it wrote, an active
-    rolling source's when the fleet finishes such a purge (`purge`, `_removals_purge`)."""
+    `removal_purges`: whether removing the source, under `window`, deletes every copy it
+    wrote, an active rolling source's when the fleet finishes such a purge (`purge`,
+    `_removals_purge`)."""
     stored = src.kind_options.get(rolling.ATTESTATION_KEY) if shown else None
     at = stored.get("at") if isinstance(stored, Mapping) else None
     return {
         "terms_attested_at": at if isinstance(at, str) else "",
-        "removal_purges": purge and _purged_on_removal(src),
+        "removal_purges": purge and _purged_on_removal(src, window),
     }
 
 
@@ -2348,7 +2384,7 @@ async def handle_knowledge_source_list(
         admin_role=viewer.admin,
         op="knowledge.source.list",
     )
-    purge = await _removals_purge(found)  # each entry's `removal_purges`, read once
+    windows, purge = await _windowed(found, sync_details, cards.contracts)
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     synced: set[str] = set()  # the sources whose sync block the caller is shown
@@ -2396,11 +2432,13 @@ async def handle_knowledge_source_list(
                     assignment=assignment,
                     mail=s.name in cards.mailed,
                 ),
-                mine_decisions=mining.mines(s, mining_raw.get(s.name, "")),
+                mine_decisions=mining.mines(
+                    s, mining_raw.get(s.name, ""), windowed=windows[s.name] is not None
+                ),
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
-                **_terms_shown(s, shown=details, purge=purge),
+                **_terms_shown(s, windows[s.name], shown=details, purge=purge),
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
@@ -2426,7 +2464,7 @@ async def handle_knowledge_source_list(
     )
     await _count_held(input.org, input.namespace, found, entries)
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
-    await _fill_mailboxes(found, entries, states, viewer, mail)
+    await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_disclosure(input.org, input.namespace, found, entries)
@@ -2445,7 +2483,15 @@ async def handle_knowledge_source_list(
     )
     counts = await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
     await _fill_mining_views(
-        input.org, found, entries, mining_raw, synced, counts, mail, op="knowledge.source.list"
+        input.org,
+        found,
+        entries,
+        mining_raw,
+        synced,
+        counts,
+        mail,
+        windows=windows,
+        op="knowledge.source.list",
     )
     applied = await _fill_unresolved(input, found, entries)
     await _fill_listed_profiles(
@@ -2631,10 +2677,13 @@ async def _fill_mailboxes(
     states: Mapping[str, Mapping[str, str]],
     viewer: _WorkerViewer,
     cards: Mapping[tuple[str, str], str] | None,
+    contracts: Mapping[str, CardContract],
 ) -> None:
     """Each mail source's mailboxes, to a namespace admin: the card's mailboxes (`cards`,
     `_mail_cards`; None when unread) decided on the evidence and the facts of the last
-    check, with the card's attestations as they are now."""
+    check, with the card's attestations as they are now, its sender fields as stored, and
+    its Terms line and outside senders' rule under its declared terms and the card's
+    (`contracts`, by name)."""
     if not cards or not await viewer.admin(found[0]):
         return
     for src, entry in zip(found, entries, strict=True):
@@ -2644,9 +2693,23 @@ async def _fill_mailboxes(
             continue  # a later build's fields: that build shows them
         if config is None:
             continue
-        stored = mail_guard.stored_entries(_state_detail(states.get(src.name)))
+        detail = _state_detail(states.get(src.name))
+        stored = mail_guard.stored_entries(detail)
         verdicts = mail_guard.decide_all(config, stored, mail_guard.last_facts(stored))
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
+        entry.external_senders = config.external_senders
+        entry.sender_exclusions = list(config.sender_exclusions)
+        entry.automated_senders = config.automated_senders
+        entry.attachment_names = config.attachment_names
+        card = contracts.get(src.name)
+        terms = mail_access.terms_answer(
+            config,
+            conformance.declared_terms(src, detail),
+            card.terms if card else None,
+            mirrored=mining.window_refuses(src),
+        )
+        entry.mail_terms_line = terms["mail_terms_line"]
+        entry.external_senders_effective = terms["external_senders_effective"]
 
 
 async def _fill_listed_profiles(
@@ -3090,6 +3153,7 @@ async def handle_knowledge_source_inspect(
             admin=lambda: viewer.admin(src),
             op="knowledge.source.inspect",
         )
+        windows, purge = await _windowed([src], {src.name: detail}, cards.contracts)
         mapped = await _reads_as_shown(src, viewer)
         output = KnowledgeSourceInspectOutput(
             name=src.name,
@@ -3120,7 +3184,9 @@ async def handle_knowledge_source_inspect(
                 assignment=assignment,
                 mail=src.name in cards.mailed,
             ),
-            mine_decisions=mining.mines(src, mining_raw.get(src.name, "")),
+            mine_decisions=mining.mines(
+                src, mining_raw.get(src.name, ""), windowed=windows[src.name] is not None
+            ),
             discover_org_wide=src.discover_org_wide,
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
@@ -3131,7 +3197,7 @@ async def handle_knowledge_source_inspect(
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
-            **_terms_shown(src, shown=details, purge=await _removals_purge([src])),
+            **_terms_shown(src, windows[src.name], shown=details, purge=purge),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[
@@ -3159,7 +3225,7 @@ async def handle_knowledge_source_inspect(
         )
         synced = {src.name} if _sync_block_shown(src, details) else set()
         mail = await _mail_cards([src], viewer, synced, op="knowledge.source.inspect")
-        await _fill_mailboxes([src], [output], states, viewer, mail)
+        await _fill_mailboxes([src], [output], states, viewer, mail, cards.contracts)
         if synced:
             counts = await _fill_mining(
                 src.org, [src], [output], synced, op="knowledge.source.inspect"
@@ -3172,6 +3238,7 @@ async def handle_knowledge_source_inspect(
                 synced,
                 counts,
                 mail,
+                windows=windows,
                 op="knowledge.source.inspect",
             )
         await _fill_access_counts(
@@ -6742,13 +6809,13 @@ async def _set_mining(
     """Set a source's mining options (`mining`, merged into the stored ones by
     `merge_mining`) and, for a source assigned to a worker subject or a per-item source
     (`mining.switch_in_controls`), turn its mining on or off with the reason that an admin
-    set it (a switch it holds already keeps its reason, `mining_defaults.set_switch`), sent
-    with no other change, for a namespace administrator. Both live in the source's
-    controls row (`mining_json`), since every assignment rewrites its registration row's
-    options and a mirrored source's row holds a switch no admin chose: written under the
-    sources lease with its other controls and every stored mining key it does not change
-    carried, once every live process runs DECISION_MINING_MIGRATION, for options
-    MINING_SPEND_MIGRATION, and for a per-item source DECISION_SCOPE_MIGRATION (503
+    set it (a switch it holds already keeps its reason unless a window holds it off,
+    `merged_mining`), sent with no other change, for a namespace administrator. Both live
+    in the source's controls row (`mining_json`), since every assignment rewrites its
+    registration row's options and a mirrored source's row holds a switch no admin chose:
+    written under the sources lease with its other controls and every stored mining key it
+    does not change carried, once every live process runs DECISION_MINING_MIGRATION, for
+    options MINING_SPEND_MIGRATION, and for a per-item source DECISION_SCOPE_MIGRATION (503
     `rollout_incomplete` before: an older build mines without them, its controls write
     drops them, and it mines no per-item document); what the source holds writes nothing.
     Turning mining on, or setting options, is refused for a source whose documents are
@@ -6813,32 +6880,66 @@ async def _set_mining(
     )
 
 
+# Reads the window a source's copies are kept under once a call is made.
+WindowRead = Callable[[], Awaitable[rolling.Rolling | None]]
+
+
 async def merged_mining(
-    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+    src: KnowledgeSource,
+    sent: KnowledgeSourceMiningOptions | None,
+    switch: bool | None,
+    window: WindowRead | None = None,
 ) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
     """`src`'s stored controls and its mining options with the options `sent` merged over
     them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
-    either None for none; None when they hold both already. Controls this build cannot
-    read refuse the change (`stored_for_change`)."""
+    either None for none; None when they hold both already. A switch on that the source
+    holds on by a default is the admin's when a window then bounds its copies
+    (`mining.window_holds`): read only then, by `window` for a call that changes it, else
+    as stored (`source_windows.windows`). A switch on for a per-item assigned source is
+    refused (BAD_CONFIG, `mining.WINDOWED_NOT_MINED`) when a window bounds its copies,
+    read the same way. Controls this build cannot read refuse the change
+    (`stored_for_change`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
+    read: list[rolling.Rolling | None] = []  # the window, read at most once
+
+    async def read_window() -> rolling.Rolling | None:
+        if not read:
+            read.append(await (window() if window is not None else _stored_window(src)))
+        return read[0]
+
+    if switch and mining.window_refuses(src) and await read_window() is not None:
+        mining.refuse(mining.WINDOWED_NOT_MINED, switch)
     stored = await source_controls.stored_for_change(src, "its mining options are unchanged")
-    before = controls_domain.mining_options(stored.controls.mining_json)
+    raw = stored.controls.mining_json
+    before = controls_domain.mining_options(raw)
     after = before
     if sent is not None:
         after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
     if switch is not None:
-        after = mining_defaults.set_switch(after, switch)
+        # A window bears only on a switch on that the source holds on by a default.
+        held = switch and before.get("mine_decisions") is True and mining.window_holds(src, raw)
+        if held:
+            held = await read_window() is not None
+        after = mining_defaults.set_switch(after, switch, held=held)
     return None if after == before else (stored, after)
 
 
+async def _stored_window(src: KnowledgeSource) -> rolling.Rolling | None:
+    """The window `src`'s copies are kept under as stored now (`source_windows.windows`)."""
+    return (await source_windows.windows([src]))[src.source_id]
+
+
 async def write_mining(
-    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+    src: KnowledgeSource,
+    sent: KnowledgeSourceMiningOptions | None,
+    switch: bool | None,
+    window: WindowRead | None = None,
 ) -> bool:
     """Write `merged_mining`'s options to `src`'s controls row with its other controls
     kept, under the sources lease the caller holds, and whether that wrote: a row that
     holds them already writes nothing."""
-    merged = await merged_mining(src, sent, switch)
+    merged = await merged_mining(src, sent, switch, window)
     if merged is None:
         return False
     await _write_merged(src, *merged)
@@ -6945,14 +7046,15 @@ async def _fill_mining_views(
     counts: Mapping[str, mining_store.Counts] | None,
     mail: Mapping[tuple[str, str], str] | None,
     *,
+    windows: Mapping[str, rolling.Rolling | None],
     op: str,
 ) -> None:
     """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
     name): its mining options as the page read them (`_mining_options`), the page's mining
     `counts` (`_fill_mining`), each selected channel's name and each channel waiting for the
-    notice that names mining as the entry shows them, and the mail sources among them by the
-    page's cards (`mail`, `_mail_cards`, None when unread; `mining_view.views`). A failed
-    read is noted for `op`."""
+    notice that names mining as the entry shows them, the mail sources among them by the
+    page's cards (`mail`, `_mail_cards`, None when unread) and each source's window by name
+    (`windows_shown`; `mining_view.views`). A failed read is noted for `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
@@ -6968,6 +7070,7 @@ async def _fill_mining_views(
         counts,
         None if mail is None else {sid for _, sid in mail},
         waiting,
+        windows=windows,
         op=op,
     )
     for s, e in picked:
@@ -7363,7 +7466,7 @@ async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
     that is not rolling, or until every live process finishes such an entry without
     reading the removed source's mode again (TERMS_ATTESTATION_MIGRATION): the rolling
     sweep removes the copies of a source removed before that at their expiry age."""
-    if not _purged_on_removal(src):
+    if not _purged_on_removal(src, await _stored_window(src)):
         return False
     if not await machines.fleet_at(ch.get_client(), domain.TERMS_ATTESTATION_MIGRATION):
         return False

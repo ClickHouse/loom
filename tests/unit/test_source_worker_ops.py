@@ -1170,6 +1170,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "acl_stale",
                 "withheld_n1",
                 "mailbox_refused",
+                "access_mismatch",
+                "mailbox_members_unknown",
+                "acl_too_large",
                 "fields_dropped",
                 "redactions_domain",
                 "redactions_mask",
@@ -2327,8 +2330,10 @@ class _Library:
         row = self.docs.get(uri)
         if row is None:
             return None
-        bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
+        metadata = json.loads(row["metadata"])
+        bytes_sha256 = metadata.get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
+        shown["derived_at"] = metadata.get("derived_at", "")
         return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:

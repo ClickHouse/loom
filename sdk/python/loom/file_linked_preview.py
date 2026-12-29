@@ -7,11 +7,13 @@ from collections.abc import Mapping
 from math import sqrt
 from typing import NamedTuple
 
+from loom import file_declaration_evidence, file_passage_pairs
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
-from loom.file_passage_links import Link
+from loom.file_passage_links import Link, Links
 from loom.file_selection import (
     _EXCLUSION,
+    _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     LinkedPair,
@@ -30,7 +32,7 @@ def _questions(query: str) -> tuple[str, str] | None:
         or not query.endswith("?")
         or query.count("?") > 2
         or any(c in query for c in ("/", "\\", "=", "\x60"))
-        or re.search(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", query, re.I)
+        or _ONE_LOCATION.search(query)
         or passages._SEARCH_SCOPE.search(query)
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
@@ -94,6 +96,8 @@ def _connection(
     u, v = ranking.support(a, edge.left), ranking.support(b, edge.right)
     if not edge.from_left:
         a, b, u, v = b, a, v, u
+    if not max(u.first, u.second) or not max(v.first, v.second):
+        return None
     start, end = ranking.support(a), ranking.support(b)
     if a not in pool or b not in pool:
         # Only an indexed call from the lead can bring in an outside file.
@@ -121,17 +125,34 @@ def _connection(
     return score, LinkedPair(a, b, "indexed_call" if indexed else "unique_name")
 
 
+def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> bool:
+    target = edge.b if edge.from_left else edge.a
+    if survey.support(target).whole < 1 or (edge.kind == "typed" and edge.terms & words):
+        return False
+    # A preview can repeat a pair the local ranking already declined.
+    others = (p for p, m in survey.whole.files.items() if m.score > 0)
+    if not file_passage_pairs.competing_caller(edge, others, links):
+        return False
+    return not file_passage_pairs.connects_actions(
+        (survey.first.files[edge.a], survey.first.files[edge.b]),
+        (survey.second.files[edge.a], survey.second.files[edge.b]),
+        (edge,),
+    )
+
+
 def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
     parts = _questions(query)
-    if (
-        not parts
-        or not sources._passage_links
-        or any(not p.endswith(sources.catalog.extension) for p in preview)
-        or not preview.keys() <= {m.path for m in sources.catalog._modules}
-        or _claimed(query, sources.catalog)
-        or _file_match(query, preview)
-    ):
+    if not parts or not sources._passage_links or _file_match(query, preview):
         return None
+    if _claimed(query, sources.catalog):
+        # A named request needs evidence from the declaration that owns it.
+        facts = file_declaration_evidence.associations(sources, query, preview=True)
+        if len(facts) != 1:
+            return None
+        caller, target = facts[0].origin.path, facts[0].related.path
+        if caller not in preview and target not in preview:
+            return None
+        return LinkedPair(caller, target, "indexed_call")
     plans = []
     for part in (query, *parts):
         matches = terms.ranked(sources._passage_docs, (part,), _digest)
@@ -153,7 +174,7 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return None
     candidates = set(pool[:3])
     words = terms.terms(query, _digest)
-    choices: dict[tuple[str, str], tuple[float, LinkedPair]] = {}
+    choices: dict[tuple[str, str], tuple[float, LinkedPair, Link]] = {}
     for paths, links in sources._passage_links.items():
         if paths[0] not in preview and paths[1] not in preview:
             continue
@@ -161,11 +182,14 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
             if candidate := _connection(survey, link, candidates, lead, words):
                 key = candidate[1].caller, candidate[1].target
                 if key not in choices or candidate[0] > choices[key][0]:
-                    choices[key] = candidate
+                    choices[key] = (*candidate, link)
     ranked = sorted(choices.values(), key=lambda x: -x[0])
     if not ranked:
         return None
-    top, pair = ranked[0]
+    top, pair, edge = ranked[0]
+    action_words = terms.terms(parts[0], _digest) | terms.terms(parts[1], _digest)
+    if _ambiguous(survey, edge, sources._passage_links, action_words):
+        return None
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
     if pair.basis == "unique_name" and not (

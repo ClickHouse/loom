@@ -472,10 +472,8 @@ async def _drop_vectors(org: str, *, ch: _CHClient | None) -> None:
 
 
 # Telemetry that quotes the subject: the search trace keeps the query text and
-# the served keys, the exposure ledger the served keys per actor, the code
-# trace the query and the served paths, and `loom.events` is the stream every
-# one of them is projected from — its `payload` carries the same text for its
-# 30-day TTL. MergeTree, no soft-delete → ALTER DELETE.
+# the served keys, the exposure ledger the served keys per actor, and the code
+# trace the query and the served paths. MergeTree, no soft-delete → ALTER DELETE.
 async def delete_search_trace_log_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
