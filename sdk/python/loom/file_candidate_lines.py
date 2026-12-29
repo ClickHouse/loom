@@ -21,7 +21,7 @@ from loom.file_selection import (
     _locations,
     _requested_count,
 )
-from loom.file_sources import _FILE_BYTES, SourceCatalog, _claimed, _digest
+from loom.file_sources import _FILE_BYTES, _claimed, _digest
 from loom.pointers import _TEST_PATH
 
 
@@ -144,13 +144,12 @@ def _lines(
 
 
 def _compare(
-    query: str,
-    sources: SourceCatalog,
-    preview: dict[str, str],
+    request: file_linked_preview.Assessment,
     matches: list[passages.Match],
     *,
     compound: bool,
 ) -> tuple[list[passages.Match], str]:
+    query, sources, preview = request.query, request.sources, request.preview
     if all(_TEST_PATH.search(p) for p in preview):
         return ([] if compound else _test_candidates(matches, preview, sources.catalog)), ""
     lead = matches[0]
@@ -158,7 +157,7 @@ def _compare(
         # The sole hit still leads if another file ties it.
         if len(preview) == 1 and any(m.score == lead.score and m.path in preview for m in matches):
             return [], ""
-        if file_linked_preview.suggest(query, sources, preview):
+        if request.pair:
             return [], ""
     selected = _candidates(matches, preview)
     if (
@@ -193,12 +192,11 @@ def _supports_both(questions: tuple[str, str], files: list[terms.Document]) -> b
 
 
 def suggest(
-    query: str,
-    sources: SourceCatalog,
-    preview: dict[str, str],
+    request: file_linked_preview.Assessment,
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    query, sources, preview = request.query, request.sources, request.preview
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
     questions = file_linked_preview._questions(query) if compound else None
@@ -221,10 +219,10 @@ def suggest(
     ):
         return ()
     docs = sources._passage_docs
-    matches = terms.ranked(docs, (query,), _digest)
+    matches = request.matches
     if not matches:
         return ()
-    selected, code_path = _compare(query, sources, preview, matches, compound=compound)
+    selected, code_path = _compare(request, matches, compound=compound)
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()

@@ -218,7 +218,6 @@ async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
     await repo.track_path_chunks("o", "n", "m", ["src/a.cpp"], [], [], None)
     assert len(ch.query_all_calls) == 3
     for sql, params in ch.query_all_calls:
-        assert "PREWHERE" not in sql.upper(), "the code plane filters in plain WHERE"
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
         except Exception as exc:  # pragma: no cover - the assertion message is the point

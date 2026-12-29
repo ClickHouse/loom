@@ -3147,8 +3147,9 @@ the redirect URI registered with the store is built from it, never from a reques
 
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
-  `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a password sign-in's or a service account's token lacks
+  `POST /v1/connect/<kind>/start` with its bearer token, which must be the person's own
+  first-party sign-in session (`sid` and `fps`: the dashboard's sign-in, with a password or
+  single sign-on, or `loom login`), which a minted or service account's token lacks
   (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
@@ -3176,13 +3177,14 @@ the redirect URI registered with the store is built from it, never from a reques
   `/settings/connected-accounts?kind=<kind>` with the reason in a cookie of that path
   (`loom_connection_refusal`: two minutes, `SameSite=Lax`, `Secure` under an HTTPS
   redirect URI, readable by the page), which the page's list reads, clears once mounted,
-  and shows on the provider's row as text. The reason never rides the page's address, so a link cannot put text on the page,
-  and no access log or referrer carries it. Another client is answered 422
-  `CONNECTION_UNAVAILABLE` with `reason: provider_refused`, `provider_error` and
-  `provider_error_description`. The reason is not kept on the connection row:
-  `loom.connected_accounts` has no column for it, and a provider's description can name
-  the account's address, which the row seals, so keeping it would take a sealed column
-  under `loom secrets reseal` and in the disconnect's residue check for a notice.
+  and shows on the provider's row as text. The reason never rides the page's address, so
+  a link cannot put text on the page, and no access log or referrer carries it. Another
+  client is answered 422 `CONNECTION_UNAVAILABLE` with `reason: provider_refused`,
+  `provider_error` and `provider_error_description`. The reason is not kept on the
+  connection row: `loom.connected_accounts` has no column for it, and a provider's
+  description can name the account's address, which the row seals, so keeping it would
+  take a sealed column under `loom secrets reseal` and in the disconnect's residue check
+  for a notice.
 - Scopes, the narrowest each store has:
   - `gdrive`: `https://www.googleapis.com/auth/drive.readonly`, `openid` and `email`
     (which the token answer spells `https://www.googleapis.com/auth/userinfo.email`).
@@ -3428,10 +3430,13 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   namespaces the caller reads (`authz.readable_among`), and their item counts, and the
   renewal dry run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`),
   read side by side. A source read per item or by its owner alone is not listed: a
-  grant opens of its copies only those an item's list admits. The grants are separate
-  widenings, confirmed through `grants.create`: each keeps its own acknowledgement
-  renewal, person check and audit row, and changes the grants the consolidation's hash
-  covers, so the dialog runs the dry run again after it. A public grant is not offered;
+  grant opens of its copies only those an item's list admits. Sources of a namespace
+  whose grant cannot be verified are left out too: the answer's `degraded` names
+  `identity: source_opens_unverified`, and the dialog then says a grant may open more
+  sources than listed. The grants are separate widenings, confirmed through
+  `grants.create`: each keeps its own acknowledgement renewal, person check and audit
+  row, and changes the grants the consolidation's hash covers, so the dialog runs the
+  dry run again after it. A public grant is not offered;
 - per retiring registration, the item addresses it holds, those the survivor holds too
   (`documents.shared_items`), and the first 2,000 of its copies split by whether the
   survivor holds each item (`documents.item_addresses`: a page of its stored addresses

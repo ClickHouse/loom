@@ -15,8 +15,8 @@ of the token. This guide holds the procedures;
 | `POST /v1/admin/token.mint`                        | an `org_admin` token                                                                            | a service-account token [delegated](#delegated-tokens) from the caller's, inside the caller's own org, saved to the caller's token list; body fields `name`, `namespaces`, `roles`, `ns_roles`, `consumer`, `ttl_seconds`, `saves_to` |
 | `POST /v1/me/service_accounts.create`              | any signed-in person (**Settings → Tokens**, `loom token create`, `agent.account.create_token`) | a token [delegated](#delegated-tokens) from the person's, saved to their token list: everything they belong to (`*`) or only the namespaces listed ([one token for every use](#one-token-for-every-use))                              |
 | `loom login`, `loom.login()`                       | a person, on any browser                                                                        | an hour-long user token and a rotating refresh token, stored in `~/.loom/credentials` ([below](#sign-in-from-a-terminal-or-a-notebook))                                                                                               |
-| `POST /v1/auth/login`, OAuth                       | a person                                                                                        | a user token for their own subject                                                                                                                                                                                                    |
-| `POST /v1/auth/self-signup`                        | anyone, when `LOOM_SELF_SIGNUP=open`                                                            | a writer token on the namespace the caller claims                                                                                                                                                                                     |
+| `POST /v1/auth/login`, OAuth                       | a person                                                                                        | a sign-in session for their own subject: an hour-long user token and a rotating refresh token                                                                                                                                         |
+| `POST /v1/auth/self-signup`                        | anyone, when `LOOM_SELF_SIGNUP=open`                                                            | the namespace the caller claims, as a password account, and its sign-in session: an hour-long writer token and a rotating refresh token                                                                                               |
 | `POST /v1/auth/agent-signup` (`loom init --agent`) | a bot, when `LOOM_SELF_SIGNUP=open`                                                             | a service-account writer token on `agent-<slug>` plus a claim code that works once ([headless bots](headless-bots.md))                                                                                                                |
 
 ```bash
@@ -866,7 +866,7 @@ what was asked for, cut to what the caller's token allows and to the caller's li
 - an expiry: `ttl_days`/`ttl_seconds`, 90 days when unset, `0` for never, and never past
   the caller's own token's `exp` (a longer TTL is clipped, and a token that expires cannot
   make one that never does), except from a sign-in session's hour-long token (`loom login`,
-  dashboard SSO), whose children last what was asked;
+  a dashboard sign-in), whose children last what was asked;
 - a name: unique in its org while its token lives (`409
 TOKEN_NAME_TAKEN`, which does not say whose it is), free again once the token is revoked
   or has expired; names starting `agent · ` are agents' own, and a name holds no `:`;
@@ -888,7 +888,7 @@ them active any more, or who held grants and has none live, as after a claim rel
 every token they delegated). An op with no namespace that writes needs the person to hold
 that role on some namespace of the org. Revoking any ancestor's `jti` or `sub` (the
 dashboard revokes a service account by its `sub`) or the person's `sub` kills the token, its
-children and theirs. Tokens minted from a `loom login` or dashboard SSO session outlive its
+children and theirs. Tokens minted from a `loom login` or dashboard sign-in session outlive its
 logout and the end of the session for any other reason; they are revoked by subject or one
 by one. Tokens a third-party MCP client's session minted end with that session. A revoke
 with an issued-before cutoff judges each ancestor by its own `iat` and the person by the
@@ -984,12 +984,11 @@ loom token create --personal --no-live-accounts
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as
-`service_accounts.create`, from your primary first-party sign-in session alone: a single
-sign-on sign-in of the dashboard, or `loom login`. A password sign-in to the dashboard is
-refused (`reason: sign_in_required`): it is a one-year token with no sign-in session. A
-dashboard signed in with a password, or opened with a token from a `/me#token=` link,
-shows the **My coding agent** type disabled and says to sign in with single sign-on or run
-`loom login`. It creates a token carrying `reads_as_creator: true`, and
+`service_accounts.create`, from your primary first-party sign-in session alone: a sign-in
+to the dashboard, with a password or single sign-on, or `loom login`. Any other token is
+refused (`reason: sign_in_required`). A dashboard opened with a token that holds no sign-in
+session, such as a minted token from a `/me#token=` link, shows the **My coding agent** type
+disabled and says to sign out and sign in again or run `loom login`. It creates a token carrying `reads_as_creator: true`, and
 `live_accounts: true` unless the body sends `live_accounts: false` (a value that is not a
 Boolean is refused with 422), and lists it as `kind: personal_agent` in
 `GET /v1/me/service_accounts`. Revoke it with
