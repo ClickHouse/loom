@@ -1275,10 +1275,12 @@ target's comments or an approved spec. A text write that leaves the card exactly
 and sends no `derived_from`, `replaces` or `change_note` passes (`writes._plan`):
 `loom rechunk` sends a card's own fields again to cut it under new window settings or a
 new embedder, and its rows keep the cards writer as their author. A change note is
-refused, since its revision would store and serve it as the cards writer's. No document
-replaces a card (`link_targets.usable_target`): another document's `replaces` naming one
-answers 422 `replaces_unknown`, and its frontmatter entry is a link warning, so no
-writer's text takes the card's place in what a read serves.
+refused, since its revision would store and serve it as the cards writer's, and so is a
+write that declares the card's text `imported` or `external`, which would store that
+class on the cards writer's rows. No document replaces a card
+(`link_targets.usable_target`): another document's `replaces` naming one answers 422
+`replaces_unknown`, and its frontmatter entry is a link warning, so no writer's text
+takes the card's place in what a read serves.
 `loom instance import` leaves a card out, since its bundle carries no live source. The
 document metadata `source_revision` holds the SHA-256 of the card's text, so a card that
 did not change is told apart without reading it: a step compares the stored writer,

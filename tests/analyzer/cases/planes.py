@@ -920,6 +920,11 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await document_marks.stale_page(
         ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, uri_contains="doc", ch=ch
     )
+    # The worklist's stale sections: the class and the text's hash of the live documents
+    # whose headings a label spells.
+    await D.head_columns(
+        ORG, NS, ["doc://a"], ("source_class", "content_sha256"), deleted=False, ch=ch
+    )
     # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
     # page of a folder under the filters a list takes.
     await D.directory_entries(

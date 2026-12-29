@@ -1607,14 +1607,16 @@ test("compact flow questions need both endpoints and one code request", () => {
 });
 
 test("compact definition paths check Python module spellings against the returned paths", () => {
+  const head = "a".repeat(40);
   const location = (path, name) => ({ path, name, start_line: 3, end_line: 7, indexed_commit: "b".repeat(40) });
   const file = (path, name, target) => {
     const s = { ...location(path, name), id: "one" };
     const t = { ...location("shop/store.py", "shop.store::save_item"), id: "two" };
-    const hop = { caller: s.id, callee: t.id, line: 5, path: s.path };
+    const hop = { caller: s.id, callee: t.id, line: 5, path: s.path, tier: "treesitter", confidence: 0.8 };
     return definitionPathPointer(
       { name: target, flowTo: "shop.store.save_item" },
-      { flow: { status: "found", symbols: [s, t], hops: [hop] } },
+      { flow: { status: "found", head, epistemic: "lower_bound", symbols: [s, t], hops: [hop] } },
+      { asOf: head, namespace: "code-x", status: { git_head: head } },
       "",
     );
   };
@@ -1645,6 +1647,114 @@ test("compact definition paths check Python module spellings against the returne
   assert.equal(file("tools.py", "/cart.py::open_cart", "cart.open_cart"), "");
   assert.equal(file("shop/cart.py", "shop.cart::open_cart", "shop.basket.open_cart"), "");
   assert.equal(file("shop/store.py", "shop.__init__::open_cart", "shop.open_cart"), "");
+});
+
+test("compact definition paths use the published head and keep file revisions separate", () => {
+  const head = "a".repeat(40);
+  const repo = {
+    asOf: head,
+    org: "o",
+    namespace: "code-x",
+    repo: "o/x",
+    branch: "main",
+    status: { git_head: head, repo: "o/x" },
+    prefixes: ["src/"],
+  };
+  const from = {
+    id: "one",
+    name: "open_cart",
+    path: "src/cart.py",
+    start_line: 1,
+    end_line: 4,
+    indexed_commit: "b".repeat(40),
+  };
+  const to = {
+    id: "two",
+    name: "save_item",
+    path: "src/save.py",
+    start_line: 9,
+    end_line: 11,
+    indexed_commit: "c".repeat(40),
+  };
+  const hop = { caller: from.id, callee: to.id, line: 3, path: from.path, tier: "scip", confidence: 1 };
+  const flow = { status: "found", head, epistemic: "lower_bound", symbols: [from, to], hops: [hop] };
+  const check = (response = {}, scope = {}) =>
+    definitionPathPointer({ name: from.name, flowTo: to.name }, { flow, ...response }, { ...repo, ...scope }, "");
+  const answer = check();
+  assert.match(answer, /static_call_path/);
+  assert.equal(check({ as_of: { status: "fresh", branch: "main", commit: head, lag_commits: 0 } }), answer);
+  const withFlow = (change) => check({ flow: { ...flow, ...change } });
+  const sameFile = { ...to, path: from.path };
+  assert.match(withFlow({ symbols: [from, { ...sameFile, indexed_commit: from.indexed_commit }] }), /static_call_path/);
+  for (const change of [
+    { head: undefined },
+    { head: from.indexed_commit },
+    { epistemic: undefined },
+    { epistemic: "exact" },
+    { namespace: "other" },
+    { partial: true },
+    { shortest: false },
+    { candidates: [from] },
+    { symbols: [from, sameFile] },
+    { symbols: [from, { ...to, namespace: "other" }] },
+    { symbols: [from, { ...to, indexed_commit: "0".repeat(40) }] },
+    { symbols: [from, { ...to, path: "outside/save.py" }] },
+  ])
+    assert.equal(withFlow(change), "", JSON.stringify(change));
+  for (const change of [
+    { namespace: "other" },
+    { tier: "overlay" },
+    { tier: "treesitter", confidence: 0.79 },
+    { confidence: 0.99 },
+    { confidence: 1.01 },
+    { confidence: NaN },
+    { confidence: Infinity },
+    { confidence: "1" },
+    { confidence: undefined },
+  ])
+    assert.equal(withFlow({ hops: [{ ...hop, ...change }] }), "", JSON.stringify(change));
+  for (const change of [
+    { commit: from.indexed_commit },
+    { status: "unknown" },
+    { branch: "other" },
+    { stale_reason: "shipment_unfinished" },
+    { memo_stale: true },
+    { page_stale: true },
+    { page_fallback: true },
+    { lag_commits: 1 },
+    { lag_commits: -1 },
+    { failing_tiers: ["scip"] },
+  ])
+    assert.equal(check({ as_of: { commit: head, ...change } }), "", JSON.stringify(change));
+  for (const change of [
+    { namespace: "other" },
+    { org: "another" },
+    { degraded: true },
+    { overlay: true },
+    { overlay_head_sha: head },
+    { overlay_note: "unavailable" },
+    { at_commit: { sha: from.indexed_commit } },
+    { stale: true },
+    { truncated: true },
+    { ignored_args: ["flow_to"] },
+    { set_changed: true },
+    { coverage: { complete: false } },
+    { cut: {} },
+  ])
+    assert.equal(check(change), "", JSON.stringify(change));
+  for (const change of [
+    { asOf: undefined },
+    { asOf: from.indexed_commit },
+    { status: undefined },
+    { status: null },
+    { status: { git_head: from.indexed_commit } },
+    { status: { git_head: head, repo: "o/y" } },
+    { status: { git_head: head, fetch_overdue: true } },
+  ])
+    assert.equal(check({}, change), "", JSON.stringify(change));
+  for (const invalid of ["", "0".repeat(40), "not-a-head"]) {
+    assert.equal(check({ flow: { ...flow, head: invalid } }, { asOf: invalid, status: null }), "");
+  }
 });
 
 test("compact traceback questions send only the two Python function names", () => {

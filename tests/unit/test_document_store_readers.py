@@ -399,6 +399,7 @@ APPLIES = frozenset(
         "knowledge.app.vector_index_read._read_legs",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "knowledge.app.worklist.stale_sections",
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",

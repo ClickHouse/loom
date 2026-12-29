@@ -1638,8 +1638,8 @@ def test_the_atomic_listing_offers_an_append_its_overflow_option_alone():
     `on_overflow`, lists it with no description, or lists the summary and lifetime of the
     archive it makes, which take their defaults there; or when the `all` listing, which
     lists the three, leaves one undescribed; or when either listing under
-    `?schema_profile=compact`, which cuts a field's description to its first 120
-    characters, cuts what `compact` does."""
+    `?schema_profile=compact`, which shortens a field's description, leaves out what
+    `compact` does."""
     atomic = {t["name"]: t for t in _listing("atomic", False)}["loom_working_memory_append"]
     listed = atomic["inputSchema"]["properties"]
     assert not {"compact_summary", "ttl_seconds"} & set(listed)

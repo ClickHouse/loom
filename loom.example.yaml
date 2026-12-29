@@ -8387,7 +8387,7 @@ settings:
   # ClickHouse and document bucket slots, and the pools listed with them in
   # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
   # of that share may take; a Postgres web process adds 2 such connections beside
-  # pg_pool_max_size. 0 = none. [live]
+  # pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none. [live]
   # tenant_pool_reserve: 0.0
 
   # The rate of an upstream budget with no declared, header or learned limit, requests a
@@ -8495,7 +8495,8 @@ settings:
   # replica_count: 1
 
   # False for a process no load balancer routes to (a workers-only container): its
-  # instance row does not count as a replica. [restart]
+  # instance row does not count as a replica, and its pools keep no tenant reserve
+  # (tenant_pool_reserve). [restart]
   # serves_traffic: true
 
   # Seconds between this process's loom.instances heartbeats, each of which also
