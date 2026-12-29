@@ -131,6 +131,7 @@ import {
   branchState,
   branchOrder,
   buildCards,
+  repositoryOf,
   CONFIGURED_NOTE,
   leavable,
   maintainsOutOfScope,
@@ -339,10 +340,11 @@ export function CodeView() {
       for (const key of Object.keys(pending)) forgetShared(key);
     };
   }, [pending]);
-  const siblings = useMemo(
-    () => (current ? (repos ?? []).filter((r) => r.org === current.org && r.repo === current.repo) : []),
-    [repos, current],
-  );
+  const siblings = useMemo(() => {
+    if (!current) return [];
+    const idOf = repositoryOf(repos ?? []);
+    return (repos ?? []).filter((r) => idOf(r) === idOf(current));
+  }, [repos, current]);
 
   // A session's timeline is the page's object at its address (`?session=`), drawn in place of
   // the list and the repository. An id the timeline would refuse is dropped unread, with the
@@ -616,7 +618,7 @@ function RepositoriesHome({
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
   const [query, setQuery] = useState("");
   // The repository whose Documents panel a refused removal asked to open, and when.
-  const [documentsOf, setDocumentsOf] = useState<{ repo: string; at: number } | null>(null);
+  const [documentsOf, setDocumentsOf] = useState<{ org: string; namespace: string; at: number } | null>(null);
   // Most orgs hold a handful of repositories: the pager draws once there are more than fit
   // the smallest page.
   const [page, setPage] = useState(0);
@@ -640,6 +642,8 @@ function RepositoriesHome({
     return cards.filter(
       (c) =>
         c.repo.toLowerCase().includes(q) ||
+        c.sharedOrg?.toLowerCase().includes(q) ||
+        c.sharedKey?.includes(q) ||
         (c.code?.branches ?? []).some(
           (b) => b.branch.toLowerCase().includes(q) || b.namespace.toLowerCase().includes(q),
         ) ||
@@ -717,18 +721,18 @@ function RepositoriesHome({
         );
         onChanged();
       } catch (e) {
-        if (documentsPlaced(e)) placedSteps(b.repo);
+        if (documentsPlaced(e)) placedSteps(b);
         else toastError(`Couldn't retire ${b.namespace}`, e);
       }
     });
   };
   // A removal the server refused because the documents are in a collection: the two steps,
   // and the action that opens the repository's Documents panel.
-  const placedSteps = (repo: string) =>
+  const placedSteps = ({ org, namespace, repo, repo_key }: CodeRepoSummary) =>
     toast(DOCUMENTS_PLACED_STEPS, "error", {
-      key: `documents-placed:${repo}`,
+      key: `documents-placed:${org}/${repo_key || repo}`,
       stays: true,
-      action: { label: "Open Documents", run: () => setDocumentsOf({ repo, at: Date.now() }) },
+      action: { label: "Open Documents", run: () => setDocumentsOf({ org, namespace, at: Date.now() }) },
     });
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches, selfService);
@@ -750,10 +754,10 @@ function RepositoriesHome({
           mine.map((b) => b.namespace),
         );
         toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-        if (out.refused.some(documentsPlaced)) placedSteps(anchor.repo);
+        if (out.refused.some(documentsPlaced)) placedSteps(anchor);
         onChanged();
       } catch (e) {
-        if (documentsPlaced(e)) placedSteps(anchor.repo);
+        if (documentsPlaced(e)) placedSteps(anchor);
         else toastError(`Couldn't remove ${anchor.repo}`, e);
       }
     });
@@ -1021,14 +1025,18 @@ function RepositoriesHome({
         <div ref={repoList} id="repositories-list" tabIndex={-1} className="space-y-2">
           {pageCards.map((c) => (
             <RepositoryCard
-              key={c.repo}
+              key={c.id}
               card={c}
               busy={busy}
               code={cardCode}
               record={cardRecord}
               adminOpsPresent={tracker.selfService}
               trackerNote={trackerNote}
-              openDocuments={documentsOf?.repo === c.repo ? documentsOf.at : 0}
+              openDocuments={
+                c.code?.branches.some((b) => b.org === documentsOf?.org && b.namespace === documentsOf.namespace)
+                  ? documentsOf?.at
+                  : 0
+              }
             />
           ))}
         </div>

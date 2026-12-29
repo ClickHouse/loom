@@ -123,6 +123,62 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
     expect(cards.every((c) => c.record?.namespaces[0].ns.namespace === "qa-both")).toBe(true);
   });
 
+  it("two organizations indexing one repository name get a card each, which the tracker namespace both sit on", () => {
+    const cards = buildCards(
+      [
+        branch({ org: "org-a", namespace: "a" }),
+        branch({ org: "org-b", namespace: "b", repo: "clickhouse/clickhouse" }),
+      ],
+      [source({ namespaces: [ns()] })],
+    );
+    expect(cards.map((c) => c.code?.branches.map((b) => b.namespace)).sort()).toEqual([["a"], ["b"]]);
+    expect(cards.map((c) => c.name).sort()).toEqual([
+      "ClickHouse/ClickHouse, organization org-a",
+      "clickhouse/clickhouse, organization org-b",
+    ]);
+    expect(cards.map((c) => c.record?.namespaces.length)).toEqual([1, 1]);
+  });
+
+  it("a fork listed beside its original in one organization gets its own card, told apart by its remote", () => {
+    const cards = buildCards(
+      [
+        branch({ namespace: "a", repo_key: "github.com/clickhouse/clickhouse" }),
+        branch({ namespace: "a-25-8", branch: "25.8", repo_key: "github.com/clickhouse/clickhouse" }),
+        branch({ namespace: "f", repo_key: "github.com/fork/clickhouse" }),
+      ],
+      [],
+    );
+    expect(cards.map((c) => [c.name, c.code?.branches.length])).toEqual([
+      ["ClickHouse/ClickHouse, github.com/clickhouse/clickhouse", 2],
+      ["ClickHouse/ClickHouse, github.com/fork/clickhouse", 1],
+    ]);
+  });
+
+  it("a row without a key joins the one repository of its organization and name, else has its own card", () => {
+    const listed = (keys: string[]) =>
+      buildCards(
+        [...keys.map((k) => branch({ namespace: k, repo_key: k })), branch({ namespace: "unread", repo_key: "" })],
+        [],
+      ).map((c) => c.code?.branches.length);
+    expect(listed(["h/a/b"])).toEqual([2]);
+    expect(listed(["h/a/b", "h/c/d"])).toEqual([1, 1, 1]);
+    expect(listed([])).toEqual([1]);
+  });
+
+  it("one remote configured under two names keeps its two cards", () => {
+    const key = "github.com/clickhouse/clickhouse";
+    const cards = buildCards(
+      [branch({ repo_key: key }), branch({ namespace: "m", repo: "acme/mirror", repo_key: key })],
+      [],
+    );
+    expect(cards.map((c) => c.repo).sort()).toEqual(["ClickHouse/ClickHouse", "acme/mirror"]);
+  });
+
+  it("one organization's cards say no organization", () => {
+    const [c] = buildCards([branch(), branch({ namespace: "b", branch: "25.8" })], []);
+    expect([c.sharedOrg, c.name]).toEqual([undefined, "ClickHouse/ClickHouse"]);
+  });
+
   it("a tracker namespace whose repos match no configured repository gets its own card headed by the repository it declares", () => {
     const cards = buildCards([branch()], [source()]);
     expect(cards.map((c) => c.repo)).toEqual(["ClickHouse/ClickHouse"]);
