@@ -28,7 +28,7 @@ from server.auth import revocation
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import org_registry
 from server.core.ch import current_query_tag
-from server.core.errors import GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.identity.app import admin_account_routes
 from server.insights.app import admin_routes
 from server.settings import settings
@@ -88,6 +88,7 @@ class _Store:
         self.audits: list[dict[str, Any]] = []
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
+        self.handles_down = False  # whether the read of a name's stored handles fails
         self.orgs = {"acme", "initech", "globex"}  # the orgs a namespace is registered in
         self.orgs_down = False  # whether an org's namespaces cannot be read
         self.directory_orgs: set[str] = set()  # the orgs loom.org_directory holds, any state
@@ -191,6 +192,8 @@ class _Store:
             limit = re.search(r"LIMIT (\d+)", sql)
             assert limit is not None, sql
             if "low" in p:  # the stored handles that are a name in any case, each once
+                if self.handles_down:  # as the client raises for a server it cannot reach
+                    raise BackendUnavailableError("ClickHouse is away")
                 handles = list(
                     dict.fromkeys(
                         a["owner_email"]
@@ -1401,6 +1404,22 @@ def test_a_directory_that_cannot_be_read_revokes_nothing(store: _Store) -> None:
     with pytest.raises(ConnectionError):
         _client().post("/v1/admin/revoke_subject", json={"org": "acme", "subject": "lee@acme.io"})
     assert store.revocations == [] and store.audits == []
+
+
+def test_a_handle_read_that_fails_after_the_pairs_read_revokes_nothing(store: _Store) -> None:
+    """Fails when a revocation records a spelling its read of the pairs answered before
+    its read of the stored handles has: with that second read failing, nothing is
+    recorded or audited and the route answers 503 `BACKEND_UNAVAILABLE`; sent again
+    with both reads answering, it revokes the subject and the handle the pair ties."""
+    store.accounts = [{"org": "acme", "owner_email": "u-lee", "contact_email": "lee@acme.io"}]
+    store.handles_down = True
+    body = {"org": "acme", "subject": "lee@acme.io"}
+    answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "BACKEND_UNAVAILABLE")
+    assert store.revocations == [] and store.audits == []
+    store.handles_down = False
+    again = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (again.status_code, again.json()["subjects"]) == (200, ["lee@acme.io", "u-lee"])
 
 
 def test_marking_that_does_not_finish_leaves_the_revocation_and_its_audit(
