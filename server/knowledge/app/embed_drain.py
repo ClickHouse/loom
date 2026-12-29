@@ -15,9 +15,11 @@ work from and those past their daily token budget. It reads each org's chunks ne
 a share of that setting at a time, and reads more as soon as they run out, each read
 starting below the org's last pick (`embed_queue.queued`). An org the turn drained, or that
 passed its budget, leaves the window, and the next org with queued chunks takes its place.
-Once the window has handed out that many chunks, or emptied, the next one opens, and each
-org the turn drained is read again then, above the newest row it found, for the chunks
-queued since. Each batch picks up to `content_embed_drain_batch_chunks` and:
+While the window holds fewer orgs than that, each pick looks over the shard's orgs again
+once the last look went round, so an org that queued chunks since joins it at the next
+batch, one the turn drained read above the newest row the turn found of it. Once the window
+has handed out that many chunks, or emptied, the next one opens. Each batch picks up to
+`content_embed_drain_batch_chunks` and:
 
 1. reads the heads of its versions beside the segments their windows reach, then unwraps the
    live versions' document keys in one key statement: a version whose head is no longer
@@ -100,7 +102,8 @@ class Result:
     dropped: int = 0
     # Queued chunks of versions no longer live, deleted unsent.
     ended: int = 0
-    # Chunks the embedder refused as too long, deleted from the queue and left lexical.
+    # Chunks the embedder refused as too long, left lexical: their rows under the serving
+    # model deleted from the queue, those under the model a switch moves to parked.
     refused: int = 0
     # Tokens sent to the embedder.
     tokens: int = 0
@@ -338,10 +341,13 @@ async def _pick(turn: _Turn) -> list[Queued]:
     """The next batch's chunks, up to `content_embed_drain_batch_chunks`, by the round-robin
     over the window's orgs, each org read again as its chunks run out. A window opens when
     the last one emptied or handed out `content_embed_drain_read_chunks` chunks, and a pick
-    stops once one it opened yields none."""
+    stops once one it opened yields none. A window with room starts a new scan once the last
+    went round, for the orgs that queued chunks since."""
     limit = settings.content_embed_drain_batch_chunks
     picked: list[Queued] = []
     opened = False
+    if turn.scan.ended and len(turn.window) < _room():
+        turn.scan = _Scan(turn.fair.last, turn.fair.last)
     while len(picked) < limit:
         if not turn.window or turn.handed >= settings.content_embed_drain_read_chunks:
             if opened:
@@ -373,26 +379,28 @@ async def _pick(turn: _Turn) -> list[Queued]:
 
 def _open_window(turn: _Turn) -> None:
     """Start the round-robin's next window, from the org after the one it served last. The
-    orgs leaving the window let go of the chunks they read, and each org the turn drained is
-    read again for the chunks queued since."""
+    orgs leaving the window let go of the chunks they read."""
     for org_id in turn.window:
         turn.orgs[org_id].let_go()
-    for org in turn.orgs.values():
-        if org.done:
-            org.reopen()
     turn.window, turn.handed = [], 0
     turn.scan = _Scan(turn.fair.last, turn.fair.last)
 
 
-async def _read(turn: _Turn) -> None:
-    """Fill the window from its scan, as many orgs as `content_embed_drain_read_chunks`
-    holds a batch of, and read each of its orgs whose chunks ran out and are not every one
-    queued: up to an even share of that setting, at least a batch. An org past its daily
-    budget leaves the window, and so does one the turn drained, each replaced by the scan's
-    next org with chunks to pick."""
-    count = max(
+def _room() -> int:
+    """The orgs a window holds: as many as `content_embed_drain_read_chunks` holds a batch
+    of, at least one."""
+    return max(
         1, settings.content_embed_drain_read_chunks // settings.content_embed_drain_batch_chunks
     )
+
+
+async def _read(turn: _Turn) -> None:
+    """Fill the window from its scan (`_room`), and read each of its orgs whose chunks ran
+    out and are not every one queued: up to an even share of
+    `content_embed_drain_read_chunks`, at least a batch. An org past its daily budget leaves
+    the window, and so does one the turn drained, each replaced by the scan's next org with
+    chunks to pick."""
+    count = _room()
     while True:
         await _fill(turn, count)
         share = max(
@@ -426,18 +434,23 @@ async def _read(turn: _Turn) -> None:
 
 
 async def _fill(turn: _Turn, count: int) -> None:
-    """Add the scan's next orgs to the window until it holds `count`: orgs the cell takes
-    work from, within their daily budget, that the turn has not drained."""
+    """Add the scan's next orgs outside the window to it until it holds `count`: orgs the
+    cell takes work from, within their daily budget. One the turn drained is read again from
+    its newest row down to the newest the turn found of it, for the chunks it queued
+    since."""
     while len(turn.window) < count:
         found = await turn.scan.next(turn.client)
         if found is None:
             return
         org_id, name = found
-        org = turn.orgs.setdefault(org_id, _Org(name))
-        if org.done or not org_registry.takes_work(name, turn.refused):
+        if org_id in turn.window or not org_registry.takes_work(name, turn.refused):
             continue
-        if not await _over_budget(name):
-            turn.window.append(org_id)
+        if await _over_budget(name):
+            continue
+        org = turn.orgs.setdefault(org_id, _Org(name))
+        if org.done:
+            org.reopen()
+        turn.window.append(org_id)
 
 
 # -- a batch ------------------------------------------------------------------------------
@@ -710,9 +723,9 @@ async def _send(
     org) sent once to each provider call their models need, under that customer. Each call's
     tokens are metered by namespace and provider model and charged to its org as it returns.
     A call the customer's switch or the gateway holds leaves its chunks queued, every model
-    of them, so a chunk's vectors still land together; an input refused as too long is
-    settled, its count kept. The vectors by namespace, and the error of a call that failed
-    otherwise, which ends the sending."""
+    of them, so a chunk's vectors still land together; an input refused as too long is taken
+    off the drain's reads, its count kept (`_refuse`). The vectors by namespace, and the
+    error of a call that failed otherwise, which ends the sending."""
     got: dict[tuple[str, ChunkKey], list[float]] = {}
     refused: set[tuple[str, ChunkKey]] = set()
     held: set[ChunkKey] = set()

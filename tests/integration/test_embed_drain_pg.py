@@ -347,7 +347,7 @@ async def test_the_queue_files_refusal_counts_rows_a_drained_queue_still_holds(
     until a merge drops them."""
     client = await content_directory.writer_client(shards.pooled[1])
     [file] = [f for f in content_migrate.migration_files() if f.name.endswith("_by_time.sql")]
-    refusal = split_statements(file.read_text())[0]
+    [refusal] = [s for s in split_statements(file.read_text()) if s.startswith("SELECT throwIf")]
     org_id = (1 << 40) + 9
     row = _queued(org_id, unique_org("q-refuse"), 1, "m", datetime(2026, 1, 1))
     await client.insert("embed_queue", [row])

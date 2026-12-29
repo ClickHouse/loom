@@ -263,12 +263,7 @@ async def settle(
     """Delete the namespace's queue rows `rows`, each (queued at, doc_key, content_version,
     chunk, model): the rows a batch settled, whose vector landed or was dropped, or that it
     will never send."""
-    if not rows:
-        return
-    bounds = {"org_id": org_id, "ns_id": ns_id, "lo": min(r[0] for r in rows)}
-    bounds["hi"] = max(r[0] for r in rows)
-    for where, params in ch_params.one_of_by_statement(_ROW, sorted(set(rows)), "k", of=_ROW_TYPE):
-        await client.execute(_SETTLE.format(where=where), {**bounds, **params})
+    await _each_row(client, _SETTLE, org_id, ns_id, rows)
 
 
 async def park(
@@ -280,13 +275,31 @@ async def park(
     """Park the namespace's queue rows `rows`, each (queued at, doc_key, content_version,
     chunk, model): insert each again at queued time zero (`_PARK`), then delete it. A
     retry after a cut copy inserts the same rows, which the table's key merges."""
+    await _each_row(client, _PARK, org_id, ns_id, rows, dedup=False)
+    await settle(client, org_id, ns_id, rows)
+
+
+async def _each_row(
+    client: ch.ContentShardClient,
+    statement: str,
+    org_id: int,
+    ns_id: int,
+    rows: Sequence[tuple[int, bytes, int, int, str]],
+    *,
+    dedup: bool = True,
+) -> None:
+    """Run `statement` on the namespace's queue rows `rows`, as many statements as their
+    keys take, each bounded by the rows' queued times."""
     if not rows:
         return
-    bounds = {"org_id": org_id, "ns_id": ns_id, "lo": min(r[0] for r in rows)}
-    bounds["hi"] = max(r[0] for r in rows)
+    bounds = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "lo": min(r[0] for r in rows),
+        "hi": max(r[0] for r in rows),
+    }
     for where, params in ch_params.one_of_by_statement(_ROW, sorted(set(rows)), "k", of=_ROW_TYPE):
-        await client.execute(_PARK.format(where=where), {**bounds, **params}, dedup=False)
-    await settle(client, org_id, ns_id, rows)
+        await client.execute(statement.format(where=where), {**bounds, **params}, dedup=dedup)
 
 
 async def meter(client: ch.ContentShardClient, rows: Sequence[dict[str, Any]]) -> None:

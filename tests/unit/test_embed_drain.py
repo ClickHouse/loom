@@ -3,16 +3,17 @@ embed_drain.py, docs/architecture/content-shards.md#the-embedding-drain), over a
 store, directory, key table, embedder and writer: deficit round-robin gives each org its
 weight's share of the tokens within a quantum, however small its weight and however few of
 its chunks a read holds; a turn takes each org's newest chunks first, each read starting
-below its last pick, and unwraps a batch's keys in one statement; a batch reads only the
-segments its chunks' windows reach; a version that ended after it was queued is neither
-opened nor sent; each chunk is sent once and lands under every model in one call, and its
-namespace's rows are settled before the next namespace's call; each call's tokens are
-metered as it returns; an input refused as too long is that chunk's alone; a dropped vector
-takes its count back; a chunk queued under a model or an id its cached row does not name is
-decided on a fresh read, and one of an id a namespace erasure retired is deleted unsent; a
-model this process cannot embed with, a writer's batch still landing, an org whose model
-calls are held and an org past its daily budget or whose spend cannot be read hold no other
-chunk back; an embedder that fails leaves every unsent row queued.
+below its last pick, picks an org that queues chunks while another's backlog drains in the
+next batch, and unwraps a batch's keys in one statement; a batch reads only the segments its
+chunks' windows reach; a version that ended after it was queued is neither opened nor sent;
+each chunk is sent once and lands under every model in one call, and its namespace's rows
+are settled before the next namespace's call; each call's tokens are metered as it returns;
+an input refused as too long is that chunk's alone; a dropped vector takes its count back; a
+chunk queued under a model or an id its cached row does not name is decided on a fresh read,
+and one of an id a namespace erasure retired is deleted unsent; a model this process cannot
+embed with, a writer's batch still landing, an org whose model calls are held and an org
+past its daily budget or whose spend cannot be read hold no other chunk back; an embedder
+that fails leaves every unsent row queued.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -719,12 +720,39 @@ async def test_an_org_that_drains_leaves_the_window_to_the_next_org_with_queued_
         assert picked == {heavy[1]: 5, late[1]: 5}
 
 
+async def test_an_org_that_queues_after_the_window_opened_is_picked_in_the_next_batch(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batch 10, read 100: acme's backlog alone in a window with room for 10 orgs, and
+    globex queues 5 chunks during the second batch's call. The next pick looks over the
+    shard's orgs again, and globex shares the third batch with acme rather than wait for the
+    window to hand out 100 chunks."""
+    monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 10)
+    monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 100)
+    monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 2)
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["acme words "] * 300, context="")
+    real = base.embed_many
+
+    async def embed_many(texts: list[str]) -> list[list[float]]:
+        if len(base.calls) == 1:
+            world.write("globex", "wiki", "doc://g", ["globex words "] * 5, context="")
+        return await real(texts)
+
+    monkeypatch.setattr(base, "embed_many", embed_many)
+    batches = _batches(monkeypatch)
+    result = await embed_drain.drain([1])
+    assert world.queue == {} and result.landed == 305
+    assert batches[:3] == [{ACME[1]: 10}, {ACME[1]: 10}, {ACME[1]: 5, GLOBEX[1]: 5}]
+
+
 async def test_an_org_drained_earlier_in_the_turn_has_its_new_chunks_picked_in_it(
     world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Globex is drained in the first batch, then queues 5 chunks while acme's backlog
-    drains: the next window reads globex again above the newest row it found, and its new
-    chunks are sent ahead of the rest of acme's."""
+    """Globex is drained in the first batch, then queues 5 chunks during the second batch's
+    call while acme's backlog drains: the next pick reads globex again above the newest row
+    it found, and its new chunks share the third batch with acme's."""
     monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 10)
     monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 100)
     monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 2)
@@ -740,12 +768,11 @@ async def test_an_org_drained_earlier_in_the_turn_has_its_new_chunks_picked_in_i
         return await real(texts)
 
     monkeypatch.setattr(base, "embed_many", embed_many)
+    batches = _batches(monkeypatch)
     result = await embed_drain.drain([1])
     assert world.queue == {} and result.landed == 306
-    sent = [t for call in base.calls for t in call]
-    later = [i for i, t in enumerate(sent) if t.startswith("globex later")]
-    acme = [i for i, t in enumerate(sent) if t.startswith("acme")]
-    assert len(later) == 5 and max(later) < max(acme)
+    assert batches[1] == {ACME[1]: 10}
+    assert batches[2] == {ACME[1]: 5, GLOBEX[1]: 5}
 
 
 SHORT = "prefix:2:short"
@@ -760,12 +787,10 @@ async def test_a_chunk_the_switchs_model_refuses_as_too_long_is_parked_out_of_th
     the new space and no later read of the drain reaches; its count is kept."""
     short = _Base()
     short.model_name, short.too_long = "short", "long"
-    served = embed_drain.content_embedder
 
     def embedder(model: str) -> Any:
-        if model == SHORT:
-            return PrefixEmbedder(base=short, spec=model)  # type: ignore[arg-type]
-        return served(model)
+        served = short if model == SHORT else base
+        return PrefixEmbedder(base=served, spec=model)  # type: ignore[arg-type]
 
     monkeypatch.setattr(embed_drain, "content_embedder", embedder)
     world.place(ACME, "team", 11, SERVING, SHORT)

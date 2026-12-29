@@ -23,11 +23,13 @@ ClickHouse retypes no sort-key column, puts no column into a key ahead of anothe
 changes no table's index granularity, so a file that changes any of them drops the table and
 makes it again, after a statement that refuses a shard where the table holds a row
 (`005_lexical_layout.sql`): no such file drops a row. From `015_embed_queue_by_time.sql` the
-statement counts the table's rows, which skips those a lightweight delete hid;
-`system.tables.total_rows`, which the earlier files read, counts them until a merge drops
-them. Table names are unqualified: the
-runner connects to the shard's database, so a warehouse holds several shards, each with its
-tables and ledger.
+statement counts the table's rows, which skips those a lightweight delete hid
+(`system.tables.total_rows`, which the earlier files read, counts them until a merge drops
+them), and the file first makes the new table if none is there: the ledger takes a file's
+row after its last statement, so a run cut after the drop runs the file again from the top,
+and the refusal then counts that empty table. Table names are unqualified: the runner
+connects to the shard's database, so a warehouse holds several shards, each with its tables
+and ledger.
 
 The rows of `postings` do not depend on the granularity, so on a shard that
 `008_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
@@ -1511,11 +1513,10 @@ services](content-directory.md#warehouse-services)), since it writes what its re
    step deletes each one's `vectors` (a patch part, with `lightweight_delete_mode =
 'lightweight_update_force'`), queued chunks, centres and codes on each of the
    namespace's shards, one lightweight delete a table on `(org_id, ns_id, model)`, the
-   queue's with the namespace's parked rows, and takes that model's count in `metering`
-   back to 0. It then clears `retired` by a
-   compare-and-set on the row it read, and a row left serving one model starts the next
-   switch in the same transaction. `vectors`' key leads with the content version, so its
-   delete reads every part of the namespace's partition.
+   queue's with the namespace's parked rows, and takes that model's count in `metering` back
+   to 0. It then clears `retired` by a compare-and-set on the row it read, and a row left
+   serving one model starts the next switch in the same transaction. `vectors`' key leads
+   with the content version, so its delete reads every part of the namespace's partition.
 2. A row building a model: the writer queues each chunk it writes under both models, so a
    chunk queued under the new model alone is one a step queued or one whose serving vector
    landed first, and the new space lacks it. While a shard has one (a read of the
@@ -1872,14 +1873,18 @@ backwards from below the org's last pick. Each read takes an even share of the s
 least a batch, and an org whose read runs out while more of its chunks are queued is read
 again before the round-robin goes on, so a read's size never bounds an org's share. An org
 whose every queued chunk the turn picked, or that passed its budget, leaves the window, and
-the next org with queued chunks takes its place, so the window holds orgs with work while
-the shard has them. Once the window's orgs were picked that many chunks, or the window
-emptied, the next window opens, and each org the turn drained is read again then, from its
-newest row down to the newest the turn found of it: a chunk it queued since is picked in the
-same turn, and a chunk the turn picked, one that waits for its writer's batch say, is never
-picked twice. The reads leave out the models the process cannot embed with and the rows
-parked at queued time zero (below). Every statement of the drain runs on the shard's writer
-service, sent as a decision under sequential consistency.
+the next org with queued chunks takes its place. While the window holds fewer orgs than the
+setting holds batches, each batch's pick looks over the shard's orgs again once the last
+look went round, so the window holds orgs with work while the shard has them: an org that
+queues chunks while another's backlog drains joins the window at the next batch. The look
+costs a statement for each org with queued chunks, and one more for each org the turn
+drained that still has rows queued, which is read from its newest row down to the newest the
+turn found of it: a chunk it queued since is picked in the same turn, and a chunk the turn
+picked, one that waits for its writer's batch say, is never picked twice. Once the window's
+orgs were picked that many chunks, or the window emptied, the next window opens. The reads
+leave out the models the process cannot embed with and the rows parked at queued time zero
+(below). Every statement of the drain runs on the shard's writer service, sent as a decision
+under sequential consistency.
 
 The writer sets a queue row's `ins_time`, one time for each model's row of a chunk, so a
 chunk's rows sit side by side and a retried or replayed insert names the same rows. A

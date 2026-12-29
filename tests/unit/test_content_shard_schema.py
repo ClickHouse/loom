@@ -314,14 +314,20 @@ def test_a_file_drops_a_table_only_after_refusing_a_shard_where_it_holds_rows() 
         dropped = [name for s in statements if (name := _dropped(s))]
         if not dropped:
             continue
-        # The file's first statement refuses a shard whose tables it drops hold a row: by
-        # counting the one table's rows, which skips those a lightweight delete hid, or, in
-        # the files before that form, by `system.tables.total_rows`, which counts them.
-        refusal = statements[0]
-        if refusal.startswith("SELECT throwIf(count() > 0, "):
+        # The file refuses a shard whose tables it drops hold a row before it drops one: by
+        # counting the one table's rows, which skips those a lightweight delete hid, once a
+        # first statement made the table as the file leaves it, so a run cut after the drop
+        # has a table to count when it runs the file again; or, in the files before that
+        # form, first, by `system.tables.total_rows`, which counts the hidden rows.
+        if statements[1].startswith("SELECT throwIf(count() > 0, "):
             [table] = dropped
+            made, refusal, drop = statements[:3]
+            assert made.startswith(f"CREATE TABLE IF NOT EXISTS {table}\n"), path.name
+            assert made == statements[-1], path.name
             assert refusal.endswith(f"\nFROM {table}"), path.name
+            assert drop == f"DROP TABLE IF EXISTS {table}", path.name
         else:
+            refusal = statements[0]
             assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
             assert refusal.endswith(
                 "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
