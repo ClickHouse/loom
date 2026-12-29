@@ -500,8 +500,7 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation",
     ),
     "knowledge.source.held": person_decision(
-        "on the dashboard's Document sources page, where a source's Held link lists each "
-        "held value masked",
+        "in Documents → Sources, where a source's Held link lists each held value masked",
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
@@ -923,8 +922,8 @@ _PERSON_FIELD_INSTEAD = {
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
-        "A person confirms a channel's notice: in the dashboard (Document sources → the "
-        "source → Channels waiting for their notice) or with `loom knowledge source update "
+        "A person confirms a channel's notice in Documents → Sources → the "
+        "source → Channels waiting for their notice or with `loom knowledge source update "
         "--namespace <ns> --name <source> --confirm-channel <id>`, which prints the notice to "
         f"post and the command that confirms it, pinned to that notice. {_NO_WORKAROUND}"
     ),

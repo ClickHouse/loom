@@ -4,10 +4,10 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry } from "../api";
+import { type CollectionCreated, createCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { toast } from "../components/Toast";
 import { Modal, ModalFooter, type ModalProps } from "../components/ui/Modal";
-import { Alert, fieldError } from "../components/ui";
+import { Alert, described, fieldError } from "../components/ui";
 import {
   distinctTitle,
   MAX_TITLE,
@@ -93,7 +93,7 @@ interface Props {
  * Create a collection (`collection.create`): a namespace only grants open. A person types
  * its title; the server derives its name (its address), adding a short suffix when the
  * plain one is taken, and a title already used inside the same parent (at the top level,
- * one of the person's own) opens that collection instead. "Choose the address myself"
+ * one of the person's own) opens that collection instead. "Choose a custom namespace"
  * names it explicitly. The creator becomes its admin; under a parent it also inherits the
  * parent's grants, which needs writer on the parent.
  */
@@ -138,6 +138,7 @@ export function CreateCollectionDialog({
   const trimmedTitle = title.trim();
   const trimmed = name.trim();
   const tooLong = titleTooLong(trimmedTitle);
+  const titleError = fieldError("create-collection-title-error", tooLong ? `At most ${MAX_TITLE} characters.` : null);
   const descriptionTooLong = Array.from(description.trim()).length > 2000;
   // Said once something past the prefix is typed, not on the prefilled prefix.
   const nameError = !ownAddress || trimmed === COLLECTION_PREFIX ? null : collectionNameError(trimmed);
@@ -186,7 +187,7 @@ export function CreateCollectionDialog({
       open={open}
       onOpenChange={close}
       title="New collection"
-      description="Only grants open a collection. You become its admin."
+      description="Group documents for the same audience. You’re the admin of collections you create."
       className="w-full max-w-[520px]"
       layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
@@ -206,25 +207,26 @@ export function CreateCollectionDialog({
             onChange={setTitle}
             placeholder="Q3 plans"
             autoFocus
-            {...fieldError("create-collection-title-error", tooLong ? `At most ${MAX_TITLE} characters.` : null)}
+            {...(ownAddress ? titleError : described("create-collection-title-hint", titleError))}
           />
           {!ownAddress && (
-            <p className="mt-1 text-xs text-text-muted">
+            <p id="create-collection-title-hint" className="mt-1 text-xs text-text-muted">
               {derived
-                ? `Its address is ${derived}, with a short suffix if that is taken. Agents and grants use the address; people see the title.`
-                : "Its address is derived from the title. Agents and grants use the address; people see the title."}
+                ? `A new collection uses the namespace ${derived}, with a suffix if needed.`
+                : "Agents, the CLI and the API use a collection’s namespace."}{" "}
+              A matching title can open an existing collection with its own namespace and access.
             </p>
           )}
         </div>
         <Checkbox
-          label="Choose the address myself"
+          label="Choose a custom namespace"
           checked={ownAddress}
           onCheckedChange={(c) => setOwnAddress(c === true)}
         />
         {ownAddress && (
           <TextField
             id="create-collection-name"
-            label="Address"
+            label="Namespace"
             value={name}
             onChange={setName}
             placeholder="col-handbook"
@@ -251,8 +253,8 @@ export function CreateCollectionDialog({
             ))}
           </Select>
           <p id="create-collection-parent-hint" className="mt-1 text-xs text-text-muted">
-            {newCollectionReaders(parent !== TOP_LEVEL, headerNamespace ?? "")} Only collections you can write are
-            listed.
+            {newCollectionReaders(parent !== TOP_LEVEL, headerNamespace ?? "", isAuthDisabled())} You can nest it where
+            you have write access.
           </p>
           {audience && (
             <div id="create-collection-parent-audience" className="mt-1 text-xs text-text-muted">

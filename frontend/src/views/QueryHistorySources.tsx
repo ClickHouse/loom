@@ -23,23 +23,24 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 
 type Scope = { org: string; namespace: string };
 
-export function QueryHistorySources({ org, namespace, panel }: Scope & { panel?: HTMLElement | null }) {
+export function QueryHistorySources({ org, namespace, toggleHost }: Scope & { toggleHost?: HTMLElement | null }) {
+  const inline = toggleHost === undefined;
   const [open, setOpen] = useState(false);
   const disclosure = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const headingId = useId();
   const phone = useMedia(PHONE_QUERY);
   useEffect(() => {
-    if (open && panel) document.getElementById(headingId)?.focus();
-  }, [open, panel, headingId]);
+    if (open && !inline) document.getElementById(headingId)?.focus();
+  }, [open, inline, headingId]);
   const toggle = {
     ref: disclosure,
     "aria-expanded": open,
-    "aria-controls": panel !== undefined ? panelId : undefined,
+    "aria-controls": inline ? undefined : panelId,
     onClick: () => setOpen(!open),
   };
   const button =
-    phone && panel !== undefined ? (
+    phone && !inline ? (
       <IconButton icon="database" label="Query history" {...toggle} />
     ) : (
       <Button type="empty" htmlType="button" {...toggle}>
@@ -54,7 +55,7 @@ export function QueryHistorySources({ org, namespace, panel }: Scope & { panel?:
       focusDisclosure={() => disclosure.current?.focus()}
     />
   );
-  if (panel === undefined) {
+  if (inline) {
     return (
       <section className="mb-4" aria-label="Query history">
         {button}
@@ -64,16 +65,13 @@ export function QueryHistorySources({ org, namespace, panel }: Scope & { panel?:
   }
   return (
     <>
-      {button}
-      {panel &&
-        list &&
-        createPortal(
-          <section id={panelId} aria-labelledby={headingId} className="mb-6">
-            <SectionHeading id={headingId} label="Query history" level={2} focusable />
-            {list}
-          </section>,
-          panel,
-        )}
+      {toggleHost && createPortal(button, toggleHost)}
+      {list && (
+        <section id={panelId} aria-labelledby={headingId} className="mb-6">
+          <SectionHeading id={headingId} label="Query history" level={2} focusable />
+          {list}
+        </section>
+      )}
     </>
   );
 }

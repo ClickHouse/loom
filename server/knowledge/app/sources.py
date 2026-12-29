@@ -1528,7 +1528,10 @@ _DECLARED_WITHIN = timedelta(seconds=write_deadline.DEADLINE_S) + _DECLARED_SLAC
 
 
 async def _fill_declared_by(
-    org: str, namespace: str, named: Iterable[tuple[str, KnowledgeSourceAccessRule | None]]
+    op: str,
+    org: str,
+    namespace: str,
+    named: Iterable[tuple[str, KnowledgeSourceAccessRule | None]],
 ) -> None:
     """Set `upstream_rights_by` on each rule of `named`, (source name, rule) of sources of
     `namespace`, that states a declaration: who made it, the actor of the first audit row
@@ -1536,8 +1539,9 @@ async def _fill_declared_by(
     the declaration's stored time (`_DECLARING_OPS`), so a call that sent the value again
     names no one new. One read of the namespace's audit rows, a row per source
     (`store.declarers`), none when no rule states one. A row the audit log never got or
-    dropped, or a read that fails, leaves it None: who declared is shown when it can be
-    read, and list and inspect answer without it."""
+    dropped leaves it None; a read that fails leaves every one None and notes
+    `declarers_unread` for `op`: who declared is shown when it can be read, and list and
+    inspect answer without it."""
     declared: dict[str, KnowledgeSourceAccessRule] = {}
     wanted: list[store.Declaration] = []
     for name, rule in named:
@@ -1550,23 +1554,26 @@ async def _fill_declared_by(
     try:
         found = await store.declarers(org, namespace, wanted, events=_DECLARING_OPS)
     except Exception as e:  # noqa: BLE001 — who declared is shown when read; the answer stands
-        log.warning("source declarations' audit rows not read: %s", type(e).__name__)
+        degradations.partial(op, "declarers_unread", e)
         return
     for name, rule in declared.items():
         rule.upstream_rights_by = found.get(name)
 
 
 async def _fill_rules(
-    org: str, namespace: str, named: Sequence[tuple[str, KnowledgeSourceAccessRule | None]]
+    op: str,
+    org: str,
+    namespace: str,
+    named: Sequence[tuple[str, KnowledgeSourceAccessRule | None]],
 ) -> None:
     """Fill the access rules of `named`, (source name, rule) of sources of `namespace`,
     with what the registry row they were computed from does not hold: the `public` grant
     that opens an acknowledged source (`_fill_public_grant`) and who made each declaration
-    of upstream rights (`_fill_declared_by`). Their reads run at once, since each sets
-    fields the other leaves."""
+    of upstream rights (`_fill_declared_by`, whose failed read is noted for `op`). Their
+    reads run at once, since each sets fields the other leaves."""
     await gather_or_cancel(
         _fill_public_grant(org, namespace, (rule for _, rule in named)),
-        _fill_declared_by(org, namespace, named),
+        _fill_declared_by(op, org, namespace, named),
     )
 
 
@@ -2456,7 +2463,12 @@ async def _list_answer(
     acknowledged source, who made each declaration of upstream rights, the revocations of
     sources it does not hold, its copy counts, and what the namespace accepts and offers
     the caller."""
-    await _fill_rules(input.org, input.namespace, [(e.name, e.access_rule) for e in entries])
+    await _fill_rules(
+        "knowledge.source.list",
+        input.org,
+        input.namespace,
+        [(e.name, e.access_rule) for e in entries],
+    )
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -3118,7 +3130,9 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
-        await _fill_rules(src.org, src.namespace, [(src.name, output.access_rule)])
+        await _fill_rules(
+            "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
+        )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id

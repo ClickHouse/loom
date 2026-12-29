@@ -41,18 +41,23 @@ while C1 trusts an end-user issuer for the org that this cell does not.
 
 Before 9a a passed `--max-window` or a failed check lifts the run: C1's constraints dropped,
 C1's row back to `held`, its dirty and claimed rows deleted, C2's verified units and the
-move kept (exit 3). Any other stop there lifts the same way and exits by its cause: a
-refusal 2, a blocker 5, SIGTERM or an unknown error 4, with "run the same command again",
-which Ctrl-C prints too before it ends the command. A reader whose row is older than its own
-quiet bound (it stopped reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a
-C2 reader, checked in 7 and 9a) would hold it past `--max-window`; one that keeps reading is
-waited for, at the seal until `--max-window`. A refused call at 9a lifts too; any other
-failed call there leaves C1 sealed (exit 4), since the router may still commit the flip.
-From 9a on no failure lifts, and every one, a router's refusal included, leaves C1 sealed
-(exit 4 or 5). A re-run's takeover is ordered after that call: a re-run of a crashed apply
-lifts what it finds before 9a, before any check that may refuse it, and starts again from
-the drain; from 9a on it finishes the flip, once C1's row reads `sealed` or `moved`, and
-runs none of the copy's checks.
+move kept (exit 3); so does a read of C1's directory row that the router did not answer
+before the seal. Any other stop from the drain to 9a lifts the same way and exits by its
+cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4, with "run the same command
+again", which Ctrl-C prints too before it ends the command. A lift that fails leaves C1's
+row under the move, so such a stop exits 4 instead, its cause named. A stop before the
+drain, which first takes C1's row from `held`, has nothing to lift and exits by its cause
+the same way: an unanswered read of C1's directory row 3, a lost reply to the read of the
+org's directory row 4. A reader whose row is older than its own quiet bound (it stopped
+reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a C2 reader, checked in 7
+and 9a) would hold it past `--max-window`; one that keeps reading is waited for, at the seal
+until `--max-window`. A refused call at 9a lifts too; any other failed call there leaves C1
+sealed (exit 4), since the router may still commit the flip. From 9a on no failure lifts,
+and every one, a router's refusal included, leaves C1 sealed (exit 4 or 5). A re-run's
+takeover is ordered after that call: a re-run of a crashed apply lifts what it finds before
+9a, before any check that may refuse it, and starts again from the drain; from 9a on it
+finishes the flip, once C1's row reads `sealed` or `moved`, and runs none of the copy's
+checks.
 """
 
 from __future__ import annotations
@@ -69,10 +74,9 @@ from typing import Any
 from server.cli import cell_attach_pg, cell_move, cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
-from server.cli.cell_move import Blocked, Lifted, Refused, Unfinished
+from server.cli.cell_move import Blocked, Lifted, LiftFailed, Refused, Unfinished
 from server.cli.copy_units import FORM
-from server.core import ch_names, org_move, org_registry, pg, pg_generations
-from server.core.cell_ch import Refused as WaitRefused
+from server.core import cell_ch, ch_errors, ch_names, org_move, org_registry, pg, pg_generations
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.settings import settings
 
@@ -227,7 +231,7 @@ async def wait_out(run: Run, step: str) -> None:
     seconds = min(run.limits.wait, run.pause.left())
     try:
         await cell_attach_pg.wait_transactions(conn, xmax, cell_attach_pg.Wait(seconds))
-    except WaitRefused as e:
+    except cell_ch.Refused as e:
         named = ", ".join(r.subject for r in e.refusals)
         raise Lifted(f"{step}: C1's transactions did not end within --wait: {named}") from None
 
@@ -570,7 +574,7 @@ async def drain(run: Run) -> float:
         conn, run.org, run.ident.move_id, run.ident.owner, (org_move.HELD,), "draining"
     )
     if seq is None:
-        raise Refused(f"C1's row of {run.org!r} changed under the run; run `apply` again")
+        raise Refused(f"C1's row of {run.org!r} changed under the run")
     await wait_out(run, "the drain's fence")
     for t in run.pg_tables:
         await copy_pg(run, t)
@@ -1017,8 +1021,18 @@ async def recheck(run: Run, step: str) -> None:
         raise Lifted(f"{step}: {reason}")
 
 
-async def to_the_flip(run: Run, seq_before: int) -> None:
-    """Steps 1 to 8: everything before the router's flip, each failure lifted by `apply`."""
+def _unanswered(step: str, e: cell_ch.Refused) -> Lifted:
+    """The router did not answer the read of C1's directory row: a timeout, a 503 or an
+    answer that is not the router's. The read changed nothing, so the run exits as a lift
+    (exit 3), C1 serving the org, not as an unknown outcome (exit 4)."""
+    # Cell control's own advice, "stop and rerun", is not the move's next step.
+    said = "; ".join(r.reason.removesuffix(": stop and rerun") for r in e.refusals)
+    return Lifted(f"{step}: the router did not answer the read of C1's row ({said})")
+
+
+async def before_the_drain(run: Mover, seq_before: int) -> None:
+    """The checks before step 1. C1's row stays `held` until the drain, so a stop here has
+    nothing to lift and exits by its cause."""
     cells, org = run.cells, run.org
     found = await run.directory.call("GET", f"/{run.ident.move_id}/org")
     if found["org_row"]["state"] != "active":
@@ -1032,8 +1046,17 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
     # only C1's configuration is checked again before the seal.
     if reason := cell_move.issuer_refusal(cells.source, org):
         raise Refused(reason)
-    if reason := await cell_move.configured_step(run.directory, str(cells.source.cell), org):
+    try:
+        reason = await cell_move.configured_step(run.directory, str(cells.source.cell), org)
+    except cell_ch.Refused as e:
+        raise _unanswered("before the drain", e) from None
+    if reason:
         raise Refused(reason)
+
+
+async def to_the_flip(run: Run) -> None:
+    """Steps 1 to 8: everything before the router's flip, each failure lifted by `apply`."""
+    cells, org = run.cells, run.org
     last = await drain(run)
     predicted = last + LEDGER_CLOCK_MARGIN_S
     if predicted > run.limits.max_window:
@@ -1060,6 +1083,8 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
         reason = await cell_move.configured_step(run.directory, str(cells.source.cell), org)
     except Refused as e:
         reason = str(e)
+    except cell_ch.Refused as e:
+        raise _unanswered("before the seal", e) from None
     if reason:
         raise Lifted(f"before the seal: {reason}")
     await seal(run)
@@ -1079,8 +1104,9 @@ async def start_flip(run: Run) -> dict[str, Any]:
             )
         )
     except Refused as e:
-        await _lift_after_failure(run)
-        raise Lifted(f"the flip was refused: {e}") from None
+        lifted = Lifted(f"the flip was refused: {e}")
+        await _lift_after_failure(run, lifted)
+        raise lifted from None
     except Exception:
         note("the flip's call failed and may still commit: C1 stays sealed until a re-run")
         raise
@@ -1149,11 +1175,12 @@ async def apply(
     # one move at a time, so every one at C2 is this move's; no run past 9a leaves one.
     await cell_move.drop_staging_tables(cells)
     run = await _prepare(lifter, threads)
+    await before_the_drain(run, int(before or 0))
     try:
-        await to_the_flip(run, int(before or 0))
-    except BaseException:
+        await to_the_flip(run)
+    except BaseException as e:
         # Ctrl-C and SIGTERM arrive as a cancellation, which lifts as any failure does.
-        await asyncio.shield(_lift_after_failure(run))
+        await asyncio.shield(_lift_after_failure(run, e))
         raise
     flipping = await start_flip(run)
     done = await past_the_flip(flip(run, flipping))
@@ -1163,9 +1190,28 @@ async def apply(
     return {**result, **done, "passes": run.passes}
 
 
-async def _lift_after_failure(run: Lifter) -> None:
-    """Any failure before 9a gives C1 the org back; the failure itself is what exits."""
+# The move's own stops besides `Lifted`, whose text `cell_move._run` prints as it is.
+_STOPS = (Refused, Blocked, cell_move_copy.CopyFailed, cell_move_copy.NotCopyable)
+
+
+async def _lift_after_failure(run: Lifter, failure: BaseException) -> None:
+    """Any failure from the drain to 9a gives C1 the org back; the failure itself is what
+    exits. A failed lift leaves C1's row under the move, so whatever stopped the run, it
+    stops as an unknown outcome (exit 4) naming the stop's cause; a cancellation keeps its
+    own path."""
     try:
         await lift(run)
     except Exception as e:  # noqa: BLE001 — the run's own failure is the one reported
         note(f"lifting failed too ({e}): run `apply` again, which lifts first, or `abort`")
+        if not isinstance(failure, Exception):
+            return
+        # A `Lifted`'s next step comes after the re-run's lift, so only its reason is named.
+        if isinstance(failure, Lifted):
+            said = failure.reason
+        elif isinstance(failure, _STOPS):
+            said = str(failure)
+        else:
+            # As `cell_move._run` names an unknown error: `error_line` leaves out the URL
+            # the driver appends.
+            said = f"{type(failure).__name__}: {ch_errors.error_line(failure)}"
+        raise LiftFailed(f"lifting failed after the run stopped: {said}") from None

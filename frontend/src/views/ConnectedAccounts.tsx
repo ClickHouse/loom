@@ -545,8 +545,8 @@ function PresentToSources({
                   {progress && <p className="m-0 mt-1 text-sm text-text-muted">{progress}</p>}
                   {keepsCopy && (
                     <p className="m-0 mt-1 text-sm text-text-muted">
-                      Present to {row.name} to stop keeping your own copy, if it reads the workspace your
-                      account is connected to
+                      Present to {row.name} to stop keeping your own copy, if it reads the workspace your account is
+                      connected to
                     </p>
                   )}
                   {!joined && row.single_presenter_offered !== false && (

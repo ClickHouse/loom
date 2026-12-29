@@ -161,10 +161,13 @@ def _parse_merge_response(text: str) -> tuple[str, str]:
 
 def _quotes_fence(nonce: str, *texts: str) -> bool:
     """Whether a merge reply quotes a marker of the fence its prompt wrapped each member
-    in, which carries the prompt's `nonce`: a summary is stored as the model wrote it.
-    Marker syntax under another nonce, which a member's own text may hold, is text."""
+    in, which carries the prompt's `nonce`, or holds any text shaped like a fence marker
+    (`prompt_fence.marker_shaped`). A summary is stored as the model wrote it, and a fence
+    around it writes such text another way, so the summary a reply served in a fence
+    would not be the one `memory.consolidate_apply` verifies. The prompt shows a member's
+    own marker-shaped text with its code written `_`, which is not such text."""
     mark = re.compile(rf"<</?memory (?:[^\n]* )?{re.escape(nonce)}>>")
-    return any(mark.search(text) for text in texts)
+    return any(mark.search(text) or prompt_fence.marker_shaped(text) for text in texts)
 
 
 def _cluster_cohesion(
