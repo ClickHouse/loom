@@ -93,7 +93,7 @@ interface Props {
  * Create a collection (`collection.create`): a namespace only grants open. A person types
  * its title; the server derives its name (its address), adding a short suffix when the
  * plain one is taken, and a title already used inside the same parent (at the top level,
- * one of the person's own) opens that collection instead. "Choose the address myself"
+ * one of the person's own) opens that collection instead. "Choose a custom namespace"
  * names it explicitly. The creator becomes its admin; under a parent it also inherits the
  * parent's grants, which needs writer on the parent.
  */
@@ -186,7 +186,7 @@ export function CreateCollectionDialog({
       open={open}
       onOpenChange={close}
       title="New collection"
-      description="Only grants open a collection. You become its admin."
+      description="Group documents for the same audience. You manage who can read and edit them."
       className="w-full max-w-[520px]"
       layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
@@ -211,20 +211,20 @@ export function CreateCollectionDialog({
           {!ownAddress && (
             <p className="mt-1 text-xs text-text-muted">
               {derived
-                ? `Its address is ${derived}, with a short suffix if that is taken. Agents and grants use the address; people see the title.`
-                : "Its address is derived from the title. Agents and grants use the address; people see the title."}
+                ? `Agents use the namespace ${derived}. Loom adds a short suffix if it’s already taken.`
+                : "Loom creates a namespace from the title for agents, the CLI and the API."}
             </p>
           )}
         </div>
         <Checkbox
-          label="Choose the address myself"
+          label="Choose a custom namespace"
           checked={ownAddress}
           onCheckedChange={(c) => setOwnAddress(c === true)}
         />
         {ownAddress && (
           <TextField
             id="create-collection-name"
-            label="Address"
+            label="Namespace"
             value={name}
             onChange={setName}
             placeholder="col-handbook"
@@ -251,8 +251,8 @@ export function CreateCollectionDialog({
             ))}
           </Select>
           <p id="create-collection-parent-hint" className="mt-1 text-xs text-text-muted">
-            {newCollectionReaders(parent !== TOP_LEVEL, headerNamespace ?? "")} Only collections you can write are
-            listed.
+            {newCollectionReaders(parent !== TOP_LEVEL, headerNamespace ?? "")} You can nest it where you have write
+            access.
           </p>
           {audience && (
             <div id="create-collection-parent-audience" className="mt-1 text-xs text-text-muted">

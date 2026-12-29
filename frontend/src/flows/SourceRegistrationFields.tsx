@@ -630,6 +630,8 @@ export function SourceRegistrationFields({
                 />
                 <p id="ksrc-notion-workspace-help" className="mt-1 text-xs text-text-muted">
                   {NOTION_WORKSPACE_WORDS.help}
+                  {form.notionWorkspace &&
+                    " With collection-wide access, every collection reader can read every imported page. Use a separate integration and collection for restricted pages."}
                 </p>
               </div>
             )}

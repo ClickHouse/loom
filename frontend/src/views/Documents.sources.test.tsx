@@ -97,7 +97,7 @@ describe("Library sources", () => {
   });
 
   it.each([false, true])(
-    "keeps query history in the header and portals its focused panel (phone=%s)",
+    "keeps query history beside the tools and portals its focused panel (phone=%s)",
     async (phone) => {
       vi.stubGlobal("matchMedia", (query: string) => ({
         matches: phone && query === PHONE_QUERY,
@@ -108,14 +108,14 @@ describe("Library sources", () => {
       const user = userEvent.setup();
       const toggle = await screen.findByRole("button", { name: "Query history" });
       const header = toggle.closest("[data-page-header]");
-      expect(header).not.toBeNull();
+      expect(!!header).toBe(phone);
       expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("region", { name: "Query history" })).toBeNull();
       if (phone) expect(toggle).not.toHaveTextContent("Query history");
       await user.click(toggle);
       const panel = await screen.findByRole("region", { name: "Query history" });
       const heading = within(panel).getByRole("heading", { name: "Query history" });
-      expect(header).not.toContainElement(panel);
+      expect(panel.closest("[data-page-header]")).toBeNull();
       expect(toggle).toHaveAttribute("aria-controls", panel.id);
       expect(toggle).toHaveAttribute("aria-expanded", "true");
       await waitFor(() => expect(heading).toHaveFocus());
@@ -413,7 +413,7 @@ describe("Library sources", () => {
     expect(document.querySelector("[data-page-header]")?.contains(section as Node)).toBe(false);
   });
 
-  it("is an icon button named with the count on a phone, and still opens the list", async () => {
+  it("names Sources visibly beside the count on a phone and opens the list", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === PHONE_QUERY,
       addEventListener: () => {},
@@ -421,7 +421,7 @@ describe("Library sources", () => {
     }));
     show("viewer");
     const button = await screen.findByRole("button", { name: "Sources (1)" });
-    expect(button).not.toHaveTextContent("Sources");
+    expect(button).toHaveTextContent("Sources");
     await userEvent.setup().click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("team-notes")).toBeInTheDocument();

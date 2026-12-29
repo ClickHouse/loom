@@ -252,7 +252,7 @@ describe("LibraryTree", () => {
     fireEvent.change(field, { target: { value: "a".repeat(201) } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
     expect(field).toHaveAccessibleDescription(
-      "At most 200 characters. A top-level collection belongs to the org, not to bench: only the members you add read it.",
+      "At most 200 characters. Only you can read it until you share it. Access to bench stays separate.",
     );
   });
 
@@ -263,19 +263,19 @@ describe("LibraryTree", () => {
     tree();
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
-      "A top-level collection belongs to the org, not to bench: only the members you add read it.",
+      "Only you can read it until you share it. Access to bench stays separate.",
     );
     cleanup();
     tree({ current: "col-legal" });
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
-      "A top-level collection belongs to the org: only the members you add read it.",
+      "Only you can read it until you share it.",
     );
     cleanup();
     tree({ current: "col-eng" });
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection in Engineering" })).toHaveAccessibleDescription(
-      "A collection inside another inherits its grants.",
+      "People and groups with access to the parent collection get the same access here.",
     );
   });
 

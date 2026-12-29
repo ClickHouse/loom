@@ -3614,7 +3614,8 @@ class KnowledgeSourceEntry(BaseModel):
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
-    """A namespace's document sources, each with its sync state and who reads its copies.
+    """List document connections and sync status in a namespace or collection.
+    Use knowledge.list for stored documents.
     Any reader of the namespace may list them; the credential is never returned."""
 
     org: str = Field(..., description="The org.")

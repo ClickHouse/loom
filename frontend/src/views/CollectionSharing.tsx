@@ -112,7 +112,7 @@ export function whoCanSee({
   }
   if (others.length === 0 && unseen.length === 0 && !cut) {
     return {
-      who: subjects.length > 0 ? "Only you" : "No one is named on it",
+      who: subjects.length > 0 ? "Only you" : "No members listed",
       how: subjects.length > 0 ? "Not shared with anyone" : "",
       onlyYou: subjects.length > 0,
     };

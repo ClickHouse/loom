@@ -1143,7 +1143,7 @@ describe("the add-source dialog from a person's own My files", () => {
     const hint = () => document.getElementById("create-collection-parent-hint");
     const line = () => document.getElementById("create-collection-parent-audience");
     // The top level has no parent: the hint says who reads it, and no grants are read.
-    expect(hint()).toHaveTextContent("only the members you add read it");
+    expect(hint()).toHaveTextContent("Only you can read it until you share it");
     expect(line()).toBeNull();
     expect(api.listGrants).not.toHaveBeenCalled();
     await userEvent.click(inside);
@@ -1151,7 +1151,9 @@ describe("the add-source dialog from a person's own My files", () => {
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
     expect(line()).toHaveTextContent("Everyone who can see Research will see it.");
-    expect(hint()).toHaveTextContent("A collection inside another inherits its grants.");
+    expect(hint()).toHaveTextContent(
+      "People and groups with access to the parent collection get the same access here.",
+    );
     expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
     expect(await axeViolations(dialog)).toEqual([]);
     // Said before anything exists.
@@ -1282,7 +1284,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(within(described()).getByRole("alert")).toHaveTextContent(/^Couldn't read who can see it: /);
     expect(described()).toHaveTextContent("Couldn't read whether Plans takes document sources: ");
     // A failed read: neither refused for good, nor closed, nor an audience.
-    for (const never of ["isn't shown to you", "takes no new document sources", "No one is named on it", "Only you"]) {
+    for (const never of ["isn't shown to you", "takes no new document sources", "No members listed", "Only you"]) {
       expect(described()).not.toHaveTextContent(never);
     }
     expect(checkButton()).toBeDisabled();
@@ -1307,7 +1309,7 @@ describe("the add-source dialog from a person's own My files", () => {
       await create("Plans", PLANS);
       await waitFor(() => expect(described()).toHaveTextContent("Reading who can see it…"));
       // No grant read is not an audience: no check can answer for it.
-      expect(described()).not.toHaveTextContent("No one is named on it");
+      expect(described()).not.toHaveTextContent("No members listed");
       expect(checkButton()).toBeDisabled();
       await act(() => vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS + 100));
       await waitFor(() => expect(described()).toHaveTextContent("Only you"));

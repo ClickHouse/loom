@@ -213,7 +213,7 @@ test("from a person's own My files, New collection, Check and Add end on the col
   const create = page.getByRole("dialog", { name: "New collection", exact: true });
   await create.getByLabel("Title", { exact: true }).fill("Plans");
   // The top level: only the members the person adds read it.
-  await expect(create.getByText(/only the members you add read it/)).toBeVisible();
+  await expect(create.getByText(/Only you can read it until you share it/)).toBeVisible();
   expect(state.creates).toEqual([]);
   await create.getByRole("button", { name: "Create", exact: true }).click();
   await expect(create).toHaveCount(0);

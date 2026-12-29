@@ -1233,7 +1233,7 @@ Confirm an agent's finding: the link gains the calling admin's decided assertion
 
 ## `knowledge.list`
 
-Paginated listing of the documents of one namespace or several, for curation tools.
+Browse stored documents by namespace or collection.
 
 `POST /v1/knowledge.list` · MCP `loom_knowledge_list` · role `viewer` · read · stable
 
@@ -2213,7 +2213,7 @@ One document source: its items, sync state, documents and who reads its copies.
 
 ## `knowledge.source.list`
 
-A namespace's document sources, each with its sync state and who reads its copies.
+List document connections and sync status in a namespace or collection.
 
 `POST /v1/knowledge.source.list` · MCP `loom_knowledge_source_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

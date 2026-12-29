@@ -344,14 +344,15 @@ test.describe("a collection's path at 1400 px", () => {
 
 // The keyboard alone reaches the Library's Sources panel from the rail and moves between
 // its tabs with the arrow keys, each tab in the address.
-test("the rail's Document sources opens the Sources panel, whose tabs the arrow keys move", async ({ page }) => {
+test("Documents opens sources in place and the arrow keys move through the tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
   await page.goto("/memories");
   await expect(page.locator("main h1").first()).toBeVisible();
-  const entry = page.getByRole("link", { name: "Document sources" });
-  await entry.focus();
-  await page.keyboard.press("Enter");
+  const entry = page.getByRole("link", { name: "Documents", exact: true });
+  await entry.press("Enter");
+  const toggle = page.getByRole("button", { name: "Sources (1)" });
+  await toggle.press("Enter");
   await expect(page).toHaveURL(/[?&]sources=open/);
   await expect(entry).toHaveAttribute("aria-current", "page");
   const sources = page.getByRole("tab", { name: "Sources", exact: true });

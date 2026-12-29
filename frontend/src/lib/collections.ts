@@ -158,8 +158,8 @@ export function titleTooLong(title: string): boolean {
  *  the namespace on screen ("" for none). */
 export function newCollectionReaders(inside: boolean, shown = ""): string {
   return inside
-    ? "A collection inside another inherits its grants."
-    : `A top-level collection belongs to the org${shown ? `, not to ${shown}` : ""}: only the members you add read it.`;
+    ? "People and groups with access to the parent collection get the same access here."
+    : `Only you can read it until you share it.${shown ? ` Access to ${shown} stays separate.` : ""}`;
 }
 
 /** Whether a new collection can go inside `c`: one the person writes, not their own files. */

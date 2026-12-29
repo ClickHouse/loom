@@ -60,7 +60,7 @@ describe("CreateCollectionDialog", () => {
     create.mockResolvedValue({ namespace: "col-q3-plans", parent: "col-team", created: true, title: "Q3 Plans" });
     const onCreated = mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     type("Title", "Q3 Plans");
-    expect(screen.getByText(/Its address is col-q3-plans, with a short suffix if that is taken/)).toBeInTheDocument();
+    expect(screen.getByText(/Agents use the namespace col-q3-plans/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     // The create answer rides along: a caller that selects the collection builds it from that.
     await waitFor(() =>
@@ -93,17 +93,17 @@ describe("CreateCollectionDialog", () => {
       />,
     );
     const hint = document.getElementById("create-collection-parent-hint");
-    expect(hint?.textContent).toContain("A top-level collection belongs to the org, not to research");
+    expect(hint?.textContent).toContain("Access to research stays separate");
     cleanup();
     // No namespace in the header: the org alone.
     mount(vi.fn(), [parent("col-team", "Team")]);
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "A top-level collection belongs to the org: only the members you add read it.",
+      "Only you can read it until you share it.",
     );
     cleanup();
     mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     expect(document.getElementById("create-collection-parent-hint")?.textContent).toContain(
-      "A collection inside another inherits its grants.",
+      "People and groups with access to the parent collection get the same access here.",
     );
   });
 
@@ -135,13 +135,13 @@ describe("CreateCollectionDialog", () => {
     );
     mount();
     type("Title", "X");
-    fireEvent.click(screen.getByLabelText("Choose the address myself"));
-    type("Address", "col-x");
+    fireEvent.click(screen.getByLabelText("Choose a custom namespace"));
+    type("Namespace", "col-x");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/Name taken: .*deleted collection.*never used again/);
     fireEvent.click(screen.getByRole("button", { name: "Use col-x-ab12" }));
-    expect(screen.getByLabelText("Address")).toHaveValue("col-x-ab12");
+    expect(screen.getByLabelText("Namespace")).toHaveValue("col-x-ab12");
     expect(create).toHaveBeenCalledWith("acme", "col-x", { parent: "", description: "", title: "X" });
   });
 

@@ -1673,9 +1673,7 @@ describe("BatchUpload", () => {
         />,
       );
       const nest = await screen.findByRole("radio", { name: "Make Q3 a top-level collection" });
-      expect(nest).toHaveAccessibleDescription(
-        "A top-level collection belongs to the org: only the members you add read it.",
-      );
+      expect(nest).toHaveAccessibleDescription("Only you can read it until you share it.");
       expect(screen.getByRole("button", { name: "Upload 3 files into Q3 and My files" })).toBeInTheDocument();
     });
 

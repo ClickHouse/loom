@@ -372,6 +372,7 @@ export const LibraryTree = memo(function LibraryTree({
       className="library-tree"
       style={{ maxHeight: viewHeight }}
     >
+      <p className="section-label px-2">Library</p>
       <ul>
         {/* Every place's documents in one list, above the places. */}
         <li>
@@ -439,6 +440,9 @@ export const LibraryTree = memo(function LibraryTree({
         </p>
       )}
       <div className="library-tree-foot">
+        {makes && !making && (
+          <p className="px-2 text-xs text-text-muted">Group documents in a collection to manage who can read them.</p>
+        )}
         {!makes ? null : making ? (
           <NewCollectionForm
             org={org}

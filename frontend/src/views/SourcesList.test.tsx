@@ -22,7 +22,6 @@ import {
 import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
 import { arriveAt } from "../lib/place";
 import { useStore } from "../lib/state";
-import { MAIN, openRailItem } from "../layout/Sidebar";
 import { entry } from "../test/libraryCollections";
 import { must } from "../test/must";
 import { SourcesList } from "./SourcesList";
@@ -1681,13 +1680,13 @@ describe("SourcesList", () => {
     panel.remove();
     cleanup();
 
-    // A failed read hides a reader's toggle; a panel the address opened shows the failure.
+    // Even on failure, a reader can close the panel opened by a link.
     history.replaceState(null, "", "/documents?sources=open");
     sources.listKnowledgeSources.mockRejectedValue(failure());
     panel = section();
     expect(await within(panel).findByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(panel).toHaveTextContent("req-7f3a");
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Sources/ })).toHaveAttribute("aria-expanded", "true");
     panel.remove();
     cleanup();
 
@@ -1767,17 +1766,11 @@ describe("SourcesList", () => {
     }
     const tab = (name: string) => screen.getByRole("tab", { name });
 
-    // Fails when the rail's entry needs a remount to open the panel, or opens it on another
-    // tab than Sources.
-    it("opens from the rail on the Sources tab", async () => {
+    it("opens the Sources tab without reloading the list", async () => {
       history.replaceState(null, "", "/library?namespace=docs");
       render(<Library />);
-      await screen.findByRole("button", { name: "Sources (1)" });
-      const railEntry = must(
-        MAIN.find((m) => m.label === "Document sources"),
-        "the Document sources entry",
-      );
-      act(() => openRailItem(railEntry));
+      await userEvent.click(await screen.findByRole("button", { name: "Sources (1)" }));
+      expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
       expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
       expect(tab("Sources")).toHaveAttribute("aria-selected", "true");
       expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
@@ -2083,30 +2076,28 @@ describe("SourcesList", () => {
     it.each([
       ["/documents?namespace=docs&sources=open", 1],
       ["/documents?namespace=docs", 0],
-    ])(
-      "an empty place offers no toggle when the accounts are refused or its section is closed: %s",
-      async (address, asked) => {
-        useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
-        sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
-        sources.listWorkerAccounts.mockResolvedValue({ status: "unavailable" });
-        history.replaceState(null, "", address);
-        const panel = section();
-        await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
-        await act(async () => {
-          await sources.listKnowledgeSources.mock.results[0]?.value;
-        });
-        await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(asked));
-        await act(async () => {
-          await sources.listWorkerAccounts.mock.results[0]?.value;
-        });
-        expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
-        // An open panel shows the list's own empty line.
-        if (asked)
-          expect(panel).toHaveTextContent("No document sources. The repository's writers and admins add them.");
-        else expect(panel).toBeEmptyDOMElement();
-        panel.remove();
-      },
-    );
+    ])("an empty place keeps its toggle only while open: %s", async (address, asked) => {
+      useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+      sources.listWorkerAccounts.mockResolvedValue({ status: "unavailable" });
+      history.replaceState(null, "", address);
+      const panel = section();
+      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value;
+      });
+      await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(asked));
+      await act(async () => {
+        await sources.listWorkerAccounts.mock.results[0]?.value;
+      });
+      const toggle = screen.queryByRole("button", { name: /^Sources/ });
+      if (asked) expect(toggle).toHaveAttribute("aria-expanded", "true");
+      else expect(toggle).toBeNull();
+      // An open panel shows the list's own empty line.
+      if (asked) expect(panel).toHaveTextContent("No document sources. The repository's writers and admins add them.");
+      else expect(panel).toBeEmptyDOMElement();
+      panel.remove();
+    });
 
     // Fails when a person who returns from a connection to a place with no source yet is
     // told nothing of how it ended, because the accounts were refused or unavailable or
