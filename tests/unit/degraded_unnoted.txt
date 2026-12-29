@@ -22,6 +22,7 @@ server/code/app/answers_cache.py::cited_namespace::1                            
 server/code/app/answers_cache.py::reuse_allowed::1                                     cache_fallback
 server/code/app/ask.py::handle_code_ask::2                                             telemetry
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
+server/code/app/backport.py::read_ledger_backports::1                                  cache_fallback  # the pass's read of a branch's titled backports: unread, each fix reads the branch alone, and a failure of that read is noted
 server/code/app/bisect.py::_time_window::1                                             logged_only_nonanswer
 server/code/app/branch_diff.py::_definitions_outside_head::timeout::1                  fail_closed  # a source blob read past the divergence budget counts as an unfinished publish: heads_stable is false
 server/code/app/closing.py::record::1                                                  write
