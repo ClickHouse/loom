@@ -588,7 +588,9 @@ async def _write_grant(
     # caller to stamp.
     auth = current_auth()
     granted_by = issuer or (
-        auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
+        subject_in(auth, input.org)
+        if auth is not None and auth.subject
+        else input.granted_by or "admin"
     )
     await grants_repo.insert_row(
         {
@@ -1357,7 +1359,11 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
     auth = current_auth()
-    approver = auth.subject if auth is not None and auth.subject else row.granted_by or "admin"
+    approver = (
+        subject_in(auth, input.org)
+        if auth is not None and auth.subject
+        else row.granted_by or "admin"
+    )
     if input.decision == "approve":
         await grants_repo.insert_row(
             {

@@ -81,7 +81,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.principals import USER, actor_in, is_platform, principal_id
+from server.core.principals import USER, actor_in, is_platform, principal_id, subject_in
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import citation_credits, reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
@@ -187,7 +187,7 @@ async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -
     could not be read and its own names do not admit it."""
     if not record.audience:
         return False
-    own = frozenset((f"{USER}{labeler.key}", f"{USER}{auth.subject}"))
+    own = frozenset((f"{USER}{labeler.key}", f"{USER}{subject_in(auth, record.org)}"))
     try:
         held = own | frozenset(await sharing.principals(auth, record.org))
     except Exception as e:  # noqa: BLE001 — unread grant subjects admit only the caller's own names

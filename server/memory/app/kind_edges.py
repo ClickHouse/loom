@@ -83,7 +83,7 @@ async def link_structural(
     removed one) keeps when it was declared, as a re-link of it through `memory.link` does."""
     from server.memory.app.ops import edge_author, edge_row, link_edge
 
-    author = edge_author()
+    author = edge_author(org)
     failed: dict[str, BaseException] = {}
     for to_key in keys:
         link = edge_input(

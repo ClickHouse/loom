@@ -789,7 +789,7 @@ async def _link(
         else:
             batch.append(r)
     if new := [r for r in batch if edges[r["id"]] not in live]:
-        author = edge_author()
+        author = edge_author(call.org)
         try:
             await link_edge(
                 *(

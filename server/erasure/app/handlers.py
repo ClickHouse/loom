@@ -43,7 +43,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name
+from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -1120,7 +1120,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        auth.subject if auth is not None else "",
+        subject_in(auth, input.org) if auth is not None else "",
         input.org,
         input.scope_type,
         input.scope_value,

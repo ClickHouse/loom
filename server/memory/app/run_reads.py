@@ -74,7 +74,7 @@ from server.core.errors import (
     ScopeTooLargeError,
 )
 from server.core.label_scope import ItemRef
-from server.core.principals import bot_of
+from server.core.principals import bot_of, subject_in
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -235,9 +235,11 @@ def request_run() -> str:
 
 
 def claims_of(auth: AuthInfo) -> Claims:
-    """What the writer rule reads of a request's token."""
+    """What the writer rule reads of a request's token, its subject as it is in the org of
+    the request's reach (`subject_in`: an operator in another org is `platform:<subject>`,
+    so its runs are no family of the member who shares its handle)."""
     return Claims(
-        subject=str(auth.subject or ""),
+        subject=subject_in(auth, reach.org_of(auth)) if auth.subject else "",
         token_id=str(auth.token_id or ""),
         act=str(auth.act or ""),
         impersonated_by=str(auth.impersonated_by or ""),

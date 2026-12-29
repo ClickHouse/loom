@@ -135,7 +135,7 @@ async def _ok(value: Any) -> Any:
     return value
 
 
-_ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com")
+_ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com", org=OTHER)
 _SHARED = SimpleNamespace(
     kind="drive", credential_mode="shared", worker_history=None, org=HOME, namespace="team"
 )

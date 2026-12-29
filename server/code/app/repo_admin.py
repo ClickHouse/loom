@@ -3414,7 +3414,7 @@ async def _inheritance_widening_refusal(
         refused = AuthInsufficientError(str(gate))
         refused.__cause__ = gate
         return refused
-    if not await maintainers.holds_own_admin(get_client(), org, namespace, auth.subject):
+    if not await maintainers.holds_own_admin(get_client(), org, namespace, subject_in(auth, org)):
         return AuthInsufficientError(
             f"turning on the trunk's readers of {quoted_name(namespace)} needs an admin grant "
             "of your own there (a copy that does not come from one of the repository's "

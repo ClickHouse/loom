@@ -91,16 +91,17 @@ async def creator_owns(org: str, namespace: str, owner_email: str, auth: AuthInf
         or person_behind(auth, org)
     ):
         return False
-    holder = ""
-    if auth.subject.startswith("sa:"):
+    # An operator from another org is `platform:<subject>` there: no account of the org.
+    holder, subject = "", subject_in(auth, org)
+    if subject.startswith("sa:"):
         try:
-            creator = await read_sa_creator(org, auth.subject)
+            creator = await read_sa_creator(org, subject)
         except RegistryUnreadable:
             return False
         if creator is not None and creator.kind != "agent":
             holder = creator.subject
     elif auth.is_service_account:
-        holder = auth.subject
+        holder = subject
     return bool(holder) and person_owns(holder, namespace, owner)
 
 

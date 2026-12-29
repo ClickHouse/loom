@@ -1102,7 +1102,7 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
     readable = {h.memory_key for h in heads}
     restated = await _restated(input, held, readable, fields, done, scope)
     aid = done.record_fields[ASSESSMENT]
-    author, run_id = edge_author(), named(input.run_id) or SENTINEL
+    author, run_id = edge_author(org), named(input.run_id) or SENTINEL
     rows: list[dict[str, Any]] = []
     written: list[str] = []
     stale: list[str] = []

@@ -35,7 +35,7 @@ from server.core.datetimes import (
 )
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.naming import is_mirror_name, present
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, subject_in
 from server.core.read_envelope import NextCall
 from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput, ReceiptRow
@@ -270,7 +270,8 @@ def _cursor_scope(
     """What a continuation is bound to: the caller, the org and namespace, the filters and
     the window as resolved."""
     digest = filters_digest({**filters, "since": since, "until": until})
-    return [OP, auth.subject if auth else "", input.org, input.namespace or "", digest]
+    caller = subject_in(auth, input.org) if auth else ""
+    return [OP, caller, input.org, input.namespace or "", digest]
 
 
 def _next_call(

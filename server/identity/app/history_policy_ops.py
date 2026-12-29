@@ -57,18 +57,19 @@ async def _audit_widened(org: str, namespace: str, policy_id: str, reasons: list
             "policy.widened",
             org=org,
             namespace=namespace,
-            actor=_actor() or "-",
+            actor=_actor(org) or "-",
             subject={"policy_id": policy_id, "reasons": reasons[:8]},
         )
     except Exception:  # noqa: BLE001 — audit is best-effort
         pass
 
 
-def _actor() -> str:
+def _actor(org: str) -> str:
+    """Who the caller is in `org` (`subject_in`), as the rows it writes there name it."""
     from server.auth.context import current_auth
 
     auth = current_auth()
-    return auth.subject if auth is not None else ""
+    return subject_in(auth, org) if auth is not None else ""
 
 
 async def handle_policy_set(input: PolicySetInput) -> PolicySetOutput:

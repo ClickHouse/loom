@@ -40,6 +40,7 @@ from server.core.errors import (
 from server.core.grant_sql import UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import request_id_var
+from server.core.principals import subject_in
 from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
@@ -2341,7 +2342,7 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     own = authz.restricted_own_role(auth, write_ceiling(auth, org, namespace))
     if own is None or own.value < Role.ADMIN.value:
         return False
-    return await _holds_admin(org, namespace, auth.subject)
+    return await _holds_admin(org, namespace, subject_in(auth, org))
 
 
 async def _holds_admin(org: str, namespace: str, subject: str) -> bool:

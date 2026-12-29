@@ -24,6 +24,7 @@ from typing import NamedTuple
 from server.auth import context
 from server.auth.authz import CachedGate
 from server.auth.single_user import reachable_only_locally, single_user_person
+from server.core.principals import subject_in
 from server.identity.app import reviewers
 from server.identity.domain.skill_decide import no_publisher
 from server.identity.store import grants as grants_repo
@@ -73,7 +74,7 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     # caller out of the publishers named; where the role decides whether the caller
     # publishes, no wait is answered either.
     auth = reviewers.person()
-    subject = auth.subject if auth is not None else ""
+    subject = subject_in(auth, org) if auth is not None else ""
     role_read = True
     try:
         # A hint on an answer served either way: an unverified refusal marks nothing.

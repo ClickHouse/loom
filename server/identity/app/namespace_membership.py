@@ -1478,14 +1478,14 @@ async def _grant_state(ch: Any, org: str, subject: str) -> _Grants:
     return _Grants(subjects, live, seen & live)
 
 
-def _taker() -> str:
-    """The subject whose acts take a namespace up: the token's, and with sign-in off the
-    single user."""
+def _taker(org: str) -> str:
+    """The subject whose acts take a namespace of `org` up: the token's as it is in `org`
+    (`subject_in`), and with sign-in off the single user."""
     from server.auth.context import current_auth
     from server.auth.default_namespace import auth_off_subject
 
     auth = current_auth()
-    return auth.subject if auth is not None else auth_off_subject()
+    return subject_in(auth, org) if auth is not None else auth_off_subject()
 
 
 async def taken_up(
@@ -1519,7 +1519,7 @@ async def taken_up(
         for ns in namespaces
         if auth is not None and (names_namespace(auth, org, ns) or owns_personal(auth, org, ns))
     }
-    subject = _taker()
+    subject = _taker(org)
     unnamed = set(namespaces) - taken
     if not unnamed or not subject:
         return [ns for ns in namespaces if ns in taken]
@@ -1549,7 +1549,7 @@ async def taken_up_memory_namespaces(org: str, home: str) -> list[str]:
     answer: the list answers after the slower of the two, not after both in turn."""
     from server.auth.fanout import namespaces_to_search
 
-    subject = _taker()
+    subject = _taker(org)
     own = asyncio.ensure_future(_grant_state(get_client(), org, subject)) if subject else None
     try:
         split = await namespaces_to_search(org, home, "all_mine", kinds="memory")
@@ -1571,7 +1571,7 @@ async def taken_up_document_namespaces(org: str, home: str) -> list[str]:
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
-    subject = _taker()
+    subject = _taker(org)
     own = asyncio.ensure_future(_grant_state(get_client(), org, subject)) if subject else None
     try:
         kinds = str(settings.knowledge_search_fanout_kinds)

@@ -5,11 +5,11 @@ name it as their actor, so a member of the org who shares the operator's handle 
 no grant and never reads as the operator, nor the operator as the member.
 
 The census fails on a grant or alias read passed a token's `.subject` straight, on an
-`actor_for` call fed one outside `server/core/principals.py`, on a
-`getattr(<token>, "subject")` not listed below with why it is no grant read and no actor,
-and on a call of a person helper (`person_behind`, `token_person`, `reader_subject`,
-`signed_in_subject`, `live_accounts_subject`) not listed below with what its person is
-for."""
+`actor_for` call fed one outside `server/core/principals.py`, on a read of a token's
+`.subject`, or a `getattr(<token>, "subject")`, not listed below with why it is no grant
+read and no row's subject in an org it may not be the token's own, and on a call of a
+person helper (`person_behind`, `token_person`, `reader_subject`, `signed_in_subject`,
+`live_accounts_subject`) not listed below with what its person is for."""
 
 from __future__ import annotations
 
@@ -412,6 +412,178 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
         assert private_echo.session_person(OPS) == "kim@example.com"
 
 
+def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
+    """Fails when the subject a row in another org names as its writer, maker or owner (an
+    edge's author, an ontology term's or a policy change's actor, a copy rule's owner, an
+    invitation's maker, a forget request's actor, a link audit's labeller, a setting's or
+    alias's changer, an adopting admin), the subject whose erasure fences a schema write,
+    or the person whose taken-up namespaces narrow a fan-out, is the member who shares
+    the operator's handle. At home it is the operator's subject."""
+    from server.identity.app import (
+        history_policy_ops,
+        invites,
+        namespace_membership,
+        ontology_inherited,
+        ontology_plan_apply,
+        org_admin,
+    )
+    from server.insights.app.admin_routes import _admin_actor
+    from server.knowledge.app import link_audits, schema_checks
+    from server.memory.app import copy_rules, ops, pipeline
+
+    with acting_as(OPERATOR):
+        for spelled_in in (
+            ops.edge_author,
+            history_policy_ops._actor,
+            ontology_inherited._actor,
+            ontology_plan_apply._actor,
+            copy_rules._rule_person,
+            invites.mail_maker,
+            pipeline._forget_actor,
+            namespace_membership._taker,
+            lambda org: link_audits._labeller(org)["user_id"],
+            lambda org: org_admin.caller(org)[0],
+            lambda org: _admin_actor(OPERATOR, org),
+            lambda org: "".join(schema_checks._callers(org)),
+        ):
+            assert spelled_in(ORG) == AWAY, spelled_in
+            assert spelled_in(OPS) == "kim@example.com", spelled_in
+
+
+def test_an_operators_skill_draft_names_it_so_it_reviews_none_of_its_own() -> None:
+    """A skill draft an operator saves in another org lists it as `platform:<subject>`, the
+    spelling a reviewer is read as there (`reviewers.personal_subjects`), so it is never
+    an independent reviewer of its own draft."""
+    from server.identity.api.models_skills import SkillFile
+    from server.identity.app import skill_save
+    from server.identity.domain.skill_format import SKILL_FILE, PackageReport
+
+    state = SimpleNamespace(revisions={}, latest_revision=0, next_seq=1, next_revision=1)
+    row = skill_save._row(
+        ORG,
+        "team",
+        [SkillFile(path=SKILL_FILE, text="---\nname: s\n---\n")],
+        PackageReport(name="s"),
+        [],
+        state,  # type: ignore[arg-type]
+        {},
+        OPERATOR,
+        note="",
+        origin={},
+    )
+    assert row["contributors"] == [AWAY]
+
+
+async def test_an_operator_reads_with_no_grant_of_a_namesake_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an operator in another org reads unmasked the field classes a member who
+    shares its handle was granted, or passes as that member the own admin grant a
+    restricted branch's trunk readers asks for: each is read under its `platform:`
+    spelling there."""
+    from server.auth import authz, field_access
+    from server.code.app import repo_admin
+    from server.code.app.index import maintainers
+
+    asked: list[tuple[str, str]] = []
+
+    async def plain(org: str, _namespace: str, subject: str) -> frozenset[str]:
+        asked.append(("classes", subject))
+        return frozenset()
+
+    async def holds_own_admin(_client: Any, _org: str, _namespace: str, subject: str) -> bool:
+        asked.append(("admin", subject))
+        return False
+
+    async def no_refusal(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(field_access, "_plain", plain)
+    monkeypatch.setattr(maintainers, "holds_own_admin", holds_own_admin)
+    monkeypatch.setattr(authz, "restricted_refusal", no_refusal)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    await field_access._listed(OPERATOR, ORG, "team")
+    assert await repo_admin._inheritance_widening_refusal(OPERATOR, ORG, "repo") is not None
+    assert asked == [("classes", AWAY), ("admin", AWAY)]
+
+
+async def test_an_operator_is_in_no_audience_of_a_namesake_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer kept for the audience `user:kim@example.com` of another org admits the
+    member, never the operator who shares the handle."""
+    from server.assistant.app import feedback
+
+    async def principals(*_a: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(sharing, "principals", principals)
+    record = SimpleNamespace(audience="user:kim@example.com", org=ORG)
+    labeler = await feedback.labeler_of(OPERATOR, ORG)
+    assert await feedback._in_audience(record, OPERATOR, labeler) is False  # type: ignore[arg-type]
+
+
+async def test_an_operator_owns_no_setup_or_assignment_of_a_namesake_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In another org an operator completes no registration a namesake member's first write
+    left open, is shown no source assignment that member made, and its worklist names it;
+    a service-account operator owns no namespace of that member either."""
+    from server.auth import own_namespace
+    from server.identity.app import namespace, namespace_worklist
+    from server.knowledge.app import sources
+    from server.settings import settings
+
+    callers: list[str] = []
+
+    async def owner_completes(_row: Any, _org: str, _ns: str, caller: str) -> bool:
+        callers.append(caller)
+        return caller == "kim@example.com"
+
+    class Gate:
+        def __init__(self, *_a: Any) -> None:
+            pass
+
+        async def admits(self, *_a: Any) -> bool:
+            return False
+
+    monkeypatch.setattr(namespace, "owner_completes", owner_completes)
+    monkeypatch.setattr("server.auth.authz.CachedGate", Gate)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(own_namespace, "read_sa_creator", lambda *_a: pytest.fail("read"))
+    src = SimpleNamespace(org=ORG, registrant_subject="kim@example.com")
+    with acting_as(OPERATOR):
+        assert not await namespace._caller_completes(ORG, "team", {})
+        assert (await namespace_worklist.caller_on(ORG, "team")).subject == AWAY
+        assert sources._own_assignment(src, SimpleNamespace()) is None  # type: ignore[arg-type]
+    assert callers == [AWAY]
+    agent = _token(Role.PLATFORM_ADMIN, service_account=True)
+    named = "kim@example.com"  # a namespace named after its owner
+    assert not await own_namespace.creator_owns(ORG, named, named, agent)
+    assert await own_namespace.creator_owns(OPS, named, named, agent)
+
+
+def test_an_operators_runs_and_model_calls_name_it_in_another_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In another org the writer rule reads an operator as `platform:<subject>`, so its runs
+    are no family of the member who shares its handle, and its model calls are attributed
+    to it there. At home it is its subject."""
+    from server.llm import customer
+    from server.memory.app import run_reads
+    from server.memory.domain import labels
+    from server.observability import genai
+
+    monkeypatch.setattr(genai, "admitted_identity", dict)
+    with acting_as(OPERATOR):
+        for org, subject in ((ORG, AWAY), (OPS, "kim@example.com")):
+            with reach.bound(reach.for_token(OPERATOR, org)):
+                principal = labels.principal_of(run_reads.claims_of(OPERATOR))
+                assert principal is not None and principal.family == subject
+            monkeypatch.setattr(genai, "admitted_org", lambda org=org: org)
+            assert customer.attribution().subject == subject
+
+
 # ---- the census -------------------------------------------------------------------------------
 
 # The reads of a subject's grants, aliases and spellings in an org.
@@ -419,6 +591,7 @@ GRANT_READS = frozenset(
     {
         "_cached_grants",
         "_held_by",
+        "_holds_admin",
         "_lookup_grant",
         "alias_holders",
         "aliases_of",
@@ -429,6 +602,7 @@ GRANT_READS = frozenset(
         "grant_role_for",
         "granted",
         "groups_of",
+        "holds_own_admin",
         "inheriting_creator",
         "login_handle",
         "lowered_aliases",
@@ -505,6 +679,466 @@ SUBJECT_GETATTRS: dict[str, tuple[int, str]] = {
         "the trace span's user, the token's subject as transport/http.py tags it",
     ),
     "server/transport/mcp_runs.py::subject_of": (1, "the key of the caller's MCP session"),
+}
+# Why a site may read a token's subject as it stands, shared by many sites below.
+WHETHER = "only whether the token names a subject"
+REFUSAL = "names the token's own subject in a refusal"
+END_USER = (
+    "only whether it is an end user's `user:` subject, which an issuer signs with viewer alone"
+)
+CREDENTIAL = "the token's own credential (its bot, its chain), named in no org"
+# Each read of a token's `.subject` under server/ (`_token_attribute`), by file and enclosing
+# function, with how many it holds and why it needs no spelling in an org (`subject_in`):
+# what it reads in the token's own org alone, a key, a refusal's words, or no token at all.
+SUBJECT_READS: dict[str, tuple[int, str]] = {
+    "server/assistant/app/feedback.py::_person_of": (
+        3,
+        "an answer's labeler, after `labeler_of` answered an operator with its spelling",
+    ),
+    "server/assistant/app/routes.py::_write": (
+        1,
+        "the ledger's subject column: the token's credential, beside `impersonated_by`",
+    ),
+    "server/assistant/app/routes.py::_opened": (
+        1,
+        "the rate-limit bucket's actor, as `gates.rate_limit` keys it",
+    ),
+    "server/assistant/app/runtime.py::answer_token": (
+        2,
+        "the subject an answer's token is minted for: the single user's, or one `delegate` mints "
+        "in the token's own org alone (`claims_org`)",
+    ),
+    "server/assistant/app/turn_keys.py::claim": (
+        1,
+        "a turn key's scope, in the token's own org (`auth.org`)",
+    ),
+    "server/auth/agents.py::bot_of": (1, CREDENTIAL),
+    "server/auth/agents.py::root_bot": (3, CREDENTIAL),
+    "server/auth/agents.py::bot_is_bearer": (1, CREDENTIAL),
+    "server/auth/agents.py::owns": (
+        1,
+        "an agent's own home, in its own org alone (`auth.org != org` answers False)",
+    ),
+    "server/auth/alias_proof.py::person_of": (
+        1,
+        "a person's own sign-in session, whose aliases its callers read in its own org alone",
+    ),
+    "server/auth/authz.py::check_acted_for": (
+        2,
+        "a call acting for its subject (`impersonated_by`), which wields no platform grant "
+        "(`principal_own`)",
+    ),
+    "server/auth/authz.py::_check_token": (1, REFUSAL),
+    "server/auth/authz.py::_denied_message": (1, REFUSAL),
+    "server/auth/authz.py::_claims_refusal": (
+        2,
+        "names the token's own subject in a refusal, and asks whether it is an end user",
+    ),
+    "server/auth/authz.py::_creator_join_admits_member": (
+        1,
+        "only whether the token's subject is its own creator",
+    ),
+    "server/auth/authz.py::_standard_code_read": (1, END_USER),
+    "server/auth/authz.py::_not_org_admin_of": (1, REFUSAL),
+    "server/auth/consent.py::verify": (
+        2,
+        "a delegation token's person, read in the token's own org (`auth.org`)",
+    ),
+    "server/auth/context.py::current_caller": (
+        1,
+        "the token's subject beside its own org (`auth.org`)",
+    ),
+    "server/auth/context.py::caller_org": (1, WHETHER),
+    "server/auth/context.py::quota_key_for": (
+        1,
+        "the ClickHouse quota key, `<org>:<subject>` of the token's own org",
+    ),
+    "server/auth/context.py::principal_of": (
+        1,
+        "a principal-set digest, keyed by the token's own org",
+    ),
+    "server/auth/context.py::resolve_my_namespaces": (1, WHETHER),
+    "server/auth/delegation.py::_refuse_a_revoked_parent": (
+        2,
+        "the parent token's own revocation chain",
+    ),
+    "server/auth/delegation.py::delegate": (
+        2,
+        "a child's creator and parent chain; a child lives in its parent's own org alone "
+        "(`_child_org`)",
+    ),
+    "server/auth/field_access.py::_through": (
+        1,
+        "leaves the token's own subject out of the other parties",
+    ),
+    "server/auth/gateway.py::is_end_user": (1, END_USER),
+    "server/auth/gateway.py::effective_auth": (
+        3,
+        "a trusted caller's own subject, which then acts for another (`impersonated_by`)",
+    ),
+    "server/auth/gateway.py::personal_namespace": (
+        1,
+        "an end user's own collection: a `user:` subject, which an issuer signs with viewer alone",
+    ),
+    "server/auth/jwt.py::refusal_now": (2, "the token's own claims, judged again"),
+    "server/auth/namespace_labels.py::declassifies": (
+        1,
+        "read in the token's own org (`auth.org`)",
+    ),
+    "server/auth/namespace_labels.py::_person_context": (
+        1,
+        "the subject a strict acting-for call reads as; an operator acts for nobody "
+        "(`principal_own`)",
+    ),
+    "server/auth/namespace_labels.py::publication_requests": (
+        1,
+        "read in the token's own org (`auth.org`)",
+    ),
+    "server/auth/oauth.py::_log_out_access_token": (1, "a sign-in's own logout: its revocation"),
+    "server/auth/oauth.py::_audit_logout": (
+        1,
+        "a sign-in's own logout, audited in its own org (`info.org`)",
+    ),
+    "server/auth/own_namespace.py::person_behind": (
+        1,
+        "spelled in the org by `in_org` before it is answered",
+    ),
+    "server/auth/own_namespace.py::caller_owns": (
+        2,
+        "only whether a subject, and an agent account's creator read after an operator was refused",
+    ),
+    "server/auth/own_namespace.py::creator_owns": (1, WHETHER),
+    "server/auth/reach.py::person_of": (
+        2,
+        "spelled in the org by `in_org` (`for_token`); bare only where no reach is bound, in the "
+        "token's own org (`read_receipts._person`)",
+    ),
+    "server/auth/reader_identity.py::reader_subject": (
+        1,
+        "the person `reader_subject` gives, whose own calls `PERSON_CALLS` lists",
+    ),
+    "server/auth/reader_identity.py::bot_name": (
+        3,
+        "the token's own bot name; a bot's row answers for its one org (`bot_flags.for_subject`)",
+    ),
+    "server/auth/reader_identity.py::bot_reader": (
+        1,
+        "a bot's own subject, with the labels its row declares in the org it belongs to",
+    ),
+    "server/auth/routes.py::whoami": (4, "the caller's own token, answered to it"),
+    "server/auth/routes.py::_consent_expiry": (
+        1,
+        "a delegation's renewal link, in the token's own org (`info.org`)",
+    ),
+    "server/auth/scim.py::refuses_auth": (
+        1,
+        "the token's names in its own org, which `refuses_subject` reads with `home=auth.org`",
+    ),
+    "server/auth/sharing.py::owns_personal": (1, END_USER),
+    "server/auth/sharing.py::readable": (
+        3,
+        "an end user's own collection, and a log line; a `user:` subject an issuer signs with "
+        "viewer alone",
+    ),
+    "server/auth/sharing.py::_words": (1, REFUSAL),
+    "server/auth/sharing.py::missing": (1, REFUSAL),
+    "server/auth/single_user.py::acting_subject": (1, WHETHER),
+    "server/auth/source_registration.py::_revocations": (3, "the token's own revocation keys"),
+    "server/auth/unmapped_person.py::acting_as_itself": (
+        1,
+        "only whether the token is a trusted caller's own",
+    ),
+    "server/auth/working.py::_own_bot": (1, CREDENTIAL),
+    "server/cli/instance_plan.py::_plan_subjects": (
+        1,
+        "an account's decision in an instance plan, no token",
+    ),
+    "server/clients/google_workspace.py::directory_identity": (
+        1,
+        "a Google delegated token's directory user, no Loom token",
+    ),
+    "server/code/app/call_identity.py::own_principals": (
+        2,
+        "only whether a subject, and its spellings after an operator was answered alone",
+    ),
+    "server/code/app/coverage_watch.py::_caller_subject": (1, WHETHER),
+    "server/code/app/member_writes.py::is_member": (1, WHETHER),
+    "server/code/app/repo_admin.py::_register": (1, WHETHER),
+    "server/code/app/repos.py::_spellings": (
+        1,
+        "only whether the subject asked is the token's own, which `spelled_in` spells in each org",
+    ),
+    "server/code/app/search_cursor.py::params_hash": (
+        1,
+        "a cursor hash's part, beside the token id",
+    ),
+    "server/code/app/source.py::readable_code": (
+        1,
+        "a cache key's part, beside the org and the token id",
+    ),
+    "server/core/principals.py::subject_in": (2, "the spelling itself"),
+    "server/erasure/app/handlers.py::handle_erasure_request": (1, REFUSAL),
+    "server/identity/app/admin_account_routes.py::_by": (
+        1,
+        "`admin:<subject>`, the platform admin API's own spelling, which names no member",
+    ),
+    "server/identity/app/admin_account_routes.py::_only_a_person": (
+        1,
+        "only whether the token is a service account's",
+    ),
+    "server/identity/app/agent_shares.py::_parties": (
+        2,
+        "an agent's own, in its own org alone (`auth.org != org` refuses)",
+    ),
+    "server/identity/app/caller_home.py::_gate_view": (
+        1,
+        "a fallback home the gate then asks without platform reach (`admits_without_reach`)",
+    ),
+    "server/identity/app/caller_home.py::_provisioned": (
+        4,
+        "in the token's own org alone (`auth.org != org` answers '')",
+    ),
+    "server/identity/app/delegation.py::handle_grant": (
+        1,
+        "a person's consent, in the token's own org (`auth.org`)",
+    ),
+    "server/identity/app/grants.py::_write_grant": (1, WHETHER),
+    "server/identity/app/grants.py::handle_grants_pending_for_me": (1, WHETHER),
+    "server/identity/app/grants.py::audit_stored_row": (1, WHETHER),
+    "server/identity/app/grants.py::_decide_request": (1, WHETHER),
+    "server/identity/app/invites.py::mail_maker": (1, "spelled in the org by `in_org`"),
+    "server/identity/app/invites.py::_accepter": (
+        2,
+        "a person accepting, in its own org alone (`auth.org != org` refuses)",
+    ),
+    "server/identity/app/label_settings.py::_preview": (1, WHETHER),
+    "server/identity/app/me_callers.py::require_authed_caller": (
+        1,
+        "the token's subject beside its own org (`info.org`)",
+    ),
+    "server/identity/app/me_callers.py::remember_caller": (
+        1,
+        "the ledger's caller: the token's subject beside the org it acted in",
+    ),
+    "server/identity/app/me_callers.py::caller_identity": (
+        1,
+        "the token's subject beside its own org (`info.org`)",
+    ),
+    "server/identity/app/me_service_accounts.py::dev_caller": (
+        1,
+        "the token's subject beside its own org (`info.org`)",
+    ),
+    "server/identity/app/me_service_accounts.py::_check_capture_credential": (
+        1,
+        "the parent token's admin, read in its own org (`parent.org`)",
+    ),
+    "server/identity/app/me_service_accounts.py::_create_token": (
+        1,
+        "the parent token's subject beside its own org (`parent.org`)",
+    ),
+    "server/identity/app/members_in.py::_draw": (1, "the rate-limit key of the bearer"),
+    "server/identity/app/members_in.py::_registered": (
+        3,
+        "a bot's own row, in its own org (`_own_org`)",
+    ),
+    "server/identity/app/namespace.py::resolve_subject": (1, WHETHER),
+    "server/identity/app/namespace.py::admit_restrict": (1, WHETHER),
+    "server/identity/app/namespace.py::admit_person_rule": (1, WHETHER),
+    "server/identity/app/namespace.py::_caller_completes": (1, WHETHER),
+    "server/identity/app/namespace.py::owner_reads": (
+        2,
+        "in the token's own org alone (`auth.org != org` answers False)",
+    ),
+    "server/identity/app/namespace.py::handle_namespace_browse": (
+        2,
+        "a delegated token's own standing (its creator set), which wields no platform grant "
+        "(`principal_own`)",
+    ),
+    "server/identity/app/namespace_autoregister.py::row_owner": (
+        2,
+        "a new namespace's owner, only for a token of the org (`claims_org`)",
+    ),
+    "server/identity/app/namespace_ontology.py::register": (1, WHETHER),
+    "server/identity/app/namespace_ontology_confirm.py::handle_namespace_confirm_ontology": (
+        1,
+        WHETHER,
+    ),
+    "server/identity/app/ontology_inherited.py::_actor": (1, WHETHER),
+    "server/identity/app/ontology_plan_apply.py::_actor": (1, WHETHER),
+    "server/identity/app/registration.py::admin_grantee": (
+        1,
+        "a delegated token's own subject (its creator set), which wields no platform grant "
+        "(`principal_own`)",
+    ),
+    "server/identity/app/reviewers.py::person": (1, WHETHER),
+    "server/identity/app/reviewers.py::reviewer_subjects": (1, WHETHER),
+    "server/identity/app/scim_groups.py::_caller": (
+        1,
+        "an org's own SCIM token, in its own org (`auth.org`)",
+    ),
+    "server/insights/app/admin_routes.py::_admin_actor": (
+        1,
+        "a deployment-wide row's actor (settings, the security canary); a row of one org is "
+        "spelled",
+    ),
+    "server/insights/app/admin_routes.py::admin_token_mint": (
+        2,
+        "the creator of a token `delegate` mints in the caller's own org alone (`claims_org`); "
+        "with auth off the dev bearer's own",
+    ),
+    "server/insights/app/admin_routes.py::_audit_mint": (
+        1,
+        "a mint's audit row, after `delegate` minted in the caller's own org alone",
+    ),
+    "server/insights/app/admin_routes.py::admin_request_alerts": (
+        1,
+        "only whether a subject, in the token's own org alone (`info.org != input.org` refuses)",
+    ),
+    "server/insights/app/cell_admin_actions.py::settings_set": (
+        1,
+        "a cell admin bot's own subject, on a deployment-wide setting",
+    ),
+    "server/insights/app/cell_admin_auth.py::_principal": (
+        2,
+        "only whether the token is a cell admin bot's own (`sa:`)",
+    ),
+    "server/insights/app/cell_admin_auth.py::verify_registered_bot": (
+        2,
+        "a cell admin bot's own name and revocation keys",
+    ),
+    "server/insights/app/cell_admin_routes.py::_perform": (
+        2,
+        "a cell admin bot's own subject, on the cell's own audit rows",
+    ),
+    "server/insights/app/cell_admin_security_actions.py::_subject": (
+        1,
+        "a cell admin bot's own subject, on the cell's own rows",
+    ),
+    "server/insights/domain/security_canary.py::is_canary": (
+        1,
+        "only whether the token is the canary principal of the canary org",
+    ),
+    "server/knowledge/app/access_explain.py::_admitted": (
+        1,
+        "the person an explanation is about (`_Person`), no token",
+    ),
+    "server/knowledge/app/access_explain.py::_granted": (
+        1,
+        "the person an explanation is about (`_Person`), no token",
+    ),
+    "server/knowledge/app/assigned_sources.py::_registrant": (1, WHETHER),
+    "server/knowledge/app/connected_accounts.py::_subject_in_standing": (
+        1,
+        "a session's standing key, in the token's own org (`auth.org`)",
+    ),
+    "server/knowledge/app/mcp_worker_setup_register.py::_replace": (
+        1,
+        "a setup's caller, the owner of the approved account it read (`SetupAuthority.state`), no "
+        "token",
+    ),
+    "server/knowledge/app/mcp_worker_setup_register.py::_write": (
+        1,
+        "a setup's caller, the owner of the approved account it read (`SetupAuthority.state`), no "
+        "token",
+    ),
+    "server/knowledge/app/mcp_worker_setup_source.py::caller_agent": (
+        1,
+        "the key a preview is bound to: the calling agent, else the token's own subject",
+    ),
+    "server/knowledge/app/people.py::token_person": (1, END_USER),
+    "server/knowledge/app/schema_checks.py::_callers": (1, WHETHER),
+    "server/knowledge/app/source_worker_turns.py::_worker_subject": (
+        1,
+        "a source worker's own, in its own org alone (`auth.org != org` answers '')",
+    ),
+    "server/knowledge/app/vector_search_report.py::handle_vector_search_report": (
+        1,
+        "a cursor's caller key, for a report a platform admin reads across orgs",
+    ),
+    "server/knowledge/domain/mcp_worker_setup.py::_require_authority": (
+        3,
+        "a setup's caller (`SetupCaller`), the owner of the approved account it read, no token",
+    ),
+    "server/knowledge/domain/mcp_worker_setup.py::plan_worker_setup": (
+        1,
+        "a setup's caller (`SetupCaller`), the owner of the approved account it read, no token",
+    ),
+    "server/live/app/broker.py::request_reach": (
+        2,
+        "a live reach, which serves the token's own org alone (`org=auth.org`)",
+    ),
+    "server/llm/customer.py::attribution": (1, WHETHER),
+    "server/llm/identity.py::split_by": (
+        1,
+        "an `Attribution`'s subject, spelled in its org where it was made (`customer.attribution`)",
+    ),
+    "server/llm/identity.py::_values": (
+        1,
+        "an `Attribution`'s subject, spelled in its org where it was made (`customer.attribution`)",
+    ),
+    "server/memory/app/blacklist.py::_require_scope_authority": (1, REFUSAL),
+    "server/memory/app/capture_review.py::credential": (
+        1,
+        "a cache key's part, beside the token id",
+    ),
+    "server/memory/app/copy_rules.py::handle_copy_rule_run": (1, WHETHER),
+    "server/memory/app/declassify.py::_subject": (1, WHETHER),
+    "server/memory/app/lock.py::_actor": (1, WHETHER),
+    "server/memory/app/ops.py::edge_author": (1, WHETHER),
+    "server/memory/app/pipeline.py::_forget_actor": (1, WHETHER),
+    "server/memory/app/provenance.py::writer_actor": (1, WHETHER),
+    "server/memory/app/read_receipts.py::_principal_recorded": (
+        1,
+        "only whether the token's creator is its own subject",
+    ),
+    "server/memory/app/run_reads.py::claims_of": (1, WHETHER),
+    "server/memory/app/search/trace.py::reader_actors": (1, WHETHER),
+    "server/memory/app/verify.py::_actor_for_caller": (1, WHETHER),
+    "server/memory/domain/labels.py::principal_of": (
+        3,
+        "the writer rule's `Claims`, spelled in the org by `run_reads.claims_of`",
+    ),
+    "server/observability/invocation.py::mark_batch_request": (
+        2,
+        "a trace span's user, beside the token's own org",
+    ),
+    "server/observability/otel.py::stamp_token_identity": (
+        1,
+        "a trace span's user, beside the token's own org",
+    ),
+    "server/tasks/app/common.py::_caller_subject": (1, WHETHER),
+    "server/tasks/app/per_item.py::identities": (1, WHETHER),
+    "server/tasks/app/trust.py::_token_subject": (1, WHETHER),
+    "server/tracker/app/dupcheck.py::_recent_scope": (1, WHETHER),
+    "server/transport/_common.py::op_audit_actor": (1, "the actor of a row of no org (`-`)"),
+    "server/transport/access_refusal.py::refusal": (1, REFUSAL),
+    "server/transport/gates.py::authorize": (
+        1,
+        "a personal namespace provisioned in the token's own org (`auth.org`)",
+    ),
+    "server/transport/gates.py::_trust_group": (1, CREDENTIAL),
+    "server/transport/gates.py::rate_limit": (1, "the rate-limit bucket's actor"),
+    "server/transport/gates.py::idempotency_check": (
+        1,
+        "an idempotency key's part, in the token's own org (`keyed_org`)",
+    ),
+    "server/transport/http.py::_stamp_admitted_tenant": (
+        1,
+        "a trace span's user, as `mcp_outcome._span_identity` tags it",
+    ),
+    "server/transport/mcp.py::recall": (1, "a cache key's part, beside the token's own org and id"),
+    "server/transport/mcp_runs.py::caller_session": (
+        1,
+        "an MCP session's caller, in the token's own org (`auth.org`)",
+    ),
+    "server/transport/mcp_runs.py::run_id_for": (
+        1,
+        "an MCP session's caller (`caller_session`), in the token's own org",
+    ),
+    "server/transport/mcp_runs.py::_begin": (
+        1,
+        "an MCP session's caller (`caller_session`), in the token's own org",
+    ),
 }
 # The person helpers. `person_behind` and `token_person` take the org, where an operator
 # from another org is its `platform:` spelling (`principals.in_org`, `subject_in`);
@@ -667,6 +1301,11 @@ def _token_subject(node: ast.expr) -> bool:
         and len(node.args) == 1
     ):
         return _token_subject(node.args[0])
+    return _token_attribute(node)
+
+
+def _token_attribute(node: ast.AST) -> bool:
+    """`<token>.subject`, `<x>.<token>.subject` or `current_auth().subject` itself."""
     if not (isinstance(node, ast.Attribute) and node.attr == "subject"):
         return False
     owner = node.value
@@ -682,13 +1321,14 @@ def _token_subject(node: ast.expr) -> bool:
 
 
 @functools.cache
-def _census() -> tuple[list[str], dict[str, int], dict[str, int]]:
+def _census() -> tuple[list[str], dict[str, int], dict[str, int], dict[str, int]]:
     """(the grant reads and `actor_for` calls fed a token's subject, as `file::function:
-    line`; the `getattr(<x>, "subject")` sites and the person helper calls, each counted
-    by file and function)."""
+    line`; the `getattr(<x>, "subject")` sites, the person helper calls and the reads of a
+    token's `.subject`, each counted by file and function)."""
     straight: list[str] = []
     getattrs: dict[str, int] = {}
     people: dict[str, int] = {}
+    reads: dict[str, int] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         if "subject" not in text and not any(h in text for h in PERSON_HELPERS):
@@ -698,6 +1338,9 @@ def _census() -> tuple[list[str], dict[str, int], dict[str, int]]:
         def visit(node: ast.AST, where: str, rel: str = rel) -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 where = node.name
+            if _token_attribute(node):
+                key = f"{rel}::{where}"
+                reads[key] = reads.get(key, 0) + 1
             if isinstance(node, ast.Call):
                 func = node.func
                 name = (
@@ -728,7 +1371,7 @@ def _census() -> tuple[list[str], dict[str, int], dict[str, int]]:
                 visit(child, where)
 
         visit(ast.parse(text), "<module>")
-    return straight, getattrs, people
+    return straight, getattrs, people, reads
 
 
 @pytest.mark.parametrize(
@@ -751,15 +1394,25 @@ def test_no_grant_read_or_actor_takes_a_tokens_subject_straight() -> None:
     ...)` outside principals.py: pass `subject_in(auth, org)`, or write the actor with
     `actor_in(auth, org)`, so an operator in another org is never read as, or written
     as, a member who shares its handle."""
-    straight, _, _ = _census()
+    straight, _, _, _ = _census()
     assert not straight, f"a token's subject passed straight: {straight}"
 
 
 def test_every_getattr_of_a_tokens_subject_is_listed() -> None:
     """Fails on an unlisted `getattr(<x>, "subject")`, the spelling that hides a token's
     subject from the check above, and on a listed site that is gone or changed count."""
-    _, found, _ = _census()
+    _, found, _, _ = _census()
     _assert_listed(found, SUBJECT_GETATTRS)
+
+
+def test_every_read_of_a_tokens_subject_is_listed() -> None:
+    """Fails on an unlisted read of a token's `.subject` (`_token_attribute`), and on a
+    listed site that is gone or changed count. A read of who the token is in an org other
+    than its own, for a grant, a match or a row's subject, takes `subject_in(auth, org)`
+    (`actor_in`, `in_org`), which this census does not count; any other read says here
+    why it needs no spelling."""
+    _, _, _, found = _census()
+    _assert_listed(found, SUBJECT_READS)
 
 
 def test_every_call_of_a_person_helper_is_listed() -> None:
@@ -768,7 +1421,7 @@ def test_every_call_of_a_person_helper_is_listed() -> None:
     passed, an operator's `platform:` spelling included. A new read in an org of a helper
     that takes no org is spelled there (`reader_in`, `in_org`), or says here why it need
     not."""
-    _, _, found = _census()
+    _, _, found, _ = _census()
     _assert_listed(found, PERSON_CALLS)
 
 

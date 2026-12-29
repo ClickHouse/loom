@@ -42,6 +42,7 @@ from server.core import leases
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
+from server.core.principals import in_org, subject_in
 from server.identity.api.models_skills import (
     SkillCurrent,
     SkillEvidence,
@@ -159,7 +160,7 @@ def _row(
         "files": {f.path: f.text for f in files if f.path != SKILL_FILE},
         "op_names": [op.name for op in operations],
         "contributors": contributors(
-            (auth.subject, auth.creator) if auth is not None else (),
+            (subject_in(auth, org), in_org(auth, org, auth.creator)) if auth is not None else (),
             state,
             latest.row["contributors"] if latest is not None else (),
         ),

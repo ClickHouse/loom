@@ -45,6 +45,7 @@ from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, LoomServerError, ModelCallRefused
 from server.core.listed_names import quoted_name
 from server.core.polled_copy import PolledCopy
+from server.core.principals import subject_in
 from server.llm.identity import NAMES_NONE, IdentityUnread, names_agent, split_by, splits
 from server.llm.identity import Attribution as Attribution  # what a job's batch groups by
 from server.llm.identity import render as render_identity
@@ -225,7 +226,7 @@ def attribution() -> Attribution:
     return Attribution(
         org=org,
         namespace=ident.get("namespace", ""),
-        subject=(auth.subject or "") if auth is not None else "",
+        subject=subject_in(auth, org) if auth is not None and auth.subject else "",
         user_id=ident.get("user_id", ""),
     )
 

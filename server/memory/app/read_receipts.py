@@ -1043,7 +1043,7 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     the bot behind it, the person it reads for and its audience (`_principal`) and no
     other party, so they tell its reads from another caller's only when no other party
     stands behind it (the cases below)."""
-    from server.auth import agents, answer_tokens, unmapped_person
+    from server.auth import agents, answer_tokens, reach, unmapped_person
     from server.observability.genai import admitted_identity
 
     # A trusted caller naming an unmapped person reads for them, whichever user it names:
@@ -1051,7 +1051,8 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     if unmapped_person.person():
         return False
     # The transports record a request that names no user as the token's subject; one that
-    # names another user files its receipts under that user (`_read_as`).
+    # names another user, the member who shares an operator's handle included, files its
+    # receipts under that user (`_read_as`).
     named_user = named(admitted_identity().get("user_id"))
     if auth is None:
         return named_user is None
@@ -1067,7 +1068,7 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     # when minted from a delegation token: its receipts would file the assistant's reads
     # as the caller's own. An end user's agent and a token that reads as an end user or
     # under a read scope read for that end user.
-    return named_user in (None, auth.subject) and not (
+    return named_user in (None, subject_in(auth, reach.org_of(auth))) and not (
         answer_tokens.is_answer_token(auth)
         or unnamed_creator
         or unnamed_bearer

@@ -685,8 +685,9 @@ gave it, audited in the org.
   and `code.repo.add` before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
   straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
-  `getattr(auth, "subject")` or call of a person helper (`person_behind`, `token_person`,
-  `reader_subject`, `signed_in_subject`, `live_accounts_subject`).
+  read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
+  person helper (`person_behind`, `token_person`, `reader_subject`, `signed_in_subject`,
+  `live_accounts_subject`), each listed with why it needs no spelling in an org.
 
 **Why.** An org admin can see which operator reads which namespace and until when, and end
 it, from the org's own audit log and grant list. A member's grants are the member's: the

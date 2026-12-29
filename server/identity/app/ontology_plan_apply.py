@@ -46,6 +46,7 @@ from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.principals import subject_in
 from server.identity.api.models_namespace_catalog import (
     RELATION_FIELDS,
     AppliedFile,
@@ -1407,11 +1408,12 @@ async def _last_applied(org: str, namespace: str, source: str | None) -> Applied
     return files[0][0] if files and files[0] else None
 
 
-def _actor() -> str:
+def _actor(org: str) -> str:
+    """Who the caller is in `org` (`subject_in`), as the rows it writes there name it."""
     from server.auth.context import current_auth
 
     auth = current_auth()
-    return auth.subject if auth is not None and auth.subject else ""
+    return subject_in(auth, org) if auth is not None and auth.subject else ""
 
 
 # ─── The handlers ──────────────────────────────────────────────────────────────
@@ -1432,7 +1434,7 @@ async def plan_with_candidates(
     input = _check_input(input)
     read = await _read(input)
     planned, last = await asyncio.gather(
-        _plan(input, read, _actor()),
+        _plan(input, read, _actor(input.org)),
         _last_applied(input.org, input.namespace, input.source),
     )
     answer = _answer(input, planned, await _counts(input, planned.rows))
@@ -1493,7 +1495,7 @@ async def apply(
     input = _check_input(input)
     # Every row stores `source` and `parent_type`: an older build's write would drop them.
     await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
-    actor = _actor()
+    actor = _actor(input.org)
     read = await _read(input)
     expect: dict[Key, str] | None = None
     if input.expect is not None:

@@ -67,6 +67,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.principals import subject_in
 from server.knowledge.api.models_schema_checks import (
     SchemaCheckCounts,
     SchemaCheckFinding,
@@ -392,7 +393,7 @@ async def _put(conn: Any, row: dict[str, Any], started: int) -> None:
     namespace or the caller since the call began. The ledger, and the caller's spellings
     a user erasure is matched against, are read on the transaction's connection, so a
     set holds one pooled connection, not two."""
-    if await erasure_since(row["org"], row["namespace"], started, _callers(), conn=conn):
+    if await erasure_since(row["org"], row["namespace"], started, _callers(row["org"]), conn=conn):
         raise ValidationError("an erasure reached this namespace or the caller; retry the change")
     await pg_schema_checks.put(conn, row)
 
@@ -737,17 +738,18 @@ async def _write(
     org, ns = row["org"], row["namespace"]
     fence = lease_writes.fenced_many([rules.writer_lease_name(org)], wait_s=wait_s)
     async with fence as uncertain:
-        if await erasure_since(org, ns, started, _callers()):
+        if await erasure_since(org, ns, started, _callers(org)):
             raise ValidationError(f"an erasure reached this namespace or the caller; retry {retry}")
         uncertain(True)
         await store.insert_event(row)
         uncertain(False)
 
 
-def _callers() -> set[str]:
-    """The caller's subject, whose user erasure refuses the write too."""
+def _callers(org: str) -> set[str]:
+    """Who the caller is in `org` (`subject_in`), whose user erasure refuses the write
+    too."""
     auth = current_auth()
-    return {auth.subject} if auth is not None and auth.subject else set()
+    return {subject_in(auth, org)} if auth is not None and auth.subject else set()
 
 
 def _item(

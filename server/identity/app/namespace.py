@@ -2020,7 +2020,7 @@ async def _caller_completes(org: str, namespace: str, row: dict[str, Any]) -> bo
     if auth is None or not auth.subject:
         return False
     try:
-        return await owner_completes(row, org, namespace, auth.subject)
+        return await owner_completes(row, org, namespace, subject_in(auth, org))
     except Exception as e:  # noqa: BLE001 — the settings answer without the owner's flag
         degradations.partial("namespace.get", "owner_unread", e)
         return False

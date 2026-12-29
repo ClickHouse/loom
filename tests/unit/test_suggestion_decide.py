@@ -329,7 +329,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(ops, "link_edge", w.link_edge)
     monkeypatch.setattr(decision_supersede, "supersede_keys", w.supersede_keys)
     monkeypatch.setattr(link_suggestions, "follow_beside_response", w.follow)
-    monkeypatch.setattr(ops, "edge_author", lambda: AUTHOR)
+    monkeypatch.setattr(ops, "edge_author", lambda _org: AUTHOR)
     monkeypatch.setattr(link_suggestions, "deciding_actor", lambda: ANA)
     monkeypatch.setattr(link_suggestions, "writer_actor", lambda: WRITER)
     scoped(monkeypatch, WHOLE_NAMESPACE)

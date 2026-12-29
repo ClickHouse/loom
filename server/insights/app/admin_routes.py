@@ -169,12 +169,16 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     return info
 
 
-def _admin_actor(info: AuthInfo | None) -> str:
-    """The actor an admin route records: the verified subject, or with auth off the single
-    user's."""
+def _admin_actor(info: AuthInfo | None, org: str = "") -> str:
+    """The actor an admin route records: the verified subject, as it is in `org` for a
+    route on one org's rows (`subject_in`: an operator from another org is
+    `platform:<subject>`), or with auth off the single user's."""
     from server.auth.single_user import single_user_subject
+    from server.core.principals import subject_in
 
-    return info.subject if info is not None else (single_user_subject() or "dev-admin")
+    if info is None:
+        return single_user_subject() or "dev-admin"
+    return subject_in(info, org) if org else info.subject
 
 
 async def _platform_setting_refusal(request: Request, needed: Role) -> str:
@@ -1892,7 +1896,7 @@ async def admin_namespace_adopt(
                 "admin of it signed in itself, or a platform admin",
             },
         )
-    actor = _admin_actor(info)
+    actor = _admin_actor(info, input.org)
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace

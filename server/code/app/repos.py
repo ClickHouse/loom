@@ -815,10 +815,11 @@ async def known_readable_namespaces(auth: Any, org: str) -> list[str] | None:
                 # with no creator claim, its account's row in tasks of their own, whose
                 # mark does not reach this one. Read here first: a failure raises, and an
                 # answer found is kept for the listing.
-                for subject in dict.fromkeys((auth.creator or auth.subject, auth.subject)):
+                acting = subject_in(auth, org)
+                for subject in dict.fromkeys((auth.creator or acting, acting)):
                     await aliases_of(org, subject)
                 if not auth.creator:
-                    await read_sa_creator(org, auth.subject)
+                    await read_sa_creator(org, acting)
             readable = await readable_namespaces(auth, org)
         unread = bool(noted) or fail_closed.unreadable()
     finally:
