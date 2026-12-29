@@ -34,17 +34,8 @@ class _Excerpt(NamedTuple):
         return sum(self.lines[n].size for n in numbers)
 
 
-def _excerpt(row: Mapping[str, Any], source: str | None, asked: set[str]) -> _Excerpt | None:
-    if type(source) is not str or len(source) > _FILE_BYTES or "\0" in source:
-        return None
-    try:
-        if len(source.encode()) > _FILE_BYTES:
-            return None
-    except UnicodeEncodeError:
-        return None
-    text = source.split("\n")
-    start, end = row["start_line"], row["end_line"]
-    if end > len(text) - (text[-1] == ""):
+def _verified_opening(row: Mapping[str, Any], text: list[str]) -> list[int] | None:
+    if row["end_line"] > len(text) - (text[-1] == ""):
         return None
     # _checked_files verified the wire format. Check every displayed byte
     # against this one immutable value, even for files that keep their lines.
@@ -56,6 +47,22 @@ def _excerpt(row: Mapping[str, Any], source: str | None, asked: set[str]) -> _Ex
             return None
         opening.append(n)
     if row["body"].endswith("\n") != (opening[-1] < len(text)):
+        return None
+    return opening
+
+
+def _excerpt(row: Mapping[str, Any], source: str | None, asked: set[str]) -> _Excerpt | None:
+    if type(source) is not str or len(source) > _FILE_BYTES or "\0" in source:
+        return None
+    try:
+        if len(source.encode()) > _FILE_BYTES:
+            return None
+    except UnicodeEncodeError:
+        return None
+    text = source.split("\n")
+    start, end = row["start_line"], row["end_line"]
+    opening = _verified_opening(row, text)
+    if not opening:
         return None
     anchor = next(
         (n for n in opening if text[n - 1].strip() and not text[n - 1].lstrip().startswith("@")),
@@ -162,6 +169,43 @@ def _choose(pages: list[_Excerpt]) -> tuple[tuple[str, tuple[int, ...]], ...]:
     return tuple((p.path, numbers) for p, numbers in zip(pages, selected, strict=True))
 
 
+def _display_files(
+    namespace: str,
+    preview: Mapping[str, Any],
+    commit: str,
+    *,
+    org: str = "",
+    test_hits: bool = False,
+) -> dict[str, str]:
+    """Validate the preview and scope before asking for caller-owned text."""
+    if (
+        type(commit) is not str
+        or commit == "0" * 40
+        or preview.get("ambiguous")
+        or preview.get("partial_reason")
+        or preview.get("abstain_code")
+        or preview.get("next_cursor")
+        or preview.get("has_more")
+    ):
+        return {}
+    files = _checked_files(namespace, preview, test_hits=test_hits)
+    if not files or preview["as_of"]["commit"] != commit:
+        return {}
+    rows = preview["results"]
+    if any(
+        item.get("org") not in (None, "", org) or item.get("namespace") not in (None, "", namespace)
+        for item in (preview, preview["as_of"], *rows)
+    ):
+        return {}
+    if any(
+        r.get("kind") not in _KINDS or r.get("tier") == "overlay"
+        for r in rows
+        if r["path"] in files
+    ):
+        return {}
+    return files
+
+
 def suggest(
     query: str,
     namespace: str,
@@ -174,29 +218,16 @@ def suggest(
         or not 0 < len(query) <= 256
         or not query.isprintable()
         or not isinstance(sources, Mapping)
-        or type(commit) is not str
-        or commit == "0" * 40
-        or preview.get("ambiguous")
-        or preview.get("partial_reason")
-        or preview.get("abstain_code")
-        or preview.get("next_cursor")
-        or preview.get("has_more")
     ):
         return ()
-    files = _checked_files(namespace, preview)
-    if not files or preview["as_of"]["commit"] != commit:
+    files = _display_files(namespace, preview, commit)
+    if not files:
         return ()
     rows = preview["results"]
-    # Single-namespace previews have no organization field to verify.
-    if any(
-        item.get("org") or item.get("namespace") not in (None, "", namespace)
-        for item in (preview, preview["as_of"], *rows)
-    ):
-        return ()
     # Capture all extents before consulting a caller-supplied mapping.
     visible = [dict(row) for row in rows if row["path"] in files]
     asked = _terms(query)
-    if not asked or any(r.get("kind") not in _KINDS or r.get("tier") == "overlay" for r in visible):
+    if not asked:
         return ()
     pages = []
     for row in visible:

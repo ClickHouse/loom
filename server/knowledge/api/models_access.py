@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, ConfigDict, Field, StringConstraints
 
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.access_list import AccessList, entry_count
-from server.knowledge.domain.sources import AccessRefused
+from server.knowledge.domain.sources import TOO_MANY_ENTRIES, AccessRefused
 
 # One list's wire bound; `knowledge_source_acl_max_entries` refuses sooner.
 ACCESS_ENTRIES_WIRE_MAX = 100_000  # not a setting: a bound on one request
@@ -76,7 +76,7 @@ class AccessListIn(ClosedModel):
             discoverability=self.discoverability or "",
         )
         if entry_count(access) > max_entries:
-            raise AccessRefused("too_many_entries")
+            raise AccessRefused(TOO_MANY_ENTRIES)
         return access
 
 

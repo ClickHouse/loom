@@ -92,7 +92,10 @@ async def _synced(
         return built[-1]
 
     backend = ServiceBackend([profile], {"pages": site})
-    admin = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    # A person: only one declares that the upstream restricts no item to some readers.
+    admin = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     made = _post(
         base,
         admin,
@@ -108,6 +111,7 @@ async def _synced(
             "profile_digest": profile.digest,
             "selection": "listed",
             "items": [{"id": "site"}],
+            "upstream_rights": "none",
         },
     )
     assert made.status_code == 200, made.text[:300]

@@ -39,7 +39,7 @@ from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
 from server.auth import agents, namespace_labels
-from server.core import ratelimit, request_work, tenant_slots
+from server.core import per_item_scope, ratelimit, request_work, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
 from server.core.principals import subject_in
@@ -263,6 +263,7 @@ async def task_watch(
     generator assumes authorization is done."""
     from server.auth.context import set_current_auth
     from server.core.ch import set_query_tag
+    from server.identity.app.per_item_facts import request_facts
     from server.tasks.store import repo as repo
 
     # Not a registry op, so no transport tags this route's reads; the stream's
@@ -287,20 +288,32 @@ async def task_watch(
         )
         ratelimit.keep_charge()
     warning_scope = _warning_read_filters()
+    # The per-item scope of a `task.updates` call, from the facts the op endpoint resolves
+    # it from: the check of a labelled line's items admits the readers their lists name.
+    facts = request_facts(
+        "task.updates",
+        auth,
+        transport="http",
+        sdk=request.headers.get("X-Loom-SDK"),
+        read=request.headers.get("X-Loom-Read"),
+    )
+    scope = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
 
     async def read(cursor: int) -> EventPage:
-        # The stream lasts up to `MAX_MAX_SECONDS`: each read checks the items' lists anew.
-        namespace_labels.renew_items_memo()
-        return await repo.events_since(
-            org,
-            since_seq=cursor,
-            lag_s=task_cursors.LAG_SECONDS,
-            inbox=inbox_filter,
-            from_subject=subject,
-            warning_scope=warning_scope,
-            limit=READ_LIMIT,
-            keep=functools.partial(per_item.events_streamed, org),
-        )
+        # The stream lasts up to `MAX_MAX_SECONDS`: each read checks the items' lists anew,
+        # under the scope and in a request's work of its own, which that check marks.
+        with per_item_scope.bound(scope), request_work.bind(request_work.RequestWork()):
+            namespace_labels.renew_items_memo()
+            return await repo.events_since(
+                org,
+                since_seq=cursor,
+                lag_s=task_cursors.LAG_SECONDS,
+                inbox=inbox_filter,
+                from_subject=subject,
+                warning_scope=warning_scope,
+                limit=READ_LIMIT,
+                keep=functools.partial(per_item.events_streamed, org),
+            )
 
     frames = event_stream(
         key=key,

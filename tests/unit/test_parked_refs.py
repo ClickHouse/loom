@@ -2673,9 +2673,9 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     """A hit the search narrowed to a span (`narrow_spans`) is served with that span cut
     from its chunk again at the parked offsets; one it did not narrow has none. Each keeps
     what ranked it, the chunks of its section folded into it and the glossary name that
-    brought it in; a page of a search ordered by date marks its hits unscored. A passage
-    the glossary added, and each copy it lists, is read under the glossary pass's `match:
-    any`, not the request's `match: all`, which its words need not meet."""
+    brought it in; a page of a search ordered by date marks its hits unscored. A glossary
+    or linked passage and each copy it lists are read under `match: any`, since their
+    words need not meet the request's `match: all`."""
     from server.knowledge.app import hit_documents, parked_reads
     from server.knowledge.app.search import ChunkHit
     from server.knowledge.domain.search_order import UNSCORED_SOURCE
@@ -2725,7 +2725,7 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
                 "siblings_folded": 2,
             },
         ),
-        (2, {"ns": NS, "uri": "doc://b", "ranked_by": "fusion"}),
+        (2, {"ns": NS, "uri": "doc://b", "ranked_by": "link_graph", "link_score": 1.25}),
         (
             3,
             {
@@ -2745,16 +2745,29 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     assert (narrowed.span, narrowed.span_start, narrowed.span_end) == ("The plan holds.", 19, 34)
     assert narrowed.span_similarity == 0.8
     assert (whole.span, whole.span_end) == ("", 0) and failed == 0
+    assert whole.link_score == 1.25 and parked._shown(whole)["link_score"] == 1.25
     assert [
         (h.ranked_by, h.siblings_folded, h.glossary_name) for h in (narrowed, whole, named)
     ] == [
         ("rerank:acme-rerank", 2, ""),
-        ("fusion", 0, ""),
+        ("link_graph", 0, ""),
         ("fusion", 0, "SLO"),
     ]
     assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}
-    assert reads == [("all", [1, 2]), ("any", [3, -1])]
+    assert reads == [("all", [1]), ("any", [2, 3, -1])]
     assert [a.source_uri for a in named.alternates] == ["doc://c-copy"]
+    # A linked copy can fold into a direct hit that did require all the query words.
+    reads.clear()
+    direct = {
+        "ns": NS,
+        "uri": "doc://a",
+        "alternates": [{"ns": NS, "uri": "doc://linked", "why": "same_link"}],
+    }
+    served, failed, _ = await parked_reads.serve_parked_chunks(
+        input.model_copy(update={"link_graph": True}), [(1, direct)]
+    )
+    assert reads == [("all", [1]), ("any", [-1])]
+    assert not failed and served[0][1].alternates[0].source_uri == "doc://linked"
     # A page of a search ordered by date serves its hits unscored, as the search did.
     recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")
     dated, _, _ = await parked_reads.serve_parked_chunks(

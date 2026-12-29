@@ -65,7 +65,7 @@ log = logging.getLogger(__name__)
 
 SCHEME = "s3://"
 # The error codes a store answers for an object that is not there.
-_MISSING = ("404", "NoSuchKey", "NotFound")
+MISSING = ("404", "NoSuchKey", "NotFound")
 _SHA = re.compile(r"[0-9a-f]{64}")
 # Bytes per read of a streamed download.
 _STREAM_CHUNK = 1024 * 1024
@@ -75,7 +75,7 @@ _STREAM_CHUNK = 1024 * 1024
 # not a setting: a lower one refuses uploads to namespaces it accepted, whose keys are longer
 MAX_KEY = 512
 # Keys per DeleteObjects request.
-_DELETE_BATCH = 1000  # not a setting: the S3 API's limit
+DELETE_BATCH = 1000  # not a setting: the S3 API's limit
 
 
 class ObjectStoreError(BackendUnavailableError):
@@ -87,7 +87,7 @@ class ObjectStoreError(BackendUnavailableError):
 def _failed(what: str, where: str, e: Exception) -> ObjectStoreError:
     log.warning("object store: %s %s failed: %s", what, where, e)
     return ObjectStoreError(
-        f"object store {what} failed ({_code(e) or type(e).__name__})", operation=what
+        f"object store {what} failed ({error_code(e) or type(e).__name__})", operation=what
     )
 
 
@@ -294,15 +294,18 @@ _TRANSFERS: _Slots = weakref.WeakKeyDictionary()
 
 
 @functools.lru_cache(maxsize=4)
-def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> Any:
-    """A client for the endpoint, region and timeouts, cached. Each build makes its own
+def _client_for(
+    endpoint: str, region: str, connect_s: float, read_s: float, *, regional: bool = False
+) -> Any:
+    """A client for the endpoint, region and timeouts, cached, which sends to us-east-1's
+    regional host where `regional` is set (`_client_config`). Each build makes its own
     session; the lock serialises building the session and the client, as botocore
     loads its data files and credential chain then and is not reliably safe to do
     so in two threads at once. The cache does not hold the lock, so two first
     calls may each build a client and one is kept."""
     import boto3
 
-    config = _client_config(connect_s, read_s)
+    config = _client_config(connect_s, read_s, regional=regional)
     with _CLIENT_LOCK:
         session = boto3.session.Session()
         return hosts.guard_boto_client(
@@ -312,9 +315,12 @@ def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> 
         )
 
 
-def _client_config(connect_s: float, read_s: float) -> Any:
+def _client_config(connect_s: float, read_s: float, *, regional: bool = False) -> Any:
     from botocore.config import Config
 
+    # botocore sends to us-east-1 at the global host, `s3.amazonaws.com`, unless told to use
+    # the region's own, `s3.us-east-1.amazonaws.com`, as it does for every other region.
+    s3 = {"us_east_1_regional_endpoint": "regional"} if regional else None
     return Config(
         connect_timeout=connect_s,
         read_timeout=read_s,
@@ -325,6 +331,7 @@ def _client_config(connect_s: float, read_s: float) -> Any:
         # botocore takes these from 1.36.
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
+        s3=s3,
     )
 
 
@@ -334,6 +341,19 @@ def _client() -> Any:
         settings.document_s3_region,
         settings.document_s3_connect_timeout_s,
         settings.document_s3_read_timeout_s,
+    )
+
+
+def client_at(endpoint: str, region: str) -> Any:
+    """A client of another bucket's endpoint and region, `''` for boto3's own, with the
+    document bucket's timeouts; built on first use and cached. It sends to the region's own
+    host, us-east-1's included. Its calls are blocking: run them in a thread."""
+    return _client_for(
+        endpoint,
+        region,
+        settings.document_s3_connect_timeout_s,
+        settings.document_s3_read_timeout_s,
+        regional=True,
     )
 
 
@@ -401,7 +421,7 @@ def _store_errors() -> tuple[type[Exception], ...]:
     return (BotoCoreError, ClientError)
 
 
-def _code(e: Exception) -> str:
+def error_code(e: Exception) -> str:
     response = getattr(e, "response", None) or {}
     return str(response.get("Error", {}).get("Code", ""))
 
@@ -460,7 +480,7 @@ async def put_if_absent(
     try:
         await _s3("put_object", lease=lease, **args)
     except _store_errors() as e:
-        if _code(e) in _PRESENT:
+        if error_code(e) in _PRESENT:
             return False
         raise _failed("conditional write", loc.uri(), e) from e
     return True
@@ -472,7 +492,7 @@ async def exists(loc: Location) -> bool:
         try:
             await _s3("head_object", lease=lease, Bucket=loc.bucket, Key=loc.key)
         except _store_errors() as e:
-            if _code(e) in _MISSING:
+            if error_code(e) in MISSING:
                 return False
             raise _failed("head", loc.uri(), e) from e
     return True
@@ -497,7 +517,7 @@ async def read_tagged(loc: Location) -> tuple[bytes, str] | None:
         try:
             return await _thread(fetch, lease)
         except _store_errors() as e:
-            if _code(e) in _MISSING:
+            if error_code(e) in MISSING:
                 return None
             raise _failed("read", loc.uri(), e) from e
 
@@ -517,7 +537,7 @@ async def put_if_match(loc: Location, data: bytes, tag: str, *, lease: Lease) ->
             ChecksumSHA256=base64.b64encode(hashlib.sha256(data).digest()).decode(),
         )
     except _store_errors() as e:
-        if _code(e) in (*_PRESENT, *_MISSING):
+        if error_code(e) in (*_PRESENT, *MISSING):
             return False
         raise _failed("conditional write", loc.uri(), e) from e
     return True
@@ -583,7 +603,7 @@ def object_lock(bucket: str) -> dict[str, Any]:
     try:
         answer = _client().get_object_lock_configuration(Bucket=bucket)
     except _store_errors() as e:
-        if _code(e) == "ObjectLockConfigurationNotFoundError":
+        if error_code(e) == "ObjectLockConfigurationNotFoundError":
             return {}
         raise
     return dict(answer.get("ObjectLockConfiguration") or {})
@@ -633,14 +653,19 @@ def require_client() -> None:
     old for the client's options: a write would fail only when it reached the
     bucket. Checked at server startup, not on every settings load, so the CLI alone
     runs without the `aws` extra."""
-    if not settings.document_s3_bucket:
-        return
+    if settings.document_s3_bucket:
+        require_boto3("LOOM_DOCUMENT_S3_BUCKET")
+
+
+def require_boto3(setting: str) -> None:
+    """Raise RuntimeError, naming `setting`, when boto3 is not installed or is too old for
+    the client's options."""
     if importlib.util.find_spec("boto3") is None:
-        raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra)")
+        raise RuntimeError(f"{setting} needs boto3 (the `aws` extra)")
     try:
         _client_config(settings.document_s3_connect_timeout_s, settings.document_s3_read_timeout_s)
     except TypeError as e:  # an option this botocore does not know
-        raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 1.36 or later") from e
+        raise RuntimeError(f"{setting} needs boto3 1.36 or later") from e
 
 
 def client_missing(e: BaseException) -> bool:
@@ -717,7 +742,7 @@ async def read(loc: Location) -> bytes | None:
         try:
             return await _thread(fetch, lease)
         except _store_errors() as e:
-            if _code(e) in _MISSING:
+            if error_code(e) in MISSING:
                 return None
             raise _failed("read", loc.uri(), e) from e
 
@@ -753,7 +778,7 @@ async def stream(loc: Location) -> AsyncGenerator[bytes, None]:
         try:
             body = await asyncio.wrap_future(job)
         except _store_errors() as e:
-            if _code(e) in _MISSING:
+            if error_code(e) in MISSING:
                 return
             raise _failed("read", loc.uri(), e) from e
         try:
@@ -1014,7 +1039,7 @@ def bucket_rules(bucket: str, prefix: str, *, replicas: bool = True) -> BucketRu
     def failed(
         e: Exception, permission: str, *, versioned: bool = True, days: int | None = None
     ) -> BucketRules:
-        code = _code(e)
+        code = error_code(e)
         refused = permission if code in _REFUSED else ""
         return BucketRules(versioned, days, error=code or type(e).__name__, refused=refused)
 
@@ -1022,14 +1047,14 @@ def bucket_rules(bucket: str, prefix: str, *, replicas: bool = True) -> BucketRu
         try:
             lifecycle = client.get_bucket_lifecycle_configuration(Bucket=destination)
         except errors as e:
-            readable = _code(e) == "NoSuchLifecycleConfiguration"
+            readable = error_code(e) == "NoSuchLifecycleConfiguration"
             return ReplicaRule(destination, delete_markers, None, readable)
         return ReplicaRule(destination, delete_markers, covering_days(lifecycle, prefix), True)
 
     try:
         status = str(client.get_bucket_versioning(Bucket=bucket).get("Status") or "")
     except errors as e:
-        if _code(e) != _UNSUPPORTED:
+        if error_code(e) != _UNSUPPORTED:
             return failed(e, _VERSIONING, versioned=False)
         status = ""
     if status not in ("Enabled", "Suspended"):
@@ -1037,7 +1062,7 @@ def bucket_rules(bucket: str, prefix: str, *, replicas: bool = True) -> BucketRu
     try:
         days = covering_days(client.get_bucket_lifecycle_configuration(Bucket=bucket), prefix)
     except errors as e:
-        if _code(e) not in ("NoSuchLifecycleConfiguration", _UNSUPPORTED):
+        if error_code(e) not in ("NoSuchLifecycleConfiguration", _UNSUPPORTED):
             return failed(e, _LIFECYCLE)
         days = None
     if days is None or not replicas:
@@ -1045,7 +1070,7 @@ def bucket_rules(bucket: str, prefix: str, *, replicas: bool = True) -> BucketRu
     try:
         replication = client.get_bucket_replication(Bucket=bucket)
     except errors as e:
-        if _code(e) in ("ReplicationConfigurationNotFoundError", _UNSUPPORTED):
+        if error_code(e) in ("ReplicationConfigurationNotFoundError", _UNSUPPORTED):
             return BucketRules(True, days)
         return failed(e, _REPLICATION, days=days)
     destinations = _destinations(replication.get("ReplicationConfiguration") or {}, prefix)
@@ -1118,8 +1143,8 @@ async def count_under(bucket: str, prefix: str) -> int:
 
 async def delete(bucket: str, keys: list[str]) -> None:
     """Delete `keys`; a key already gone is not an error, any other refusal is."""
-    for i in range(0, len(keys), _DELETE_BATCH):
-        batch = keys[i : i + _DELETE_BATCH]
+    for i in range(0, len(keys), DELETE_BATCH):
+        batch = keys[i : i + DELETE_BATCH]
         try:
             response = await _listing_or_delete(
                 "delete_objects",
@@ -1158,7 +1183,7 @@ async def delete_under(bucket: str, prefixes: list[str], owned: Callable[[str], 
     for prefix in prefixes:
         async for keys in _pages(bucket, prefix):
             held.extend(k for k in keys if owned(k))
-            while len(held) >= _DELETE_BATCH:
-                await delete(bucket, held[:_DELETE_BATCH])
-                held = held[_DELETE_BATCH:]
+            while len(held) >= DELETE_BATCH:
+                await delete(bucket, held[:DELETE_BATCH])
+                held = held[DELETE_BATCH:]
     await delete(bucket, held)

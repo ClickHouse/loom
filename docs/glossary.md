@@ -273,7 +273,8 @@ carry every column forward. See [ClickHouse](architecture/clickhouse.md).
 See [repository groups](features/code-index/repository-groups.md).
 
 **Residue census** — the last step of an erasure saga: a count of the rows in scope,
-tombstoned ones too, over every table the read paths touch. Any residue fails the saga.
+tombstoned ones too and in some tables only those up to the second of the request, over
+every table the read paths touch. Any residue fails the saga.
 
 **Role** — `viewer`, `writer`, `admin`, `org_admin`, `platform_admin`, in increasing
 privilege. Each op declares the minimum it needs.

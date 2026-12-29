@@ -466,6 +466,12 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "its counts or its abstention; no model grades",
     "bench.baseline_replay": "runs the judged phase through bench/baseline_judged.py",
     "bench.conflict_resolver_scenario": "JUDGE holds the expected verdicts; calls no model",
+    "bench.content_scale:judge": "the content_scale command that prints each gate's verdict; "
+    "calls no model",
+    "bench.content_scale_gates:LEXICAL_JUDGED": "the readable shares at which the lexical "
+    "gate holds recall to its line; calls no model",
+    "bench.content_scale_gates:judge": "judges measured figures against each gate's line; calls "
+    "no model",
     "bench.design_rationale.__main__": "the design_rationale command line: passes "
     "--judge-model to that judge",
     "bench.design_rationale.score:judge_stability": "measures the design_rationale judge's "

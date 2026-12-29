@@ -187,8 +187,10 @@ def leading_names(written: Iterable[str]) -> tuple[str, int]:
     several such names written as one address: the leading ones, with `, ` between them,
     and how many follow them unlisted. The list as written is within the bound
     `quoted_name` holds one name to and ends between two entries, never inside one. An
-    answer lists names together or not at all (`quoted_names`); a log line, whose list
-    has no other bound, names the first of them and counts the rest."""
+    entry that is past the bound alone ends the list before it, so as the first entry it
+    leaves the list empty and every entry counted. An answer lists names together or not
+    at all (`quoted_names`); a log line, whose list has no other bound, names the first
+    of them and counts the rest."""
     entries = list(written)
     listed: list[str] = []
     left = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES

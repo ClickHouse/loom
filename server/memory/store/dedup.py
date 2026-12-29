@@ -27,7 +27,7 @@ from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.store import pg_memory
 from server.memory.store.embeddings import mirror_status_to_embeddings
 from server.memory.store.lifecycle import insert_versions_over_heads
-from server.memory.store.reads import get_by_id
+from server.memory.store.reads import get_by_id, statuses_by_ids
 from server.memory.store.rows import build_memory_version_row, version_over
 
 
@@ -149,6 +149,8 @@ class CanonicalRow:
     temporal_confidence: float = 0.0
     source_resource_id: str = ""
     entities: tuple[str, ...] = ()
+    expires_at: datetime | None = None
+    valid_to: datetime | None = None
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -175,6 +177,8 @@ class CanonicalRow:
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
             source_resource_id=_s(r, "source_resource_id"),
             entities=tuple(str(e) for e in (r.get("entities") or []) if e),
+            expires_at=r.get("expires_at"),
+            valid_to=r.get("valid_to"),
         )
 
 
@@ -526,7 +530,7 @@ async def canonical_rows_by_ids(
                value, tags, entities, version, agent, session_id, user_id, run_id,
                source_class, sensitivity,
                toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
-               source_resource_id,
+               source_resource_id, expires_at, valid_to,
                content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
@@ -692,6 +696,32 @@ async def _successors_from_heads(
         )
         for h in old
     ]
+
+
+async def successor_ids(
+    org: str,
+    namespaces: list[str],
+    memory_ids: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], str]:
+    """The id that replaced each `superseded` row of `memory_ids`, by (target namespace, id):
+    the next link of a chain, from the memory authority. A row outside `scope` or the
+    request's label scope, or of another status, is absent. Malformed ids are skipped."""
+    ids = _uuid_strings(memory_ids)
+    nss = sorted({target_of(str(n)) for n in namespaces if n})
+    if not ids or not nss:
+        return {}
+    if pg.enabled():
+        links = await pg_memory.successor_ids(org, nss, ids, scope=scope)
+        return {(target_of(ns), mid): by for (ns, mid), by in links.items() if by}
+    return {
+        (ns, r["memory_id"]): r["superseded_by"]
+        for ns in nss
+        for r in await statuses_by_ids(org, ns, ids, scope=scope, ch=ch)
+        if r["status"] == "superseded" and r["superseded_by"]
+    }
 
 
 async def find_duplicate_pairs(

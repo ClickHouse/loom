@@ -117,6 +117,25 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 | `precedents` | `list[DecisionRow]` | Active past decisions of every namespace searched, the most similar decision statement first, `top_k` in all. |
 | `embedding_model` | `str` | The embedder the underlying memory search used; '' on a page. |
 
+## `decision.purge_orphaned`
+
+Delete a collection's orphaned decisions by the hash a dry run counted.
+
+`POST /v1/decision.purge_orphaned` · not served over MCP · role `admin` · write · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The collection whose orphaned decisions are purged: per-item decisions no list admits anyone to, since no live item of their list origin is left. |
+| `preview_sha256` | `str` | `''` | The hash the dry run answered; '' asks for the dry run, which deletes nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `count` | `int` | The orphaned decisions of the collection, the first 10,000 by memory id. |
+| `capped` | `bool` | True when more than 10,000 are orphaned: a purge takes the first 10,000. |
+| `preview_sha256` | `str` | The hash of the counted set: send it back as `preview_sha256` to purge that set. |
+| `queued` | `int` | The decisions handed to the decision cascade, which deletes each with every version and copy across its passes; 0 on a dry run. |
+
 ## `decision.record`
 
 Record a DECISION as a first-class object — call it whenever you choose between options that matter later (a vendor, a design, a fix, a rollback).

@@ -159,6 +159,15 @@ the value changes, outside the migration lock and with no ledger record; a dry r
 it. A boot runs the step only when files are pending
 ([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)).
 
+The same runs then turn `remove_empty_parts` off on each ReplicatedMergeTree table that
+takes sequential quorum inserts (`TABLES` in `server/core/schema/quorum_parts.py`), except
+one partitioned by org, on the same terms ([read-your-writes](../architecture/clickhouse.md#read-your-writes)).
+`RESTORE` compares the settings of a table in their order, so this one is kept last: after a
+migration that sets another setting on one of these tables, the step moves it to the end. A
+table that starts to take such an insert is added to that list;
+`tests/unit/test_quorum_parts.py` fails on a new module that sends one, not on a new table
+in a module it knows.
+
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and
 `171_retention_stamps.sql` set with `ALTER TABLE … MODIFY SETTING`. ClickHouse 26.11.16

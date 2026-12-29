@@ -52,6 +52,11 @@ def test_a_validator_and_its_caller_with_or_without_an_indexed_call() -> None:
     _check(_KEPT, _CHECK.replace("Red_Box", "Other_Tag"), (_RULE, _USER), links=())
 
 
+def test_a_report_can_name_the_indexed_class() -> None:
+    """A named class keeps a report from the word ranking, not from this check."""
+    _check(_KEPT, _CHECK.replace("Our validator", "Our Parcel"), (_RULE, _USER), links=())
+
+
 def test_the_caller_can_come_first() -> None:
     query = (
         "Our form keeps North-West but rejects North-West-. "

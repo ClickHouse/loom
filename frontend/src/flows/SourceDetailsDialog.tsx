@@ -253,6 +253,8 @@ export function SourceDetailsDialog({
   const reloadChannels = async (focus: string | null) => {
     channelReads.current += 1;
     const read = channelReads.current;
+    // The server took the change: the page hears of it whatever this read answers.
+    onChanged();
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       // It started before a later change of the channels, whose own read shows both: its
@@ -269,11 +271,12 @@ export function SourceDetailsDialog({
         }));
       }
     } catch (e) {
+      // The later read draws the channels: this one's failure says nothing of them.
+      if (read !== channelReads.current) return;
       setError(e);
       return;
     }
     setChannelFocus({ row: focus });
-    onChanged();
   };
   const removeChannel = async (c: KnowledgeSourceChannel) => {
     if (removing) return;

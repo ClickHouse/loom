@@ -2262,18 +2262,20 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     RD.clear_cache()
     await RD.resolve(ORG, NS, ch=ch)
     await CF.prefetch_write_config(ORG, NS, "preference", "k1")
-    await fetch_timeline(
-        org=ORG,
-        namespace=NS,
-        entities=["nate"] if f else (),
-        tags=["ops"] if f else None,
-        memory_key_prefix="user_" if f else "",
-        since=_DT if f else None,
-        until=_DT if f else None,
-        order="asc" if f else "desc",
-        ch=ch,
-        scope=WHOLE_NAMESPACE,
-    )
+    timeline: dict[str, Any] = {
+        "org": ORG,
+        "entities": ["nate"] if f else (),
+        "tags": ["ops"] if f else None,
+        "memory_key_prefix": "user_" if f else "",
+        "since": _DT if f else None,
+        "until": _DT if f else None,
+        "order": "asc" if f else "desc",
+        "ch": ch,
+        "scope": WHOLE_NAMESPACE,
+    }
+    await fetch_timeline(namespace=NS, **timeline)
+    # The read of the namespace's per-item decisions in its mirror, which takes no total.
+    await fetch_timeline(namespace=NS, memory_type="decision", total=False, **timeline)
 
 
 async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3785,6 +3787,18 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
+
+
+async def _decision_orphans(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements over a mirror's orphaned decisions
+    (`server.memory.store.decision_orphans`): whether it holds one, the capped count with
+    its oldest, the ids a purge reads and its keys read again before the mark."""
+    from server.memory.store import decision_orphans as store
+
+    await store.exists(ORG, _ACL_MIRROR, ch=ch)
+    await store.count(ORG, _ACL_MIRROR, 10_001, ch=ch)
+    await store.ids(ORG, _ACL_MIRROR, 10_000, ch=ch)
+    await store.still_orphaned(ORG, _ACL_MIRROR, ["decision:a", "decision:b"], ch=ch)
 
 
 # The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version
@@ -5587,6 +5601,9 @@ def cases() -> list[Case]:
             {"rewrite": ("plain", "lineage", "placed")},
             rows=_DECISION_EDGE_ROWS,
         )
+    )
+    out.append(
+        Case("decision_orphans", "server.memory.store.decision_orphans", _decision_orphans, {})
     )
     out.append(
         Case(
