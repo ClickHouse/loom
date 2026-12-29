@@ -1,0 +1,199 @@
+"""A turn a capture stores apart, in the namespace's derived shadow, opens only through a
+hit on a memory stored under that name that the caller's labels admit: in the deep pass of
+`memory.ask` (`deep_evidence.fetch_raw_evidence`) and in search's source passages
+(`payload._source_passages`). Every statement runs on clickhouse-local."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app.deep_evidence import fetch_raw_evidence
+from server.memory.app.search import payload
+from server.memory.app.search.named_memories import memory_name
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+NS = "ns"
+SHADOW = "ns~derived"
+ALICE = "human:alice@x.io"
+# The label set of alice's labelled row, which the caller reads, and the one of another
+# capture, which it does not.
+READ, UNREAD = 7, 8
+
+HOME = "00000000-0000-0000-0000-0000000000a1"
+HOME_LABELLED = "00000000-0000-0000-0000-0000000000a2"
+PLAIN = "00000000-0000-0000-0000-0000000000b1"
+SECRET = "00000000-0000-0000-0000-0000000000c1"
+TURN_HOME = "00000000-0000-0000-0000-0000000000e1"
+TURN_LABELLED = "00000000-0000-0000-0000-0000000000e2"
+TURN_APART = "00000000-0000-0000-0000-0000000000e3"
+
+
+def _memory(namespace: str, user: str, key: str, memory_id: str, label: int = 0) -> str:
+    """One version of a memory row, written by `user`'s person."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, source_class, content_sha256, actor,"
+        " label_set_id) VALUES"
+        f" ('o', '{namespace}', 'a', '{user}', '-', '{key}', 'semantic', 'v', 1,"
+        f" '{memory_id}', 'extracted', '{'b' * 64}', 'human:{user}@x.io', {label})"
+    )
+
+
+def _link(namespace: str, key: str, memory_id: str, evidence_id: str) -> str:
+    return (
+        "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
+        " evidence_id, support_type, char_start, char_end) VALUES"
+        f" ('o', '{namespace}', '{key}', '{memory_id}', '{evidence_id}', 'extracted_from',"
+        " 0, 10)"
+    )
+
+
+def _turn(namespace: str, evidence_id: str, content: str) -> str:
+    return (
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, role, content,"
+        " content_sha256, observed_at, source_class) VALUES"
+        f" ('{evidence_id}', 'o', '{namespace}', 'a', 'user', '{content}', '',"
+        " '2024-10-01 08:00:00', 'extracted')"
+    )
+
+
+def _world() -> LocalCH:
+    """Alice's row of `home` in the namespace and her labelled row of it in the shadow,
+    each linked to its own turn, and Bob's row of `plain` in the namespace. Another capture
+    stored carol's labelled row and its turn in the shadow under a label set the caller
+    does not read, and Bob's fact of that capture links the turn from the namespace."""
+    return LocalCH(
+        ddl("memory"),
+        ddl("memory_belief_sources"),
+        ddl("memory_evidence"),
+        _memory(NS, "alice", "home", HOME),
+        _memory(SHADOW, "alice", "home", HOME_LABELLED, READ),
+        _memory(NS, "bob", "plain", PLAIN),
+        _memory(SHADOW, "carol", "secret", SECRET, UNREAD),
+        _link(NS, "home", HOME, TURN_HOME),
+        _link(SHADOW, "home", HOME_LABELLED, TURN_LABELLED),
+        _link(NS, "plain", PLAIN, TURN_APART),
+        _link(SHADOW, "secret", SECRET, TURN_APART),
+        _turn(NS, TURN_HOME, "the namespace turn"),
+        _turn(SHADOW, TURN_LABELLED, "the labelled turn"),
+        _turn(SHADOW, TURN_APART, "the turn stored apart"),
+    )
+
+
+# The caller's labels: a set of the shadow read on any row, read on the rows the caller
+# wrote alone, read on the rows another writer wrote alone, and no set of it.
+SCOPES = {
+    "reading": lambda t: LabelScope(targets=t, shadows={SHADOW: (READ,)}),
+    "own": lambda t: LabelScope(targets=t, own_only={SHADOW: frozenset({READ})}, own_actor=ALICE),
+    "others": lambda t: LabelScope(
+        targets=t, own_only={SHADOW: frozenset({READ})}, own_actor="human:dave@x.io"
+    ),
+    "none": lambda t: LabelScope(targets=t),
+}
+
+
+def _labels(monkeypatch: pytest.MonkeyPatch, form: str) -> None:
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return SCOPES[form](targets)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _hit(key: str, user: str, stored: str = NS) -> _MemorySearchHit:
+    """A hit on `user`'s row of `key` stored under `stored`, which the reply names by the
+    namespace searched."""
+    hit = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt="x",
+        distance=0.2,
+        similarity=0.8,
+        rank_score=0.8,
+    )
+    hit._row_identity = ("a", user, "-")
+    if stored != NS:
+        hit._row_namespace = stored
+    return hit
+
+
+async def _deep(ch: LocalCH, *hits: _MemorySearchHit) -> list[tuple[tuple[str, ...], str]]:
+    turns = await fetch_raw_evidence(
+        search_input=MemorySearchInput(org="o", namespace=NS, query="q"),
+        hits=hits,
+        max_chars_per_memory=1000,
+        max_chars_total=5000,
+        held_out=True,
+        ch=ch,
+    )
+    return sorted((t.memory_keys, t.content) for t in turns)
+
+
+async def _passages(
+    monkeypatch: pytest.MonkeyPatch, ch: LocalCH, *hits: _MemorySearchHit
+) -> dict[str, str]:
+    """The passage each hit is served, by its key and the name it is stored under."""
+    monkeypatch.setattr(payload, "get_client", lambda: ch)
+    asked = MemorySearchInput(org="o", namespace=NS, query="q", bodies="source")
+    found = await payload._source_passages(list(hits), asked)
+    named = {memory_name(h, NS): f"{memory_name(h, NS)[0]}/{h.memory_key}" for h in hits}
+    return {named[name]: p.text for name, p in found.items() if name in named}
+
+
+@pytest.mark.parametrize("form", ["reading", "own"])
+async def test_a_labelled_hit_opens_its_own_turn(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A labelled row the caller reads, whether its labels read the set on any row or on
+    the rows the caller wrote alone, as the search legs serve it, opens the turn its
+    capture stored beside it in the shadow, in the deep pass and as its source passage.
+    Fails under `own` when the label condition is rendered for no table, which tells no
+    row the caller wrote from another's, so the shadow is not read."""
+    _labels(monkeypatch, form)
+    labelled = _hit("home", "alice", SHADOW)
+    assert await _deep(_world(), labelled) == [(("home",), "the labelled turn")]
+    assert await _passages(monkeypatch, _world(), labelled) == {
+        f"{SHADOW}/home": "the labelled turn"
+    }
+
+
+@pytest.mark.parametrize("form", ["others", "none"])
+async def test_a_labelled_hit_the_caller_does_not_read_opens_nothing(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """No search serves such a hit: a set read on another writer's rows alone, or no set
+    of the shadow. Neither path opens its turn, nor the turn of the namespace's row of the
+    same key."""
+    _labels(monkeypatch, form)
+    labelled = _hit("home", "alice", SHADOW)
+    assert await _deep(_world(), labelled) == []
+    assert await _passages(monkeypatch, _world(), labelled) == {}
+
+
+async def test_a_namespace_fact_opens_no_turn_stored_apart_beside_a_labelled_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bob's fact links a turn another capture stored in the shadow under a label set the
+    caller does not read. Beside a labelled hit the caller reads, neither path opens that
+    turn for Bob's fact: each hit's links are joined to the turns stored under its own
+    name. Fails for the source passages when their turns are read under every name of the
+    page and matched to the links by id alone."""
+    _labels(monkeypatch, "reading")
+    hits = _hit("plain", "bob"), _hit("home", "alice", SHADOW)
+    assert await _deep(_world(), *hits) == [(("home",), "the labelled turn")]
+    assert await _passages(monkeypatch, _world(), *hits) == {f"{SHADOW}/home": "the labelled turn"}
+
+
+async def test_a_namespace_hit_opens_no_turn_of_the_labelled_row_of_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alice's namespace row and her labelled row share an identity and a key, and the
+    caller reads both: a hit on the namespace row opens that row's turn alone."""
+    _labels(monkeypatch, "reading")
+    home = _hit("home", "alice")
+    assert await _deep(_world(), home) == [(("home",), "the namespace turn")]
+    assert await _passages(monkeypatch, _world(), home) == {f"{NS}/home": "the namespace turn"}

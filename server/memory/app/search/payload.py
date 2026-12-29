@@ -28,12 +28,15 @@ from server.memory.api.models_search import (
 from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.named_memories import (
+    MEMORIES,
     MemoryTerm,
+    label_of,
     links_of,
     memories_sql,
     memory_name,
     memory_terms,
     names_memory,
+    with_writer,
 )
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
@@ -892,68 +895,79 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
     oldest link whose evidence row the request's scope admits, with the class that row
-    stores and whether probation holds the memory. Two keyed reads. A labelled row is named
-    by the shadow it is stored in, and read under its target's scope, which admits only the
-    label sets the request holds there."""
+    stores and whether probation holds the memory. A labelled row is named by the shadow it
+    is stored in, and read under its target's scope, which admits only the label sets the
+    request holds there, on any row or on the rows the caller wrote alone: the condition is
+    rendered on the memory rows the links read (`named_memories.MEMORIES`), which name their
+    writer, with no version an open publication request lets in, which no search serves
+    (`named_memories.label_of`). A link's turn is read under the name its memory is stored
+    in, one read per name: a link of the namespace can name a turn a capture stored in the
+    shadow under a label set the request does not read, which only a link of the shadow
+    opens."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
     in_scope = scope_and(request_scope(), params)
     by_key, by_id, _ = memory_terms(hits, input, params)
-    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
+    held = label_of(
+        await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
+    )
     # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
     # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
     # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
     # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
     # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
     # does the collapse; the latest version (created_at) decides the tombstone.
-    links_sql = _source_links_sql([*by_key, *by_id], in_scope)
-    links = await ch.query_all(label_scope.fill(links_sql, held, params), params)
+    links_sql = with_writer(_source_links_sql([*by_key, *by_id], in_scope), held)
+    links = await ch.query_all(label_scope.fill(links_sql, held, params, table=MEMORIES), params)
     if not links:
         return {}
     scope_sql = ""
-    params = {
-        "org": input.org,
-        "nss": namespaces,
-        "ids": sorted({str(r["evidence_id"]) for r in links}),
-    }
+    asked: dict[str, Any] = {"org": input.org}
     if run_id := str(getattr(input, "run_id", "") or ""):
         scope_sql += " AND run_id = {run_id:String}"
-        params["run_id"] = run_id
+        asked["run_id"] = run_id
     # The read scope the hits were served under binds their passages too.
     if getattr(input, "user_id", None) is not None:
         scope_sql += " AND user_id = {uid:String}"
-        params["uid"] = str(input.user_id)
+        asked["uid"] = str(input.user_id)
     if getattr(input, "session_id", None) is not None:
         scope_sql += " AND session_id = {sid:String}"
-        params["sid"] = str(input.session_id)
+        asked["sid"] = str(input.session_id)
     if sessions := getattr(input, "session_ids", None):
         scope_sql += " AND session_id IN {sessions:Array(String)}"
-        params["sessions"] = list(sessions)
-    rows = await ch.query_all(
-        f"""
-        SELECT toString(evidence_id) AS eid,
-               argMax(content, created_at) AS body,
-               argMax(source_class, created_at) AS source_class,
-               argMax(tombstoned_at, created_at) AS tomb_latest
-        FROM loom.memory_evidence
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-          AND evidence_id IN {{ids:Array(UUID)}}{scope_sql}
-        GROUP BY evidence_id
-        HAVING tomb_latest IS NULL
-        """,
-        params,
-    )
+        asked["sessions"] = list(sessions)
+    linked: dict[str, set[str]] = {}
+    for r in links:
+        linked.setdefault(str(r["name"][0]), set()).add(str(r["evidence_id"]))
     # A passage has no sensitivity of its own; one that reads as `high` is not served.
-    bodies = {
-        str(r["eid"]): (str(r["body"] or ""), str(r.get("source_class") or ""))
-        for r in rows
-        if not reads_high(str(r["body"] or ""))
-    }
+    bodies: dict[tuple[str, str], tuple[str, str]] = {}
+    for name, ids in sorted(linked.items()):
+        rows = await ch.query_all(
+            f"""
+            SELECT toString(evidence_id) AS eid,
+                   argMax(content, created_at) AS body,
+                   argMax(source_class, created_at) AS source_class,
+                   argMax(tombstoned_at, created_at) AS tomb_latest
+            FROM loom.memory_evidence
+            WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+              AND evidence_id IN {{ids:Array(UUID)}}{scope_sql}
+            GROUP BY evidence_id
+            HAVING tomb_latest IS NULL
+            """,
+            {**asked, "nss": [name], "ids": sorted(ids)},
+        )
+        bodies.update(
+            {
+                (name, str(r["eid"])): (str(r["body"] or ""), str(r.get("source_class") or ""))
+                for r in rows
+                if not reads_high(str(r["body"] or ""))
+            }
+        )
     passages: dict[tuple[str, ...], _Passage] = {}
     for r in links:
         eid = str(r["evidence_id"])
-        text, stored = bodies.get(eid, ("", ""))
+        text, stored = bodies.get((str(r["name"][0]), eid), ("", ""))
         if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
             held_memory = bool(r.get("memory_held"))

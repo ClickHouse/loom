@@ -2929,11 +2929,13 @@ person's kept row, is not stored under; a call that stores no fact apart stores 
 its turns, since no link would reach them, and names `memory_evidence: projection_skipped`
 in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
-links under the namespace the row is stored in and its target, and search's source
-passages and `memory.ask`'s deep pass under each hit's, where the deep pass reads a name
-only when the caller's label condition reads it (`deep_evidence.fetch_raw_evidence`), so a
-turn stored apart is served only through a fact its reader is served. Every other read that serves a session's turns reads the target alone, the
-session read that tells whether a session holds evidence turns among them
+links under the namespace the row is stored in and its target. Search's source passages
+and `memory.ask`'s deep pass read a hit's links and turns under the name its memory is
+stored in, under the caller's label condition, and join each link only to a turn stored
+under that name (`payload._source_passages`, `deep_evidence.fetch_raw_evidence`), so a turn
+stored apart is served only through a fact its reader is served, never through a fact of
+the namespace that links it. Every other read that serves a session's turns reads the
+target alone, the session read that tells whether a session holds evidence turns among them
 (`session_lexical.session_source`), so such a turn never shows. Who may delete a session
 counts such a turn only for its writer and an admin of the namespace (`session_writers`,
 `session_reach.delete_verdict`): another reader's turn neither refuses a delete nor

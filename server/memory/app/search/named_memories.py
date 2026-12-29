@@ -6,13 +6,19 @@ for other rows too: the deep pass of memory.ask and `bodies="source"` read links
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
+from server.core import label_scope
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.sql import _read_scope_where
 from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.store.sql import probationary_sql
+
+# The table the terms read, which the request's label condition is rendered on: there it
+# reads a shadow's sets read on the caller's own rows alone (`LabelScope.own_only`), as the
+# search legs that serve such a row read them, by the writer of a memory's newest version.
+MEMORIES: Final = "loom.memory"
 
 
 class MemoryTerm(NamedTuple):
@@ -110,11 +116,13 @@ def memories_sql(
     """The key and newest id (`mid`) of each memory `terms` read, whose newest version the
     request's label condition admits, inside a narrowed read's predicates (`in_scope`);
     `named` adds the memory's `name`, and `held` whether that version is an `external` row
-    no attestation covers (`probationary_sql`)."""
+    no attestation covers (`probationary_sql`). The statement is filled on `MEMORIES`, after
+    `with_writer`."""
     probation = f", argMax({probationary_sql()}, version) AS held" if held else ""
+    newest = "/*newest_label*//*newest_writer*/"
     return " UNION ALL ".join(
         f"""
-                    SELECT memory_key, argMax(memory_id, version) AS mid{more}/*newest_label*/
+                    SELECT memory_key, argMax(memory_id, version) AS mid{more}{newest}
                     FROM loom.memory
                     WHERE org = {{org:String}} AND /*key*/ AND {term.where}{in_scope}
                     GROUP BY {term.one_memory}
@@ -134,3 +142,18 @@ def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) 
                 SELECT memory_key, mid FROM ({memories_sql(terms, in_scope, held=held)}
                 ){only}
               )"""
+
+
+def label_of(scope: label_scope.LabelScope) -> label_scope.LabelScope:
+    """`scope` as a read of the terms takes it: with no version an open publication request
+    lets in (`label_scope.without_requested`), which no search serves, and which a read that
+    tests the condition once it has grouped a memory's versions could not name."""
+    return label_scope.without_requested(scope)
+
+
+def with_writer(sql: str, scope: label_scope.LabelScope) -> str:
+    """`sql`, built of the terms, with the writer of each memory's newest version
+    (`label_scope.NEWEST_WRITER`) at its `/*newest_writer*/` places while `scope` reads the
+    label columns, where the condition rendered on `MEMORIES` tests it of an own row."""
+    writer = f", {label_scope.NEWEST_WRITER}" if scope.reads_labels else ""
+    return sql.replace("/*newest_writer*/", writer)

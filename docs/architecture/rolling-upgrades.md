@@ -27698,14 +27698,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       none of the memories sorted after it, and the same ask on N opens turns of those
       memories too, inside the character bounds, so its answer and its `deep_chars` can
       differ between the two builds while both serve. Where the memories an ask opens hold
-      400 such rows or fewer between them, both builds keep every row and open the same
-      turns. N reads the links and turns of a labelled memory in the namespace's derived
-      shadow, where a capture stores them, and counts their rows toward the same 400 beside
-      the namespace's own; N-1 reads the namespace alone, so it opens no turn of a labelled
-      memory and can open the turns of the namespace's row of the same key in its place.
-      The read writes nothing, so a rollback needs no step, and no operator step is
-      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
-      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
+      400 such rows or fewer between them and none of them is labelled, both builds keep
+      every row and open the same turns. The read writes nothing, so a rollback needs no
+      step, and no operator step is needed. `tests/unit/test_memory_ask_deep_evidence.py`
+      and `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
       mixed-version gate does not check this rule.
 
 1088. **`curator.status` says when it did not count the proposal decisions** (no
@@ -27720,6 +27716,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Nothing is stored, so a rollback leaves nothing behind.
       `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py` and
       `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
+      does not check this rule.
+
+1089. **A labelled memory's source turns open from the shadow it is stored in** (no
+      migration; no wire field added or removed; no stored row changes shape). A capture
+      stores a labelled fact, its links and its turns in the namespace's derived shadow.
+      In `memory.ask`'s deep pass and in search's source passages (`bodies: "source"`), N
+      reads a hit's links and turns under the name its memory is stored in, joins each
+      link only to a turn stored under that name, and renders the caller's label condition
+      on the memory rows, so a shadow's label set the caller reads on its own rows alone
+      admits the rows it wrote there; the deep pass counts the rows of every name toward
+      its one cap of 400. N-1's deep pass reads links and turns in the namespace alone, so
+      it opens no turn of a labelled memory and can open the turns of the namespace's row
+      of the same key instead; N-1's source passages read turns under every name of the
+      page and match a turn to a link by its id alone, so beside a labelled hit a fact of
+      the namespace can be served a turn stored in the shadow under a label set the caller
+      does not read. On both paths N-1 opens no turn of a row read on the caller's own rows
+      alone. While both serve, the same ask or search can answer from different turns. The
+      reads write nothing, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_labelled_source_turns.py` and
+      `tests/unit/test_memory_ask_deep_evidence.py` check N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them
