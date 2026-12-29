@@ -13,6 +13,8 @@ import pytest
 from pydantic import AfterValidator, BaseModel, TypeAdapter
 
 from server.core import request_work as rw
+from server.identity.app import policy_gate
+from server.identity.domain import policy_rules
 from server.memory.domain.rerank_names import BUILTIN_OPENAI, BUILTIN_PICK
 from server.observability import event_args
 from server.observability.consumer import explicit_consumer
@@ -1303,6 +1305,31 @@ def test_a_row_copies_a_reranker_s_name_only_in_the_form_a_row_keeps(op: str) ->
         out = project_args({**sent, "rerank": name}, model)
         assert _entries(out) == _entries(plain), name
         assert out["_sha256"] != plain["_sha256"], name
+
+
+def test_a_history_rule_reads_the_reranker_of_the_call_it_judges_only_in_that_form() -> None:
+    """Fails when a history rule's leaf that compares `rerank` with the call's own
+    (`$args.rerank`) is resolved for a call that names a reranker in a form the ledger
+    does not hold, or is unresolved or bound to another name for a name in the form."""
+    op = OPERATIONS_BY_NAME["knowledge.search"]
+    leaf = policy_rules.Formerly(
+        op="formerly",
+        within="1h",
+        operation="knowledge.search",
+        args_equal={"rerank": "$args.rerank"},
+    )
+
+    def judged(name: str) -> policy_rules.CompiledLeaf:
+        identity = {"org": "org-a", "namespace": "team", "agent": "agent:a"}
+        ctx = policy_gate.context_for(op, identity, {"query": "q", "rerank": name})
+        return policy_rules.compile_leaf(leaf, ctx)
+
+    for name in _ROW_RERANKERS:
+        compiled = judged(name)
+        assert not compiled.unresolved and compiled.params["p_av0"] == name, name
+    for name in (*_OTHER_RERANKERS, " none"):
+        compiled = judged(name)
+        assert compiled.unresolved and "p_av0" not in compiled.params, name
 
 
 @pytest.mark.parametrize("op", ["tracker.duplicate_check", "code.bisect_candidates"])

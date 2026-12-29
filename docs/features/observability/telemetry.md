@@ -425,7 +425,7 @@ mirrored answer's row is marked and holds none of them.
 A `search.query` or `knowledge.search` row whose knowledge leg names a reranker carries
 `out_rerank_state` (`applied` or `skipped`), for a skip `out_rerank_reason` (`timeout`,
 `error`, `unavailable`, `too_few`, `not_configured`, `order_recent`) and, where the
-name is of the form the ledger holds a reranker's name, `out_rerank_endpoint` (the
+name is in the form the ledger holds a reranker's name, `out_rerank_endpoint` (the
 endpoint's configured name or the builtin with its model or alias, never a URL).
 
 A request's `items`, the entries a call of any op sends as one list (the documents a
