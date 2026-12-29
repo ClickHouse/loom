@@ -27,15 +27,15 @@ _OF_VERSION = (
 )
 
 # A namespace's live versions on the shard: each one's newest head row is `live`.
-_LIVE = (
+LIVE_VERSIONS = (
     "SELECT doc_key, content_version FROM heads "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "GROUP BY doc_key, content_version HAVING argMax(state, head_version) = 'live'"
 )
 # The namespace's live chunks on the shard: the segments of its live versions.
-_LIVE_CHUNKS = (
+LIVE_CHUNKS = (
     "FROM segments WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    f"AND (doc_key, content_version) IN ({_LIVE})"
+    f"AND (doc_key, content_version) IN ({LIVE_VERSIONS})"
 )
 # Each live chunk during a change of model, whether it has a vector under the serving model
 # and under the new one and whether it is queued under each, beside both models' `metering`
@@ -59,7 +59,7 @@ _BACKFILL = (
     "SELECT max(sv) AS served, max(v) AS vec, max(q) AS queued, max(sq) AS serving_queued, "
     "max(p) AS too_long FROM ("
     "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, 0 AS sq, 0 AS p "
-    f"{_LIVE_CHUNKS} "
+    f"{LIVE_CHUNKS} "
     "UNION ALL SELECT doc_key, content_version, chunk, 0, model = {serving:String}, "
     "model = {model:String}, 0, 0, 0 FROM vectors "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
@@ -87,7 +87,7 @@ _REQUEUE = (
     "multiIf(max(t) = toDateTime64(0, 3), fromUnixTimestamp64Nano(toInt64(content_version)), "
     "{beside:Bool}, max(t), fromUnixTimestamp64Milli({now:Int64})) FROM ("
     "SELECT doc_key, content_version, chunk, 1 AS s, org, namespace, agent, user_id, "
-    f"session_id, toDateTime64(0, 3) AS t {_LIVE_CHUNKS} "
+    f"session_id, toDateTime64(0, 3) AS t {LIVE_CHUNKS} "
     "UNION ALL SELECT doc_key, content_version, chunk, if(model = {serving:String}, 2, 0), "
     "'', '', '', '', '', toDateTime64(0, 3) FROM vectors "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "

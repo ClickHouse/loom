@@ -50,7 +50,10 @@ previews the assignment in words and writes nothing. A switch of its `--access` 
 `namespace` widens who reads the copies, and so does a new mail source sent `--access
 namespace` (one sent no `--access` is read per thread) or an assigned namespace source
 first given `--shape`, so each needs `--preview-sha256`: sent without it, the command
-prints the preview and the command that confirms it, and exits 2.
+prints the preview and the command that confirms it, and exits 2. A switch to
+`mirrored` is previewed first: when versions of kept decisions would move to decisions
+only each document's readers see, or be stated again from the collection's other
+sources, it lists them, changes nothing and exits 2 unless `--move-decisions` is given.
 `--identity-stream` turns on the identity turns that read the source's users and groups,
 and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
@@ -361,6 +364,13 @@ def _register_assign(ssub: Any) -> None:
         "namespace, or an assigned namespace source first given --shape: the "
         "preview_sha256 its --dry-run printed. Without it the call is "
         "refused, and its preview is printed with the command that confirms it",
+    )
+    p_assign.add_argument(
+        "--move-decisions",
+        action="store_true",
+        help="With --access mirrored: apply a switch that moves versions of kept decisions to "
+        "decisions only each document's readers see, or states them again from the "
+        "collection's other sources. Without it such a switch lists them and changes nothing",
     )
     _acknowledging(p_assign, "assignment", rights=True)
     p_assign.add_argument(
@@ -3972,11 +3982,15 @@ _UNTRANSCRIBED = {
     "stt_unpriced. A platform admin sets the price.",
 }
 # The warning on route `none` before every process transcribes a source's media, when the
-# answer names no kind (`untranscribed` empty).
+# answer names no kind (`untranscribed` empty): it reads no route then, so a kind no route
+# takes is named only once every process does.
 _ROLLOUT = (
     "Not every Loom process on this deployment transcribes a source's audio and video yet, "
-    "so nothing is transcribed until every one runs the build that does."
+    "so nothing is transcribed for now; a later dry run or check names any kind no "
+    "transcriber takes."
 )
+# What a cost clause adds when a local transcriber takes some of the hours, which cost nothing.
+_REMOTE_SHARE = " for the hours the remote transcriber takes"
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
     "The audio and video this source transcribes could not be counted just now; a later "
@@ -3997,18 +4011,20 @@ def _transcription_lines(t: object) -> list[str]:
     """What an add dry run's or a check's `transcription` projection says, the sentences
     the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
     namespace's daily quota (for a Drive source that transcribes each file once, that it
-    does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
-    warning when the quota does not cover a window. In place of them one warning when no
-    transcriber takes the media (`none`), or not every process transcribes it yet (`none`
-    with `untranscribed` empty), or when a remote one with no price takes some of it and
-    the answer, a previous build's, has no `untranscribed`; before them one for each
-    reason a kind no file of which is transcribed is named for (`untranscribed`), and one
-    when a remote transcriber with no price takes some files though no kind is named for
-    it, these alone when no file was counted (`files_counted`). With no file counted at a
-    daily quota of 0, a warning that nothing is transcribed stands in place of the hours,
-    after those. "At least" in place of "about" for a floor (`cut`), "about" for an
-    estimate (`estimated`), else "at most" for a recording source that keeps the store's
-    own meeting transcripts (`meeting_transcripts`), with a line saying why. [] for none."""
+    does), the first sync's (Drive) or backfill's (recording) hours, days and cost (of the
+    hours the remote transcriber takes, said so when a local one takes the rest:
+    `partly_local`), and a warning when the quota does not cover a window. In place of
+    them one warning when no transcriber takes the media (`none`), or not every process
+    transcribes it yet (`none` with `untranscribed` empty), or when a remote one with no
+    price takes some of it and the answer, a previous build's, has no `untranscribed`;
+    before them one for each reason a kind no file of which is transcribed is named for
+    (`untranscribed`), and one when a remote transcriber with no price takes some files
+    though no kind is named for it, these alone when no file was counted
+    (`files_counted`). With no file counted at a daily quota of 0, a warning that nothing
+    is transcribed stands in place of the hours, after those. "At least" in place of
+    "about" for a floor (`cut`), "about" for an estimate (`estimated`), else "at most" for
+    a recording source that keeps the store's own meeting transcripts
+    (`meeting_transcripts`), with a line saying why. [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
@@ -4042,14 +4058,14 @@ def _transcription_lines(t: object) -> list[str]:
         lines = [
             *warnings,
             f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
-            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}",
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'), t)}; {quota}",
         ]
     first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
     if recording:
         first = f"First backfill: {first} over the last {_days(t.get('backfill_days'))}"
     else:
         first = f"First sync: {first}"
-    cost = _cost(t.get("backfill_cost_usd"))
+    cost = _cost(t.get("backfill_cost_usd"), t)
     if t.get("backfill_days_at_quota") is None:  # a quota of 0
         lines.append(f"{first}{cost}, {_NO_QUOTA}.")
     else:
@@ -4097,9 +4113,12 @@ def _days(raw: object) -> str:
     return f"{n:,} day" if n == 1 else f"{n:,} days"
 
 
-def _cost(raw: object) -> str:
-    """A cost clause, ", about $3.60"; '' for none."""
-    return f", about ${raw:,.2f}" if isinstance(raw, int | float) else ""
+def _cost(raw: object, t: Mapping[str, Any]) -> str:
+    """A cost clause, ", about $3.60"; '' for none. Of projection `t` some of whose hours a
+    local transcriber takes (`partly_local`), the clause says it prices only the rest."""
+    if not isinstance(raw, int | float):
+        return ""
+    return f", about ${raw:,.2f}{_REMOTE_SHARE if t.get('partly_local') else ''}"
 
 
 class _AppliedCheck:
@@ -4307,9 +4326,10 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     and the collections above it; for a switch of a held source, which way, the copies
     the source holds now, of a mirrored source's those whose list is past its bound, for
     a widening those people and the decisions mined from the copies that move or are
-    mined again (`_decision_lines`), and for a narrowing the grant subjects who lose reach
-    and the decisions it keeps, each where the answer carries it (an older server's
-    answers neither). No line for an answer with neither."""
+    mined again (`_decision_lines`), and for a narrowing the kept decisions whose
+    versions move or are stated again (`_affected_lines`), the grant subjects who lose
+    reach and how many decisions a person stood behind, each where the answer carries it
+    (an older server's answers none). No line for an answer with neither."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
@@ -4337,6 +4357,7 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
+            *_affected_lines(out),
         ]
         if "losing_reach" in out:
             losing = ", ".join(out["losing_reach"] or []) or "no grant subject you can see"
@@ -4349,6 +4370,53 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
         return lines
     return []
+
+
+# What a narrowing that changes kept decisions prints when it was not asked to.
+_NARROWING_MOVE = (
+    "These versions move to decisions only each document's readers see, or are stated again "
+    "from the collection's other sources. Run it again with --move-decisions to apply it."
+)
+_NOTHING_CHANGED = "Nothing was changed."
+
+
+def _narrowing_lines(out: Mapping[str, Any]) -> list[str]:
+    """What a previewed narrowing does with kept decisions, when it changes any
+    (`_affected_lines`), then that nothing was changed. Empty for a preview with no switch
+    to `mirrored` or no kept decision it changes."""
+    if not (lines := _affected_lines(out)):
+        return []
+    return [*lines, _NARROWING_MOVE, _NOTHING_CHANGED]
+
+
+def _affected_lines(out: Mapping[str, Any]) -> list[str]:
+    """The kept decisions a previewed narrowing changes, one line each, `<memory_key>
+    <scenario>: moving <ids>; staying <ids>; re-derived <ids>` (with no scenario for a
+    sensitive one), and a line for those past the list. Empty for a preview with no
+    switch to `mirrored` or no such decision."""
+    decisions = out.get("decisions") or {}
+    total = int(decisions.get("affected_total") or 0)
+    if out.get("switch") != "narrow" or total <= 0:
+        return []
+    listed = [d for d in decisions.get("affected") or [] if isinstance(d, Mapping)]
+    lines = [
+        " ".join(
+            filter(None, (str(d.get("memory_key") or ""), _one_line(str(d.get("scenario") or ""))))
+        )
+        + f": moving {_record_ids(d.get('moving'))}; staying {_record_ids(d.get('staying'))};"
+        f" re-derived {_record_ids(d.get('rederive'))}"
+        for d in listed
+    ]
+    if (more := total - len(listed)) > 0:
+        lines.append(
+            f"…and {more} more kept {'decision' if more == 1 else 'decisions'} whose versions "
+            "move or are stated again."
+        )
+    return lines
+
+
+def _record_ids(ids: Any) -> str:
+    return ", ".join(str(i) for i in ids) if isinstance(ids, list) and ids else "none"
 
 
 def _decision_lines(decisions: Mapping[str, Any] | None, namespace: str) -> list[str]:
@@ -4528,6 +4596,15 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         # The preview writes nothing, so any admin sends it the person's fields.
         if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
             return refused
+        # Only the preview tells a narrowing that changes kept decisions from a resend;
+        # --move-decisions skips it.
+        if args.access == "mirrored" and not args.move_decisions:
+            previewed = _ask(args, "knowledge.source.worker_assign_preview", body)
+            if isinstance(previewed, int):
+                return previewed
+            if lines := _narrowing_lines(previewed):
+                print("\n".join(lines), file=sys.stderr)
+                return 2
         reasons: list[str] = []
         code = _call(
             args,

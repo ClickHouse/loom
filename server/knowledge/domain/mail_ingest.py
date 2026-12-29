@@ -154,9 +154,9 @@ class UploadedLists(NamedTuple):
 
     def current(self, reported: str, *, bound_s: int, now: datetime) -> bool:
         """Whether a turn's end leaves every copy as it is, reading none: each list names
-        `reported`, the members hash of its mailbox's latest complete report, and the
-        oldest is within half the source's bound on a list (`bound_s`), past which a
-        worker reads a copy's list again too."""
+        `reported`, the members hash of its mailbox's latest report, when that listing was
+        complete, and the oldest is within half the source's bound on a list (`bound_s`),
+        past which a worker reads a copy's list again too."""
         read = parse_iso_aware(self.checked_at)
         return bool(reported) and self.members == reported and fresh(read, now, bound_s // 2)
 

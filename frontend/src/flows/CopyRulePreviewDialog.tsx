@@ -243,7 +243,7 @@ export function CopyRulePreviewDialog({
         rule_id: rule.rule_id,
         from_namespace: rule.from_namespace,
         conditions: rule.conditions,
-        enabled: rule.enabled,
+        enabled: rule.enabled || hours > 0,
         schedule_hours: hours,
         ...(hours > 0 && { schedule_revision: answer.revision }),
       });
@@ -416,7 +416,7 @@ export function CopyRulePreviewDialog({
                     disabled={answer === null}
                     onClick={() => void schedule()}
                   >
-                    {SCHEDULE_LABEL}
+                    {!rule.enabled && form.on ? "Enable and schedule" : SCHEDULE_LABEL}
                   </Button>
                 </Unavailable>
               )}

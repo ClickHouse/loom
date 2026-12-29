@@ -659,8 +659,12 @@ def row_matches_hash(row: dict[str, Any]) -> bool:
     `verify_audit_hashes()`, the audit_verifier worker, and `loom compliance verify-chain` all
     call this. `ts` may be a datetime or an already-canonical string.
     """
+    return stored_row_hash(row) == _to_str(row["row_hash"]).rstrip("\x00")
+
+
+def stored_row_hash(row: dict[str, Any]) -> str:
+    """Compute the hash from the stored fields, including the exact subject text."""
     ts_str = _ts_canonical_form(row["ts"]) if isinstance(row["ts"], datetime) else str(row["ts"])
-    stored = _to_str(row["row_hash"]).rstrip("\x00")
     canonical = {
         "ts": ts_str,
         "event_type": row["event_type"],
@@ -670,7 +674,7 @@ def row_matches_hash(row: dict[str, Any]) -> bool:
         "subject": row["subject"],
         "request_id": row["request_id"],
     }
-    return _row_hash(canonical) == stored
+    return _row_hash(canonical)
 
 
 async def verify_audit_hashes(

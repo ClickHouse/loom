@@ -17,6 +17,7 @@ from server.memory.domain.decision_schema import PEOPLE_FAMILY
 from server.memory.domain.decision_versions import (
     VersionRead,
     VersionStamp,
+    active_version,
     oldest_first,
     supports,
 )
@@ -186,7 +187,7 @@ def decide_versions(
     removed = {at for at, c in out.items() if c in PRIVACY_CAUSES}
     cause = next((c for c in out.values() if c in PRIVACY_CAUSES), next(iter(out.values()), ""))
     held = [v for v in versions if not v.proposal]
-    active = next((v.version_id for v in held if v.status == "active"), None)
+    active = active_version(held)
     by_id = {v.version_id: v for v in held}
     steps: list[VersionStep] = []
     for v in held:
@@ -241,7 +242,7 @@ def decide_versions(
         proposals=tuple(
             v.version_id
             for v in versions
-            if v.proposal and any((e.doc_namespace, e.source_uri) in removed for e in v.edges)
+            if v.proposal and any(e.address in removed for e in v.edges)
         ),
         kept=kept,
         dropped=dropped,
@@ -272,7 +273,7 @@ def expiry_plan(
     pass read as holding their words before it stripped them, scrubbed with the rest
     (`decide_versions`)."""
     held = [v for v in versions if not v.proposal]
-    active = next((v.version_id for v in held if v.status == "active"), None)
+    active = active_version(held)
     by_id = {v.version_id: v for v in held}
     steps = tuple(
         VersionStep(v.version_id, "purge" if v.version_id in expired else "keep", True)
@@ -300,6 +301,78 @@ def expiry_plan(
         dropped=tuple(dropped),
         released=(),
     )
+
+
+def narrowing_plan(
+    versions: Sequence[VersionRead],
+    edges: Sequence[LineageEdge],
+    leaving: Collection[DocRef],
+    *,
+    moved: Collection[str],
+    rederived: Mapping[str, tuple[DocRef, ...]],
+    cause: str,
+    row_tags: Collection[str] = (),
+) -> VersionPlan:
+    """The plan of the collection's side of a narrowing, once the mirror holds a copy of
+    every version it changes (`decision_split`): the versions `moved` are purged; those of
+    `rederived` are stripped of their texts and of the people fields a source gave them,
+    each for the documents it names to state it again; every other version stays as it is.
+    The current version is the latest said of those that stay, and the memory row moves to
+    it when the active version moved or is stripped (`moves_row`). Every edge at a
+    document of `leaving` (the narrowing source's, whose edges went with the copies) is
+    dropped, and so is an edge that supports only versions purged, which would name no
+    record; so are the proposals a document of `leaving` stated."""
+    held = [v for v in versions if not v.proposal]
+    active = active_version(held)
+    by_id = {v.version_id: v for v in held}
+    steps: list[VersionStep] = []
+    for v in held:
+        if v.version_id in moved:
+            steps.append(VersionStep(v.version_id, "purge", False))
+        elif v.version_id in rederived:
+            cleared = sourced_fields(v.people)
+            steps.append(
+                VersionStep(
+                    v.version_id, "rederive", True, cleared, remaining=rederived[v.version_id]
+                )
+            )
+        else:
+            steps.append(VersionStep(v.version_id, "keep", True))
+    staying = [by_id[s.record_id] for s in steps if s.action in _STAYS]
+    order = oldest_first([VersionStamp(v.version_id, v.said_at, v.ingested_at) for v in staying])
+    current = order[-1].record_id if order else None
+    dropped = []
+    for e in edges:
+        if e.state == "deleted":
+            continue
+        named = [s.action for s in steps if supports(e, s.record_id, active_id=active)]
+        if e.address in leaving or (named and all(a in _GOES for a in named)):
+            dropped.append(e)
+    return VersionPlan(
+        cause=cause,
+        terms=False,
+        steps=tuple(steps),
+        current=current,
+        active=active,
+        move_row=moves_row(active, moved, rederived),
+        scrub=_scrub(by_id, steps, ()),
+        stale_tags=_stale_tags(by_id, steps, current, row_tags),
+        proposals=tuple(
+            v.version_id
+            for v in versions
+            if v.proposal and any(e.address in leaving for e in v.edges)
+        ),
+        kept=(),
+        dropped=tuple(dropped),
+        released=(),
+    )
+
+
+def moves_row(active: str | None, moved: Collection[str], rederived: Collection[str]) -> bool:
+    """Whether a narrowing's settle (`narrowing_plan`) moves the memory row off the version
+    it serves, the decision's `active` one (`active_version`): there is none, or it is
+    purged (`moved`) or stripped to be stated again (`rederived`)."""
+    return active is None or active in moved or active in rederived
 
 
 def _left(sources: Sequence[LineageEdge], out: Mapping[DocRef, str]) -> tuple[DocRef, ...]:
@@ -393,4 +466,6 @@ __all__ = [
     "decide_versions",
     "expiry_plan",
     "marks_restore",
+    "moves_row",
+    "narrowing_plan",
 ]

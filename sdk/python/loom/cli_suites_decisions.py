@@ -49,8 +49,9 @@ of it, and voids your labels in it.
 
 `report` computes the task's figures per origin and per source, each with its counts,
 its Wilson 95% interval and its state, stores them as the task's latest report and
-prints them with the origins below the gate. It changes no setting, source or default,
-so it takes no `--apply`.
+prints them with the origins below the gate. The stored report counts no per-item item
+or decision; the printed figures add those your access list admits, and say how many.
+It changes no setting, source or default, so it takes no `--apply`.
 
 `--json` prints the operation's answer; `--list` and `--claim`, which call it until
 they are done, print one answer that holds every call's items. Without `--apply`, a
@@ -441,9 +442,20 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
         lines += ["by source", *(f"  {row}" for row in _table(cells))]
     below = [_line(origin) for origin in answer.get("below_gate") or []]
     passed = [_line(origin) for origin in answer.get("public_default_origins") or []]
+    added = answer.get("per_item_counted") or 0
+    counted = "item or decision" if added == 1 else "items and decisions"
+    caller = (
+        [
+            f"these figures also count {_line(added)} per-item {counted} your access admits; "
+            "the stored report leaves them out"
+        ]
+        if isinstance(added, int) and added > 0
+        else []
+    )
     return [
         *lines,
         f"below the gate: {', '.join(below)}" if below else "no origin is below the gate",
+        *caller,
         f"Loom's public stratum passed: {', '.join(passed) or 'no origin'}",
     ]
 

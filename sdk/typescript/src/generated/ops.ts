@@ -7248,6 +7248,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
+  review_rule?: "" | "writer" | "participant";
   stored_people?: DecisionPeopleOut | null;
 }
 
@@ -7261,7 +7262,7 @@ export interface DecisionReviewQueueInput {
   org: string;
   namespace: string;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | null;
-  kind?: "proposed_revision" | "unconfirmed" | "people_lead" | "owner_inactive" | null;
+  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | "owner_unadmitted" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7311,6 +7312,8 @@ export interface QueueRow {
   kind?: string;
   kinds?: string[];
   proposed_revision?: ProposedRevisionOut | null;
+  returned?: ReturnedOut | null;
+  access?: "" | "per_item";
 }
 
 export interface QueueItem {
@@ -7365,12 +7368,19 @@ export interface RevisionChange {
   proposed?: string;
 }
 
+export interface ReturnedOut {
+  confirmed_by?: string;
+  by_you?: boolean;
+}
+
 export interface DecisionReviewQueueOutput {
   audience?: string | null;
   rows: QueueRow[];
   total: number;
   participant_items: number;
   older_total?: number;
+  no_reviewer_count?: number;
+  no_reviewer_capped?: boolean;
   next_cursor?: string;
   degraded?: string[];
 }
@@ -10964,7 +10974,7 @@ export interface CorrectionReportLine {
   report_id: string;
   /** resolved: the report is resolved on `resolution_revision`. dismissed: someone dismissed it. open: `reason` holds it; a repeat of the accept tries again. */
   state: "resolved" | "dismissed" | "open";
-  /** resolved: the revision the report is resolved on, as decimal text. */
+  /** resolved: the revision the report is resolved on, as decimal text: the item's published version, or the version of a later copy of the published row. */
   resolution_revision?: string;
   /** open: item_refused (an item that lists the report is not applied), under_test (the procedure revision is not accepted yet), revision_replaced (the procedure… */
   reason?: string;
@@ -14804,10 +14814,12 @@ export interface KnowledgeSourceTranscription {
   backfill_days?: number | null;
   /** Days the first sync or backfill takes at the namespace's daily quota; null when the quota is 0. */
   backfill_days_at_quota?: number | null;
-  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd); null for a local one or no price. */
+  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd), only those it takes when partly_local is set; null for a local… */
   cost_usd_per_window?: number | null;
   /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
   backfill_cost_usd?: number | null;
+  /** On route remote, a local transcriber takes some of the hours counted, which cost nothing: cost_usd_per_window and backfill_cost_usd price only the hours the… */
+  partly_local?: boolean;
   /** The transcriber the source's audio and video would go to: local or remote; none when nothing is transcribed, as this deployment has no transcriber for them, so… */
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** Each media kind the source includes no file of which is transcribed, with why; a kind some of whose files a transcriber takes is not named. Empty when every… */
@@ -17751,7 +17763,7 @@ export interface KnowledgeSourceWorkerCounts {
   mailbox_refused?: number;
   /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
   access_mismatch?: number;
-  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  /** Email threads of a mirrored source not stored because their mailbox's latest member report is missing or was of an incomplete listing, or not sent because the… */
   mailbox_members_unknown?: number;
   /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
   acl_too_large?: number;
@@ -17989,7 +18001,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
-  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found, in place of the… */
   mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;
@@ -18564,6 +18576,22 @@ export interface DecisionSwitchPreview {
   move?: number;
   /** Decisions mined from the source's copies that nobody reviewed. */
   retire?: number;
+  /** With a narrowing: the kept decisions with a version that moves or is stated again, by key, at most 100. */
+  affected?: AffectedDecision[];
+  /** With a narrowing: how many kept decisions have a version that moves or is stated again, `affected` listing at most 100. */
+  affected_total?: number;
+}
+
+export interface AffectedDecision {
+  memory_key: string;
+  /** '' for a sensitive decision, and for one whose row the caller does not read. */
+  scenario?: string;
+  /** Versions only the source's documents support: they move to decisions only each document's readers see. */
+  moving?: string[];
+  /** Versions another of the collection's sources supports, or no document of this one: they stay readable to every reader. */
+  staying?: string[];
+  /** Of `staying`, those whose text a document of this source gave: their text is stated again from the collection's other sources, and moves when it cannot be. */
+  rederive?: string[];
 }
 
 export interface WorkerSpecSummary {
@@ -18612,7 +18640,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a switch: the decisions mined from the source's copies that move and those that retire, as of this preview and outside `preview_sha256`; null otherwise. */
+  /** With a switch: the decisions mined from the source's copies that move and those that retire and, with a narrowing, the kept decisions with a version that moves… */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
@@ -19118,6 +19146,7 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   by_source?: Record<string, SourceFigures>;
   below_gate?: string[];
   reported_at?: string | null;
+  per_item_counted?: number;
   public_default_origins?: string[];
 }
 
@@ -24192,6 +24221,15 @@ export interface ProposalPolicy {
   min_passes?: number;
   max_fails?: number;
   reject_after_fails?: number;
+  /** An administrator's opt-in to publish eligible tagged copies on a grade, off by default. */
+  promotion?: TeamPromotion | null;
+}
+
+export interface TeamPromotion {
+  key_prefix: string;
+  topic: string;
+  min_passes?: number;
+  min_contributors?: number;
 }
 
 export interface MemoryProposalsOutput {
@@ -28746,6 +28784,24 @@ export interface OrgPlatformGrantsOutput {
   truncated?: boolean;
 }
 
+export interface OrgPublicGrantsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgPublicGrantsOutput {
+  audience?: string | null;
+  org: string;
+  enabled: boolean;
+  reason?: string;
+  updated_by?: string;
+  updated_at?: string | null;
+  collections?: number | null;
+  repositories?: number | null;
+}
+
 export interface OrgRegisterOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -28885,6 +28941,15 @@ export interface OrgSetModelCallsInput {
   enabled: boolean;
   reason?: string;
   locked?: boolean | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgSetPublicGrantsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  enabled: boolean;
+  reason?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -33811,6 +33876,7 @@ export type OpName =
   | "org.owner.set"
   | "org.plan_ontology"
   | "org.platform_grants"
+  | "org.public_grants"
   | "org.register_ontology"
   | "org.retention"
   | "org.scim.issue"
@@ -33818,6 +33884,7 @@ export type OpName =
   | "org.set_identity_source"
   | "org.set_inherited_ontology"
   | "org.set_model_calls"
+  | "org.set_public_grants"
   | "org.set_retention"
   | "org.sso.delete"
   | "org.sso.get"
@@ -34459,6 +34526,7 @@ export interface OpMap {
   "org.owner.set": { input: OrgOwnerSetInput; output: OrgOwnerSetOutput };
   "org.plan_ontology": { input: OrgPlanOntologyInput; output: OrgPlanOntologyOutput };
   "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
+  "org.public_grants": { input: OrgPublicGrantsInput; output: OrgPublicGrantsOutput };
   "org.register_ontology": { input: OrgRegisterOntologyInput; output: OrgRegisterOntologyOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
@@ -34466,6 +34534,7 @@ export interface OpMap {
   "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.set_inherited_ontology": { input: OrgSetInheritedOntologyInput; output: OrgSetInheritedOntologyOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
+  "org.set_public_grants": { input: OrgSetPublicGrantsInput; output: OrgPublicGrantsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
   "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoGetOutput };
@@ -35107,6 +35176,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.public_grants", group: "org", method: "publicGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.register_ontology", group: "org", method: "registerOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
@@ -35114,6 +35184,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.set_public_grants", group: "org", method: "setPublicGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.sso.get", group: "org", method: "ssoGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
@@ -35613,6 +35684,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_org_list_ontology": "org.list_ontology",
   "loom_org_model_calls": "org.model_calls",
   "loom_org_plan_ontology": "org.plan_ontology",
+  "loom_org_public_grants": "org.public_grants",
   "loom_org_register_ontology": "org.register_ontology",
   "loom_org_retention": "org.retention",
   "loom_org_set_inherited_ontology": "org.set_inherited_ontology",

@@ -851,9 +851,14 @@ def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
 
 @pytest.fixture
 def list_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
-    from server.memory.app.query import reset_list_counts_cache
+    from datetime import datetime
 
-    reset_list_counts_cache()
+    from server.memory.app import query
+
+    query.reset_list_counts_cache()
+    # The key of a list's remembered counts ends in the UTC day: the lists of a case fall
+    # on one day.
+    monkeypatch.setattr(query, "naive_utc_now", lambda: datetime(2031, 5, 1, 12))
     seen: dict[str, list[dict[str, Any]]] = {"list": [], "count": []}
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:

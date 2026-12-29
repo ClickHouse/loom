@@ -111,6 +111,7 @@ from server.knowledge.app import (
     discussion_writes,
     document_removals,
     document_state,
+    legal_holds,
     screening,
     slack_sources,
     source_gate,
@@ -126,7 +127,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
-from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
@@ -2855,16 +2856,23 @@ def _reply_count(messages: Sequence[Mapping[str, Any]]) -> int:
 
 async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
     """The retention cut-off a thread's write leaves its older messages out by; None
-    without retention, or while a legal hold keeps the thread as it is: by its address,
-    this source, or another source its stored copy is tagged with (one head read, only
-    while another source is held), as the governance pass tests it."""
+    without retention, or while a legal hold keeps the thread as it is: by the turn's own
+    set with no read, else, for a thread that started before the cut-off, by a read of
+    the holds by address beside its write (`legal_holds.held_now`: its address, this
+    source, or a source name of its head), as the governance pass tests it. An address
+    whose start does not parse is read for. HoldsUnreadable when that read fails."""
     if not t.gate.controls.rewrites_threads(t.src.kind) or t.held.covers(t.src.name, uri):
         return None
-    if t.held.has_sources():
-        head = (await document_state.head_facts(t.src.org, t.ns, [uri])).get(uri)
-        if head is not None and t.held.covers(source_names_of(head.tags), uri):
-            return None
-    return t.cutoff()
+    cut = t.cutoff()
+    a = slack_domain.parse_address(uri)
+    at = slack_domain.parse_ts(a.thread_ts) if a is not None and a.thread_ts else None
+    if cut is None or (at is not None and at >= cut):
+        return cut  # no message of the thread is older than the cut-off
+    # Read here, beside the write: the turn's own set was read at its gate.
+    now, covered = await legal_holds.held_now(t.src.org, t.ns, [uri])
+    if covered or now.covers(t.src.name, uri):
+        return None
+    return cut
 
 
 def _within[M: Mapping[str, Any]](messages: Sequence[M], cutoff: datetime | None) -> Sequence[M]:
@@ -4126,7 +4134,9 @@ def _kept_on_reread(
 
 async def _purge_queued(t: _Turn) -> None:
     """Purge what the queues hold once their oldest entry is an hour old (or a batch is
-    full): older versions below each head, then retired moved days whole."""
+    full): older versions below each head, then retired moved days whole. Each purge
+    call reads the holds by address for its batch first (`legal_holds.held_documents`)
+    and sends only the addresses no hold covers there."""
     if _stop_now(t):
         return
     held = t.held
@@ -4157,19 +4167,24 @@ async def _purge_below(t: _Turn) -> None:
     uris = _batch(t, t.purge_below)
     if not uris:
         return
+    done: Sequence[str] = ()
     try:
-        with governance_journal.not_journalled("knowledge.rewrite_purge"):
-            res = await document_purge.purge_documents(
-                t.src.org,
-                t.ns,
-                uris,
-                below_revision={u: int(t.purge_below[u][0]) for u in uris},
-                vectors="window",
-            )
+        # Read here, beside the delete: the turn's own set was read at its gate.
+        kept = await legal_holds.held_documents(t.src.org, t.ns, uris)
+        if free := [u for u in uris if u not in kept]:
+            with governance_journal.not_journalled("knowledge.rewrite_purge"):
+                res = await document_purge.purge_documents(
+                    t.src.org,
+                    t.ns,
+                    free,
+                    below_revision={u: int(t.purge_below[u][0]) for u in free},
+                    vectors="window",
+                )
+            done = res.done
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
         log.warning("slack purge of older versions failed: %s", type(e).__name__)
         return
-    for uri in res.done:
+    for uri in (*kept, *done):  # holds win; the retired purge takes them once released
         t.purge_below.pop(uri, None)
 
 
@@ -4183,14 +4198,19 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
         for u in uris
     }
     try:
+        # Read here, beside the delete: the turn's own set was read at its gate. A day a
+        # hold covers is not sent and stays queued.
+        kept = await legal_holds.held_documents(t.src.org, t.ns, uris)
+        if not (free := [u for u in uris if u not in kept]):
+            return
         # Each day's retire (`_retire_moved`) recorded its removal.
         with governance_journal.not_journalled("knowledge.document_purge"):
             res = await document_purge.purge_documents(
                 t.src.org,
                 t.ns,
-                uris,
-                removed_doc_ids={u: {str(t.purge_whole[u][0])} for u in uris},
-                removed_at=removed_at,
+                free,
+                removed_doc_ids={u: {str(t.purge_whole[u][0])} for u in free},
+                removed_at={u: removed_at[u] for u in free},
                 vectors="window",
             )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays

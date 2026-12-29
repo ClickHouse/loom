@@ -112,6 +112,7 @@ from server.transport._common import (
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
+    ledger_withholds_arguments,
     log_server_refusal,
     op_audit_actor,
     sli_columns,
@@ -1344,8 +1345,10 @@ def _emit_event(
     # What the row holds of the call beside its identity (`ledger_arguments`).
     filed = ledger_arguments(op.name, raw_body, failed=not success)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty for ops
-    # without one and for a key the row does not take.
+    # without one, for a key the row does not take and on a row that keeps no argument.
     memory_key = filed.get("memory_key", "")
+    answer = private_notes.team_part(result)
+    keep_names = ledger_keeps_result_names(op.name)
     from server.auth.context import current_auth as _current_auth
 
     emit_agent_event(
@@ -1358,12 +1361,15 @@ def _emit_event(
         memory_key=memory_key,
         impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
-        result=private_notes.team_part(result),
+        result=answer,
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
-        keep_result_names=ledger_keeps_result_names(op.name),
+        keep_result_names=keep_names,
         answered=answered,
         server_fault=answered_unverified(),
+        withhold_args=ledger_withholds_arguments(
+            raw_body, answer, keep_result_names=keep_names, error=error
+        ),
         **sli_columns(op.name, "http"),
     )
 

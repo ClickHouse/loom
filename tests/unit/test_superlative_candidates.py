@@ -157,6 +157,7 @@ _PREMISE = answer_consistency.PremiseVerdict(
     premise="Publix was the cheapest",
     correction="Publix cost 60",
     ran=True,
+    label="pinned",
 )
 
 
@@ -204,8 +205,7 @@ async def test_the_instructions_say_once_what_the_data_markers_mean(
     and the sentence that says what those markers mean follows the notes once for the
     prompt, after both. Fails when a prompt with both notes holds the sentence twice,
     when one with a quoted note holds none, or when one that quotes nothing holds it."""
-    rows = [answer_consistency.TrustedRow("user_publix", pinned=True)]
-    premise = answer_consistency.premise_note(_PREMISE, rows) if with_premise else ""
+    premise = answer_consistency.premise_note(_PREMISE) if with_premise else ""
     system = await _system_prompt(question, premise)
     assert len(prompt_fence.DATA_FENCE_MARK.findall(system)) == blocks
     assert system.count(prompt_fence.QUOTED_NOTE) == (1 if blocks else 0)

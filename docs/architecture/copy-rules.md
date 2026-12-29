@@ -333,6 +333,11 @@ Neither reads a memory past the failure or proposes anything, and neither falls 
 
 ### Who decides
 
+An administrator can enable [publication of team copies](curator.md#publication-of-team-copies)
+for a topic and key prefix. The member must opt in on both the rule and the memory.
+Passing grades can then publish a copy without human verification. Independent
+review keeps the decision with a person.
+
 A proposal a run wrote is decided with `memory.proposal_decide`, by the content hash the reviewer read. The independence check compares the reviewer with the row's stored `actor`, which is the rule's owner. Where the destination requires independent review, the owner cannot accept what their rule proposed; where its review rule is off, the owner accepts it on their own call (their own token, from the dashboard, the CLI or an SDK), recorded `self_accepted` with no verifier. A service account accepts none. Any other administrator of the destination accepts or rejects it. Until then the copy is a proposal like any other: search and recall do not serve it, a viewer of the destination reads it by key or in the proposals listing with `status: proposed`, and `memory.set`, `memory.update` and `memory.promote` at its key do not change it.
 
 An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` preview with the filter `source_trace: "copy_rule:<rule_id>@<revision>"` lists them, and a second call that names the previewed rows deletes them (`loom memory apply --source-trace copy_rule:<rule_id>@<revision> --action delete --out <file>` saves the preview, and `loom memory apply --from <file> --apply` sends the second call).
@@ -402,7 +407,7 @@ A proposal a run writes carries `actor` `human:<owner>`: the person who authoriz
 - [The independence check](#who-decides) compares a reviewer with the stored `actor`. With the owner there, the owner's acceptance of what their rule proposed follows the destination's review rule as their own proposal does: refused under `independent`, recorded `self_accepted` under `off`. With the account there, the owner could accept their own rule's copies under either rule.
 - The caller is not lost: the run's audit row and each proposal's `memory.copy_to` row are written under the account's subject, or under `process:copy-rule-runs` for the worker's run, with `trigger`, `executed_as` (the proposals' `source_trace`) and `authorized_by` (the owner). The row's `source_trace` names the rule and revision.
 
-`source_class` is set as the owner's run sets it. A run accepts, updates and deletes nothing, and nothing accepts a rule's proposals without a person: a person's decision, a second person's where the destination requires independent review, is the safety of a run nobody watched.
+`source_class` is set as the owner's run sets it. A copy run accepts, updates and deletes nothing. The destination's [review and publication rules](#who-decides) govern the resulting proposals.
 
 ### What a requester reads
 

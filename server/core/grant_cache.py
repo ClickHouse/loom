@@ -4,7 +4,8 @@ A token's claim on a namespace stands only where its subject holds no grant
 row there; where it holds one, the claim is capped at that grant
 (`authz.claim_cap`). That needs the subject's rows on every request, so one
 read per (org, subject), every spelling of the person included, is kept for
-`grant_cache_ttl_seconds`.
+`grant_cache_ttl_seconds`. The public principal's rows count only while its org's
+public grants are on (`server.core.public_grants`).
 
 A grant write in this process drops the entries whose read covered the
 spelling it wrote, at once; a write to the accounts that tie a person's
@@ -81,6 +82,10 @@ NAMESPACES = "namespaces"
 # The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
 # its own, so a maintainer's change reaches every process within the watermark poll.
 CODE_AUDIENCE = "code_audience"
+# The org's switch for its grants to `public` (`server.core.public_grants`): an org value
+# of its own, so an org admin's change reaches every process within the watermark poll. A
+# write's labels read the public's grants, so it moves the org's policy as a grant does.
+PUBLIC_GRANTS = "public_grants"
 # The org's field class declarations (`server.knowledge.app.field_masking.org_classes`): no
 # policy, but kept and dropped as an org value is. They govern reads only, so `changed`
 # leaves the policy where it is for them.
@@ -240,7 +245,27 @@ def _stored_done(
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
-    """The grants `subject`, under any of its spellings, holds on `org`."""
+    """The grants `subject`, under any of its spellings, holds on `org`. The public
+    principal holds none while the org's public grants are off (`public_grants.serves`):
+    its stored grants stay as they are and open nothing. The switch is read only when the
+    public principal holds a live grant, so an org that holds none never reads it."""
+    held = await stored_map(org, subject)
+    if is_public(subject) and any(held.ranks.values()):
+        from server.core import public_grants  # it reads its switch through this module
+
+        if not await public_grants.serves(org):
+            return _PUBLIC_OFF
+    return held
+
+
+# The public principal's map while its org's public grants are off.
+_PUBLIC_OFF = GrantMap(ranks={}, spellings=frozenset({PUBLIC}), held=(PUBLIC,))
+
+
+async def stored_map(org: str, subject: str) -> GrantMap:
+    """The grants `subject` holds on `org` as stored, whatever the org's public-grant
+    switch says: `grant_map` but for the public principal while its org's public grants
+    are off. Counts what the switch withholds; never decides access."""
     key: _Key = (org, subject.lower())
     if (stored := _stored.get()) is not None:
         read: GrantMap = await _stored_value(stored, (GRANTS, *key), lambda: _read_now(*key))

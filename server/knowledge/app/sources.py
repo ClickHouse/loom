@@ -1499,7 +1499,7 @@ def _access_rule(
     *,
     items_shown: bool,
     assignment: AssignedSourceConfig | None = None,
-    by_card: bool = False,
+    by_card: bool | None = False,
 ) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
@@ -1511,9 +1511,10 @@ def _access_rule(
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.state`),
     a source assigned to a worker's counting what its card says (`by_card`: it names mail or
-    ignored access columns), whether it needs the acknowledgement as it stands (counted the
-    same way), the deadline it is withheld from while due, and the declaration of a source
-    assigned to a worker that runs no mapped spec."""
+    ignored access columns; None when the card could not be read), whether it needs the
+    acknowledgement as it stands (counted the same way; not stated for such a source whose
+    card could not be read), the deadline it is withheld from while due, and the
+    declaration of a source assigned to a worker that runs no mapped spec."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1538,9 +1539,14 @@ def _access_rule(
         # The bound read is the cap exactly when the source's own is above it.
         capped = (assignment.permission_lag_bound_s or 0) > bound
     state = None
+    needed = None
     declared: dict[str, Any] = {}
     if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
-        state = collection_wide_ack.state(src, by_card=by_card)
+        state = collection_wide_ack.state(src, by_card=bool(by_card))
+        # An unread card would answer False where its mail or access columns say True,
+        # and the source card would then offer a declaration of `none` that ends nothing.
+        if state and (by_card is not None or not domain.is_assigned(src)):
+            needed = collection_wide_ack.needs(src, by_card=bool(by_card))
         # A mapped spec's source needs the acknowledgement whatever it declared once.
         if (
             domain.is_assigned(src)
@@ -1563,7 +1569,7 @@ def _access_rule(
         acknowledgement_due_at=(
             exposure.due_at(src.ack_due_at) if state and state != "ok" else None
         ),
-        acknowledgement_needed=collection_wide_ack.needs(src, by_card=by_card) if state else None,
+        acknowledgement_needed=needed,
         upstream_rights=declared.get("value"),
         upstream_rights_at=parse_iso_aware(declared.get("at")),
     )
@@ -2454,7 +2460,7 @@ async def handle_knowledge_source_list(
                     s,
                     items_shown=details or bool(assigned),
                     assignment=assignment,
-                    by_card=s.name in cards.needing_ack,
+                    by_card=cards.says_needs_ack(s.name),
                 ),
                 mine_decisions=mining.mines(
                     s, mining_raw.get(s.name, ""), windowed=windows[s.name] is not None
@@ -3226,7 +3232,7 @@ async def handle_knowledge_source_inspect(
                 src,
                 items_shown=details or bool(assigned),
                 assignment=assignment,
-                by_card=src.name in cards.needing_ack,
+                by_card=cards.says_needs_ack(src.name),
             ),
             mine_decisions=mining.mines(
                 src, mining_raw.get(src.name, ""), windowed=windows[src.name] is not None
@@ -8515,9 +8521,15 @@ async def _named_source(src: KnowledgeSource) -> KnowledgeSource | None:
     return latest if latest is not None and latest.source_id == src.source_id else None
 
 
-async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
+async def request_full_turn(
+    src: KnowledgeSource,
+    *,
+    state: dict[str, str] | None = None,
+    changes: Mapping[str, Any] | None = None,
+) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds, on its sync state `state` when the caller read it under that lease.
+    holds, on its sync state `state` when the caller read it under that lease, with
+    `changes` merged into the same write (a narrowing's owed split).
     An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
@@ -8530,8 +8542,8 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         state = await _read_state(src)
     if not domain.is_assigned(src):
         change = request_over(domain.json_object(state.get("detail", "")), full=True)
-        if change is not None:
-            await _update_state(src, state, change)
+        if change is not None or changes:
+            await _update_state(src, state, {**(change or {}), **(changes or {})})
         return
     detail = domain.json_object(state.get("detail", ""))
     # A lease row that cannot be read fails the call before anything is written.
@@ -8550,6 +8562,7 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         detail.update(requested_at=_request_stamp(), full=True)
         if accepted:
             detail["accept_absent"] = detail["requested_at"]
+    detail.update(changes or {})
     await _write_detail(src, state, detail)
 
 
@@ -8688,12 +8701,15 @@ async def _retirement_entry(
     )
 
 
-async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> bool:
+async def _queue_retirement(
+    src: KnowledgeSource, *, reason: str = REMOVED, queued_at: str = ""
+) -> bool:
     """Called under the sources lease, before inactivation: queue the retirement of
-    `src`'s copies (`_retirement_entry`). Whether an entry was queued."""
+    `src`'s copies (`_retirement_entry`, at `queued_at`, now when not given). Whether an
+    entry was queued."""
     from server.knowledge.store.source_retirements import write
 
-    item = await _retirement_entry(src, reason=reason)
+    item = await _retirement_entry(src, reason=reason, queued_at=queued_at)
     if item is None:
         return False
     await write(item, pending=True)
@@ -9142,7 +9158,9 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         **({"kind_options": options} if options else {}),
         **terms,
         **_attestation_audit(input.kind_options, response),
-        # An attestation's dry run, the one dry run that reaches this row, stores nothing.
+        # A dry run stored nothing: an attestation's, Renew's (alone or with
+        # `upstream_rights`), a profile's or a group evidence change's reaches this row; a
+        # reads_as mapping's and an audience admission's take their own rows above.
         **({"dry_run": True} if input.dry_run else {}),
         **{k: v for k in ("boards_added", "boards_removed") if (v := response.get(k))},
         **paused,

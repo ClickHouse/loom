@@ -592,6 +592,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # whether a live document replaces each of a search's hits, the rule of their
     # `replaced_by` mark: a flag per hit that names no replacer
     "knowledge.app.links_read.superseded": "count",
+    # an uploaded mail thread's write reads the revision its part holds at the uploader's
+    # own address, so the same text again is `unchanged` and a newer one is not overwritten
+    "knowledge.app.mail_ingest._write_own": "writer",
     # a source media job reads the stored copy's revision: a withheld store transcript or
     # a newer revision still supersedes the job, or the job would write over the copy
     "knowledge.app.media_sources._head_revision": "writer",
