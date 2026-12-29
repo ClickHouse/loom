@@ -188,6 +188,9 @@ def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
         ("An answer which does not show the wallet is enough.", True),
         ("The answer here does not include the wallet.", True),
         ("The part you do not mention is the wallet.", True),
+        ("The scope doesn't mention the wallet.", True),
+        ("The scope does not include the wallet.", True),
+        ("The files do not include the wallet.", True),
         ("My team does not want files from the wallet.", True),
         ("My reviewers do not want files from the wallet.", True),
         ("The response does not need the wallet.", True),
@@ -275,9 +278,10 @@ def test_a_guard_around_a_unit_conversion_is_claimed_in_any_order(question: str)
         "The @lru_cache decorator keeps",
         "The @cached decorator keeps",
         "A field marked with @once has",
+        "The @useGuards method keeps",
     ],
 )
-def test_a_decorator_in_lowercase_names_code(marked: str) -> None:
+def test_a_decorator_that_opens_in_lowercase_names_code(marked: str) -> None:
     query = f"{marked} an old loyalty credit. {_VALIDATE}, and {_CREDIT}"
     assert file_claims.claimed(_catalog(_FILES), query, _terms)
 

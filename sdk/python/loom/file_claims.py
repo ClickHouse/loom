@@ -209,7 +209,7 @@ def _names_target(catalog: FileCatalog, query: str) -> bool:
     """A named target asks about its own declaration, which a word match cannot check."""
     for mark in _MARK.finditer(query):
         # A lowercase word after "@" can be the handle of a person or a team.
-        named = mark[1] or mark[3] or "_" in mark[2] or mark[2][0].isupper()
+        named = mark[1] or mark[3] or "_" in mark[2] or not mark[2].islower()
         if named or mark[2] in catalog._owners:
             return True
     if pair := paired_locations(_questions(query)):

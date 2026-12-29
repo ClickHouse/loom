@@ -174,20 +174,22 @@ _SEARCH_SCOPE = re.compile(
 
 # "The record does not include a stamp" reports a result and limits nothing. The noun opens
 # its clause, and it is neither the reply nor the search, whose content can be limited.
-_REPLY = (
+_NOT_A_SYMPTOM = (
     r"you|that|which|to|answers?|repl(?:y|ies)|responses?|results?|search(?:es)?|suggestions?|"
-    r"previews?|lists?|shortlists?|outputs?|summar(?:y|ies)|explanations?|requests?|questions?"
+    r"previews?|lists?|shortlists?|outputs?|summar(?:y|ies)|explanations?|requests?|questions?|"
+    r"scopes?|tasks?|reviews?|files?"
 )
 _REPORTED_LACK = re.compile(
-    r"(?:^|(?<=[.!?;] )|(?<=, but ))(?:the|my|our|some|an?) "
-    rf"(?:(?!(?:{_REPLY})\b)[a-z-]+ ){{1,3}}"
+    r"((?:^|(?<=[.!?;] )|(?<=, but ))(?:the|my|our|some|an?) "
+    rf"(?:(?!(?:{_NOT_A_SYMPTOM})\b)[a-z-]+ ){{1,3}})"
     r"(?:does|did|do)(?: not|n['’]t) (?=(?:include|show|list|mention)\b)",
     re.I,
 )
 
 
 def _limited(context: str) -> bool:
-    return _LIMITED.search(_REPORTED_LACK.sub("It would ", context)) is not None
+    # The subject stays, so a word in it that sets a limit still does.
+    return _LIMITED.search(_REPORTED_LACK.sub(r"\1", context)) is not None
 
 
 def restricted_report(query: str) -> bool:
