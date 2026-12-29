@@ -535,20 +535,16 @@ async def _proposals(org: str, ns: str) -> CuratorProposals:
         store.proposals_filed(org, ns),
         store.proposal_decisions(org, ns),
     )
-    counted = decided or dict.fromkeys(
-        ("accepted_7d", "rejected_7d", "accepted_30d", "rejected_30d"), 0
-    )
-    return CuratorProposals(
+    proposals = CuratorProposals(
         pending=queue["pending"],
         oldest_days=queue["oldest_days"],
         filed_7d=filed,
-        decided_7d=counted["accepted_7d"] + counted["rejected_7d"],
         over_scan_cap=queue["pending"] > settings.memory_proposals_scan_cap,
-        accepted_7d=counted["accepted_7d"],
-        rejected_7d=counted["rejected_7d"],
-        accepted_30d=counted["accepted_30d"],
-        rejected_30d=counted["rejected_30d"],
-        decided_unavailable="" if decided is not None else codes.TOO_LARGE,
+    )
+    if decided is None:
+        return proposals.model_copy(update={"decided_unavailable": codes.TOO_LARGE})
+    return proposals.model_copy(
+        update={**decided, "decided_7d": decided["accepted_7d"] + decided["rejected_7d"]}
     )
 
 

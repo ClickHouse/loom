@@ -372,8 +372,10 @@ async def served_labels(org: str, labels: Iterable[str]) -> frozenset[str]:
     current request is served (`served`), each judged once: '' always, the others only
     when a row that carries them would be served, so a count of the rows whose labels are
     here counts what the readers that serve audit rows would serve. A label that cannot be
-    read is not served. The judging runs as private work: whether a count read labelled
-    rows adds nothing to the answer's `Server-Timing`."""
+    read is not served, and neither is one that holds an item entry: `served` judges that
+    entry by the decision the row's own key names, which the label alone does not carry.
+    The judging runs as private work: whether a count read labelled rows adds nothing to
+    the answer's `Server-Timing`."""
     judged = sorted({label for label in labels if label})
     if not judged:
         return frozenset({""})

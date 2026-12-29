@@ -2239,7 +2239,8 @@ statement reads each row's labels as the server judges them (`audit_label.LABELS
 none for a subject without `row_labels`, and the server judges each distinct label once,
 as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
 that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
-read is counted for no caller. The retirements that gap counts beside the restore records
+read is counted for no caller, and so is one that holds a per-item item entry, which
+`audit.list` judges by the decision the row's own key names. The retirements that gap counts beside the restore records
 (`loom.chunk_supersessions`, which holds no label column) are read under the names the
 request reads, its target and the shadows it may read, and count the same way: one counts
 only when the first chunk of the ingestion it retired passes the request's label

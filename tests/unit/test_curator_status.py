@@ -5403,7 +5403,8 @@ async def test_decisions_under_more_labels_than_the_bound_are_not_counted(
         f"SELECT DISTINCT {audit_label.LABELS_SQL} AS l FROM loom.audit_log ORDER BY l"
     )
     assert len(groups) == store.DECISION_LABELS_BOUND + hidden
-    # The statement's order puts the unlabelled group first and the served label last.
+    # In label order the unlabelled group comes first and the served label last: a cut of
+    # the groups in that order would leave the served label out past the bound.
     assert groups[0]["l"] == "" and json.loads(groups[-1]["l"]) == [_LABEL]
     real = store.proposal_decisions
     _store(monkeypatch, queue=(4, 2), filed=3)

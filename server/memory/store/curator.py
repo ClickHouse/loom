@@ -90,7 +90,6 @@ _DECISIONS_SQL = (
           AND ts >= now64(3) - INTERVAL 30 DAY
     )
     GROUP BY labels
-    ORDER BY labels
     LIMIT {lim:UInt32}
 """
 )
