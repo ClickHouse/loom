@@ -1598,8 +1598,8 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 
 # What the hourly masking pass deletes from each content table, by the newest head state of
 # the versions its run staged (docs/architecture/content-shards.md#the-masking-pass): `head`
-# names the head rows below an erased or scrubbed version's newest. A superseded version
-# keeps its heads and segments for history reads, and a deleted one its vectors and
+# names the head rows below an erased, scrubbed or withdrawn version's newest. A superseded
+# version keeps its heads and segments for history reads, and a deleted one its vectors and
 # per-document rows for `knowledge.restore`. A table with no entry loses a namespace's rows
 # only with the namespace's drop; `sync_entries` is one until a head names its entry.
 _GONE = ("erased", "withdrawn")

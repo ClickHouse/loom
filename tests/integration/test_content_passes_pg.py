@@ -3,12 +3,16 @@ own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#the-masking-pa
 user erasure the masking pass deletes the erased version's segments and the head rows below
 an erased or scrubbed version's newest with a patch part and no mutation, advances its
 watermark, and a second run deletes nothing; the compaction pass then leaves no masked row
-to a read that skips the patch parts. A headless version that no head insert can still land
-for loses its segments. A dropped namespace's old id loses its rows of every table but its
-`dropped` `placement` row, and its batch logs, term statistics and lease rows. An erased
-head past its evidence window leaves, and one whose version kept an earlier row stays. An
-access group a record a day old found unreferenced goes with its members, under the writer
-leases, which go back."""
+to a read that skips the patch parts. An erased withdrawn version keeps only the head row
+its erasure wrote. A superseded version keeps its heads and segments, a deleted one its
+vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
+version restored while a run deletes keeps the rows its restore wrote. A headless version
+that no head insert can still land for loses its segments. A dropped namespace's old id
+loses its rows of every table but its `dropped` `placement` row, and its batch logs, term
+statistics and lease rows. An erased head leaves only once the masking pass and the centre
+recompute have read it, and one whose version kept an earlier row stays. An access group a
+record a day old found unreferenced goes with its members, under the writer leases, which go
+back."""
 
 from __future__ import annotations
 
@@ -22,15 +26,25 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, leases, pg
+from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_compaction, content_masking
 from server.erasure.store import content_passes as store
-from server.knowledge.app import content_erasure, group_deletion, writer_client
+from server.knowledge.app import content_erasure, group_deletion, vector_training, writer_client
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group
-from server.knowledge.domain.content_batch import Entry, Op
+from server.knowledge.domain.content_batch import (
+    Embedded,
+    Entry,
+    Op,
+    Read,
+    StoredHead,
+    current,
+    head_row,
+)
+from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import access_groups
+from server.knowledge.store import access_groups, shard_writes
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
@@ -46,7 +60,9 @@ KEPT = "doc://bob/kept"
 async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     async with writer_shards(monkeypatch) as found:
 
-        async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> int | None:
+        async def ask_hand_over(
+            _address: str, lease: leases.RowLease, own: str
+        ) -> tuple[int, float] | None:
             return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
 
         monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
@@ -59,12 +75,18 @@ async def _namespace(label: str) -> content_directory.Entry:
     return await directory_cases.place(unique_org(label), "docs", None)
 
 
-def _write(entry: content_directory.Entry, uri: str, text: str, **head: Any) -> Entry:
-    segment = Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
+def _segment(text: str) -> Segment:
+    return Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
+
+
+def _write(
+    entry: content_directory.Entry, uri: str, text: str, over: Read | None = None, **head: Any
+) -> Entry:
     return Entry(
         source_uri=uri,
         op=Op.WRITE,
-        segments=(segment,),
+        over=over,
+        segments=(_segment(text),),
         contexts=("",),
         group=namespace_group(entry.ns_id, DIRECT),
         revision=1,
@@ -104,6 +126,45 @@ async def _segments(c: ch.ContentShardClient, entry: content_directory.Entry, ur
         n=entry.ns_id,
         k=doc_address(uri),
     )
+
+
+async def _stored(c: ch.ContentShardClient, entry: content_directory.Entry, uri: str) -> StoredHead:
+    """The document's head: its newest version's newest row. A write's batch writes the new
+    version's head and its old version's `superseded` row at one head version."""
+    found = await shard_writes.heads_of(c, entry.org_id, entry.ns_id, [doc_address(uri)])
+    return max(found, key=lambda h: (h.head_version, h.content_version))
+
+
+def _vector(entry: content_directory.Entry, uri: str, version: int) -> Embedded:
+    """An int8 vector of the namespace's model's width, as the embedder returns one."""
+    parsed = parse_prefix_label(entry.models[0])
+    assert parsed is not None
+    return Embedded(
+        doc_key=doc_address(uri),
+        content_version=version,
+        chunk=0,
+        model=entry.models[0],
+        values=(3, -1, 0, 127) + (0,) * (parsed[0] - 4),
+        scale=0.25,
+        input_hmac=b"\x01" * 32,
+        hidden=False,
+        hidden_passage=0,
+    )
+
+
+async def _version_rows(
+    c: ch.ContentShardClient, entry: content_directory.Entry, uri: str, version: int
+) -> dict[str, int]:
+    """The rows of one version of the document in each table a masking delete names it in."""
+    key = {"o": entry.org_id, "n": entry.ns_id, "v": version}
+    by_key = "org_id = {o:UInt64} AND ns_id = {n:UInt64} AND content_version = {v:UInt64}"
+    found = {}
+    for table in ("heads", "segments", "vectors", "vector_codes", "chunk_terms", "embed_queue"):
+        where = f"{table} WHERE {by_key} AND doc_key = {{k:FixedString(16)}}"
+        found[table] = await _count(c, where, **key, k=doc_address(uri))
+    where = f"postings WHERE {by_key} AND doc_key8 = {{k8:UInt64}}"
+    found["postings"] = await _count(c, where, **key, k8=doc_key8(doc_address(uri)))
+    return found
 
 
 async def _mask(shard_id: int) -> content_masking.Result:
@@ -160,6 +221,152 @@ async def test_a_user_erasures_rows_are_masked_then_compacted_out_of_their_parts
     assert await _heads(c, entry, THEIRS, apply_patch_parts=0) == theirs_heads[1:]
     assert await _heads(c, entry, KEPT, apply_patch_parts=0) == kept_heads
     assert await _segments(c, entry, MINE) == 0
+
+
+async def test_an_erased_withdrawn_version_keeps_only_the_head_row_its_erasure_wrote(
+    shards: Shards,
+) -> None:
+    entry = await _namespace("cp-withdrawn")
+    shard_id, c = await _shard(entry)
+    assert await cw.submit(entry, [_write(entry, THEIRS, "bob's report", user_id="bob")]) == [None]
+    # Ann's batch over bob's document did not land: its `withdrawn` head, which names her, a
+    # content version above bob's.
+    live = await _stored(c, entry, THEIRS)
+    version = live.content_version + 1
+    row = {**live.row, "org_id": entry.org_id, "ns_id": entry.ns_id}
+    withdrawn = {**row, "content_version": version, "state": "withdrawn", "user_id": "ann"}
+    await shard_writes.insert(c, "heads", [head_row(withdrawn)])
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    assert (await _version_rows(c, entry, THEIRS, version))["heads"] == 2
+
+    await _mask(shard_id)
+    # The batch's row, which named her, is gone; the erasure's `withdrawn` row stays below
+    # bob's head, which is as it was.
+    left = await c.query_all(
+        "SELECT state, user_id FROM heads WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} "
+        "AND doc_key = {k:FixedString(16)} AND content_version = {v:UInt64}",
+        {"o": entry.org_id, "n": entry.ns_id, "k": doc_address(THEIRS), "v": version},
+    )
+    assert [(r["state"], r["user_id"]) for r in left] == [("withdrawn", "-")]
+    found = await shard_writes.heads_of(c, entry.org_id, entry.ns_id, [doc_address(THEIRS)])
+    assert current(found) == live
+    assert await _segments(c, entry, THEIRS) == 1
+
+
+async def test_a_superseded_and_a_deleted_version_keep_what_history_and_restore_read(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-ended")
+    shard_id, c = await _shard(entry)
+    first, doomed = _write(entry, MINE, "first draft"), _write(entry, THEIRS, "short lived")
+    assert await cw.submit(entry, [first, doomed]) == [None, None]
+    old, gone = await _stored(c, entry, MINE), await _stored(c, entry, THEIRS)
+    vectors = [
+        _vector(entry, MINE, old.content_version),
+        _vector(entry, THEIRS, gone.content_version),
+    ]
+    assert await cw.submit_vectors(entry, vectors) == [True, True]
+    over = Read(old.content_version, old.head_version)
+    assert await cw.submit(entry, [_write(entry, MINE, "second draft", over)]) == [None]
+    delete = Entry(
+        THEIRS,
+        Op.DELETE,
+        over=Read(gone.content_version, gone.head_version),
+        content_version=gone.content_version,
+    )
+    assert await cw.submit(entry, [delete]) == [None]
+    new = await _stored(c, entry, MINE)
+    before = await _version_rows(c, entry, THEIRS, gone.content_version)
+    assert all(before.values()), before
+
+    await _mask(shard_id)
+    derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
+    # A superseded version keeps its heads and segments for history reads.
+    superseded = await _version_rows(c, entry, MINE, old.content_version)
+    assert superseded == {"heads": 2, "segments": 1, "vectors": 0, **derived}
+    # A deleted one keeps its vectors too, which a restore codes again.
+    deleted = await _version_rows(c, entry, THEIRS, gone.content_version)
+    assert deleted == {"heads": 2, "segments": 1, "vectors": 1, **derived}
+    live = await _version_rows(c, entry, MINE, new.content_version)
+    assert live["heads"] == 1 and live["segments"] == 1 and live["embed_queue"] == 1
+    assert live["chunk_terms"] and live["postings"]
+
+
+async def test_a_version_restored_while_a_run_deletes_keeps_the_rows_its_restore_wrote(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-restore")
+    shard_id, c = await _shard(entry)
+    assert await cw.submit(entry, [_write(entry, THEIRS, "back again")]) == [None]
+    head = await _stored(c, entry, THEIRS)
+    version = head.content_version
+    assert await cw.submit_vectors(entry, [_vector(entry, THEIRS, version)]) == [True]
+    over = Read(version, head.head_version)
+    delete = Entry(THEIRS, Op.DELETE, over=over, content_version=version)
+    assert await cw.submit(entry, [delete]) == [None]
+    deleted = await _stored(c, entry, THEIRS)
+    restore = Entry(
+        THEIRS,
+        Op.RESTORE,
+        over=Read(version, deleted.head_version),
+        content_version=version,
+        segments=(_segment("back again"),),
+        contexts=("",),
+        group=namespace_group(entry.ns_id, DIRECT),
+    )
+    real_mask = store.mask
+    restored: list[Any] = []
+
+    async def mask(c: Any, table: str, run: int, states: Any, dropping: bool) -> None:
+        # The restore lands once the run staged the version, before its first delete.
+        if not restored:
+            restored.append(await cw.submit(entry, [restore]))
+        await real_mask(c, table, run, states, dropping)
+
+    monkeypatch.setattr(store, "mask", mask)
+    result = await _mask(shard_id)
+    assert restored == [[None]] and result.staged >= 1
+    assert (await _stored(c, entry, THEIRS)).state == "live"
+    rows = await _version_rows(c, entry, THEIRS, version)
+    assert all(rows.values()), rows
+
+
+async def test_an_erased_head_waits_for_the_masking_pass_and_the_centres(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace("cp-erased-order")
+    shard_id, c = await _shard(entry)
+    assert await cw.submit(entry, [_write(entry, MINE, "ann's notes", user_id="ann")]) == [None]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    erased = await _heads(c, entry, MINE)
+    recomputed: list[int] = []
+
+    async def recompute_slice(_c: Any, e: content_directory.Entry, _shard: int) -> bool:
+        recomputed.append(e.ns_id)
+        return True
+
+    monkeypatch.setattr(vector_training, "recompute_slice", recompute_slice)
+    real_now = store.now
+
+    async def compact() -> None:
+        # Two days on: the erased head is past its evidence window.
+        async def later(c: ch.ContentShardClient) -> Any:
+            return await real_now(c) + timedelta(days=2)
+
+        with monkeypatch.context() as m:
+            m.setattr(store, "now", later)
+            await content_compaction.compact_shard(shard_id, content_compaction.Result())
+
+    # No masking run has read the erased head: it stays, and so does the row below it.
+    await compact()
+    assert await _heads(c, entry, MINE) == erased and entry.ns_id not in recomputed
+    await _mask(shard_id)
+    assert await _heads(c, entry, MINE) == erased[1:]
+    # The centres are recomputed for the erased version before its erased head leaves.
+    await compact()
+    assert entry.ns_id in recomputed and await _heads(c, entry, MINE) == []
 
 
 async def test_a_headless_version_no_head_insert_can_still_land_for_loses_its_segments(
@@ -322,7 +529,9 @@ async def test_a_group_unreferenced_a_day_apart_goes_with_its_members_under_the_
     rows = access_groups.record_rows(entry.org_id, entry.ns_id, record, [group], **names)
     await c.insert("pass_sets", [{**r, "ins_time": now - timedelta(days=2)} for r in rows])
 
-    assert await group_deletion.run(c, shard_id, [entry], now, store.new_run()) == 1
+    deleted, read = await group_deletion.run(c, shard_id, [entry], now, store.new_run())
+    assert deleted == 1 and read == {record}
+    await store.drop_run(c, record)
     where = (
         "WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} AND access_group = {g:FixedString(16)}"
     )

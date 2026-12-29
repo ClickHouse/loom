@@ -1,27 +1,37 @@
 """The masking and compaction passes on content shards
 (server/erasure/app/content_masking.py, server/erasure/app/content_compaction.py,
 server/erasure/store/content_passes.py) without stores: the tables each delete names and how
-its statement reads the run's keys; a run's order, from its one staging insert to its
-watermarks, which advance only after every delete; a live training's hold on the watermark
-and the first run after it; held and dropped namespaces; the compaction's evidence
-watermark, centre slices, group deletion under the writer leases and part batches; the
-worker's interval; and the receipts a content scope leaves unstamped.
+its statement reads the run's keys, a restored version left; a run's order, from its one
+staging insert to its watermarks, which advance only after every delete; a live training's
+hold on the watermark and the first run after it; held and dropped namespaces; the
+compaction's centre slices, then its erased heads below what both passes read, group
+deletion under the writer leases and part batches; the worker's interval and its failed
+shards; and the receipts a content scope leaves unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, governance_journal, pg
+from server.core import (
+    ch,
+    content_directory,
+    content_placement,
+    governance_journal,
+    org_registry,
+    pg,
+)
 from server.core.content_directory import Entry, ShardRange
 from server.core.content_placement import Placed
 from server.erasure.app import content_compaction as cc
@@ -29,6 +39,7 @@ from server.erasure.app import content_masking as cm
 from server.erasure.app import storage_clear
 from server.erasure.store import census
 from server.erasure.store import content_passes as store
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import content_compaction as compaction_worker
 from server.knowledge.app import (
     content_erasure,
@@ -94,19 +105,19 @@ def test_the_masking_path_names_every_content_table_a_dropped_namespace_leaves()
 def test_each_delete_reads_its_runs_keys_by_kind_with_its_tables_key_first() -> None:
     vectors = store.mask_sql("vectors", ("erased",), dropping=False)
     assert vectors.startswith("/* content:masking */ DELETE FROM vectors WHERE ")
-    assert (
+    assert vectors.endswith(
         "(content_version, org_id, ns_id, doc_key) IN (SELECT content_version, org_id, ns_id, "
         "doc_key FROM pass_sets WHERE run = {run:UInt64} AND kind IN {states:Array(String)})"
-    ) in vectors
-    assert "allow_nondeterministic_mutations = 1" in vectors
-    assert "lightweight_delete_mode = 'lightweight_update_force'" in vectors
+    )
+    patched = {"allow_nondeterministic_mutations": 1, **ch.SHARD_PATCH_DELETE}
+    assert store.mask_settings("vectors") == patched
     heads = store.mask_sql("heads", ("head",), dropping=False)
     assert "(org_id, ns_id, doc_key, content_version, head_version) IN (SELECT" in heads
-    assert "lightweight_update_force" in heads
+    assert store.mask_settings("heads") == patched
     postings = store.mask_sql("postings", ("deleted",), dropping=False)
     assert "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, " in postings
     assert "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8)))" in postings
-    assert "lightweight_update_force" not in postings
+    assert store.mask_settings("postings") == {"allow_nondeterministic_mutations": 1}
     codes = store.mask_sql("vector_codes", ("erased",), dropping=True)
     assert "(org_id, ns_id, doc_key, content_version) IN (SELECT" in codes
     assert " OR (org_id, ns_id) IN (SELECT org_id, ns_id FROM pass_sets WHERE run = " in codes
@@ -114,6 +125,24 @@ def test_each_delete_reads_its_runs_keys_by_kind_with_its_tables_key_first() -> 
     assert "kind IN" not in centres and "kind = 'dropping'" in centres
     with pytest.raises(ValueError):
         store.mask_sql("segments", (), dropping=False)
+
+
+def test_a_delete_that_takes_deleted_versions_leaves_those_live_again() -> None:
+    # A restore makes a deleted version live again and writes its rows again: each delete
+    # that takes `deleted` reads the heads when it applies and leaves those versions.
+    restored = "NOT IN (\n    SELECT org_id, ns_id, doc_key, content_version FROM heads"
+    for table, states in store.MASKED.items():
+        sql = store.mask_sql(table, states, dropping=False)
+        assert (restored in sql) == (store.DELETED in states), table
+        if store.DELETED in states:
+            assert "kind = 'deleted')" in sql
+            assert "HAVING toString(argMax(state, head_version)) = 'live')" in sql
+    assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
+        "vector_codes",
+        "chunk_terms",
+        "postings",
+        "embed_queue",
+    }
 
 
 def test_a_rewrite_names_a_content_table_and_batches_parts() -> None:
@@ -177,7 +206,8 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
         return {k: m for k, m in s.marks.items() if k[2] in passes}
 
     async def live_training(_c: Any, entry: Entry, _shard: int) -> Any:
-        return entry.ns_id in s.live
+        key = (entry.org_id, entry.ns_id, store.TRAINING)
+        return s.marks.get(key) if entry.ns_id in s.live else None
 
     async def now(_c: Any) -> datetime:
         return NOW
@@ -389,6 +419,8 @@ class _Compaction:
             store.Masked("segments", masked=True, patched=False),
             store.Masked("postings", masked=True, patched=False),
             store.Masked("placement", masked=True, patched=False),
+            # A patch part where the pass rewrites none, and no mask: no statement.
+            store.Masked("vector_codes", masked=False, patched=True),
         ]
         self.parts = [f"p{i}" for i in range(5)]
 
@@ -431,7 +463,6 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(access_groups, "records", recorder("group_records", lambda: k.records))
     monkeypatch.setattr(access_groups, "indexes_of", recorder("group_indexes", lambda: {4}))
     monkeypatch.setattr(access_groups, "insert_record", recorder("record_groups"))
-    monkeypatch.setattr(access_groups, "drop_record", recorder("drop_record"))
     monkeypatch.setattr(access_groups, "delete", recorder("delete_groups"))
     for name in (
         "delete_heads",
@@ -456,29 +487,78 @@ def _of(calls: list[Any], name: str) -> list[Any]:
     return [c for c in calls if c[0] == name]
 
 
-async def test_erased_heads_past_their_evidence_leave_and_the_watermark_stays_below_one_left(
+def _marks(shard: _Shard, entry: Entry, **at: datetime) -> None:
+    for pass_, when in at.items():
+        shard.marks[(entry.org_id, entry.ns_id, pass_)] = mark(entry, pass_, when)
+
+
+async def test_centres_are_recomputed_then_erased_heads_leave_below_what_both_passes_read(
     shard: _Shard, compaction: _Compaction
 ) -> None:
-    since = NOW - timedelta(days=3)
-    shard.marks[(7, 11, store.EVIDENCE)] = mark(TEAM, store.EVIDENCE, since)
-    left = NOW - timedelta(days=2)
+    masked = NOW - timedelta(hours=1)
+    # `team` had a version erased since its last run; `ops`'s masking runs stopped two days
+    # ago, and the compaction caught up with them.
+    _marks(shard, TEAM, masking=masked, compaction=NOW - timedelta(hours=30))
+    _marks(shard, TEAM, evidence=NOW - timedelta(days=3))
+    stalled = NOW - timedelta(days=2)
+    _marks(shard, OPS, masking=stalled, compaction=stalled)
+    left = NOW - timedelta(days=3)
     compaction.left = {(7, 12): left}
     result = cc.Result()
     await cc.compact_shard(5, result)
+    names = [c[0] for c in compaction.calls]
+    # The centres first: step 2 deletes erased heads, through which alone step 1 finds them.
+    assert names[:8] == [
+        "erased_in",
+        "recompute",
+        "write_marks",
+        "stage_erased_heads",
+        "staged",
+        "delete_heads",
+        "drop_run",
+        "write_marks",
+    ]
+    centres, evidence = (c[1][0] for c in _of(compaction.calls, "write_marks"))
+    assert [(r["ns_id"], r["pass"], r["watermark"]) for r in centres] == [
+        (11, store.COMPACTION, masked)
+    ]
+    # `team`'s span ends at its evidence window; `ops`'s at the watermark its masking runs
+    # stopped at, below which they have read every erased head.
     before = NOW - timedelta(hours=settings.pg_erasure_evidence_hours)
     [stage] = _of(compaction.calls, "stage_erased_heads")
     assert [(s.ns_id, s.since, s.upto) for s in stage[1][1]] == [
-        (11, since, before),
-        (12, cm.EPOCH, before),
+        (11, NOW - timedelta(days=3), before),
+        (12, cm.EPOCH, stalled),
     ]
-    names = [c[0] for c in compaction.calls]
-    assert names[:4] == ["stage_erased_heads", "staged", "delete_heads", "drop_run"]
-    marks = _of(compaction.calls, "write_marks")[0][1][0]
-    assert [(r["ns_id"], r["pass"], r["watermark"]) for r in marks] == [
+    assert [(r["ns_id"], r["pass"], r["watermark"]) for r in evidence] == [
         (11, store.EVIDENCE, before),
         (12, store.EVIDENCE, left - timedelta(milliseconds=1)),
     ]
-    assert result.heads == 3
+    assert result.heads == 3 and result.centres == 1
+
+
+async def test_no_erased_head_leaves_above_a_held_slice_or_a_training_no_masking_run_used(
+    shard: _Shard, compaction: _Compaction
+) -> None:
+    masked = NOW - timedelta(hours=1)
+    held = NOW - timedelta(hours=30)
+    _marks(shard, TEAM, masking=masked, compaction=held)
+    _marks(shard, OPS, masking=masked, compaction=masked)
+    # `ops`'s training began below the masking watermark, and no run has started from it.
+    began = NOW - timedelta(hours=50)
+    shard.marks[(7, 12, store.TRAINING)] = mark(OPS, store.TRAINING, began, nonce=NONCE)
+    compaction.recomputed = False
+    result = cc.Result()
+    await cc.compact_shard(5, result)
+    assert _of(compaction.calls, "write_marks")[0][1][0] == [] and result.training == 1
+    [stage] = _of(compaction.calls, "stage_erased_heads")
+    assert [(s.ns_id, s.upto) for s in stage[1][1]] == [(11, held), (12, began)]
+
+    # No masking run has passed either namespace: no erased head leaves.
+    shard.marks.clear()
+    compaction.calls.clear()
+    await cc.compact_shard(5, cc.Result())
+    assert not _of(compaction.calls, "stage_erased_heads")
 
 
 async def test_centres_are_recomputed_for_slices_with_an_erased_version_below_the_masking_mark(
@@ -494,7 +574,7 @@ async def test_centres_are_recomputed_for_slices_with_an_erased_version_below_th
     [erased] = _of(compaction.calls, "erased_in")
     assert [(s.ns_id, s.since, s.upto) for s in erased[1][0]] == [(11, cm.EPOCH, masked)]
     assert _of(compaction.calls, "recompute") == [("recompute", 11)]
-    marks = _of(compaction.calls, "write_marks")[1][1][0]
+    marks = _of(compaction.calls, "write_marks")[0][1][0]
     assert [(r["ns_id"], r["pass"], r["watermark"]) for r in marks] == [
         (11, store.COMPACTION, masked)
     ]
@@ -505,7 +585,7 @@ async def test_centres_are_recomputed_for_slices_with_an_erased_version_below_th
     compaction.recomputed = False
     result = cc.Result()
     await cc.compact_shard(5, result)
-    assert _of(compaction.calls, "write_marks")[1][1][0] == [] and result.training == 1
+    assert _of(compaction.calls, "write_marks")[0][1][0] == [] and result.training == 1
 
 
 async def test_a_group_unreferenced_at_two_runs_goes_under_the_shards_writer_leases(
@@ -531,7 +611,9 @@ async def test_a_group_unreferenced_at_two_runs_goes_under_the_shards_writer_lea
     assert {c[1] for c in _of(compaction.calls, "take")} == {0, 1}
     assert _of(compaction.calls, "rebuild_bitmaps")[0][1] == (7, 11, {4})
     assert names.index("record_groups") < names.index("masked_tables")
-    assert ("drop_record", (99,), {}) in compaction.calls and result.groups == 1
+    # The record the run read leaves with its partition, after the new one is in.
+    assert names.index("record_groups") < names.index("drop_run")
+    assert ("drop_run", (99,), {}) in compaction.calls and result.groups == 1
 
 
 async def test_a_group_a_batch_referenced_before_the_take_stays(
@@ -559,27 +641,57 @@ async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left
     assert compaction.calls[-1] == ("forced_merge", 5, [11, 12])
 
 
-async def test_the_compaction_worker_runs_once_an_interval(
+async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+
+    async def registry() -> Any:
+        return SimpleNamespace(shards={5: None, 6: None, 8: None})
+
+    async def compact_shard(shard_id: int, result: cc.Result) -> None:
+        seen.append(shard_id)
+        if shard_id == 6:
+            raise RuntimeError("unreachable")
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(cc, "compact_shard", compact_shard)
+    result = await cc.run()
+    assert seen == [5, 6, 8] and result.shards == 2 and result.failed == [6]
+    # A run of named shards runs those still registered.
+    seen.clear()
+    assert (await cc.run([6, 9])).failed == [6] and seen == [6]
+
+
+async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at_each_look(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cursor = {"value": ""}
-    ran: list[int] = []
+    ran: list[Any] = []
+    failing = [6]
 
-    async def run() -> cc.Result:
-        ran.append(1)
-        return cc.Result()
+    async def run(only: Any = None) -> cc.Result:
+        ran.append(only)
+        return cc.Result(failed=[s for s in failing if only is None or s in only])
 
     monkeypatch.setattr(cc, "run", run)
     monkeypatch.setattr(pass_context, "resume_cursor", lambda: cursor["value"])
     monkeypatch.setattr(pass_context, "set_cursor", lambda v: cursor.update(value=v))
     await compaction_worker.run_pass()
-    assert ran == [1] and cursor["value"]
+    assert ran == [None]
+    # The next look runs the shard that failed, and only it, until its run goes through.
     await compaction_worker.run_pass()
-    assert ran == [1]
-    hours = settings.erasure_compaction_interval_hours
-    cursor["value"] = str(int(cursor["value"]) - hours * 3600)
+    assert ran == [None, [6]]
+    failing.clear()
     await compaction_worker.run_pass()
-    assert ran == [1, 1]
+    await compaction_worker.run_pass()
+    assert ran == [None, [6], [6]]
+    # The interval since the last pass's start has passed: every shard again.
+    left = json.loads(cursor["value"])
+    left["started"] -= settings.erasure_compaction_interval_hours * 3600
+    cursor["value"] = json.dumps(left)
+    await compaction_worker.run_pass()
+    assert ran == [None, [6], [6], None]
 
 
 # -- receipts ------------------------------------------------------------------------------
@@ -588,19 +700,44 @@ async def test_the_compaction_worker_runs_once_an_interval(
 async def test_a_receipt_of_a_scope_on_content_shards_is_not_stamped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    def receipt(erasure_id: str, org: str, scope_type: str) -> dict[str, Any]:
+        census_row = '{"loom.memory": 0}'
+        fields = {"purge": True, "census": census_row, "written": 0}
+        return {"id": erasure_id, "org": org, "scope_type": scope_type, **fields}
+
+    receipts = [
+        receipt("e1", "acme", "user_id"),
+        receipt("e2", "acme", "namespace"),
+        receipt("e3", "acme", "session"),
+        receipt("e4", "other", "user_id"),
+    ]
     asked: list[set[str]] = []
+    stamped: list[list[str]] = []
 
     async def placed_orgs(orgs: Any) -> set[str]:
         asked.append(set(orgs))
-        return {"acme"}
+        return {"acme"} & set(orgs)
 
-    monkeypatch.setattr(content_erasure, "orgs_on_shards", placed_orgs)
+    async def work_refused() -> list[str]:
+        return []
+
+    async def unstamped(**kw: Any) -> list[dict[str, Any]]:
+        return receipts if kw["after"] is None else []
+
+    async def stamp_storage_clear(ids: list[str], _at: Any, **_kw: Any) -> None:
+        stamped.append(ids)
+
+    monkeypatch.setattr(content_directory, "placed_orgs", placed_orgs)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(erasure_ledger, "unstamped_completed", unstamped)
+    monkeypatch.setattr(erasure_ledger, "stamp_storage_clear", stamp_storage_clear)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert await storage_clear._on_shards({"acme", "other"}) == {"acme"}
-    assert storage_clear._reaches_shards({"scope_type": "user_id"})
-    assert storage_clear._reaches_shards({"scope_type": "namespace"})
-    assert not storage_clear._reaches_shards({"scope_type": "session"})
+    # A user's and a namespace's saga of an org with a content namespace reach its shards; a
+    # session's does not, nor does any saga of an org with none.
+    assert await storage_clear.stamp(NOW, NOW, {}, ch=None) == 2
+    assert stamped == [["e3", "e4"]] and asked == [{"acme", "other"}]
     # ClickHouse alone places no content namespace and reads no directory.
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await storage_clear._on_shards({"acme"}) == set()
-    assert asked == [{"acme", "other"}]
+    stamped.clear()
+    assert await storage_clear.stamp(NOW, NOW, {}, ch=None) == 4
+    assert stamped == [["e1", "e2", "e3", "e4"]] and asked == [{"acme", "other"}]

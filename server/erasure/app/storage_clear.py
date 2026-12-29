@@ -31,7 +31,7 @@ from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any
 
-from server.core import org_registry, pg
+from server.core import content_directory, org_registry, pg
 from server.core.past_time import CLOCK_MARGIN_S
 from server.erasure.app.saga_steps import steps_for
 from server.erasure.domain.scopes import census_scope_type
@@ -39,7 +39,6 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import reclaim as reclaim_store
 from server.erasure.store.stamped import may_have_tombstoned
-from server.knowledge.app import content_erasure
 from server.workers import pass_context
 
 # Receipts read and stamped by one pair of statements.
@@ -86,7 +85,7 @@ async def _on_shards(orgs: set[str]) -> set[str]:
     alone places one, and which this read alone reaches."""
     if not orgs or not pg.enabled():
         return set()
-    return await content_erasure.orgs_on_shards(orgs)
+    return await content_directory.placed_orgs(orgs)
 
 
 def _reaches_shards(row: dict[str, Any]) -> bool:

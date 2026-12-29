@@ -1611,9 +1611,11 @@ random, then reads them back by kind under sequential consistency:
 
 - each version with a head row inserted after its namespace's watermark and up to
   `knowledge_content_recount_settle_s` before the shard's clock, by its newest head, read
-  under the decision settings: a row of its state unless it is `live`, and for an erased
-  version, or one whose newest head names `<erased>` in a person column (a scrub), a `head`
-  row for each head row below its newest;
+  under the decision settings: a row of its state unless it is `live`, and for an erased or
+  `withdrawn` version, or one whose newest head names `<erased>` in a person column (a
+  scrub), a `head` row for each head row below its newest. A withdrawn version never heads
+  its document, and an erasure of one leaves the batch's row, which names the user, below
+  its own;
 - each version that has segments but no head row, whose `content_version` falls in its
   namespace's window less the orphan lag, twice `content_writer_lease_ttl_seconds` plus the
   send bound: a batch that never reached its head insert, for which no head insert can still
@@ -1624,16 +1626,18 @@ Each table then gets one lightweight delete, with `allow_nondeterministic_mutati
 reads the run's rows of the states it takes (`census.CONTENT_MASKS`) by its key's leading
 columns, and every row of a dropped namespace's `(org_id, ns_id)`:
 
-| Table                                                        | The versions whose rows go                                      |
-| ------------------------------------------------------------ | --------------------------------------------------------------- |
-| `heads`                                                      | the head rows below the newest of an erased or scrubbed version |
-| `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                            |
-| `vectors`                                                    | superseded, erased and withdrawn                                |
-| `vector_codes`, `chunk_terms`, `postings`, `embed_queue`     | superseded, deleted, erased and withdrawn                       |
+| Table                                                        | The versions whose rows go                                                 |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `heads`                                                      | the head rows below the newest of an erased, scrubbed or withdrawn version |
+| `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                                       |
+| `vectors`                                                    | superseded, erased and withdrawn                                           |
+| `vector_codes`, `chunk_terms`, `postings`, `embed_queue`     | superseded, deleted, erased and withdrawn                                  |
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
 its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
-chunk terms and postings it writes again. Every other table loses rows only with a dropped
+chunk terms and postings it writes again. A delete that takes deleted versions leaves each
+one whose newest head is `live` again when the delete reads it: a restore since the run
+staged it wrote those rows again. Every other table loses rows only with a dropped
 namespace: term counts, centres, access groups and bitmaps hold no document, an original's
 rows are shared by every upload of its bytes, and a head row names no sync entry. The
 deletes on `heads`, `vectors` and `chunk_terms` run with `lightweight_delete_mode =
@@ -1669,21 +1673,26 @@ refuses every row they remove, and the erasure, head or drop that ended them was
 The compaction pass (`server/erasure/app/content_compaction.py`, the `content_compaction`
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once an
 `erasure_compaction_interval_hours`: the worker looks every 10 minutes and keeps the last
-pass's start in its cursor. A pass runs within `content_compaction_pass_seconds`, and a run
-of a shard works on the namespaces the masking pass does:
+pass's start in its cursor, with the shards whose run failed, which each look runs again
+until their run goes through. A pass runs within `content_compaction_pass_seconds`, and a
+run of a shard works on the namespaces the masking pass does:
 
-1. The erased heads inserted after the namespace's `evidence` watermark and more than
-   `pg_erasure_evidence_hours` before the shard's clock are staged in `pass_sets` and
-   deleted by one delete on `heads`. A version whose erased head is its only head row loses
-   it; one that still has earlier head rows, read under the decision settings, loses those
-   and keeps its erased head for the next run, so an erased head never leaves while a row
-   that holds the version's key could become its head again. The watermark then advances to
-   the window's end, or to just below the earliest erased head left.
-2. Each slice with a version erased after its `compaction` watermark and up to its
-   `masking` watermark, below which the masking pass has deleted the version's code rows,
-   gets the centres of every complete generation recomputed
-   (`vector_training.recompute_slice`, [training](#training)). A slice whose training is
-   live keeps its watermark and is recomputed at the first run after its mark clears.
+1. Each slice with a version erased after its `compaction` watermark and up to its `masking`
+   watermark, below which the masking pass has deleted the version's code rows, gets the
+   centres of every complete generation recomputed (`vector_training.recompute_slice`,
+   [training](#training)). A slice whose training is live keeps its watermark and is
+   recomputed at the first run after its mark clears.
+2. The erased heads inserted after the namespace's `evidence` watermark, more than
+   `pg_erasure_evidence_hours` before the shard's clock, and up to its `compaction`
+   watermark and the earliest head time a masking run can still stage from (its `masking`
+   watermark, or a training's earlier one that no run has started from), are staged in
+   `pass_sets` and deleted by one delete on `heads`. Step 1 and the masking pass find an
+   erased version only through its erased head, and both have read every one below that
+   bound. A version whose erased head is its only head row loses it; one that still has
+   earlier head rows, read under the decision settings, loses those and keeps its erased
+   head for the next run, so an erased head never leaves while a row that holds the
+   version's key could become its head again. The watermark then advances to the window's
+   end, or to just below the earliest erased head left.
 3. The access groups that no head row referenced at this run and at the namespace's newest
    record at least a day old ([access groups](#access-groups)) are deleted with their
    members under the writer leases of the namespace's buckets on the shard, each handed over
@@ -1703,9 +1712,10 @@ of a shard works on the namespaces the masking pass does:
 5. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
 
 Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
-leaves its watermarks, and the next one repeats what it had not finished. The deletes on
-`heads`, `access_groups` and `access_members` and the patched rewrites run under the
-housekeeping path `content.compaction` of the governance journal.
+leaves its watermarks, and the next one repeats what it had not finished. The delete on
+`heads` and the patched rewrites run under the housekeeping path `content.compaction` of the
+governance journal, and the deletes on `access_groups` and `access_members` under
+`knowledge.group_deletion`.
 
 A replica's filesystem cache can keep a replaced part's segments until it evicts them, and
 the pass clears no cache key, so under the Postgres authority an erasure whose scope reaches

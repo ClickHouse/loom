@@ -8,7 +8,8 @@ A masking run stages the keys its deletes name in `pass_sets` under its run numb
 INSERT … SELECT, then sends one lightweight delete per table that reads them back by kind
 (`mask`). Each delete reads its subquery while it applies, so it runs with
 `allow_nondeterministic_mutations`, and nothing changes the run's rows until every delete
-has returned and the run's partition is dropped (`drop_run`).
+has returned and the run's partition is dropped (`drop_run`). A delete that takes deleted
+versions reads their heads then too, and leaves those a restore made live again.
 """
 
 from __future__ import annotations
@@ -36,6 +37,9 @@ EVIDENCE: Final = "evidence"
 # a dropped namespace whose every row goes.
 HEAD: Final = "head"
 DROPPING: Final = "dropping"
+# The one ended state a head change takes back: `knowledge.restore` makes a deleted version
+# live again and writes its code rows, chunk terms and postings again.
+DELETED: Final = "deleted"
 
 # The tables a masking delete reads by kind, by name on the shard, and the states each
 # takes.
@@ -62,7 +66,8 @@ _COLUMNS = "org_id, ns_id, run, kind, doc_key, content_version, head_version, or
 # A run's keys, in one insert:
 # - each version with a head row inserted in its namespace's window, by its newest head read
 #   under the decision settings: one row of its state unless it is live, and one row of each
-#   head row below the newest of an erased or scrubbed version;
+#   head row below the newest of an erased, scrubbed or withdrawn version (a withdrawn one
+#   never heads its document, and its erasure leaves the batch's row below its own);
 # - each version whose segments its namespace's orphan window holds and that has no head
 #   row: a batch that never reached its head insert, which no head insert can still land
 #   for, staged as `withdrawn`, as its closing record would end it;
@@ -88,7 +93,7 @@ FROM (
 )
 ARRAY JOIN arrayConcat(
     if(newest = 'live', [], [(newest, toUInt64(0))]),
-    if(newest = 'erased' OR scrubbed,
+    if(newest IN ('erased', 'withdrawn') OR scrubbed,
        arrayMap(v -> ('{HEAD}', v), arrayFilter(v -> v < top, versions)), [])
 ) AS staged
 UNION ALL
@@ -106,6 +111,15 @@ UNION ALL
 SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', ''
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
+# The run's deleted versions whose newest head is live again when a delete reads them: a
+# restore since the run staged them wrote their rows again, which the delete leaves.
+_RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
+    SELECT org_id, ns_id, doc_key, content_version FROM heads
+    WHERE (org_id, ns_id, doc_key, content_version) IN (
+        SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
+        WHERE run = {{run:UInt64}} AND kind = '{DELETED}')
+    GROUP BY org_id, ns_id, doc_key, content_version
+    HAVING toString(argMax(state, head_version)) = 'live')"""
 _STAGED = (
     "/* content:masking_staged */ SELECT kind, count() AS n FROM pass_sets "
     "WHERE run = {run:UInt64} GROUP BY kind"
@@ -142,25 +156,28 @@ def _key(table: str) -> tuple[str, str]:
 
 
 def mask_sql(table: str, states: Collection[str], dropping: bool) -> str:
-    """The run's one delete on `table`: the rows of the staged versions of `states`, and
-    with `dropping` every row of the run's dropped namespaces."""
+    """The run's one delete on `table`: the rows of the staged versions of `states`, but
+    those of a deleted version restored since, and with `dropping` every row of the run's
+    dropped namespaces."""
     terms = []
     if states:
         key, read = _key(table)
-        terms.append(
-            f"{key} IN (SELECT {read} FROM pass_sets WHERE run = {{run:UInt64}} "
-            "AND kind IN {states:Array(String)})"
-        )
+        staged = "run = {run:UInt64} AND kind IN {states:Array(String)}"
+        if DELETED in states:
+            staged += f" AND {_RESTORED}"
+        terms.append(f"{key} IN (SELECT {read} FROM pass_sets WHERE {staged})")
     if dropping:
         terms.append(_DROPPING_PAIRS)
     if not terms:
         raise ValueError(f"a masking delete on {table} names no rows")
-    options = "allow_nondeterministic_mutations = 1"
-    if table in PATCHED:
-        options += ", lightweight_delete_mode = 'lightweight_update_force'"
-    return (
-        f"/* content:masking */ DELETE FROM {table} WHERE {' OR '.join(terms)} SETTINGS {options}"
-    )
+    return f"/* content:masking */ DELETE FROM {table} WHERE {' OR '.join(terms)}"
+
+
+def mask_settings(table: str) -> dict[str, Any]:
+    """A masking delete's settings: its subquery reads the run's rows while it applies, and
+    on a table of `PATCHED` it writes a patch part."""
+    patch = ch.SHARD_PATCH_DELETE if table in PATCHED else {}
+    return {"allow_nondeterministic_mutations": 1, **patch}
 
 
 @dataclass(frozen=True)
@@ -259,6 +276,8 @@ async def stage(
     # Every head row of a version written in an orphan window is inserted after the version
     # was written; the lag covers the writer's clock against the shard's.
     headed_since = datetime.fromtimestamp(max(0.0, orphans_from / 1e9 - orphan_lag_s), UTC)
+    # A retry selects again what a cut attempt left: a deduplication token, which names each
+    # block by its index, would drop the retry's first blocks whatever they hold.
     await c.execute(
         _STAGE,
         {
@@ -274,6 +293,7 @@ async def stage(
             "headed_since": headed_since,
             "dropping": sorted(dropping),
         },
+        dedup=False,
     )
 
 
@@ -290,7 +310,7 @@ async def mask(
     table of `PATCHED`, a mask every replica has applied on any other."""
     sql = mask_sql(table, states, dropping)
     with governance_journal.not_journalled("content.masking"):
-        await c.execute(sql, {"run": run, "states": sorted(states)})
+        await c.execute(sql, {"run": run, "states": sorted(states)}, settings=mask_settings(table))
 
 
 def new_run() -> int:
@@ -499,7 +519,7 @@ async def stage_erased_heads(
     if not spans:
         return {}
     params = _spans(spans)
-    await c.execute(_ERASED_HEADS, {**params, "run": run})
+    await c.execute(_ERASED_HEADS, {**params, "run": run}, dedup=False)
     rows = await c.query_all(_ERASED_LEFT, params)
     return {(int(r["org_id"]), int(r["ns_id"])): utc(r["erased_at"]) for r in rows}
 
@@ -515,4 +535,8 @@ async def erased_in(c: ch.ContentShardClient, spans: Sequence[Span]) -> set[tupl
 async def delete_heads(c: ch.ContentShardClient, run: int) -> None:
     """The compaction run's one delete on `heads`: the head rows it staged."""
     with governance_journal.not_journalled("content.compaction"):
-        await c.execute(mask_sql("heads", (HEAD,), False), {"run": run, "states": [HEAD]})
+        await c.execute(
+            mask_sql("heads", (HEAD,), False),
+            {"run": run, "states": [HEAD]},
+            settings=mask_settings("heads"),
+        )

@@ -14,7 +14,8 @@ Each run of a shard, on its writer service:
    ago, by their newest head; the headless versions of a batch that never reached its head
    insert, once no head insert can land for them; and the dropped namespaces;
 3. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
-   dropped namespace), each reading the run's keys by kind;
+   dropped namespace), each reading the run's keys by kind, but a deleted version a restore
+   made live again since;
 4. once every delete has returned, deletes each dropped namespace's batch logs and lease
    rows and turns its `placement` row `dropped`, drops the run's partition, and only then
    advances the watermarks.
@@ -33,7 +34,7 @@ import math
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -66,15 +67,7 @@ class Result:
     held: int = 0
 
     def as_dict(self) -> dict[str, int]:
-        return {
-            "shards": self.shards,
-            "namespaces": self.namespaces,
-            "staged": self.staged,
-            "deletes": self.deletes,
-            "dropped": self.dropped,
-            "training": self.training,
-            "held": self.held,
-        }
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -167,6 +160,22 @@ async def placements(c: ch.ContentShardClient) -> Placements:
     return Placements(active, held, dropped)
 
 
+def starts_from(
+    marks: dict[tuple[int, int, str], store.Mark], key: tuple[int, int], *, held: bool = False
+) -> tuple[datetime, UUID]:
+    """Where a masking run of namespace `key` starts, and the nonce its watermark row keeps:
+    its watermark, or, unless a live training holds the namespace (`held`), the earlier one
+    a training recorded when it began that no run has started from yet, with that training's
+    nonce, so no later run goes back again. Unheld, the earliest head time a run of the
+    namespace can still stage."""
+    own = marks.get((*key, MASKING))
+    since, nonce = (own.watermark, own.nonce) if own is not None else (EPOCH, NO_NONCE)
+    training = marks.get((*key, TRAINING))
+    if not held and training is not None and training.nonce != nonce:
+        return min(since, training.watermark), training.nonce
+    return since, nonce
+
+
 async def _window(
     c: ch.ContentShardClient,
     shard_id: int,
@@ -174,23 +183,16 @@ async def _window(
     marks: dict[tuple[int, int, str], store.Mark],
     lag_ns: int,
 ) -> _Masked:
-    """`entry`'s window from its watermark, held by a live training mark, or widened back to
-    the watermark a training recorded when it began, which the first run after the mark
-    clears consumes."""
+    """`entry`'s window from where its run starts (`starts_from`), which a live training
+    mark keeps from advancing."""
     key = (entry.org_id, entry.ns_id)
-    own = marks.get((*key, MASKING))
     training = marks.get((*key, TRAINING))
-    since = own.watermark if own is not None else EPOCH
-    nonce = own.nonce if own is not None else NO_NONCE
-    advance = True
-    if training is not None:
-        live = not training.cleared and await vector_training.live_training(c, entry, shard_id)
-        if live:
-            advance = False
-        elif training.nonce != nonce:
-            since, nonce = min(since, training.watermark), training.nonce
+    live = False
+    if training is not None and not training.cleared:
+        live = await vector_training.live_training(c, entry, shard_id) is not None
+    since, nonce = starts_from(marks, key, held=live)
     window = Window(entry.org_id, entry.ns_id, since, max(0, _ns(since) - lag_ns))
-    return _Masked(entry, window, advance, nonce)
+    return _Masked(entry, window, not live, nonce)
 
 
 async def mask_shard(shard_id: int, result: Result) -> None:

@@ -323,15 +323,6 @@ async def insert_record(client: ch.ContentShardClient, rows: Sequence[Mapping[st
         await client.insert("pass_sets", [dict(r) for r in rows])
 
 
-async def drop_record(client: ch.ContentShardClient, run: int) -> None:
-    """Drop the partition of `pass_sets` that record `run` wrote, which is not a mutation. A
-    partition id is the run number, which a statement cannot bind: it is an int, written
-    in."""
-    await client.execute(
-        f"/* content:access_record_done */ ALTER TABLE pass_sets DROP PARTITION {int(run)}"
-    )
-
-
 async def indexes_of(
     client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
 ) -> set[int]:

@@ -29,12 +29,12 @@ from server.workers import pass_context
 
 async def run(
     c: ch.ContentShardClient, shard_id: int, entries: Sequence[Entry], now: datetime, run: int
-) -> int:
+) -> tuple[int, set[int]]:
     """For each of `entries`, delete the groups its newest record at least a day before
     `now` (the shard's clock) found unreferenced that no head row references now, then
     record under run `run` the groups no head row references now, up to
-    `content_compaction_group_page` a namespace; the records read leave with their
-    partitions. The groups deleted."""
+    `content_compaction_group_page` a namespace. The groups deleted, and the runs of the
+    records read, whose partitions the caller drops."""
     records = await access_groups.records(c, now - access_groups.PASSES_APART)
     limit = settings.content_compaction_group_page
     deleted = 0
@@ -49,9 +49,7 @@ async def run(
             *key, run, found, org=entry.org, namespace=entry.namespace
         )
     await access_groups.insert_record(c, rows)
-    for record in sorted(set(records.values())):
-        await access_groups.drop_record(c, record)
-    return deleted
+    return deleted, set(records.values())
 
 
 async def _delete_unreferenced(

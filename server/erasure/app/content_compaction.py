@@ -5,23 +5,25 @@ masking pass (`content_masking`): ClickHouse-only and Loom Lite never import thi
 A pass runs once an `erasure_compaction_interval_hours`. Each run of a shard, on its writer
 service, over the namespaces the masking pass works on:
 
-1. The erased heads past `pg_erasure_evidence_hours`, inserted since each namespace's
-   `evidence` watermark, leave in one delete on `heads` that reads them from `pass_sets`:
-   a version whose erased head is its only head row loses it, and one that still has
-   earlier rows loses those, and keeps its erased head for the next run, so an erased head
-   never leaves while a row that holds the version's key could become its head again. The
-   run's partition is dropped, then the watermark advances to the window's end, or to just
-   below the earliest erased head left.
-2. Each slice with a version erased since its `compaction` watermark, up to its masking
+1. Each slice with a version erased since its `compaction` watermark, up to its masking
    watermark, below which the masking pass has deleted the erased versions' code rows, gets
    its centres recomputed (`vector_training.recompute_slice`). A slice whose training is
    live keeps its watermark, so the first run after its mark clears recomputes it.
+2. The erased heads past `pg_erasure_evidence_hours`, inserted since each namespace's
+   `evidence` watermark and up to its `compaction` watermark and the earliest head time a
+   masking run can still stage from (`content_masking.starts_from`), leave in one delete on
+   `heads` that reads them from `pass_sets`: step 1 and the masking pass find an erased
+   version only through its erased head. A version whose erased head is its only head row
+   loses it, and one that still has earlier rows loses those, and keeps its erased head for
+   the next run, so an erased head never leaves while a row that holds the version's key
+   could become its head again. The run's partition is dropped, then the watermark advances
+   to the window's end, or to just below the earliest erased head left.
 3. A group that no head row referenced at this run and at one at least a day before
    (`access_groups.unreferenced`) is deleted with its members under the writer leases of
    the namespace's buckets on the shard, handed over on request, and every bitmap that
    holds its index is rebuilt (`vector_codes.rebuild_bitmaps`) before they are released.
-   The groups no head row references now are recorded for a later run; the record a run
-   read leaves with its partition.
+   The groups no head row references now are recorded for a later run; the records the run
+   read leave with their partitions.
 4. Every table with masked parts, but the sealed ones, whose masked rows merges remove,
    takes `APPLY DELETED MASK`; a table with patch parts (`heads`, `vectors`,
    `chunk_terms`) takes `DELETE WHERE _row_exists = 0` over the parts they may mask,
@@ -35,16 +37,24 @@ A run cut short leaves its watermarks: the next one repeats what it had not fini
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from itertools import batched
+from typing import Any
 
 from server.core import ch, content_directory
 from server.core.content_directory import Entry
-from server.erasure.app.content_masking import EPOCH, NO_NONCE, placements, within
+from server.erasure.app.content_masking import EPOCH, NO_NONCE, placements, starts_from, within
 from server.erasure.store import content_passes as store
-from server.erasure.store.content_passes import COMPACTION, EVIDENCE, HEAD, MASKING, Span
+from server.erasure.store.content_passes import (
+    COMPACTION,
+    EVIDENCE,
+    HEAD,
+    MASKING,
+    TRAINING,
+    Span,
+)
 from server.knowledge.app import group_deletion, vector_codes_merge, vector_training
 from server.settings import settings
 from server.workers import pass_context
@@ -60,45 +70,39 @@ _BELOW = timedelta(milliseconds=1)
 class Result:
     shards: int = 0
     namespaces: int = 0
-    # Head rows deleted: erased heads past their evidence window and the rows below them.
-    heads: int = 0
     # Slices whose centres were recomputed, and those a live training held.
     centres: int = 0
     training: int = 0
+    # Head rows deleted: erased heads past their evidence window and the rows below them.
+    heads: int = 0
     # Access groups deleted with their members.
     groups: int = 0
     # Tables rewritten, the statements that rewrote them and the code partitions merged.
     tables: int = 0
     statements: int = 0
     merged: int = 0
+    # The shards whose run failed, which the worker runs again at its next look.
+    failed: list[int] = field(default_factory=list)
 
-    def as_dict(self) -> dict[str, int]:
-        return {
-            "shards": self.shards,
-            "namespaces": self.namespaces,
-            "heads": self.heads,
-            "centres": self.centres,
-            "training": self.training,
-            "groups": self.groups,
-            "tables": self.tables,
-            "statements": self.statements,
-            "merged": self.merged,
-        }
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
-async def run(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+async def run(only: Collection[int] | None = None) -> Result:
+    """One pass over every registered content shard, or over those of `only`."""
     result = Result()
-    if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
-    for shard_id in shards:
+    shards = set((await content_directory.registry()).shards)
+    if only is not None:
+        shards &= set(only)
+    for shard_id in sorted(shards):
         pass_context.check_stop()
         try:
             await compact_shard(shard_id, result)
             result.shards += 1
         except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
-            log.warning("content compaction: shard %d left for the next pass: %s", shard_id, e)
+            log.warning("content compaction: shard %d left for the next look: %s", shard_id, e)
             pass_context.note_failure(e, f"content shard {shard_id}")
+            result.failed.append(shard_id)
     return result
 
 
@@ -110,11 +114,11 @@ async def compact_shard(shard_id: int, result: Result) -> None:
     entries = found.unheld()
     if entries:
         result.namespaces += len(entries)
-        marks = await store.marks(c, [MASKING, COMPACTION, EVIDENCE])
+        marks = await store.marks(c, [MASKING, TRAINING, COMPACTION, EVIDENCE])
         now = await store.now(c)
+        compacted = await _centres(c, shard_id, entries, marks, result)
         before = now - timedelta(hours=settings.pg_erasure_evidence_hours)
-        await _erased_heads(c, entries, marks, before, result)
-        await _centres(c, shard_id, entries, marks, result)
+        await _erased_heads(c, entries, marks, compacted, before, result)
         await _groups(c, shard_id, entries, now, result)
     await _rewrite(c, result)
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
@@ -130,20 +134,55 @@ def _mark(entry: Entry, pass_: str, watermark: datetime) -> dict[str, object]:
     return store.mark_row(entry.org_id, entry.ns_id, names, pass_, watermark, NO_NONCE)
 
 
+async def _centres(
+    c: ch.ContentShardClient,
+    shard_id: int,
+    entries: Sequence[Entry],
+    marks: dict[tuple[int, int, str], store.Mark],
+    result: Result,
+) -> dict[tuple[int, int], datetime]:
+    """Step 1: the slices with a version erased after their `compaction` watermark and up
+    to their masking watermark. Each namespace's `compaction` watermark after the step."""
+    compacted = {(e.org_id, e.ns_id): _since(marks, e, COMPACTION) for e in entries}
+    spans = {}
+    for e in entries:
+        key = (e.org_id, e.ns_id)
+        if compacted[key] < (masked := _since(marks, e, MASKING)):
+            spans[key] = (e, Span(e.org_id, e.ns_id, compacted[key], masked))
+    erased = await store.erased_in(c, [s for _, s in spans.values()])
+    done = []
+    for key, (entry, span) in spans.items():
+        if key in erased:
+            pass_context.check_stop()
+            with within():
+                recomputed = await vector_training.recompute_slice(c, entry, shard_id)
+            if not recomputed:
+                result.training += 1
+                continue
+            result.centres += 1
+        done.append(_mark(entry, COMPACTION, span.upto))
+        compacted[key] = span.upto
+    await store.write_marks(c, done)
+    return compacted
+
+
 async def _erased_heads(
     c: ch.ContentShardClient,
     entries: Sequence[Entry],
     marks: dict[tuple[int, int, str], store.Mark],
+    compacted: dict[tuple[int, int], datetime],
     before: datetime,
     result: Result,
 ) -> None:
-    """Step 1: the erased heads inserted after each namespace's `evidence` watermark and
-    up to `before`."""
-    spans = {
-        (e.org_id, e.ns_id): (e, Span(e.org_id, e.ns_id, since, before))
-        for e in entries
-        if (since := _since(marks, e, EVIDENCE)) < before
-    }
+    """Step 2: the erased heads inserted after each namespace's `evidence` watermark and up
+    to `before`, its `compaction` watermark (`compacted`) and the earliest head time its
+    masking runs can still stage, so step 1 and the masking pass have read each of them."""
+    spans = {}
+    for e in entries:
+        key = (e.org_id, e.ns_id)
+        upto = min(before, compacted[key], starts_from(marks, key)[0])
+        if (since := _since(marks, e, EVIDENCE)) < upto:
+            spans[key] = (e, Span(e.org_id, e.ns_id, since, upto))
     if not spans:
         return
     run = store.new_run()
@@ -165,42 +204,16 @@ async def _erased_heads(
     )
 
 
-async def _centres(
-    c: ch.ContentShardClient,
-    shard_id: int,
-    entries: Sequence[Entry],
-    marks: dict[tuple[int, int, str], store.Mark],
-    result: Result,
-) -> None:
-    """Step 2: the slices with a version erased after their `compaction` watermark and up
-    to their masking watermark."""
-    spans = {
-        (e.org_id, e.ns_id): (e, Span(e.org_id, e.ns_id, since, masked))
-        for e in entries
-        if (since := _since(marks, e, COMPACTION)) < (masked := _since(marks, e, MASKING))
-    }
-    erased = await store.erased_in(c, [s for _, s in spans.values()])
-    done = []
-    for key, (entry, span) in spans.items():
-        if key in erased:
-            pass_context.check_stop()
-            with within():
-                recomputed = await vector_training.recompute_slice(c, entry, shard_id)
-            if not recomputed:
-                result.training += 1
-                continue
-            result.centres += 1
-        done.append(_mark(entry, COMPACTION, span.upto))
-    await store.write_marks(c, done)
-
-
 async def _groups(
     c: ch.ContentShardClient, shard_id: int, entries: Sequence[Entry], now: datetime, result: Result
 ) -> None:
     """Step 3: the unreferenced groups, under a run number of their own, whose partition
-    holds the record a later run reads."""
+    holds the record a later run reads; the partitions of the records it read are dropped."""
     with within():
-        result.groups += await group_deletion.run(c, shard_id, entries, now, store.new_run())
+        deleted, read = await group_deletion.run(c, shard_id, entries, now, store.new_run())
+    for record in sorted(read):
+        await store.drop_run(c, record)
+    result.groups += deleted
 
 
 async def _rewrite(c: ch.ContentShardClient, result: Result) -> None:
@@ -209,14 +222,17 @@ async def _rewrite(c: ch.ContentShardClient, result: Result) -> None:
         if found.table not in store.DROPPED or found.table in store.SEALED:
             continue
         pass_context.check_stop()
+        sent = 0
         if found.patched and found.table in store.PATCHED:
             parts = await store.patched_parts(c, found.table)
             for batch in batched(parts, settings.content_compaction_part_batch):
                 with within():
                     await store.rewrite_patched(c, found.table, batch)
-                result.statements += 1
+                sent += 1
         if found.masked:
             with within():
                 await store.apply_mask(c, found.table)
-            result.statements += 1
-        result.tables += 1
+            sent += 1
+        if sent:
+            result.tables += 1
+            result.statements += sent

@@ -1,14 +1,16 @@
 """The compaction pass on content shards (`server.erasure.app.content_compaction`). Postgres
 authority only: only content shards hold its rows. It holds no lease of its own.
 
-The worker looks every 10 minutes, and a pass starts once
-`erasure_compaction_interval_hours` after the start of the last one that went through every
-shard: the cursor on its status row holds that start, so the next lease holder keeps the
-interval. A pass cut short leaves the cursor as it was, and the next look starts again.
+The worker looks every 10 minutes, and a pass over every shard starts once
+`erasure_compaction_interval_hours` after the last one started. The cursor on its status row
+holds that start and the shards whose run failed, so the next lease holder keeps both: each
+look runs the failed shards again until their run goes through. A pass cut short leaves the
+cursor as it was, and the next look starts again.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -24,20 +26,26 @@ async def run_pass() -> dict[str, Any]:
 
     with record_pass(WORKER) as rec:
         now = int(time.time())
-        last = _last_start()
-        if now - last < settings.erasure_compaction_interval_hours * 3600:
+        started, failed = _cursor()
+        due = now - started >= settings.erasure_compaction_interval_hours * 3600
+        if not due and not failed:
             pass_context.mark_idle()
-            rec.outcome = {"last_pass_started": last}
+            rec.outcome = {"last_pass_started": started}
             return rec.outcome
-        result = await content_compaction.run()
-        pass_context.set_cursor(str(now))
+        result = await content_compaction.run(None if due else failed)
+        if due:
+            started = now
+        pass_context.set_cursor(json.dumps({"started": started, "failed": result.failed}))
         rec.outcome = result.as_dict()
     return rec.outcome
 
 
-def _last_start() -> int:
-    """When the last pass started, Unix seconds; 0 before the first."""
+def _cursor() -> tuple[int, list[int]]:
+    """When the last pass over every shard started, Unix seconds (0 before the first), and
+    the shards whose run failed since."""
     try:
-        return int(pass_context.resume_cursor() or 0)
-    except ValueError:
-        return 0
+        started = int(pass_context.resume_key("started") or 0)
+        failed = [int(s) for s in pass_context.resume_key("failed") or ()]
+    except (TypeError, ValueError):
+        return 0, []
+    return started, failed

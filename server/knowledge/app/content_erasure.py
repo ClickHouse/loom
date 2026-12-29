@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from server.auth.grant_claims import account_change
@@ -76,11 +76,6 @@ async def held_namespaces(org: str, namespaces: Sequence[str]) -> set[str]:
             conn, org, sorted({owners.get(ns, ns) for ns in namespaces})
         )
     return {ns for ns in namespaces if owners.get(ns, ns) in held}
-
-
-async def orgs_on_shards(orgs: Collection[str]) -> set[str]:
-    """Those of `orgs` with a content namespace, whose erasures reach content shards."""
-    return await content_directory.placed_orgs(orgs)
 
 
 # -- the user step -----------------------------------------------------------------------
