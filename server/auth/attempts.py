@@ -148,6 +148,12 @@ async def admit_all(gates: list[tuple[Attempts, str]]) -> bool:
         return await _admit(gates, released=False) is not None
 
 
+def known_over(gate: Attempts, key: str) -> bool:
+    """Whether this process saw `key` over `gate`'s limit in the last `_KNOWN_OVER_S`: after
+    an admission was refused, whether that gate refused it."""
+    return _known_over.get((gate.kind, _digest(key)), 0.0) > _clock()
+
+
 async def admit(gates: list[tuple[Attempts, str]]) -> Admission | None:
     """Record one attempt that counts as a failure until `release`d (a
     sign-in) under every (limit, key) and say whether it may go on. As in

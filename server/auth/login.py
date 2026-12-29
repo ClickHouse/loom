@@ -505,16 +505,16 @@ def session_refused(e: OAuthError, *, unfinished: str, resend: bool) -> HTTPExce
     """The answer of a password sign-in or a sign-up whose session was not issued
     (`oauth.password_session`): 429 `RATE_LIMITED` past a session limit, with its
     `Retry-After` and, when sending the request again cannot work (`resend` false),
-    `unfinished`, what the person does next; 503 `AUTH_UNAVAILABLE` with `unfinished` when
-    it could not be issued, with a `Retry-After` when `resend`; else 401 `AUTH_INVALID`
-    saying why the account signs in to nothing now (its tokens revoked, the provisioning
-    policy, an org the registry stopped admitting)."""
+    `unfinished`, what the person does next, and `retryable: false`; 503 `AUTH_UNAVAILABLE`
+    with `unfinished` when it could not be issued, with a `Retry-After` when `resend`; else
+    401 `AUTH_INVALID` saying why the account signs in to nothing now (its tokens revoked,
+    the provisioning policy, an org the registry stopped admitting)."""
     if e.status_code == 429:
-        said = e.description if resend else unfinished
+        limited: dict[str, Any] = {"code": "RATE_LIMITED", "message": e.description}
+        if not resend:
+            limited = {"code": "RATE_LIMITED", "message": unfinished, "retryable": False}
         return HTTPException(
-            status_code=429,
-            detail={"code": "RATE_LIMITED", "message": said},
-            headers={"Retry-After": e.headers["Retry-After"]},
+            status_code=429, detail=limited, headers={"Retry-After": e.headers["Retry-After"]}
         )
     if e.status_code == 503:
         if not resend:

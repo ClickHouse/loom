@@ -8,6 +8,7 @@ for the account it creates. Against the in-memory store."""
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server.auth import (
+    device,
     login,
     oauth,
     org_connections,
@@ -25,7 +27,7 @@ from server.auth import (
     self_signup,
     sign_in_client,
 )
-from server.auth.attempts import Attempts
+from server.auth.attempts import Attempts, Busy
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.reader_identity import reader_subject, signed_in_subject
 from server.auth.sessions import is_primary_session
@@ -381,43 +383,93 @@ def _limits(monkeypatch: pytest.MonkeyPatch, *, account: int = 20, address: int 
     )
 
 
-def _throttled(r: httpx.Response) -> str:
+_SIGN_UP_LATER = (
+    "the account was created, but its sign-in did not finish; sign in with your email and"
+    " password later"
+)
+
+
+def _throttled(r: httpx.Response, retry_after: str = "3600") -> dict[str, Any]:
     assert r.status_code == 429, r.text
-    assert r.headers["retry-after"] == "3600"
-    detail = r.json()["detail"]
+    assert r.headers["retry-after"] == retry_after
+    detail = dict(r.json()["detail"])
     assert detail["code"] == "RATE_LIMITED"
-    return str(detail["message"])
+    return detail
+
+
+@pytest.fixture()
+def refusals_logged(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Any:
+    """The refusal warnings, each kind logged afresh."""
+    monkeypatch.setattr(oauth, "_refused_logged_at", {})
+    caplog.set_level(logging.WARNING, logger=oauth.log.name)
+    return lambda: [r.getMessage() for r in caplog.records if "too many sign-in" in r.getMessage()]
 
 
 def test_an_account_starts_a_bounded_number_of_sessions_an_hour(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, refusals_logged: Any
 ) -> None:
     """Fails when a loop of good sign-ins of one account starts a session each: every
     session holds a sign-in state key for 30 days, and the store holds a bounded number."""
     _limits(monkeypatch, account=2)
     c = _client()
     assert _sign_in(c).status_code == 200 and _sign_in(c).status_code == 200
-    message = _throttled(_sign_in(c))
+    message = _throttled(_sign_in(c))["message"]
     assert message == "Too many sign-ins for this account or from this address; try again later."
     assert len(world["store"].refresh) == 2
     assert [n for n, _ in world["events"]] == ["auth.password_signin"] * 2
+    assert refusals_logged() == [
+        "oauth: too many sign-in sessions for ana@example.com in org acme; refused"
+    ]
     # Another account from the same address is under its own limit.
     assert _sign_in(c, "bo@example.com").status_code == 200
 
 
 def test_an_address_starts_a_bounded_number_of_sessions_an_hour(
-    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+    world: dict[str, Any],
+    signups: _NoAccountsYet,
+    monkeypatch: pytest.MonkeyPatch,
+    refusals_logged: Any,
 ) -> None:
     """Fails when an address that signs in to many accounts, or signs many up, starts a
-    session each. A sign-up past it keeps its account and is told to sign in."""
+    session each. A sign-up past it keeps its account and is told to sign in later, not to
+    send the sign-up again, which finds the name claimed."""
     _limits(monkeypatch, address=2)
     c = _client()
     assert _sign_in(c).status_code == 200
     assert _sign_in(c, "bo@example.com").status_code == 200
-    _throttled(_sign_in(c, "cy@example.com"))
-    assert _throttled(_sign_up(c)).startswith("the account was created")
+    assert _throttled(_sign_in(c, "cy@example.com"))["retryable"] is True
+    assert refusals_logged() == ["oauth: too many sign-in sessions from testclient; refused"]
+    detail = _throttled(_sign_up(c))
+    assert (detail["message"], detail["retryable"]) == (_SIGN_UP_LATER, False)
     assert "loom.namespaces" in signups.inserts
     assert len(world["store"].refresh) == 2
+
+
+async def _busy(*_a: Any, **_k: Any) -> bool:
+    raise Busy
+
+
+async def _unread(*_a: Any, **_k: Any) -> bool:
+    raise RuntimeError("auth_attempts is away")
+
+
+def test_a_busy_process_asks_a_sign_in_to_wait_a_second(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "admit_all", _busy)
+    detail = _throttled(_sign_in(_client()), retry_after="1")
+    assert detail["message"] == "Too many sign-ins at once; try again in a second."
+    assert world["store"].refresh == {} and world["events"] == []
+
+
+def test_a_sign_up_a_busy_process_cannot_count_keeps_its_account_and_signs_in_later(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "admit_all", _busy)
+    detail = _throttled(_sign_up(_client()), retry_after="1")
+    assert (detail["message"], detail["retryable"]) == (_SIGN_UP_LATER, False)
+    assert "loom.namespaces" in signups.inserts
+    assert world["store"].refresh == {}
 
 
 def test_a_refused_password_or_sign_up_spends_no_session(
@@ -436,13 +488,108 @@ def test_a_refused_password_or_sign_up_spends_no_session(
 def test_unread_session_limits_issue_no_session(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def unread(*_a: Any, **_k: Any) -> bool:
-        raise RuntimeError("auth_attempts is away")
-
-    monkeypatch.setattr(oauth, "admit_all", unread)
+    monkeypatch.setattr(oauth, "admit_all", _unread)
     r = _sign_in(_client())
     assert r.status_code == 503 and r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
     assert world["store"].refresh == {} and world["events"] == []
+
+
+def test_a_sign_up_whose_session_limits_are_unread_keeps_its_account_and_gets_no_session(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "admit_all", _unread)
+    r = _sign_up(_client())
+    assert r.status_code == 503 and "retry-after" not in r.headers
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["retryable"]) == ("AUTH_UNAVAILABLE", False)
+    assert detail["message"].endswith("sign in with your email and password")
+    assert "loom.namespaces" in signups.inserts
+    assert world["store"].refresh == {} and world["events"] == []
+
+
+# ---- the authorize form and the device page count the same sessions ----
+
+_REDIRECT = "http://127.0.0.1:9999/cb"
+
+
+def _authorize(c: TestClient) -> httpx.Response:
+    """The authorize form's password sign-in of ana for a client registered just now."""
+    client_id = c.post("/oauth/register", json={"redirect_uris": [_REDIRECT]}).json()["client_id"]
+    return c.post(
+        "/oauth/authorize",
+        data={
+            "client_id": client_id,
+            "redirect_uri": _REDIRECT,
+            "code_challenge": "c" * 43,
+            "code_challenge_method": "S256",
+            "identifier": "ana@example.com",
+            "password": "pw",
+        },
+        follow_redirects=False,
+    )
+
+
+def test_the_authorize_form_starts_a_bounded_number_of_sessions_an_hour(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a loop of the authorize form and the code's exchange, with a client anyone
+    may register, starts a session each: the 21st sign-in of one account in an hour gets no
+    code."""
+    c = _client()
+    for _ in range(20):
+        assert _authorize(c).status_code == 302
+    r = _authorize(c)
+    assert (r.status_code, r.headers["retry-after"]) == (429, "3600")
+    assert r.json()["error"] == "temporarily_unavailable"
+    assert len(world["store"].records("code")) == 20
+
+
+def test_the_authorize_form_with_its_session_limits_unread_issues_no_code(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "admit_all", _unread)
+    r = _authorize(_client())
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert world["store"].records("code") == {}
+
+
+def _device_sign_in(c: TestClient) -> httpx.Response:
+    """The device page's password sign-in of ana on a device grant started just now."""
+    grant = c.post("/oauth/device_authorization", data={"client_id": device.DEVICE_CLIENT_ID})
+    user_code = grant.json()["user_code"]
+    return c.post(
+        "/oauth/device",
+        data={"user_code": user_code, "identifier": "ana@example.com", "password": "pw"},
+    )
+
+
+def _signed_in_devices(world: dict[str, Any]) -> int:
+    return sum(bool(d["subject"]) for d in world["store"].records("device").values())
+
+
+def test_the_device_page_starts_a_bounded_number_of_sessions_an_hour(
+    world: dict[str, Any],
+) -> None:
+    """Fails when device grants signed in with one account's password start a session
+    each: the 21st sign-in of one account in an hour signs no grant in."""
+    c = _client()
+    for _ in range(20):
+        assert "Approve sign-in?" in _device_sign_in(c).text
+    r = _device_sign_in(c)
+    assert (r.status_code, r.headers["retry-after"]) == (429, "3600")
+    assert "Too many sign-ins for this account or from this address" in r.text
+    assert len(world["store"].records("device")) == 21
+    assert _signed_in_devices(world) == 20
+
+
+def test_the_device_page_with_its_session_limits_unread_signs_no_grant_in(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "admit_all", _unread)
+    r = _device_sign_in(_client())
+    assert (r.status_code, r.headers["retry-after"]) == (503, "5")
+    assert "Sign-in is unavailable right now" in r.text
+    assert _signed_in_devices(world) == 0
 
 
 async def _suspended(org: str) -> None:

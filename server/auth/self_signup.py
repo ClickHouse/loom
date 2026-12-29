@@ -344,9 +344,11 @@ async def _signed_in(
                 (namespace, org, [namespace], ["writer"]), since, address=address
             )
     except oauth.OAuthError as e:
+        # A session limit that refused it refuses a sign-in from this address now too.
+        when = " later" if e.status_code == 429 else ""
         unfinished = (
             "the account was created, but its sign-in did not finish; sign in with your"
-            " email and password"
+            f" email and password{when}"
         )
         raise session_refused(e, unfinished=unfinished, resend=False) from None
     return SelfSignupOutput(

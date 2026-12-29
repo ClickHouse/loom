@@ -52,6 +52,7 @@ from server.auth.attempts import (
     admit,
     admit_all,
     client_address,
+    known_over,
     slot,
 )
 from server.auth.jwt import AuthInfo, mint_token, new_jti
@@ -622,9 +623,10 @@ async def authorize_submit(request: Request) -> Response:
     # exchange, so a revocation landing after that read postdates it. Its 60 s
     # lifetime counts from here, so the password check comes out of it.
     issued_at = int(time.time())
+    address = client_address(request)
     try:
         resolved = await resolve_user_credentials(
-            f.get("identifier", ""), f.get("password", ""), address=client_address(request), org=org
+            f.get("identifier", ""), f.get("password", ""), address=address, org=org
         )
     except LoginThrottled as e:
         raise OAuthError("temporarily_unavailable", 429, headers={"Retry-After": "900"}) from e
@@ -635,6 +637,8 @@ async def authorize_submit(request: Request) -> Response:
         await refuse_unadmitted_org(resolved[1])
     except (OrgSuspendedError, OrgNotFoundError) as e:
         raise OAuthError("access_denied", 403, description=e.message) from None
+    # Before the consent page or the code: either leads to a session.
+    await admit_password_session(resolved[1], resolved[0], address)
     if client_metadata.is_url_client(client_id):
         # A public client reads as the person: they approve what it reads before any code.
         pending = {
@@ -728,8 +732,9 @@ _starts_by_address = Attempts("oidc.start", 300, 900)
 # Callbacks that failed (cancelled, or a code the IdP would not exchange): a
 # flood of them costs audit rows and calls to the IdP.
 _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
-# Password sessions started per account and per address in an hour, whatever became of
-# them: each holds a sign-in state key for 30 days (docs/operations/sso.md), so a loop of
+# Good passwords that start a session, per account and per address in an hour, whatever
+# became of the session (`admit_password_session`, on every password sign-in and sign-up):
+# each session holds a sign-in state key for 30 days (docs/operations/sso.md), so a loop of
 # good passwords cannot fill the store.
 _password_sessions_by_account = Attempts("signin.session.account", 20, 3600)
 _password_sessions_by_address = Attempts("signin.session.address", 100, 3600)
@@ -2116,7 +2121,7 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     limits could not be read or the session could not be issued in time, which the person
     retries."""
     subject, org, namespaces, roles = identity
-    await _admit_password_session(org, subject, address)
+    await admit_password_session(org, subject, address)
     family = new_jti()
     grant: Grant = {
         "client_id": sign_in_client.CLIENT_ID,
@@ -2151,13 +2156,13 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     return done
 
 
-async def _admit_password_session(org: str, subject: str, address: str) -> None:
-    """Count a password session against its account's and its address's hourly limits, or
-    raise: 429 past either, or while this process checks as many as it takes at once; 503
-    when the counts cannot be read, so an unread limit admits nothing."""
-    gates = [(_password_sessions_by_account, f"{org}/{subject}")]
-    if address:
-        gates.append((_password_sessions_by_address, address_key(address)))
+async def admit_password_session(org: str, subject: str, address: str) -> None:
+    """Count a good password that starts a session (a dashboard sign-in, a sign-up, the
+    authorize form's, the device page's) against its account's and its client address's
+    hourly limits, or raise: 429 past either, or while this process checks as many as it
+    takes at once; 503 when the counts cannot be read, so an unread limit admits nothing."""
+    account, by_address = f"{org}/{subject}", address_key(address)
+    gates = [(_password_sessions_by_account, account), (_password_sessions_by_address, by_address)]
     try:
         admitted = await admit_all(gates)
     except Busy:
@@ -2165,15 +2170,27 @@ async def _admit_password_session(org: str, subject: str, address: str) -> None:
     except Exception as e:  # a limit that cannot be read admits no session
         log.warning("oauth: the password session limits could not be read: %r", e)
         raise _unavailable() from e
-    if not admitted:
+    if admitted:
+        return
+    if known_over(_password_sessions_by_account, account):
+        _warn_once_a_minute(
+            "account session",
+            "oauth: too many sign-in sessions for %s in org %s; refused",
+            subject,
+            org,
+        )
+    if known_over(_password_sessions_by_address, by_address):
         log_refused("session", address)
-        message = "Too many sign-ins for this account or from this address; try again later."
-        raise _sessions_throttled(message, _password_sessions_by_account.window_s)
+    message = "Too many sign-ins for this account or from this address; try again later."
+    raise _sessions_throttled(message, _password_sessions_by_account.window_s)
 
 
 def _sessions_throttled(message: str, retry_after_s: int) -> OAuthError:
     return OAuthError(
-        "slow_down", 429, description=message, headers={"Retry-After": str(retry_after_s)}
+        "temporarily_unavailable",
+        429,
+        description=message,
+        headers={"Retry-After": str(retry_after_s)},
     )
 
 

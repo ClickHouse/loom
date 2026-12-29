@@ -3630,15 +3630,22 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). The session a password sign-in or a sign-up then starts is counted
-too, whatever becomes of it, before it is issued: at most 20 an hour per account (org and
-subject) and 100 an hour per address (`oauth._admit_password_session`), since each holds a
-sign-in state key for 30 days ([sign-in state](../operations/sso.md#sign-in-state)). Past
-either a sign-in answers 429 `RATE_LIMITED` with `Retry-After: 3600`; a count that cannot be
-read issues no session (503). A refused password or sign-up spends none of it. An attempt's row carries the ClickHouse server's time, the clock
-its window is counted on: an admission the time its count read, which its release repeats,
-so the two leave the window together, and a failure recorded alone the server's time of the
-write. What a refused attempt costs is bounded per process: a key seen over its limit is
+address, per 15 minutes). A good password that starts a session is counted too, whatever
+becomes of the session, before a token, a code or a signed-in device grant is handed out: a
+dashboard sign-in, a sign-up once its account is written, the OAuth authorize form before
+its consent page or code, and the device page before its approval page. At most 20 an hour
+per account (org and subject) and 100 an hour per address (`oauth.admit_password_session`),
+since each session holds a sign-in state key for 30 days ([sign-in
+state](../operations/sso.md#sign-in-state)). Past either, a sign-in answers 429 with
+`Retry-After: 3600`: `RATE_LIMITED` from `/v1/auth/login` and a sign-up (with
+`retryable: false`, since the account exists), `temporarily_unavailable` from the authorize
+form, and the device page its form again. A count that cannot be read admits nothing (503),
+and a process too busy to count answers 429 with `Retry-After: 1`. A wrong password, or a
+sign-up refused before its account is written, spends none of it. An attempt's row carries
+the ClickHouse server's time, the clock its window is counted on: an admission the time its
+count read, which its release repeats, so the two leave the window together, and a failure
+recorded alone the server's time of the write.
+What a refused attempt costs is bounded per process: a key seen over its limit is
 refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the

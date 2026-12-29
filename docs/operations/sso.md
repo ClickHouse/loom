@@ -1520,11 +1520,12 @@ and about 1.2 GB when a flood of device grants does, since a device grant's key 
 twice a session's. An embedded deployment's Keeper runs inside the Loom server process, so
 the server carries that memory: size its host for it. A session holds one key from its
 sign-in until 30 days after its last refresh or its end, so a sign-out frees no key for 30
-days. A password sign-in to the dashboard and a self sign-up start a session too, at most
-20 an hour per account and 100 an hour per client address, whatever becomes of them, so
-in 30 days one account starts at most 14,400 and one address 72,000. Codes, device grants,
-identity-provider callback marks, MCP approvals awaiting their click, machine client
-assertions and revoked identity-provider tokens hold short-lived keys on top. A deployment
+days. A password sign-in starts a session too, on the dashboard, at self sign-up, on the
+OAuth authorize form or on the device page: together at most 20 an hour per account and 100
+an hour per client address, whatever becomes of them, so in 30 days one account starts at
+most 14,400 and one address 72,000. Codes, device grants, identity-provider callback marks,
+MCP approvals awaiting their click, machine client assertions and revoked identity-provider
+tokens hold short-lived keys on top. A deployment
 therefore holds about 2,000,000 sessions signed in, refreshed or ended in the last 30
 days, less its short-lived keys.
 
@@ -1551,10 +1552,11 @@ request the answering process served found the table full in the last 15 minutes
 sign-ins have already failed; another process may have found it full while this one shows
 nothing, so watch the count, not the flag. A flood of device sign-ins is one way there:
 the per-address limits on sign-in starts ([behind a proxy](#behind-a-proxy)) are the guard
-against it. A loop of password sign-ins with a good password is another, which the
-per-account and per-address limits on password sessions above bound; past one, a sign-in
-answers 429 `RATE_LIMITED` with `Retry-After: 3600`. Rate-limit the sign-in routes by
-network at your proxy too.
+against it. A loop of password sign-ins with a good password, in any of those four ways, is
+another, which the per-account and per-address limits on password sessions above bound;
+past one, a sign-in answers 429 with `Retry-After: 3600`: `RATE_LIMITED` from
+`/v1/auth/login` and a sign-up, `temporarily_unavailable` from the authorize form, and the
+device page its form again. Rate-limit the sign-in routes by network at your proxy too.
 
 ### Under the Postgres authority
 
@@ -1574,10 +1576,11 @@ beside the per-address limit. Past it a new device sign-in answers 429 (`slow_do
 `/v1/health` reports `oauth_signin_state_full` while the answering process was refused one
 in the last 15 minutes. Codes, sessions, browser sign-ins and the link and approval pages
 are never refused by it. A device grant lives 10 minutes, so the live device keys stay under
-twice the bound. A password session, a self sign-up's included, counts against the limits
-of its account and its client address ([above](#in-clickhouse-keeper)), so where anyone may
-sign up the sessions grow by at most 100 an hour per address. Rate-limit
-`/oauth/device_authorization` and the sign-in routes by network at your proxy.
+twice the bound. A password session, from the dashboard, a self sign-up, the authorize form
+or the device page, counts against the limits of its account and its client address
+([above](#in-clickhouse-keeper)), so where anyone may sign up the sessions grow by at most
+100 an hour per address. Rate-limit `/oauth/device_authorization` and the sign-in routes by
+network at your proxy.
 
 ## Upgrading to this build
 
