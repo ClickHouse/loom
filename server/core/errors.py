@@ -740,10 +740,11 @@ class RetentionAppliesError(ValidationError):
 class PrivateUnavailableError(LoomServerError):
     """403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the
     person's own namespace or anywhere else. `why` says what is missing: `no_person` (the
-    token is not a person's), `no_reach` (the person's own namespace is outside the token's
-    reach, or they have none), `no_sign_in` (a server without sign-in keeps nothing private)
-    or `not_addressed` (the call names no team namespace). The message names the step. Do
-    not save the note to the team instead: tell the user."""
+    token is not a person's, or is an operator's in an org other than its own), `no_reach`
+    (the person's own namespace is outside the token's reach, or they have none),
+    `no_sign_in` (a server without sign-in keeps nothing private) or `not_addressed` (the
+    call names no team namespace). The message names the step. Do not save the note to the
+    team instead: tell the user."""
 
     code = "PRIVATE_UNAVAILABLE"
     status_code = 403
@@ -1466,6 +1467,18 @@ class PreconditionFailedError(LoomServerError):
     deployment state, or for `ivf` a graph still in place): the message is the sentence
     a namespace admin's `knowledge.vector_search_status` answers for the method in the
     scope's `refused`.
+    `/v1/admin/revoke_subject`, `audit.reads`, `grants.revoke`, `erasure.request`,
+    `erasure.export`, `decision.review`, `memory.verify` and `stewardship.review` answer
+    it with `reason: "too_many_spellings"` for a subject more than 1,000 pairs of handle
+    and address name. The revocation holds for the `subjects` the answer lists and for no
+    other spelling the directory pairs with the subject: revoke each of those by its exact
+    spelling. The read is refused for such a `person`: filter by the exact readers in
+    `actor`. The revoke of such an address that no verified account holds and that never
+    held a grant of its own in the namespace takes no row: revoke each account's grant by
+    the subject `grants.list` shows. The erasure and the export of such a user id record
+    nothing, and the review stores nothing of a decision such a person confirmed earlier:
+    release the accounts that store the address without holding it (`loom claim-release`),
+    then send the call again.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.
@@ -1578,6 +1591,11 @@ class PreconditionFailedError(LoomServerError):
     hash.
     `governance.declassify` answers it with `reason: "preview_changed"` when the selection
     changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
+    `decision.purge_orphaned` answers it with `reason: "cascade_off"`, before it counts
+    anything, on a deployment where no decision cascade runs to delete the decisions (an
+    operator turns it on), and with `reason: "preview_changed"` when the collection's
+    orphaned decisions changed since the dry run: run the dry run again and confirm its new
+    `preview_sha256`.
     A disclosure's confirm answers it with `reason: "preview_changed"` when the target's
     readers, the items or the row changed since its preview, or it names an item the
     preview did not: preview again and confirm the new `preview_sha256`; nothing is stored.
@@ -2311,8 +2329,9 @@ class ErasureRunningError(LoomServerError):
     item pinned again or marked drifted) while an erasure of the namespace or of an item's
     namespace that row names, or of the person who drew the items when it copies an item
     row, is unfinished or finished after the request began. A content shard's writer
-    answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    answers it while its namespace's directory row is `dropping`, and
+    `knowledge.legal_hold.place` while an erasure of a content namespace the hold would keep
+    is between its hold read and its key deletion (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2467,7 +2486,9 @@ class OverloadedError(LoomServerError):
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
     `retry_after_s` 30; nothing was written); `erasure.suppressions_remove` while another
     Remove of the same keep-out entry held its claim past the 5 s wait (`retry_after_s` 1;
-    nothing was removed); the
+    nothing was removed); a reject by `memory.change_request_decide` while another reject
+    of the same change held its claim past the 5 s wait (`reason: "change_request_busy"`,
+    `retry_after_s` 1; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
     runs a build that does not read an answer token's audience (`reason:
@@ -2841,6 +2862,12 @@ class BackendUnavailableError(LoomServerError):
     when the deployment's mirror latch could not be set first: nothing was written to the
     mirror, so resend the call (a `.put_identities` page writes its users, which are not
     kept in the mirror, before its groups).
+    `knowledge.source.worker.put` of an email thread, and a `.put_batch` entry of one,
+    answers it while the org's verified mail domains could not be read (`reason:
+    "mail_domains_unread"`, a 30 s wait, the time the failure is kept) and, for a mirrored
+    mail source's thread, while the live Loom servers could not be read, which decides
+    whether its list is held to its mailbox's member report (`reason: "fleet_unread"`, a
+    5 s wait), each `retryable: true`: nothing was written, so send the thread again.
     `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
     a grant that decides whether the caller may read or erase a row added from the
     identifier search that the erasure changes could not be read: nothing was stored;

@@ -187,6 +187,8 @@ REASON_WORDS: Final = {
     "input_empty": "a part it reads from found nothing",
     # A page whose head check refused more candidates than its refills replaced.
     "page_short": "page filled only in part",
+    # Documents whose text has no vector yet, or is outside its org's embedding cap.
+    "unembedded": "some text searched by its words alone",
     "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
@@ -384,7 +386,7 @@ class LegCoverage(_NullsLeftOut):
     # Seconds until a rate-limited or broken upstream takes the leg's next call.
     retry_after_s: float | None = Field(default=None, ge=0)
     # Namespaces the reason concerns, readable ones only (a fan-out or scope limit, a tier
-    # stop).
+    # stop, a lexical read cut at a namespace's boundary).
     namespaces: list[str] | None = None
     # How many more names the summary view left out of `namespaces`.
     namespaces_more: int | None = Field(default=None, ge=1)

@@ -89,7 +89,6 @@ from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.mining import mines, served_mines, switch_in_controls
 from server.knowledge.domain.source_controls import (
-    RETENTION_UNREADABLE,
     SOURCE_CONTROLS_MIGRATION,
     Controls,
     ControlsUnreadable,
@@ -1473,15 +1472,9 @@ def _optout_confirm_message(name: str, documents: int) -> str:
 
 
 async def _stored_controls(src: KnowledgeSource) -> StoredControls:
-    """The source's stored controls; unreadable ones refuse the reaction, retryable."""
-    try:
-        return await source_controls.stored_controls(src)
-    except ControlsUnreadable:
-        raise PreconditionFailedError(
-            "Loom couldn't read this source's controls: save its retention again with "
-            "knowledge.source.set_retention, then set its opt-out reaction.",
-            reason=RETENTION_UNREADABLE,
-        ) from None
+    """The source's stored controls; ones this build cannot read refuse the reaction
+    (`stored_for_change`)."""
+    return await source_controls.stored_for_change(src, "its opt-out reaction is unchanged")
 
 
 async def _write_optout(fresh: KnowledgeSource, stored: StoredControls, name: str) -> None:

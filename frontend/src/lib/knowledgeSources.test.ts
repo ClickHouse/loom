@@ -1995,6 +1995,22 @@ describe("readerPolicyShort and pathWord", () => {
     expect(message).toContain("It exposes 3 roots: Handbook.");
     expect(renewMessage(4, null)).not.toContain("exposes");
   });
+
+  it("names a mail source's mailboxes with the members its worker listed in full", () => {
+    const exposure: SourceExposure = {
+      roots: [
+        { id: "help@acme.example.com", title: "", kind: "mailbox", items: 30, members: 12 },
+        { id: "sales@acme.example.com", title: "", kind: "mailbox", items: 0, members: null },
+      ],
+      more_roots: 0,
+      other: 0,
+      counted: 30,
+      complete: true,
+    };
+    expect(renewMessage(2, exposure)).toContain(
+      "It exposes 2 mailboxes: help@acme.example.com (12 members); sales@acme.example.com.",
+    );
+  });
 });
 
 // Fails when the add sends the default path, which an older server names in ignored_args,

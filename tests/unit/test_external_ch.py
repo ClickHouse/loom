@@ -1,5 +1,6 @@
 """Record writers retain their explicit target across reconnects."""
 
+import math
 import time
 from datetime import UTC
 from types import SimpleNamespace
@@ -63,7 +64,7 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     from server.core import rmt_carry
 
     monkeypatch.setattr(rmt_carry, "_server_anchor", (deployment, time.monotonic()))
-    monkeypatch.setattr(rmt_carry, "_skew_at", time.monotonic())
+    monkeypatch.setattr(rmt_carry, "_skew_due", math.inf)
     client = ch.CHClient()
     client.query_one = AsyncMock(return_value={"ms": int(external * 1000)})
     client._column_type_names = AsyncMock(return_value=None)

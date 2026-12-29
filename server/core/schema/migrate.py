@@ -33,6 +33,9 @@ Invariants:
   `knowledge_text_index_merges` (`chunks_text_index_merges`); a dry run prints the
   statement it would send. A boot with nothing pending runs no migration and leaves the
   setting to `loom migrate`.
+- The same runs then turn `remove_empty_parts` off on the replicated tables that take
+  sequential quorum inserts (`quorum_parts`), except one partitioned by org, on the
+  same terms.
 
 Connection: the `LOOM_CH_*` settings, read through `server.settings` so `.env`
 applies; port 8443 or `LOOM_CH_SECURE=true` opens TLS.
@@ -65,6 +68,7 @@ from server.core.schema import (
     mode_views,
     partition_layout,
     preflight,
+    quorum_parts,
     table_rebuild,
     upgrade_floor,
     vector_index_ddl,
@@ -1336,7 +1340,7 @@ def main(
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
         )
-        if rc != 0 or (rc := _text_index_merges(ch, dry=True)) != 0:
+        if rc != 0 or (rc := _table_settings(ch, dry=True)) != 0:
             return rc
         print(f"  dry-run — {len(to_apply)} pending, nothing applied")
         return 0 if (report.clean or not args.strict) else 1
@@ -1350,7 +1354,7 @@ def main(
     if rc == 0:
         # after the files: one of them may create the view
         _drop_link_queue_view(ch, dry=False)
-        rc = _text_index_merges(ch, dry=False)
+        rc = _table_settings(ch, dry=False)
     return rc
 
 
@@ -1358,7 +1362,7 @@ def _nothing_pending(
     ch: Client, args: argparse.Namespace, files: list[Path], applied: int, report: LedgerReport
 ) -> int:
     """A run with no file to apply: the ledger engine check of a run that applies, the
-    view steps, and the text-index merge step."""
+    view steps, and the table setting steps."""
     if not args.dry_run:
         try:
             _migration_uses_replicated_mergetree(ch)
@@ -1369,23 +1373,30 @@ def _nothing_pending(
     _drop_link_queue_view(ch, dry=args.dry_run)
     print(f"  ✓ no pending migrations ({applied} already applied)")
     if args.dry_run:
-        rc = _text_index_merges(ch, dry=True)
+        rc = _table_settings(ch, dry=True)
         return rc or (0 if (report.clean or not args.strict) else 1)
     if _stale_views(ch, report) and (rc := _views_under_lease(ch, files)) != 0:
         return rc
-    return _text_index_merges(ch, dry=False)
+    return _table_settings(ch, dry=False)
 
 
-def _text_index_merges(ch: Client, *, dry: bool) -> int:
-    """The text-index merge step after the files (`chunks_text_index_merges`), outside
-    the lease: a `MODIFY SETTING` changes metadata only and a rerun sends nothing. A
-    failure names the setting where a boot names the file it stopped on."""
+def _table_settings(ch: Client, *, dry: bool) -> int:
+    """The steps after the files that set a table setting: the text-index merges
+    (`chunks_text_index_merges`), then the empty parts of the quorum tables
+    (`quorum_parts`). They run outside the lease: a `MODIFY SETTING` changes metadata only
+    and a rerun sends nothing. A failure names the setting where a boot names the file it
+    stopped on."""
     global FAILED_MIGRATION
-    rc = chunks_text_index_merges.apply(
-        ch, lambda stmt: sync_policy(ch).settings_for(stmt), dry=dry
-    )
-    if rc:
+
+    policy = functools.cache(lambda: sync_policy(ch))
+
+    def waits(stmt: str) -> dict[str, int]:
+        return policy().settings_for(stmt)
+
+    if rc := chunks_text_index_merges.apply(ch, waits, dry=dry):
         FAILED_MIGRATION = "setting:knowledge_text_index_merges"
+    elif rc := quorum_parts.apply(ch, waits, dry=dry):
+        FAILED_MIGRATION = "setting:remove_empty_parts"
     return rc
 
 

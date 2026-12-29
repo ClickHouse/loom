@@ -74,8 +74,9 @@ permissions:
 
 concurrency:
   # A release run apart from the push and nightly runs on its ref, and a release dry run
-  # apart from the real run on the same tag: GitHub replaces a pending run in a group.
-  group: lite-${{ github.ref }}${{ inputs.release && '-release' || '' }}${{ inputs.dry_run && '-dry-run' || '' }}
+  # apart from the real run on the same tag: GitHub replaces a pending run in a group. The
+  # nightly run is apart too, or the next push to main cancels it while it waits.
+  group: lite-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}${{ inputs.release && '-release' || '' }}${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

@@ -61,6 +61,7 @@ from server.memory.domain.prompt_fence import (
     NO_NONCE,
     fence,
     new_nonce,
+    one_line,
     printed_key,
     turn_role,
 )
@@ -134,7 +135,7 @@ def candidate_lines(memories: list[Any], *, excerpt_chars: int = 200) -> str:
     for i, (m, excerpt) in enumerate(zip(memories, excerpts, strict=True)):
         date = str(getattr(m, "temporal_anchor", "") or getattr(m, "valid_at", "") or "")[:10]
         key = printed_key(str(getattr(m, "memory_key", "") or ""))
-        fenced = fence(key, excerpt, nonce).replace("\n", " ")
+        fenced = one_line(fence(key, excerpt, nonce))
         lines.append(f"[{i}] {date} {key}: {fenced}")
     return "\n".join(lines)
 
@@ -410,8 +411,7 @@ def _bounded_turns(
             support_type=support,
         )
         # The head and markers are measured around no words and the words count whole:
-        # the fence rewrites a closing marker in them only under the block's own nonce,
-        # and then to a shorter one.
+        # the fence rewrites only text shaped like a marker in them, to a shorter one.
         head = len(_turn(turn, NO_NONCE))
         used = used_per_memory.get(memory_id, 0) + head
         if used >= max_chars_per_memory:

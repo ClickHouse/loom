@@ -20,7 +20,7 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
-import { ORIGIN_WORDS } from "../../../lib/decisionWords";
+import { ORIGIN_WORDS, ORPHANS_MAX } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
@@ -278,6 +278,24 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => "Owner left",
     fact: (e) =>
       e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
+  },
+  // A collection whose per-item decisions no one can read, the item each came from no longer
+  // listed: the Decisions tab, where an admin deletes them. A purge takes at most
+  // ORPHANS_MAX.
+  decision_orphaned: {
+    label: "Orphaned decisions to delete",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat" },
+      name: "Open the orphaned decisions in the Review queue",
+    }),
+    stateWords: () => "No one can read them",
+    fact: (e) =>
+      e.state === "capped"
+        ? `More than ${fmtInt(ORPHANS_MAX)} decisions`
+        : e.open_count === undefined
+          ? null
+          : `${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
   },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
@@ -616,25 +634,19 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
 /** The window an answer's served counts cover, in words. */
 const periodOf = (answer: NamespaceWorklist) => `the last ${answer.window_days} days`;
 
-/** Who looks after a row, in the Stewardship tab's words; null for an answer without the
- *  field. An empty steward is "none", and a null one was not read. */
-function stewardLine(
-  row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">,
-  answer: NamespaceWorklist,
-): string | null {
+/** Match Owners & review dates. A missing field, an unread owner and an unassigned
+ *  item are three different answers. */
+function stewardLine(row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">): string | null {
   const { steward, responsible, steward_problem: problem } = row;
   if (steward === undefined) return null;
-  if (steward === null) return "Steward: not available";
+  if (steward === null) return "Review owner unavailable";
   if (steward === "") {
-    const fallback = answer.fallback_steward;
-    return fallback && !answer.fallback_problem
-      ? `No steward; the namespace's fallback is ${stewardName(fallback)}`
-      : "No steward";
+    return responsible ? `No review owner · Backup owner ${stewardName(responsible)}` : "No review owner";
   }
-  const said = [`Steward ${stewardName(steward)}`];
+  const said = [`Review owner ${stewardName(steward)}`];
   if (problem) said.push(problemLabel(problem));
-  if (!responsible) said.push("nobody can act");
-  else if (responsible !== steward) said.push(`falls to ${stewardName(responsible)}`);
+  if (!responsible) said.push("No available owner");
+  else if (responsible !== steward) said.push(`Backup owner ${stewardName(responsible)}`);
   return said.join(" · ");
 }
 
@@ -798,7 +810,9 @@ function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
 /** What stands beside a kind's heading: its count, or its floor in words when the kind's
  *  read stopped at a scan cap. How many of it show is the line under its rows. */
 function countOf(k: WorklistKind): { count?: number; caption?: string } {
-  return k.capped ? { caption: totalWords(k) } : { count: k.total };
+  if (k.capped) return { caption: totalWords(k) };
+  if (k.total === 1) return { caption: "1 item" };
+  return { count: k.total };
 }
 
 /** The text of the questions `asked` names (an inbox and a task id each), by task id: one
@@ -881,7 +895,7 @@ export function KindSection({
 }: {
   kind: WorklistKind;
   namespace: string;
-  /** The card's answer: a row reads the fallback steward and the run evidence from it. */
+  /** The card's answer includes evidence from runs. */
   answer: NamespaceWorklist;
   /** The notes the card already shows above its sections. */
   shownNotes: string[];
@@ -980,7 +994,6 @@ export function KindSection({
               entry={row.entry}
               spec={spec}
               namespace={namespace}
-              answer={answer}
               title={spec?.questionText ? texts.get(row.entry.ref) : undefined}
             />
           ),
@@ -1060,7 +1073,7 @@ function Row({
   }
   const runs = runsPart(item, answer.runs_evidence);
   if (runs !== null) windowed.push(runs);
-  const steward = stewardLine(item, answer);
+  const steward = stewardLine(item);
   // What the kind found on the row: it starts the line that holds the row's own facts.
   const state = itemState(item.state);
   const found: ReactNode[] = state === null ? [] : [state];
@@ -1174,21 +1187,18 @@ function EntryRow({
   entry,
   spec,
   namespace,
-  answer,
   title,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
-  answer: NamespaceWorklist;
   /** The text of the task the entry names, once its section read it. */
   title?: string;
 }) {
   const linked = useCardLinked();
   // Stewardship addresses a memory or a document: an entry of another target has no line.
-  const steward =
-    entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
+  const steward = entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
   const named = title ?? spec?.name?.(entry);

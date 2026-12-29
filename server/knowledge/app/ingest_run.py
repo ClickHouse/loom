@@ -176,6 +176,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.pg_documents import HeadMoved
+from server.memory.domain.provenance import kept_text_class
 from server.observability import metrics
 from server.observability.otel import traced
 from server.settings import settings
@@ -336,6 +337,23 @@ _OPTOUT_UNREAD = "Loom couldn't read the namespace's attribution opt-out list; r
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
     return {c: str(job[c]) for c in datasets_repo.AUTHOR}
+
+
+def _stored_author(
+    job: dict[str, Any], prior: DocumentRow | None, parsed: Parsed
+) -> dict[str, str]:
+    """The author columns the job's document row, its chunks and its held values store
+    over `prior`: the job's, with the class of a write that keeps a live document's text
+    (`kept_text_class`) when `prior` is live and holds the parsed text, so an ingest of
+    the text a copied document holds stores no weaker class than it."""
+    author = _author(job)
+    if (
+        prior is not None
+        and prior.superseded_at is None
+        and prior.content == parsed.rendered.content
+    ):
+        author["source_class"] = kept_text_class(author["source_class"], prior.source_class)
+    return author
 
 
 def _now() -> datetime:
@@ -1369,7 +1387,8 @@ def _chunk_rows(
     """The new version's chunk rows, embedded with the model that counted them, each
     written by `author_kind`; a chunk of a passage a person shows to agents (`visible`,
     which the row keeps) is not hidden. Each carries the label of `prior`, the row the
-    version replaces, which the version keeps."""
+    version replaces, which the version keeps, and the class the document row stores
+    over it (`_stored_author`)."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1398,7 +1417,7 @@ def _chunk_rows(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
         now=now,
-        author=_author(job),
+        author=_stored_author(job, prior, parsed),
         author_kinds=[author_kind] * len(parsed.chunks),
         head=prior,
     )
@@ -1467,7 +1486,7 @@ async def _publish(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior, keys_digest=""
             )
             await _current(job)  # a deleted job writes no document row
-            values = await _insert_held(job, parsed, revision, now)
+            values = await _insert_held(job, parsed, revision, now, prior)
             in_flight = True
             try:
                 landed = await _insert_landing(row, prior, parsed.admission, values)
@@ -1493,11 +1512,12 @@ async def _publish(
 
 
 async def _insert_held(
-    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime
+    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime, prior: DocumentRow | None
 ) -> screening.HeldWrite:
     """The held rows of the values the version's text holds (`screening.held_rows`), put
     in before the document row, since a person's list of held values joins on its
-    revision; taken back when their own insert fails."""
+    revision; taken back when their own insert fails. They store the author the document
+    row stores over `prior` (`_stored_author`)."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
@@ -1506,7 +1526,7 @@ async def _insert_held(
             source_uri=job["source_uri"],
             revision=revision,
             chunk_of=_chunk_of(parsed),
-            author=_author(job),
+            author=_stored_author(job, prior, parsed),
             actor=str(job["actor"]),
             at=at,
         )
@@ -1628,11 +1648,11 @@ def _document_row(
 ) -> DocumentInsertRow:
     """The loom.documents row the job publishes over `prior`: its extracted text and the
     spans of the passages the original hid, original and artifact, at `version` and
-    `revision`, written by `author_kind`."""
+    `revision`, written by `author_kind`, under the class `_stored_author` gives."""
     checked = parsed.artifact.attrs.get("hidden_checked") is True
     sha, content_type, filename = _served_original(job)
     return documents_repo.build_document_row(
-        **_author(job),
+        **_stored_author(job, prior, parsed),
         prior=prior,
         org=job["org"],
         namespace=job["namespace"],

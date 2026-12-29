@@ -91,6 +91,7 @@ import {
   ConfirmationLabel,
   DecisionQuoteView,
   OriginBadge,
+  PerItemBadge,
   ReviewHistory,
   reviewNotice,
   RederivingBanner,
@@ -1095,9 +1096,9 @@ export function MemoryInspector({
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
-    ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
+    ? "Reviews require a shared memory. This one belongs to one user or session."
     : detail?.sensitivity === "high"
-      ? "A sensitive memory takes no steward."
+      ? "Sensitive memories cannot be scheduled for review."
       : (why("stewardship.get") ?? memoryReviewIssue(memoryKey, detail?.agent));
   const tagsWhyId = useId();
   const menuId = useId();
@@ -2462,6 +2463,7 @@ export function MemoryInspector({
                     {detail.memory_type === "decision" && detail.origin && (
                       <dd className="col-start-2 flex flex-wrap gap-1">
                         <OriginBadge origin={detail.origin} />
+                        <PerItemBadge access={detail.access} />
                         {/* A read whose reviews went unread says so where the actions sit. */}
                         {!reviewsUnreadHere && (
                           <ConfirmationLabel

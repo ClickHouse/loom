@@ -521,6 +521,10 @@ export interface ConsolidateAnswer {
   losing_reach_count: number;
   offers: ConsolidateOffer[];
   preview_sha256: string;
+  /** `<provider>: <effect>` notes of what the answer left out: a dry run that could not
+   *  check a namespace for the caller lists none of its sources under an offer and notes
+   *  `identity: source_opens_unverified`. */
+  degraded?: string[];
 }
 
 /** Consolidate registrations of one upstream into `survivor`: an org admin's act, a dry run
@@ -931,6 +935,25 @@ export interface SourceAssignment {
   /** The review's `ack_hash`: acknowledges what the source exposes to every reader of the
    *  namespace and how many read it. A review never sends one. */
   collection_wide_ack?: string;
+  /** A mail source's senders outside the organization: `include`, `omit_bodies` (each
+   *  turn without its body) or `exclude`. Left out, the source keeps its own. */
+  external_senders?: ExternalSenders;
+  /** Addresses or `@domain`s whose messages a mail source leaves out; replaces the list. */
+  sender_exclusions?: string[];
+  /** Whether a mail source keeps automated mail; left out, the source keeps its own. */
+  automated_senders?: "include" | "exclude";
+  /** Whether each message's turn lists its attachments' names and sizes. */
+  attachment_names?: "on" | "off";
+}
+
+export type ExternalSenders = "include" | "omit_bodies" | "exclude";
+
+/** A mail source's terms as the server words them: `mail_terms_line`, the line its card
+ *  shows, and `external_senders_effective`, the rule its outside senders are kept under.
+ *  Absent for any other source and from an older server. */
+export interface MailTerms {
+  mail_terms_line?: string;
+  external_senders_effective?: ExternalSenders;
 }
 
 export type MailboxAttestation =
@@ -952,11 +975,18 @@ export interface MailboxVerdict {
   owner: string;
 }
 
+/** The decisions mined from a source's copies that a switch of its access concerns: those
+ *  people confirmed, pinned or edited (`move`) and the unreviewed ones (`retire`). */
+export interface DecisionSwitchPreview {
+  move: number;
+  retire: number;
+}
+
 /** What an assignment would do: whether it makes or changes the source, who reads the
  *  copies, whether a copy is stored, whether later matches are included and how many
  *  items it names. A mirrored plan also answers the deployment's limits on its bound,
  *  0 otherwise and from a server that does not send them. */
-export interface AssignmentPreview {
+export interface AssignmentPreview extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;
@@ -982,8 +1012,11 @@ export interface AssignmentPreview {
   losing_reach?: string[];
   /** More lose reach than `losing_reach` lists. */
   losing_reach_truncated?: boolean;
-  /** The decisions mined from the copies that people stand behind, which the switch keeps. */
-  decisions?: { move: number } | null;
+  /** With a switch: the decisions mined from the copies that people confirmed, pinned or
+   *  edited (`move`), which a widening moves and a narrowing keeps, and the unreviewed ones
+   *  (`retire`), which a widening mines again; outside the hash. Absent or null from an
+   *  older server. */
+  decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
    *  assignment would answer it. Absent from a server a release behind, which names the
    *  mail fields in `ignored_args`. */
@@ -998,7 +1031,7 @@ export interface AssignmentPreview {
   ignored_args?: string[];
 }
 
-export interface AssignmentSaved {
+export interface AssignmentSaved extends MailTerms {
   name: string;
   source_id: string;
   created: boolean;

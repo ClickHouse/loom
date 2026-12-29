@@ -424,8 +424,14 @@ WHERE org = {org:String} AND ts >= now() - INTERVAL 15 MINUTE
 GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
 ```
 
-A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
-left, before the call or while it ran, which the alert leaves out.
+A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less left,
+before the call or while it ran, which the alert leaves out. The ledger holds a reranker's
+name only in the form the [telemetry](../features/observability/telemetry.md#the-ledger)
+page states: a search whose reranker is a builtin named with a model or alias in another
+form is counted under the builtin's `endpoint` label, and its row carries `out_rerank_state`
+and no `out_rerank_endpoint`, so the statement above leaves it out;
+`args['out_rerank_state'] != '' AND args['out_rerank_endpoint'] = ''` in place of the two
+endpoint conditions selects those rows.
 
 ## LoomReplicaDown
 
@@ -1728,11 +1734,15 @@ than four hours apart), and the count has held for two hours (gauge
 again before its window ends; a copy they do not reach is privacy-removed at its window
 less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes
 it again ([rolling sources](../architecture/source-governance.md#rolling-sources)). A strict
-source (`rolling_rederive` off) derives no copy again and is never counted.
+source (`rolling_rederive` off) derives no copy again and is never counted. Nor is a source
+a worker feeds by its copies' age: its worker sends no unchanged item again, so an old copy
+waits for its purge. Such a source counts only while the cards of its org cannot be read,
+which leaves its copies unswept.
 
 Causes: the sync worker cannot fetch the files, through a refused credential, an upstream
-rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; or the sync
-worker is off or behind.
+rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; the sync
+worker is off or behind; or, for a source a worker feeds, its org's source cards cannot be
+read (the governance pass logs `rolling sweep cards` failures).
 
 First steps: the alert carries no tenant label, so find the namespaces and sources in the
 WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged

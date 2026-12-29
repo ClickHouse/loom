@@ -399,6 +399,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("content-writer",),
         owner="content-writers",
     ),
+    # The embedding drain's shard leases and its worker, whose cases (cases.PLAN) land with
+    # the content profile; the worker also steps the model switches under a lease.
+    Mechanism(
+        name="content embedding drain",
+        protects=(
+            "one process drains a shard's queue at a time, and a vector reaches its writer only"
+            " for a version whose head is still live"
+        ),
+        code=("server/knowledge/app/embed_drain.py",),
+        tests=(),
+        cases={},
+        leases=("content-drain", "content-model-switch"),
+        workers=("content_embed_drain",),
+        owner="ingest-pipeline-at-scale",
+    ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(
         Mechanism(
@@ -455,12 +470,44 @@ MECHANISMS: tuple[Mechanism, ...] = (
                 "a held document outlives its erasure until the hold's release",
                 ("held_keys", "hold_waits"),
             ),
-            (
-                "content-erasure-scopes",
-                "an erased version's rows leave every content table",
-                ("pass_marks", "pass_sets"),
-            ),
         )
+    ),
+    # The masking and compaction passes, whose cases (cases.PLAN) land with the content
+    # profile.
+    Mechanism(
+        name="content masking and compaction passes",
+        protects="an erased version's rows leave every content table",
+        code=("server/erasure/app/content_masking.py", "server/erasure/app/content_compaction.py"),
+        tests=(),
+        cases={},
+        shard_tables=("pass_marks", "pass_sets"),
+        workers=("content_masking", "content_compaction"),
+        owner="content-erasure-scopes",
+    ),
+    # The erasure reclaim pass reads the content directory for which orgs it leaves unstamped.
+    Mechanism(
+        name="erasure receipt stamp",
+        protects="a receipt's storage_clear_at, once its saga's rows left every part",
+        code=(),
+        tests=(),
+        cases={},
+        workers=("erasure_reclaim",),
+        reason=(
+            "it only reads which orgs hold a content namespace and sends nothing to a shard,"
+            " and a failed read stamps none of the receipts it was read for"
+        ),
+    ),
+    # The backups of the shards Loom backs up, whose cases (cases.PLAN) land with the
+    # restore.
+    Mechanism(
+        name="content shard backups",
+        protects="a content shard restores to any time in the backup window",
+        code=("server/knowledge/app/content_backups.py",),
+        tests=(),
+        cases={},
+        leases=("content-backup",),
+        workers=("content_backups",),
+        owner="content-backup-restore",
     ),
 )
 

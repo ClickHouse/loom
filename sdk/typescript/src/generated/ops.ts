@@ -7091,6 +7091,19 @@ export interface DecisionPrecedentsOutput {
   embedding_model?: string;
 }
 
+export interface DecisionPurgeOrphanedInput {
+  org: string;
+  namespace: string;
+  preview_sha256?: string;
+}
+
+export interface DecisionPurgeOrphanedOutput {
+  count: number;
+  capped?: boolean;
+  preview_sha256: string;
+  queued?: number;
+}
+
 export interface EvidenceRef {
   namespace?: string;
   source_uri: string;
@@ -10341,6 +10354,7 @@ export interface TermsView {
   storage: string;
   bounded_days?: number | null;
   note?: string;
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 export interface QualificationView {
@@ -12074,6 +12088,7 @@ export interface GraphNode {
   truncated?: boolean | null;
   cut?: NodeCut | null;
   live?: EntityLive | null;
+  access?: string | null;
 }
 
 export interface NodeCut {
@@ -13997,6 +14012,7 @@ export interface KnowledgeSearchInput {
   rerank?: string;
   brute_force?: boolean;
   known_as_of?: string | null;
+  link_graph?: boolean;
   glossary?: boolean;
   glossary_namespaces?: string[];
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs… */
@@ -14065,6 +14081,8 @@ export interface SearchHit {
   locator?: Record<string, unknown> | null;
   keys_matched?: string[];
   glossary_name?: string;
+  link_score?: number | null;
+  link_alerts?: LinkAlert[];
   noise?: boolean;
   hidden_spans?: number;
   synced_from?: SyncedFrom | null;
@@ -14101,6 +14119,11 @@ export interface Alternate {
   title?: string;
   synced_from?: SyncedFrom | null;
   why: "same_text" | "same_link" | "replaced";
+}
+
+export interface LinkAlert {
+  relation: "supersedes" | "contradicts";
+  ref: string;
 }
 
 export interface CodeLink {
@@ -14842,6 +14865,7 @@ export interface KnowledgeSourceExposureRoot {
   title?: string;
   kind: string;
   items?: number | null;
+  members?: number | null;
 }
 
 export interface KnowledgeSourceAddOutput {
@@ -14987,9 +15011,9 @@ export interface ConsolidateGrantOffer {
   role?: "viewer";
   /** The people named in losing_reach the grant keeps reading; a grant to everyone also keeps the org's other people. */
   keeps?: number;
-  /** The other sources at and under the namespace the grant opens, at most 20. */
+  /** The other sources at and under the namespace that every reader of their namespace reads, which the grant opens, each listed only where you read its namespace… */
   opens?: ConsolidateOpened[];
-  /** The grant opens more sources than listed. */
+  /** More such sources than `opens` lists: past 20. A source in a namespace you do not read, or read per item or by its owner alone, is not counted. */
   opens_truncated?: boolean;
   /** What grants.create renews with it: the acknowledgements it widens and the preview_sha256 that grant sends. */
   renewal?: GrantRenewalPreview;
@@ -16242,6 +16266,18 @@ export interface KnowledgeSourceInspectOutput {
   table_contract?: KnowledgeSourceTableContract | null;
   /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `external_senders`. As stored, to a namespace admin; absent otherwise. */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `sender_exclusions`, in the order set, which an update replaces whole; send this list with an entry added or removed to change one. As… */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source: its `automated_senders`. As stored, to a namespace admin; absent otherwise. */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source: its `attachment_names`. As stored, to a namespace admin; absent otherwise. */
+  attachment_names?: "on" | "off" | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin… */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone… */
@@ -16405,6 +16441,18 @@ export interface KnowledgeSourceEntry {
   table_contract?: KnowledgeSourceTableContract | null;
   /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `external_senders`. As stored, to a namespace admin; absent otherwise. */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source: its `sender_exclusions`, in the order set, which an update replaces whole; send this list with an entry added or removed to change one. As… */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source: its `automated_senders`. As stored, to a namespace admin; absent otherwise. */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source: its `attachment_names`. As stored, to a namespace admin; absent otherwise. */
+  attachment_names?: "on" | "off" | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone… */
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
@@ -17157,6 +17205,8 @@ export interface TermsInput {
   bounded_days?: number | null;
   /** Why, in a sentence; optional. */
   note?: string;
+  /** Whether the terms let a mail source store the bodies of messages from senders outside the org's verified domains: allow or deny; null when they do not say… */
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 export interface KnowledgeSourceGroupEvidence {
@@ -17319,6 +17369,14 @@ export interface KnowledgeSourceUpdateInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping… */
   mailbox_credential_ack?: boolean | null;
+  /** Of a mail source, a card field: How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn… */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Of a mail source, a card field: Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null… */
+  sender_exclusions?: string[] | null;
+  /** Of a mail source, a card field: Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody… */
+  automated_senders?: "include" | "exclude" | null;
+  /** Of a mail source, a card field: List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change… */
+  attachment_names?: "on" | "off" | null;
   /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
   derivation?: "cancel" | "resume" | null;
   /** Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. A tier other than the… */
@@ -17536,6 +17594,8 @@ export interface KnowledgeSourceUpdateOutput {
   preview_sha256?: string;
   /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a… */
+  applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
@@ -17676,6 +17736,12 @@ export interface KnowledgeSourceWorkerCounts {
   withheld_n1?: number;
   /** Email threads not stored because the source's guard does not admit their mailbox: the claim named it withheld, or a put of one answered `mailbox_refused`. Each… */
   mailbox_refused?: number;
+  /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
+  access_mismatch?: number;
+  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  mailbox_members_unknown?: number;
+  /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
+  acl_too_large?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
   /** Values the field profile replaced with an email address's domain. */
@@ -17830,6 +17896,17 @@ export interface KnowledgeSourceWorkerMailboxEvidence {
   failed?: boolean;
 }
 
+export interface KnowledgeSourceWorkerMailboxMembers {
+  /** The mailbox's address. */
+  address: string;
+  /** The SHA-256 of the members' addresses, stripped, lower-cased, distinct and sorted, joined by newlines; '' when the listing is not complete. */
+  members_sha256?: string;
+  /** How many members it found. */
+  members_n?: number;
+  /** Whether the listing read every member as an address: a nested group, an unread page or a failed call leaves it incomplete, and no thread of the mailbox is then… */
+  complete?: boolean;
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -17897,6 +17974,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the… */
@@ -18344,7 +18423,15 @@ export interface KnowledgeSourceWorkerAssignInput {
   collection_wide_ack?: string | null;
   /** Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs… */
   upstream_rights?: "per_item" | "none" | null;
-  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which… */
+  /** How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn (sender, time and link) with no… */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. A change reaches a… */
+  sender_exclusions?: string[] | null;
+  /** Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out… */
+  automated_senders?: "include" | "exclude" | null;
+  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the… */
+  attachment_names?: "on" | "off" | null;
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source… */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice… */
   modes?: Record<string, RungChoice | null> | null;
@@ -18365,6 +18452,10 @@ export interface KnowledgeSourceWorkerAssignOutput {
   changed?: boolean;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the… */
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
@@ -18432,7 +18523,15 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   collection_wide_ack?: string | null;
   /** Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs… */
   upstream_rights?: "per_item" | "none" | null;
-  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which… */
+  /** How a mail source treats a sender outside the org's verified domains: `include` keeps the message, `omit_bodies` keeps its turn (sender, time and link) with no… */
+  external_senders?: "include" | "omit_bodies" | "exclude" | null;
+  /** Addresses or @domains whose messages a mail source leaves out, at most 500; a list replaces the stored one, [] clears it, null keeps it. A change reaches a… */
+  sender_exclusions?: string[] | null;
+  /** Whether a mail source keeps automated mail (auto-replies, delivery reports, mail from a no-reply address, bulk mail nobody answered): `exclude` leaves it out… */
+  automated_senders?: "include" | "exclude" | null;
+  /** List attachment names and sizes in each message's turn; content is never read. null keeps it (`on` for a new source). A change reaches a stored thread when the… */
+  attachment_names?: "on" | "off" | null;
+  /** Required when the call widens who reads the copies: a switch from mirrored to namespace, a new mail source sent `access: namespace`, or a held namespace source… */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice… */
   modes?: Record<string, RungChoice | null> | null;
@@ -18446,8 +18545,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
 }
 
 export interface DecisionSwitchPreview {
-  /** Decisions mined from the source's copies that a person confirmed or pinned, or whose outcome was recorded: the switch keeps them when the copies leave the… */
+  /** Decisions mined from the source's copies that a person confirmed, pinned or edited, or whose outcome was recorded. */
   move?: number;
+  /** Decisions mined from the source's copies that nobody reviewed. */
+  retire?: number;
 }
 
 export interface WorkerSpecSummary {
@@ -18496,11 +18597,15 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a narrowing: the decisions mined from the source's copies that people stand behind; null otherwise. */
+  /** With a switch: the decisions mined from the source's copies that move and those that retire, as of this preview and outside `preview_sha256`; null otherwise. */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
-  /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and… */
+  /** Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it… */
+  mail_terms_line?: string | null;
+  /** Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say… */
+  external_senders_effective?: "include" | "omit_bodies" | "exclude" | null;
+  /** With a widening (a switch to namespace, a new mail source sent `access: namespace`, or a held namespace source the call makes a mail source): send it with… */
   preview_sha256?: string;
   /** The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. */
   paths?: KnowledgeSourcePathOffer[];
@@ -20725,6 +20830,7 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+  matched_via_superseded?: string | null;
   entity_via?: string | null;
 }
 
@@ -21033,6 +21139,7 @@ export interface MemoryGetOutput {
   next?: string;
   searched?: string;
   namespace?: string;
+  access?: string;
   coverage?: Coverage | null;
   applied?: Applied[];
   unchanged?: boolean;
@@ -22626,6 +22733,7 @@ export interface MemoryGetByIdOutput {
   status?: string | null;
   memory_id?: string;
   namespace?: string;
+  access?: string;
   agent?: string;
   user_id?: string;
   session_id?: string;
@@ -22888,6 +22996,7 @@ export interface MemoryHistoryOutput {
   next_cursor?: string | null;
   coverage?: Coverage | null;
   decision_versions?: DecisionVersionOut[];
+  access?: string;
 }
 
 export interface MemoryImportEntry {
@@ -23408,6 +23517,7 @@ export interface MemoryListInput {
   source_trace?: string | null;
   limit?: number;
   offset?: number;
+  mirror_cursor?: string | null;
   count_only?: boolean;
   preview_chars?: number;
   sort_by?: "recency" | "score";
@@ -23463,6 +23573,7 @@ export interface MemoryListEntry {
   redaction_reason?: string | null;
   withheld?: "refused" | null;
   memory_key: string;
+  access?: string;
   memory_id?: string;
   memory_type: string;
   confidence: number;
@@ -23512,6 +23623,7 @@ export interface MemoryListOutput {
   entries: MemoryListEntry[];
   truncated: boolean;
   rows_read?: number;
+  next_mirror_cursor?: string | null;
   total?: number;
   today?: number;
   namespace_version?: string;
@@ -25233,6 +25345,7 @@ export interface MemoryTimelineEntry {
   created_at: string; // date-time
   namespace?: string;
   source_class?: string;
+  access?: string;
 }
 
 export interface MemoryTimelineOutput {
@@ -28141,6 +28254,8 @@ export interface OrgCreateInput {
   name: string;
   /** The name shown for the org; empty shows `name`. */
   display_name?: string;
+  /** The org's owner address: the claim is bound to it and mailed there, never answered (409 where the server sends no mail); empty answers the claim. */
+  owner_email?: string;
 }
 
 export interface OrgClaimed {
@@ -28174,10 +28289,12 @@ export interface OrgClaimed {
   deleting_at?: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
   deleted_at?: string | null;
-  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
+  /** The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. */
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
+  /** Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). */
+  emailed?: boolean;
 }
 
 export interface OrgDeleteInput {
@@ -28513,6 +28630,34 @@ export interface OrgModelCallsOutput {
   locked_by?: string;
 }
 
+export interface OrgOwnerGetInput {
+  /** The org: the caller's own. */
+  org: string;
+}
+
+export interface OrgOwnerGetOutput {
+  /** The org. */
+  org: string;
+  /** The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. */
+  owner_email: string;
+}
+
+export interface OrgOwnerSetInput {
+  /** The org: the caller's own. */
+  org: string;
+  /** The org's new owner address, stored trimmed and lowercased. */
+  owner_email: string;
+}
+
+export interface OrgOwnerSetOutput {
+  /** The org. */
+  org: string;
+  /** The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. */
+  owner_email: string;
+  /** Whether the call changed the address: false when it was already the one set, which writes nothing. */
+  changed: boolean;
+}
+
 export interface OrgPlanOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -28551,6 +28696,39 @@ export interface OrgPlanOntologyOutput {
   offered_per_input?: number;
   version?: string | null;
   reach?: Reach | null;
+}
+
+export interface OrgPlatformGrantsInput {
+  /** The org whose platform grants are listed: the caller's own. */
+  org: string;
+  /** The most grants answered, soonest expiry first; 1 to 500. */
+  limit?: number;
+}
+
+export interface PlatformGrantEntry {
+  /** The namespace the grant admits the operator to. */
+  namespace: string;
+  /** The operator, spelled `platform:<subject>`. */
+  subject: string;
+  /** `viewer` or `writer`. */
+  role: "viewer" | "writer" | "admin";
+  /** The org admin who gave the grant. */
+  granted_by: string;
+  /** When the grant was written (UTC). */
+  granted_at: string; // date-time
+  /** When the grant ends (UTC), at most 30 days after it began. */
+  expires_at?: string | null;
+  /** Why the grant was given. */
+  reason?: string;
+}
+
+export interface OrgPlatformGrantsOutput {
+  /** The org. */
+  org: string;
+  /** The live platform grants; `grants.revoke` ends one at once. */
+  grants?: PlatformGrantEntry[];
+  /** Whether more live grants exist than `limit` answered. */
+  truncated?: boolean;
 }
 
 export interface OrgRegisterOntologyInput {
@@ -28792,6 +28970,8 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
+  /** With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. */
+  owner_email?: string;
   /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
   state?: "active" | "suspended" | null;
   /** An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. Empty makes none. */
@@ -33236,6 +33416,7 @@ export type OpName =
   | "decision.outcome"
   | "decision.pr_block"
   | "decision.precedents"
+  | "decision.purge_orphaned"
   | "decision.record"
   | "decision.review"
   | "decision.review_queue"
@@ -33611,7 +33792,10 @@ export type OpName =
   | "org.list"
   | "org.list_ontology"
   | "org.model_calls"
+  | "org.owner.get"
+  | "org.owner.set"
   | "org.plan_ontology"
+  | "org.platform_grants"
   | "org.register_ontology"
   | "org.retention"
   | "org.scim.issue"
@@ -33880,6 +34064,7 @@ export interface OpMap {
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.pr_block": { input: DecisionPrBlockInput; output: DecisionPrBlockOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
+  "decision.purge_orphaned": { input: DecisionPurgeOrphanedInput; output: DecisionPurgeOrphanedOutput };
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
   "decision.review": { input: DecisionReviewInput; output: DecisionReviewOutput };
   "decision.review_queue": { input: DecisionReviewQueueInput; output: DecisionReviewQueueOutput };
@@ -34255,7 +34440,10 @@ export interface OpMap {
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.list_ontology": { input: OrgListOntologyInput; output: OrgListOntologyOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
+  "org.owner.get": { input: OrgOwnerGetInput; output: OrgOwnerGetOutput };
+  "org.owner.set": { input: OrgOwnerSetInput; output: OrgOwnerSetOutput };
   "org.plan_ontology": { input: OrgPlanOntologyInput; output: OrgPlanOntologyOutput };
+  "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
   "org.register_ontology": { input: OrgRegisterOntologyInput; output: OrgRegisterOntologyOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
@@ -34524,6 +34712,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
+  { name: "decision.purge_orphaned", group: "decision", method: "purgeOrphaned", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -34670,7 +34859,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "external_senders": "", "sender_exclusions": "", "automated_senders": "", "attachment_names": "", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -34680,8 +34869,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "audience": "audience"} },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": "", "audience": "audience"} },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "external_senders": "", "sender_exclusions": "", "automated_senders": "", "attachment_names": "", "audience": "audience"} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": "", "external_senders": "", "sender_exclusions": "", "automated_senders": "", "attachment_names": "", "audience": "audience"} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
@@ -34700,7 +34889,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
+  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, clientTimeoutMs: 300000, replays: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "expected_draft_sha256": "", "expected_revision": "outcome", "labels": "label_checked", "replaces": "", "per_item_outcome": "", "audience": "audience"}, storesContent: true },
   { name: "knowledge.vector_search_report", group: "knowledge", method: "vectorSearchReport", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false },
@@ -34899,7 +35088,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.list_ontology", group: "org", method: "listOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.owner.get", group: "org", method: "ownerGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.register_ontology", group: "org", method: "registerOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },

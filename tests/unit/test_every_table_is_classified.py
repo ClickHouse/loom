@@ -94,13 +94,13 @@ def test_the_review_moved_the_named_tables_into_the_census() -> None:
         "loom.context_blobs",
         "loom.memory_exposures",
         "loom.events",
+        "loom.search_trace_log",
         "loom.code_search_trace",
         # The user's supporter rows, and any candidate the erasure leaves unsupported.
         "loom.learnings_queue",
         "loom.learnings_supporters",
     ):
         assert t in user, t
-    assert "loom.search_trace_log" not in user  # no user axis
     # namespace_snapshots stays out: it holds counts and a namespace name, never the payload
     assert "loom.namespace_snapshots" in erasure_census.NO_MEMORY_CONTENT
     # embedding_cache is deleted at both scopes but not counted: traffic refills it

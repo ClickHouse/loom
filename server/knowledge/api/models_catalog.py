@@ -45,6 +45,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
+from server.knowledge.domain.source_contract import OutsideBodies
 from server.live.domain.model import CredentialMode, ProbeState
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
@@ -347,6 +348,10 @@ class TermsView(BaseModel):
     bounded_days: int | None = None
     # Why, as the spec or the admin wrote it; '' when a card's lint refuses it now.
     note: Annotated[str, CONTENT] = ""
+    # Whether a mail source may store the bodies of messages from senders outside the
+    # org's verified domains: allow or deny; null when the terms do not say, which stores
+    # none.
+    outside_bodies: OutsideBodies | None = None
 
 
 class QualificationView(BaseModel):

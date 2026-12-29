@@ -50,7 +50,8 @@ import hashlib
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final
@@ -120,6 +121,9 @@ PAGE: Final = "page"
 SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
+# The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
+# org's embedding cap, searched by their words alone.
+UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
 _NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), ())
 
@@ -208,7 +212,9 @@ def _percentile(shard: int, kind: str, q: float) -> float | None:
 
 
 def reset() -> None:
-    """Tests only."""
+    """This process's answer and stage times and slice statistics forgotten, as a process
+    just started holds none: tests start from it, and so do the content scale ladder's fully
+    cold searches (`bench/content_scale_load.py`)."""
     _times.clear()
     _stage_times.clear()
     _slice_stats.clear()
@@ -477,12 +483,16 @@ def _refresh(
             _slice_stats.put(key, (read_at, fresh), started=read_at)
 
 
-def _readable_share(shards: Collection[_Shard]) -> float | None:
-    """The caller's readable share of the scope's code rows as the bitmaps count them, None
-    where they count none."""
-    rows = sum(st.rows for s in shards for st in s.stats.values())
-    readable = sum(st.readable for s in shards for st in s.stats.values())
-    return min(1.0, readable / rows) if rows else None
+def _readable_shares(plans: Iterable[Mapping[int, SliceStats]]) -> dict[int, float]:
+    """The caller's readable share of each namespace's code rows as its slices' bitmaps
+    count them; a namespace they count no row of is left out."""
+    rows: Counter[int] = Counter()
+    readable: Counter[int] = Counter()
+    for read in plans:
+        for ns, st in read.items():
+            rows[ns] += st.rows
+            readable[ns] += st.readable
+    return {ns: min(1.0, readable[ns] / n) for ns, n in rows.items() if n}
 
 
 # -- the candidate statements -------------------------------------------------------------
@@ -495,7 +505,8 @@ class _Round:
     those whose plan or statement failed; whether the cut-off passed an embed or a shard's
     plan; the error that left the scope's term statistics unread, a TimeoutError when the
     read ran past the cut-off, so no shard was sent the lexical leg; the namespaces left
-    out; and whether a namespace moved."""
+    out; whether a namespace moved; and the namespaces whose slice on a planned shard
+    counts chunks without a vector under its serving model."""
 
     answers: dict[int, ShardAnswer] = field(default_factory=dict)
     served: dict[int, set[int]] = field(default_factory=dict)
@@ -505,6 +516,7 @@ class _Round:
     stats_error: Exception | None = None
     left_out: set[str] = field(default_factory=set)
     moved: bool = False
+    unembedded: set[int] = field(default_factory=set)
 
     @property
     def stats_late(self) -> bool:
@@ -699,20 +711,20 @@ async def _statistics(
         return None, stats
     if stats is None:
         return leg, more
-    return leg, ScopeStats(stats.chunks, stats.length, {**more.terms, **stats.terms})
+    return leg, ScopeStats(
+        stats.chunks, stats.length, {**more.terms, **stats.terms}, stats.namespaces
+    )
 
 
 def _lexical_plan(
-    stats: ScopeStats | None, terms: Sequence[int], leg: Synonyms | None, share: float | None
+    stats: ScopeStats, terms: Sequence[int], leg: Synonyms | None, shares: Mapping[int, float]
 ) -> LexicalPlan:
-    """The lexical leg's plan from the scope's term statistics, none without them: with the
-    glossary leg's names, each term it reads is read as a query term is, and the terms it
-    scores take the leg's IDFs (`content_glossary.summed`)."""
-    if stats is None:
-        return _NO_LEXICAL
+    """The lexical leg's plan from the scope's term statistics, for a reader of `shares[ns]`
+    of each namespace: with the glossary leg's names, each term it reads is read as a query
+    term is, and the terms it scores take the leg's IDFs (`content_glossary.summed`)."""
     if leg is None:
-        return content_bm25.lexical_plan(stats, terms, share)
-    plan = content_bm25.lexical_plan(stats, leg.terms(), share)
+        return content_bm25.lexical_plan(stats, terms, shares)
+    plan = content_bm25.lexical_plan(stats, leg.terms(), shares)
     return LexicalPlan(glossary_domain.summed(plan.summed, stats, leg), plan.reads)
 
 
@@ -785,7 +797,13 @@ async def _candidates(
     found.cut = embed_late or bool(plan_late)
     for shard, read in plans.items():
         shards[shard].stats = {ns: st for ns, st in read.items() if st.model in vectors}
-    plan = _lexical_plan(stats, terms, leg, _readable_share(shards.values()))
+        found.unembedded |= {ns for ns, st in read.items() if st.unembedded > 0}
+    plan = _NO_LEXICAL
+    if stats is not None:
+        # Off the event loop: a whole org's plan takes tens of milliseconds, a read a
+        # (namespace, term).
+        shares = _readable_shares(plans.values())
+        plan = await asyncio.to_thread(_lexical_plan, stats, terms, leg, shares)
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
@@ -1148,22 +1166,33 @@ def _coverage(
     *,
     early: bool,
     unembedded: Collection[str],
+    waiting: Collection[str],
     rescoring_cut: bool,
     page: _Page,
     glossary_cut: bool = False,
+    cut: Collection[str] = (),
 ) -> list[LegCoverage]:
-    """The answer's coverage: the namespaces left out, then one knowledge entry for the
-    first that holds of: the deadline cut an embed, the term statistics, a shard's plan or
-    statement, a stage, or the glossary leg's match; the term statistics, a shard's plan or
-    statement failed, or a namespace's vector leg was lost (named); an early page left a
-    shard unanswered; the page is short after its last refill round."""
+    """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
+    a vector, or are outside their org's embedding cap (`waiting`), searched by their words
+    alone; then one knowledge entry for the first that holds of: the deadline cut an embed,
+    the term statistics, a shard's plan or statement, a stage, or the glossary leg's match;
+    the term statistics, a shard's plan or statement failed, or a namespace's vector leg was
+    lost (named); an early page left a shard unanswered; the page is short after its last
+    refill round; the lexical leg's read of a term stopped at a namespace's boundary (`cut`,
+    named), which also marks the entry's `lexical` as capped."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
         out.append(left)
+    if waiting:
+        out.append(
+            LegCoverage(
+                leg="knowledge", state="partial", reason=UNEMBEDDED, namespaces=sorted(waiting)
+            )
+        )
     named: list[str] | None = None
-    cut = found.cut or found.stats_late or rescoring_cut or lost.cut or glossary_cut
-    if (found.late and not early) or cut:
+    timed_out = found.cut or found.stats_late or rescoring_cut or lost.cut or glossary_cut
+    if (found.late and not early) or timed_out:
         reason = "deadline"
     elif found.failed or found.stats_error is not None or lost.failed or unembedded:
         reason = "input_unavailable"
@@ -1172,9 +1201,17 @@ def _coverage(
         reason = "not_ready"
     elif page.short:
         reason = PAGE_SHORT
+    elif cut:
+        reason = "lexical_capped"
+        named = sorted(cut)
     else:
         return out
-    out.append(LegCoverage(leg="knowledge", state="partial", reason=reason, namespaces=named))
+    lexical = "capped" if cut else None
+    out.append(
+        LegCoverage(
+            leg="knowledge", state="partial", reason=reason, namespaces=named, lexical=lexical
+        )
+    )
     return out
 
 
@@ -1318,7 +1355,13 @@ async def search(
         if not scope.entries:
             empty = _Page([], {})
             coverage = _coverage(
-                found, lost, early=early, unembedded=(), rescoring_cut=False, page=empty
+                found,
+                lost,
+                early=early,
+                unembedded=(),
+                waiting=(),
+                rescoring_cut=False,
+                page=empty,
             )
             return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
         org_id = scope.entries[0].org_id
@@ -1408,14 +1451,17 @@ async def search(
         )
         check = HeadCheck(labels, include_hidden, shared_only)
         page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
+        waiting = [e.namespace for e in scope.entries if e.ns_id in found.unembedded]
         coverage = _coverage(
             found,
             lost,
             early=early,
             unembedded=unembedded,
+            waiting=waiting,
             rescoring_cut=rescoring.cut,
             page=page,
             glossary_cut=match is not None and match.cut,
+            cut=[e.namespace for e in scope.entries if e.ns_id in scope.plan.cut],
         )
         block = match.result() if match is not None else None
         return ContentAnswer(hits, coverage, len(scope.shards), len(found.answers), block)
@@ -1432,6 +1478,7 @@ __all__ = [
     "RESCORE",
     "SEGMENTS",
     "SOME",
+    "UNEMBEDDED",
     "ContentAnswer",
     "ContentHit",
     "Stage",

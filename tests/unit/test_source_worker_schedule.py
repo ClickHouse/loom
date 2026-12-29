@@ -294,6 +294,31 @@ def test_a_full_request_made_during_the_turn_waits_once_its_own_is_answered() ->
     assert not {"requested_at", "full", "full_again"} & set(_ended({**own, "full_again": "yes"}))
 
 
+def test_a_full_listing_is_owed_until_one_answering_the_request_completes() -> None:
+    """Fails when a source reads as owing no full listing while a request for one waits,
+    beside a running turn's own too, while the last one ended short or with an error, or
+    when none ever completed; or as owing one once a full listing completed and no
+    request for one waits."""
+    claimed = NOW - timedelta(seconds=30)
+    asked = {
+        "requested_at": (claimed - timedelta(seconds=1)).isoformat(),
+        "full": True,
+        "last_full_at": _iso(NOW - timedelta(days=1)),
+    }
+    owed = (
+        asked,
+        {"full_again": True, "last_full_at": _iso(NOW)},
+        {},
+        _ended(asked, listing="partial"),
+        _ended(asked, listing="partial", error="timeout"),
+    )
+    assert all(schedule.full_listing_owed(_state(**detail)) for detail in owed)
+    assert not schedule.full_listing_owed(_state(**_ended(asked)))
+    # A request for an incremental turn owes none.
+    plain = {"requested_at": _iso(NOW), "full": False, "last_full_at": _iso(NOW)}
+    assert not schedule.full_listing_owed(_state(**plain))
+
+
 def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None:
     """Fails when the `absent` observations counted for one turn are read as carried by
     another: a build without the share rule records a later turn's commit and leaves

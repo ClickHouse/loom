@@ -16,7 +16,7 @@ import pytest
 from server.cli.knowledge_source_inspect import mining_lines
 from server.knowledge.api.models_sources import KnowledgeSourceMiningNotice
 from server.knowledge.app import decision_mining, mining_view
-from server.knowledge.domain import mining
+from server.knowledge.domain import mining, rolling
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.decision_mining import Counts
 from server.observability import degradations
@@ -67,10 +67,20 @@ def _views(
     names: dict[str, dict[str, str]] | None = None,
     mail: frozenset[str] | None = frozenset(),
     waiting: dict[str, KnowledgeSourceMiningNotice] | None = None,
+    windows: dict[str, rolling.Rolling | None] | None = None,
 ) -> dict[str, Any]:
+    """The views of `sources`, each under its own window (`rolling.rolling_of`) unless
+    `windows` names one, as a worker-fed source's terms set it."""
     return asyncio.run(
         mining_view.views(
-            ORG, sources, names or {}, counts, mail, waiting or {}, op="knowledge.source.list"
+            ORG,
+            sources,
+            names or {},
+            counts,
+            mail,
+            waiting or {},
+            windows={s.name: rolling.rolling_of(s) for s, _ in sources} | (windows or {}),
+            op="knowledge.source.list",
         )
     )
 
@@ -203,6 +213,28 @@ def test_a_rolling_switch_no_admin_turned_on_reads_off_for_being_rolling(
     attested = dataclasses.replace(decks, mine_decisions=False, kind_options=ATTESTED)
     view = _views([(attested, json.dumps({"default_reason": "rolling"}))], {})["decks"]
     assert (view.mine_decisions, view.default_reason, view.rolling) == (False, "", False)
+
+
+def test_a_worker_fed_source_under_a_window_mines_only_on_an_admin_s_switch(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when a source a worker feeds, whose terms in force bound its copies, reads on
+    by its origin's default or is not shown rolling, or reads off once an admin set its
+    switch; or when one under no window loses its default."""
+    inbox = _assigned("inbox", INBOX)
+    week = {"inbox": rolling.Rolling(7, True, worker_fed=True)}
+    default = json.dumps({"mine_decisions": True, "default_reason": "origin_listed"})
+    view = _views([(inbox, default)], {}, mail=frozenset({INBOX}), windows=week)["inbox"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (False, "rolling", True)
+    admin = json.dumps({"mine_decisions": True, "default_reason": "set_by_admin"})
+    view = _views([(inbox, admin)], {}, mail=frozenset({INBOX}), windows=week)["inbox"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (True, "set_by_admin", True)
+    view = _views([(inbox, default)], {}, mail=frozenset({INBOX}))["inbox"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (
+        True,
+        "origin_listed",
+        False,
+    )
 
 
 def test_a_mail_source_is_mined_as_email(reads: dict[str, list[Any]]) -> None:

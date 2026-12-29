@@ -101,7 +101,7 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     w = _World(monkeypatch)
     monkeypatch.setattr(h, "get_client", lambda: w.client)
-    monkeypatch.setattr(h, "resolve_subject", lambda: ADMIN)
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: ADMIN)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     nc.reset()
     nc._cache[ORG] = (1e12, frozenset())

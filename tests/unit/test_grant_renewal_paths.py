@@ -483,7 +483,7 @@ async def test_an_invitations_dry_run_grants_and_emails_nothing(
     monkeypatch.setattr(invites, "check_grant", _unchecked)
     monkeypatch.setattr(invites, "store_grant", store_grant)
     monkeypatch.setattr(invites, "_notify", notify)
-    monkeypatch.setattr(invites, "mail_maker", lambda: "ann")
+    monkeypatch.setattr(invites, "mail_maker", lambda _org: "ann")
     ask = GrantsInviteInput(
         org=ORG, namespace=NS, to="ada@corp.example.com", role="viewer", dry_run=True
     )

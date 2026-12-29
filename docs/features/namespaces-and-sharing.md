@@ -1586,7 +1586,9 @@ that wait for a reviewer: a proposed revision, a mined decision no person confir
 an owner or decision maker no person confirmed
 ([below](#decisions-in-the-worklist)), the `decision_owner_inactive` kind the
 open decisions whose owner's account was deactivated or removed
-([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
+([below](#decisions-whose-owner-left-in-the-worklist)), the `decision_orphaned` kind a
+collection's per-item decisions that no one can read
+([below](#orphaned-decisions-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1653,15 +1655,15 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-decisions that wait for review, decisions whose owner left, proposals, link suggestions,
-change requests, duplicates, learnings, drafted answers, proposed live operations, skill
-drafts, document drafts, suite drafts, extractor audits, channels waiting for their notice,
-channels a propose item offered, observed sources where people wait, bindings that need an
-accountable person, sources due an acknowledgement, sources due a declaration, questions,
-corrections, labelled outputs, publication requests, declined publications, memories whose
-items left, memories kept for people who left, then memories
-that name something of a replaced decision, so what is served wrong comes first, then what
-waits unserved, then what may only need a look.
+decisions that wait for review, decisions whose owner left, orphaned decisions, proposals,
+link suggestions, change requests, duplicates, learnings, drafted answers, proposed live
+operations, skill drafts, document drafts, suite drafts, extractor audits, channels
+waiting for their notice, channels a propose item offered, observed sources where people
+wait, bindings that need an accountable person, sources due an acknowledgement, sources
+due a declaration, questions, corrections, labelled outputs, publication requests,
+declined publications, memories whose items left, memories kept for people who left, then
+memories that name something of a replaced decision, so what is served wrong comes first,
+then what waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1712,8 +1714,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 whether anything of it waits. Every kind above is listed to every viewer, except
 `decision_owner_inactive`, `skill_draft`, `document_draft` and `correction`, which are
 listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
-`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
-`channel_pending_notice`, `channel_proposed`, `observed_waiting`,
+`decision_orphaned`, `duplicate`, `curator_draft`, `live_operation`, `suite_draft`,
+`extractor_audit_due`, `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
 `accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
 `declaration_due`, which are listed to an admin.
 
@@ -1862,8 +1864,9 @@ read from its own field, or when its record stores no basis for the owner. Over 
 label of such an entry is fenced
 ([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a writer
 or a person signed in named, on a decision written in Loom, carries no `source_class`,
-and neither does one whose record quotes no owner. Besides `entity_suggestion`, no other
-kind's entry carries `open_count`. `loom worklist` names
+and neither does one whose record quotes no owner. Of the other kinds, only
+`entity_suggestion`, `kept_person_inactive` and `decision_orphaned` carry `open_count`.
+`loom worklist` names
 `loom review list --kind owner_inactive`, which lists every open decision whose owner
 left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
@@ -1889,6 +1892,26 @@ in every org of the namespace directory, and
 [`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
 when it stays above 0 for an hour ([decision lineage](../architecture/decision-lineage.md#owners-who-left)).
 
+#### Orphaned decisions in the worklist
+
+The `decision_orphaned` kind lists, to an admin of a collection, the collection's
+per-item decisions that can't be served to anyone: decisions mined from a source whose
+items each have their own access list, once the item each came from is no longer listed
+([per-item decisions](tasks-and-decisions.md#per-item-decisions-and-orphaned-decisions)).
+It answers one entry for the collection, and none while it holds none: `target_kind`
+`memory`, `label` `Orphaned decisions`, `target_key` and `ref` empty, since the entry
+names no decision and no source, in `open_count` the number of them, and in
+`waiting_since` the oldest one's last write. Past 10,000 the entry's `state` is `capped`
+and `open_count` counts the first 10,000; it is `open` otherwise. The kind's `total` is 1
+or 0 whatever the count, so the Review queue's badge adds one for the collection.
+
+The kind is listed to the collection's admins, the role that settles it
+(`settle_op: decision.purge_orphaned`, `settle_role: admin`); a writer finds it in
+`not_listed` with `cause: role`. An admin deletes them with `decision.purge_orphaned`,
+`loom review purge-orphaned` or **Delete…** on the Decisions tab's line ("3 decisions
+can't be served to anyone: the item each came from is no longer listed."); a decision
+whose item is listed again is served again and leaves the count.
+
 #### Disputed definitions in the worklist
 
 The `definition_dispute` kind lists the names that two or more of the namespace's
@@ -1905,8 +1928,15 @@ name (folded, and what `memory.definitions.disputes` takes as `term`), `state` t
 dispute's state, and `label` its names joined by ", ", cut to 120 characters with "…" as
 the last. `agent` is `-`, `revision` null and `ref` empty: no definition of a dispute is
 preferred, so the entry names no memory. `waiting_since` is when the newest of its
-definitions was written. An entry carries nothing of a definition: no key, id, hash,
-term as written, alias, body or declared scope.
+definitions was written. An entry carries nothing else of a definition: no key, id,
+hash, term as written, alias, body or declared scope. The names in `label` are text the
+dispute's definitions hold, so the entry names in `source_class` the class they are read
+by: the strictest copied class of those definitions (`imported` over `external`) when
+one of them was copied from outside Loom. Over MCP the label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The `target_key` and `ref`
+of an entry of any kind are addresses, what a caller sends back to act on it, and are
+served as stored. An entry whose definitions were all written in Loom carries no
+`source_class`.
 
 `total` is the disputes listed. The kind is `capped`, and its total a floor, when the
 dispute read compared fewer definitions than the namespace holds (more than
@@ -2107,15 +2137,25 @@ state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
 `(whole document)`, and `waiting_since` when the mark first alarmed. An entry
 names no commit, author, path or name of the code; `knowledge.get` serves those to a
-caller who reads the repository. A copy of a source that is withheld is neither listed
-nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
-by fixing the text where it is owned, or by confirming the mark with
+caller who reads the repository. The label spells headings, so an entry names in
+`source_class` the copied class they are read by, and over MCP the label of an entry
+that names one is fenced ([provenance](provenance.md#copied-text-reaching-a-model)). A
+label that the section index of the document's live text spelled is read by the
+document's class: `imported` or `external` for a document copied from outside Loom,
+`imported` for one that stores no class, and none for a document written in Loom. Any
+other label names `imported`: one that spells the path its mark stored, or an index of
+another text than the live one, quotes headings the live document's class does not
+describe. An entry of the whole document names none. A copy of a source that is withheld
+is neither listed nor counted. The count stops at 1,000 and is then `capped`. A writer
+settles a section by fixing the text where it is owned, or by confirming the mark with
 `knowledge.update_metadata` after reading the change. To a writer of the namespace, an
 entry also carries `open_drafts`: the document's drafts that wait for review, each with
 the sections publishing it clears, which the writer leaves to the draft
-([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
-when the drafts could not be read, which the answer's `degraded` names as
-`open_drafts_unread`.
+([reviewing drafts](./living-documents.md#reviewing-drafts)). The headings in
+`open_drafts[].clears_marks` are section addresses, what a caller sends back to name a
+section, and are served as stored; a draft's `change_note` under an entry that names a
+class is fenced by that class. `open_drafts` is null to a viewer and when the drafts
+could not be read, which the answer's `degraded` names as `open_drafts_unread`.
 
 #### Possibly stale terms in the worklist
 
@@ -2431,11 +2471,14 @@ name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_
 `waiting_since` is when the channel began to wait for its notice. That time starts again
 when the channel waits again: at the first sync after a confirmation given for a notice
 that has since changed, or on its return from private or shared. An entry carries no
-message and no member. The entries are ordered by `waiting_since`, oldest first, then by
-source and channel id. `total` counts the channels, not their sources, and is exact: the
-read has no scan cap, so `capped` is never set. The count the curator's scheduled pass
-[stores each day](#stored-findings) is that number of channels, and
-`namespace.findings_history` shows it to an admin only.
+message and no member. The name and the id in `label` are the workspace's text, which the
+sync stores as `imported` on every copy it writes of a channel, so each entry names
+`imported` in `source_class`, and over MCP its label is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The entries are ordered by
+`waiting_since`, oldest first, then by source and channel id. `total` counts the
+channels, not their sources, and is exact: the read has no scan cap, so `capped` is never
+set. The count the curator's scheduled pass [stores each day](#stored-findings) is that
+number of channels, and `namespace.findings_history` shows it to an admin only.
 
 A channel leaves the kind when an admin confirms it: `knowledge.source.update` with its
 id in `confirm_channels` and `members_notified: true` (`settle_op:

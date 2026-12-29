@@ -902,6 +902,9 @@ async def test_rows_follow_their_placement_after_moves_ended(monkeypatch):
         ("peer", "removed->c3 removed.c3"),
         ("moved", "returned->c3 returned.c3"),
     ]
+    # An org found emptied is settled moved away too, with no delete run again.
+    assert settle.moved == {"extra", "gone", "left", "removed", "returned"}
+    assert settle.emptied_again == {"extra", "gone", "left", "returned"}
     assert directory.calls[0][1] == {
         "cell": "c2",
         "orgs": ["back", "extra", "gone", "left", "removed", "returned"],

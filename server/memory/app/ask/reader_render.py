@@ -215,7 +215,7 @@ def _type_part(h: Any, raw_type: str, copied: bool, label_namespace: str, nonce:
     `nonce`."""
     mtype = raw_type or "memory"
     if copied and raw_type:
-        mtype = prompt_fence.fence_data("memory_type", raw_type, nonce).replace("\n", " ")
+        mtype = prompt_fence.data_on_line("memory_type", raw_type, nonce)
     if label_namespace and _get(h, "namespace") == label_namespace:
         mtype = f"{mtype}, {label_namespace}"
     return mtype

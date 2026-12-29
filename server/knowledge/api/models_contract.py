@@ -14,7 +14,13 @@ from pydantic import AfterValidator, Field, StringConstraints, model_validator
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.contract_choice import CACHE_TTL_MAX_S, CACHE_TTL_MIN_S, ContractChange
 from server.knowledge.domain.modes import DeletionAction, Rung, RungName
-from server.knowledge.domain.source_contract import ClockName, CredentialMode, Storage, Terms
+from server.knowledge.domain.source_contract import (
+    ClockName,
+    CredentialMode,
+    OutsideBodies,
+    Storage,
+    Terms,
+)
 
 LAG_BOUND_MIN_S: Final = 60  # not a setting: below a minute no clock is measured
 # not a setting: one year; the deletion bound is further cut by
@@ -120,6 +126,16 @@ class TermsInput(ClosedModel):
         None, ge=1, le=ROLLING_DAYS_MAX, description="bounded only: the days a copy is kept."
     )
     note: str = Field("", max_length=TERMS_NOTE_MAX, description="Why, in a sentence; optional.")
+    outside_bodies: OutsideBodies | None = Field(
+        None,
+        description="Whether the terms let a mail source store the bodies of messages from "
+        "senders outside the org's verified domains: allow or deny; null when they do not "
+        "say, which stores none. An admin's terms that leave it out keep the spec's, and "
+        "allow where the spec does not say allow is refused terms_looser. A change reaches "
+        "a stored thread when the thread is next written, as a sender field's does. Sent "
+        "only once every live process reads it (503 OVERLOADED `rollout_incomplete`); a "
+        "worker sends it in a declared contract only while its claim lists `mail_terms`.",
+    )
 
     @model_validator(mode="after")
     def _shape(self) -> TermsInput:
@@ -128,7 +144,12 @@ class TermsInput(ClosedModel):
         return self
 
     def terms(self) -> Terms:
-        return Terms(self.storage, bounded_days=self.bounded_days or 0, note=self.note)
+        return Terms(
+            self.storage,
+            bounded_days=self.bounded_days or 0,
+            note=self.note,
+            outside_bodies=self.outside_bodies,
+        )
 
 
 # The contract fields of `knowledge.source.update` and `.worker_assign`: None changes nothing.

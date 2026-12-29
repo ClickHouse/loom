@@ -603,7 +603,7 @@ async def _withdraw(reg: SourceRow, digest: str, op_id: str, *, reason: str) -> 
         "live.source.spec_withdrawn",
         org=org,
         namespace=ns,
-        actor=acting_subject() or "anonymous",
+        actor=acting_subject(org) or "anonymous",
         subject={
             "org": org,
             "namespace": ns,
@@ -631,7 +631,7 @@ async def _audited(op: Operation, input: Any, answer: BaseModel) -> None:
         op.name,
         org=input.org,
         namespace=input.namespace,
-        actor=acting_subject() or "anonymous",
+        actor=acting_subject(input.org) or "anonymous",
         subject=audit.op_subject(op, input, answer.model_dump(mode="json")),
     )
 

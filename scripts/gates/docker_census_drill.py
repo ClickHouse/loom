@@ -131,6 +131,27 @@ def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any
     return captured
 
 
+def _replaced_gates(compose: list[str], participant: str) -> dict[str, Any]:
+    gates: dict[str, Any] = outside(compose, "retirement-gates", participant, host=True)
+    print(f"Replaced retirement gates: {json.dumps(gates)}")
+    return gates
+
+
+def _never_retired(gates: dict[str, Any]) -> str:
+    return f"The host's census must retire a killed and replaced container's participant: {gates}"
+
+
+def _until_retirable(compose: list[str], participant: str) -> None:
+    """Wait until every gate `loom participant retire` passes holds for `participant`."""
+    deadline = time.monotonic() + RETRY_S
+    while True:
+        gates = _replaced_gates(compose, participant)
+        if gates["row"] and gates["stopped"] and gates["settled"] and gates["running"] == 0:
+            return
+        assert time.monotonic() < deadline, _never_retired(gates)
+        time.sleep(10)
+
+
 def replaced_run_retires(
     compose: list[str], container: str, captured: list[dict[str, Any]]
 ) -> None:
@@ -140,17 +161,19 @@ def replaced_run_retires(
     run(*compose, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "300", "loom")
     left = outside(compose, "orphans", container)
     assert {row["participant_id"] for row in left} >= {row["participant_id"] for row in captured}
-    for row in left:
-        # The killed run's queries end on the server in their own time, as an operator
-        # finds when the command first refuses and is run again.
+    # The killed run's queries end on the server in their own time. The first command waits
+    # for them, so it is the one that retires its row: a command, even one that refuses,
+    # goes on to retire every process on the host that it proves gone.
+    _until_retirable(compose, left[0]["participant_id"])
+    for i, row in enumerate(left):
+        participant = row["participant_id"]
         deadline = time.monotonic() + RETRY_S
-        while retire_from_host(compose, row["participant_id"])[0] != 0:
-            gates = outside(compose, "retirement-gates", row["participant_id"], host=True)
-            print(f"Replaced retirement gates: {json.dumps(gates)}")
-            assert time.monotonic() < deadline, (
-                f"The host's census must retire a killed and replaced container's participant: "
-                f"{gates}"
-            )
+        while retire_from_host(compose, participant)[0] != 0:
+            gates = _replaced_gates(compose, participant)
+            if i and not gates["row"]:
+                break  # an earlier command took it along; `census-retired` reads its record
+            assert gates["row"], f"{participant} went without its own command: {gates}"
+            assert time.monotonic() < deadline, _never_retired(gates)
             time.sleep(10)
     outside(compose, "census-retired", json.dumps([row["participant_id"] for row in left]))
 

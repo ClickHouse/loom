@@ -24,6 +24,7 @@ from loom.ops import (
     DecisionChangeOut,
     DerivedFromOut,
     KnowledgeSourceListOutput,
+    LinkAlert,
     PartOut,
     TextOwner,
     UseGuidance,
@@ -112,6 +113,9 @@ class SearchHit:
     # How the writer came by the text: `asserted`, `derived`, `external` or `imported`,
     # which a document that stores no class also names.
     source_class: str = ""
+    ref: str = ""
+    link_score: float | None = None
+    link_alerts: list[LinkAlert] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -183,6 +187,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         audience_label=str(payload.get("audience_label") or "unknown"),
         machine_authored=bool(payload.get("machine_authored")),
         source_class=str(payload.get("source_class") or ""),
+        ref=str(payload.get("ref") or ""),
+        link_score=payload.get("link_score"),
+        link_alerts=list(payload.get("link_alerts") or []),
     )
 
 
@@ -1596,6 +1603,9 @@ class KnowledgeClient:
         longer read is left out, and one whose recheck got no answer is served as last
         synced; `search_page(...).coverage["recheck_unavailable"]` names those by `ref`.
         It raises `NotAppliedError` when the server that answered does not know it.
+
+        With `link_graph=True`, a linked passage carries its `link_score`. An entry
+        in a hit's `link_alerts` points to another result by its `ref`.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it

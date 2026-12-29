@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import ExitStack
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -61,7 +62,8 @@ def _no_slots_left() -> None:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
     """One probe op on both transports (HTTP and POST /mcp); the role gate refuses
-    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token; a real
+    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token acting
+    for a subject, the one `*` token that acts in an org; a real
     limiter whose org bucket holds two tokens; spies on every gate a refused call must
     not reach."""
     import server.code.app.member_writes as member_writes
@@ -135,7 +137,7 @@ def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, 
     limiter.set_org_limit(ORG, "default", Limit(capacity=2, rate=1e-9))
     monkeypatch.setattr(ratelimit, "_limiter", limiter)
     tokens = {name: _principal(name) for name in ("alice", "bob", "intruder", "gateway")}
-    tokens["wild"] = _principal("wild", org="*")
+    tokens["wild"] = replace(_principal("wild", org="*"), impersonated_by="sa:relay")
 
     def _verify(token: str) -> AuthInfo:
         if token not in tokens:
