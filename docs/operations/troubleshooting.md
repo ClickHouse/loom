@@ -93,9 +93,10 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   successfully written to quorum`. An org's deletion can end `stuck`, and the workers that
   read the table fail each pass.
 - **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
-  ClickHouse removed the part while Keeper still named it. `loom migrate` sets
-  `remove_empty_parts = 0` on the tables this can happen to, but for one partitioned by org,
-  which prevents it. It does not repair a table already in that state.
+  ClickHouse removed the part while Keeper still named it. `loom migrate`
+  prevents this by setting `remove_empty_parts = 0` on these tables. It leaves out a table
+  partitioned by org, which can still meet the error, and it repairs no table already in that
+  state.
 - **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
   no partition key). Count the rows it still holds on each replica, without
   `select_sequential_consistency`:
@@ -104,11 +105,11 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
   ```
 
-- **Fix:** the next quorum insert into the partition repairs it. To repair a partition that
-  holds no row now, stop every Loom server and worker, since a row written between the count
-  and the drop would be dropped with it. Then run a sequential read and the count again on
-  each replica, and drop the partition only when every read still answers 289 and every count
-  is 0:
+- **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
+  Loom server and worker first: a row written between the count and the drop would be dropped
+  with the partition, and a row deleted while it is inserted again would come back. Then run a
+  sequential read and the count again on each replica, and go on only when every read still
+  answers 289. Drop the partition when every count is 0:
 
   ```sql
   SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
