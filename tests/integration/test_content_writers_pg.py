@@ -142,7 +142,7 @@ async def _rows(entry: content_directory.Entry, table: str, version: int) -> int
 
 async def _logs(entry: content_directory.Entry) -> list[batch_logs.Log]:
     return await batch_logs.page(
-        ch.get_client(), entry.org_id, entry.ns_id, 0, EPOCH_START, None, 10_000
+        ch.get_client(), entry.org_id, entry.ns_id, 0, EPOCH_START, None, 10_000, 1 << 40
     )
 
 

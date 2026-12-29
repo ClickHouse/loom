@@ -36,7 +36,8 @@ namespace it brought back is `active` again, so a run started again picks up the
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
 shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
-reaches again (`content_directory.serving_shards`).
+reaches again (`content_directory.serving_shards`), and by dropping its database where
+its service still answers.
 """
 
 from __future__ import annotations
@@ -158,6 +159,8 @@ async def plan(shard_id: int, org: str = "", backup: str = "") -> dict[str, Any]
     answer, which writes nothing."""
     shard = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, org)
+    if not org:
+        _check_not_replaced(shard, run)
     if run is None:
         name, started = await _backup_of(shard, backup)
     else:
@@ -170,6 +173,12 @@ async def plan(shard_id: int, org: str = "", backup: str = "") -> dict[str, Any]
         "backup_started_at": iso_utc_ms(started),
         "resumes_after": "" if run is None else run.step,
     }
+
+
+def _check_not_replaced(shard: Shard, run: Run | None) -> None:
+    """Refuse a new whole shard's run on a shard a restore replaced already."""
+    if run is None and shard.state == content_directory.REPLACED:
+        raise ShardRefused(f"shard {shard.shard} was replaced by a restore already")
 
 
 # -- step 1: restoring, the leases and the fence ------------------------------------------
@@ -313,18 +322,18 @@ async def _erasures(org: str, since: datetime) -> content_replay.Erased:
 
 
 async def _logged(
-    cell: ch.CHClient, entry: Entry, bucket: int, since: datetime, limit: int
+    cell: ch.CHClient, entry: Entry, bucket: int, since: datetime, limit: int, max_bytes: int
 ) -> AsyncIterator[content_replay.Batch]:
     """Bucket `bucket`'s batches logged since `since`, in head order
-    (`content_replay.Reader`), read `limit` log rows at a time."""
+    (`content_replay.Reader`), read up to `limit` log rows and `max_bytes` of payload at a
+    time, each parsed only as it is taken."""
     reader = content_replay.Reader()
     after = None
-    while True:
-        page = await batch_logs.page(cell, entry.org_id, entry.ns_id, bucket, since, after, limit)
+    while page := await batch_logs.page(
+        cell, entry.org_id, entry.ns_id, bucket, since, after, limit, max_bytes
+    ):
         for b in reader.feed(page):
             yield b
-        if len(page) < limit:
-            break
         after = page[-1]
     for b in reader.end():
         yield b
@@ -368,14 +377,15 @@ async def _replay(
     """Replay `buckets`' batch logs since an hour before the backup started, and write
     over each bucket's batches of unknown outcome what a later user erasure would have, in
     the epoch its next holder starts above. The buckets share `content_restore_page_rows`
-    log rows a read, and the batches go in a page at a time, once their logged payloads
-    reach `content_restore_page_bytes`. Only the head rows of the batches of unknown
-    outcome are kept past their page."""
+    log rows and `content_restore_page_bytes` of payload a read, and the batches go in a
+    page at a time, once their logged payloads reach `content_restore_page_bytes`. Only the
+    head rows of the batches of unknown outcome are kept past their page."""
     cell = ch.get_client()
     since = run.backup_started_at - LOG_MARGIN
-    each = max(1, settings.content_restore_page_rows // max(1, len(buckets)))
     cap = settings.content_restore_page_bytes
-    streams = {b: _logged(cell, entry, b, since, each) for b in buckets}
+    share = max(1, len(buckets))
+    rows, size = max(1, settings.content_restore_page_rows // share), max(1, cap // share)
+    streams = {b: _logged(cell, entry, b, since, rows, size) for b in buckets}
     out = _Replayed()
     tops = dict.fromkeys(buckets, 0)
     unknown: dict[int, list[content_replay.Batch]] = defaultdict(list)
@@ -575,8 +585,7 @@ async def restore_shard(
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
-    if run is None and lost.state == content_directory.REPLACED:
-        raise ShardRefused(f"shard {shard_id} was replaced by a restore already")
+    _check_not_replaced(lost, run)
     warehouse, database = await _target_of(run, lost, warehouse, database)
     if run is None or not run.target:
         await _check_target(lost, warehouse, database)
@@ -609,9 +618,31 @@ async def restore_shard(
     async with content_directory.writing() as w:
         await content_directory.set_shard_state(w, run.target, "active")
         await content_directory.set_shard_state(w, shard_id, content_directory.REPLACED)
+    await _drop_lost(lost, await content_directory.get_shard(run.target))
     await store.finish(run, "done")
     report.target = run.target
     return report
+
+
+async def _drop_lost(lost: Shard, target: Shard) -> None:
+    """Drop the replaced shard's database where its service still answers, as a move drops
+    its source copy: no erasure, org deletion or pass reaches a replaced shard, so its rows
+    would outlive them. A target registered under the same name on the same warehouse,
+    which a lost database already gone leaves free, is kept."""
+    if (target.warehouse, target.database) == (lost.warehouse, lost.database):
+        return
+    try:
+        admin = await content_directory.warehouse_client(lost.warehouse)
+        await store.drop_database(admin, lost.database)
+    except Exception as e:  # noqa: BLE001 — a lost service need not answer; the run ends
+        log.warning(
+            "content restore: database %s of replaced shard %d on warehouse %s not dropped: "
+            "%s; drop it once its service answers",
+            lost.database,
+            lost.shard,
+            lost.warehouse,
+            e,
+        )
 
 
 async def _target_of(

@@ -823,18 +823,58 @@ async def test_a_shard_a_restore_runs_on_is_left_alone(look: _Look) -> None:
     assert look.idle == 1
 
 
-async def test_a_shard_a_restore_replaced_is_left_alone(
-    look: _Look, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    found = _registry({1: "ours", 2: "cloud", 3: "ours"}, {"ours": "", "cloud": "svc-1"})
+def _replaced(monkeypatch: pytest.MonkeyPatch, shards: dict[int, str]) -> None:
+    """A registry of `shards` with shard 3 replaced by a whole shard's restore."""
+    found = _registry(shards, {"ours": "", "cloud": "svc-1"})
     found.shards[3] = replace(found.shards[3], state=content_directory.REPLACED)
 
     async def registry() -> content_directory._Registry:
         return found
 
     monkeypatch.setattr(content_directory, "registry", registry)
-    assert await app.run() == app.Result(shards=1, started=1)
-    assert look.leases == ["content-backup:1"]
+
+
+async def test_a_replaced_shards_backups_go_once_the_shard_it_was_restored_into_has_one(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replaced(monkeypatch, {1: "ours", 2: "cloud", 3: "ours"})
+    full, newest = _backup(3 * DAY, full=True), _backup(HOUR, full=False)
+    look.listings["0/3"] = [full, newest]
+    look.restores = content_restores.Restores(replaced={3: 1})
+    # Shard 1, which shard 3 was restored into, starts its first backup; shard 3 takes
+    # none and keeps its own until that one is complete.
+    assert await app.run() == app.Result(shards=2, started=1)
+    assert look.leases == ["content-backup:1", "content-backup:3"]
+    assert [database for database, *_ in look.started] == ["shard_1"]
+    assert look.deleted == []
+    look.listings["0/1"] = [_backup(HOUR, full=True)]
+    assert await app.run() == app.Result(shards=2, deleted=2)
+    assert look.deleted == [f"0/3/{full.name}", f"0/3/{newest.name}"]
+
+
+async def test_a_replaced_shards_backups_go_at_once_when_loom_does_not_back_up_its_successor(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replaced(monkeypatch, {1: "ours", 2: "cloud", 3: "ours"})
+    full = _backup(DAY, full=True)
+    look.listings["0/3"] = [full]
+    # A run on the replaced shard that has not finished leaves it alone.
+    look.restores = content_restores.Restores(skipped=frozenset({3}))
+    await app.run()
+    assert look.leases == ["content-backup:1"] and look.deleted == []
+    # Restored into a shard its ClickHouse Cloud service backs up.
+    look.restores = content_restores.Restores(replaced={3: 2})
+    await app.run()
+    assert look.deleted == [f"0/3/{full.name}"]
+
+
+async def test_a_pass_with_only_replaced_shards_and_no_destination_is_idle(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replaced(monkeypatch, {2: "cloud", 3: "ours"})
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    assert await app.run() == app.Result()
+    assert look.idle == 1 and look.leases == []
 
 
 async def test_a_shard_restored_since_its_newest_backup_takes_one_at_once(look: _Look) -> None:

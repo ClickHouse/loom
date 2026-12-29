@@ -3,7 +3,8 @@
 backup on the test ClickHouse's backup disk (dev/clickhouse-ci/backups.xml) and the
 batch logs written since: a whole shard comes back as a new shard with every write the
 writers acknowledged after the backup, less a namespace the directory no longer names or
-places elsewhere, and a run stopped midway comes back the same when started again; one
+places elsewhere, and the lost shard's database is dropped; a read of the logs ends at its
+bytes, and a run stopped midway comes back the same when started again; one
 org's namespaces come back in place while another org's rows on the shard stay as they
 were; a batch whose outcome no record names is replayed, and a user erasure that may have
 missed it ends its versions again; a namespace a drop took after the run read it is
@@ -45,6 +46,7 @@ pytestmark = pytest.mark.asyncio
 
 FIRST, SECOND, THIRD = "doc://ann/first", "doc://ann/second", "doc://ann/third"
 BOB = "doc://bob/notes"
+SINCE = datetime(2000, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -183,8 +185,9 @@ def _as_bytes(value: Any) -> Any:
 
 async def _logged(entry: content_directory.Entry) -> list[batch_logs.Log]:
     """Bucket 0's batch log rows of `entry`."""
-    since = datetime(2000, 1, 1, tzinfo=UTC)
-    return await batch_logs.page(ch.get_client(), entry.org_id, entry.ns_id, 0, since, None, 10_000)
+    return await batch_logs.page(
+        ch.get_client(), entry.org_id, entry.ns_id, 0, SINCE, None, 10_000, 1 << 40
+    )
 
 
 async def _state(entry: content_directory.Entry) -> str:
@@ -251,6 +254,14 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     served = await _rows(old, entry)
     await refresh_term_stats([lost])
     assert {r["shard"] for r in await _rollup(entry)} == {lost}
+    drop_lost = content_restore._drop_lost
+    fenced: list[tuple[str, int]] = []
+
+    async def fenced_then_dropped(lost_shard: Shard, target: Shard) -> None:
+        fenced.append(await _placed(old, entry))
+        await drop_lost(lost_shard, target)
+
+    monkeypatch.setattr(content_restore, "_drop_lost", fenced_then_dropped)
 
     report = await content_restore.restore_shard(lost)
     try:
@@ -259,7 +270,6 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         new = await content_directory.writer_client(report.target)
         # Every head and segment the lost shard served, with every field.
         assert await _rows(new, entry) == served
-        assert (await _current(entry, SECOND)).state == "live"
         for e in (gone, moved):
             rows = await new.query_one(
                 "SELECT count() AS n FROM heads WHERE ns_id = {ns_id:UInt64}", {"ns_id": e.ns_id}
@@ -281,8 +291,15 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         back = await content_directory.read_for_write(org, "docs")
         assert (back.state, back.generation) == ("active", entry.generation + 2)
         assert {r.shard for r in back.shards} == {report.target}
+        assert (await _current(back, SECOND)).state == "live"
         assert await _placed(new, back) == ("active", entry.generation + 2)
-        assert await _placed(old, entry) == ("restoring", entry.generation + 1)
+        # The lost shard's rows stayed fenced until the run dropped its database.
+        assert fenced == [("restoring", entry.generation + 1)]
+        lost_shard = await content_directory.get_shard(lost)
+        admin = await content_directory.warehouse_client(lost_shard.warehouse)
+        held = {str(r["name"]) for r in await admin.query_all("SELECT name FROM system.databases")}
+        assert lost_shard.database not in held
+        assert (await content_directory.get_shard(report.target)).database in held
         states = {
             int(r["shard"]): str(r["state"])
             for r in await pg.fetch(
@@ -314,8 +331,6 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
         assert await cw.submit(back, [_write(back, THIRD, "third notes")]) == [None]
         third = await _current(back, THIRD)
         assert third.state == "live" and cb.epoch_of(third.head_version) > top + 1
-        held = await shard_writes.heads_of(old, entry.org_id, entry.ns_id, [doc_address(THIRD)])
-        assert held == []
     finally:
         await cw.shut_down()
         await _drop(report.target)
@@ -483,9 +498,17 @@ async def test_a_run_stopped_midway_comes_back_the_same_when_started_again(
         assert await cw.submit(entry, [_write(entry, uri, text)]) == [None]
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df")
     served = await _rows(await _client(entry), entry, tables)
-    # One logged batch a read and a page; the run stops after its first page went in, and
-    # again at its recount once started again.
-    monkeypatch.setattr(settings, "content_restore_page_rows", 1)
+    # A read ends at the row whose payload brings it to its bytes.
+    logs = await _logged(entry)
+    first = len(logs[0].payload.encode())
+    for max_bytes, n in ((1, 1), (first, 1), (first + 1, 2)):
+        page = await batch_logs.page(
+            ch.get_client(), entry.org_id, entry.ns_id, 0, SINCE, None, 100, max_bytes
+        )
+        assert page == logs[:n]
+    # One logged batch a read, cut by its bytes, and a page; the run stops after its first
+    # page went in, and again at its recount once started again.
+    monkeypatch.setattr(settings, "content_restore_page_rows", 100)
     monkeypatch.setattr(settings, "content_restore_page_bytes", 1)
     insert_page = content_restore._insert_page
     recount_now = content_recount.recount_now

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import logging
 import uuid
 from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime, timedelta
@@ -118,7 +119,8 @@ class _Replay:
 
     def __init__(self, logs: dict[int, list[Log]]) -> None:
         self.logs = logs
-        self.pages: list[tuple[int, int, int]] = []
+        # Each read: its bucket, the head version it starts after, its rows and its bytes.
+        self.pages: list[tuple[int, int, int, int]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.erasures_since: list[datetime] = []
 
@@ -153,11 +155,18 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
         _at: datetime,
         after: Log | None,
         limit: int,
+        max_bytes: int,
     ) -> list[Log]:
-        seen.pages.append((bucket, 0 if after is None else after.head_version, limit))
+        seen.pages.append((bucket, 0 if after is None else after.head_version, limit, max_bytes))
         rows = seen.logs[bucket]
         start = 0 if after is None else rows.index(after) + 1
-        return rows[start : start + limit]
+        found: list[Log] = []
+        # Up to the row whose payload brings the read to `max_bytes`, as the statement cuts.
+        for row in rows[start : start + limit]:
+            if sum(len(r.payload) for r in found) >= max_bytes:
+                break
+            found.append(row)
+        return found
 
     async def present(*_a: Any) -> set[tuple[str, ...]]:
         return set()
@@ -197,9 +206,12 @@ async def test_a_replay_reads_and_inserts_a_page_at_a_time_in_log_order(
     replayed: _Replay,
 ) -> None:
     out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
-    # Two buckets share two rows a read; each read starts after the last row read.
-    assert {p[2] for p in replayed.pages} == {1}
-    assert (0, cb.head_version(1, 2), 1) in replayed.pages
+    # Two buckets share two rows and the page's bytes a read; each read starts after the
+    # last row read, until one comes back empty.
+    share = settings.content_restore_page_bytes // 2
+    assert {(p[2], p[3]) for p in replayed.pages} == {(1, share)}
+    assert (0, cb.head_version(1, 2), 1, share) in replayed.pages
+    assert sum(p[0] == 1 for p in replayed.pages) == 3
     tables = [t for t, _ in replayed.inserted]
     # Two batches a page, each page's rows in a batch's insert order, then the head that
     # ends bob's version.
@@ -226,6 +238,25 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
     assert [t for t, _ in replayed.inserted] == ["segments", "heads", "sync_entries", "heads"]
     entries = [r["value"] for t, rows in replayed.inserted if t == "sync_entries" for r in rows]
     assert entries == ["new"]
+
+
+async def test_each_buckets_read_is_cut_by_its_share_of_the_payload_bytes(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_restore_page_rows", 100)
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 2)
+    out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    hv = cb.head_version
+    # One byte a bucket: each read brings one row, the first of a read always coming back.
+    assert [p[1] for p in replayed.pages if p[0] == 0] == [
+        0,
+        hv(1, 1),
+        hv(1, 2),
+        hv(1, 2),
+        hv(2, 1),
+    ]
+    assert {(p[2], p[3]) for p in replayed.pages} == {(50, 1)}
+    assert (out.batches, out.unknown) == (4, 1)
 
 
 async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin_before(
@@ -445,6 +476,30 @@ async def test_a_replaced_shard_is_not_restored_again(
     monkeypatch.setattr(store, "open_run", open_run)
     with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
         await restore.restore_shard(5, "new")
+    # Its dry run answers as `--apply` would.
+    with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
+        await restore.plan(5)
+
+
+async def test_the_lost_shards_database_is_dropped_where_its_service_answers(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
+    await restore._drop_lost(LOST, target)
+    assert warehouses["dropped"] == [("old", "shard_5")]
+    # A target given the lost database's name, which the loss of that database left free.
+    warehouses["dropped"].clear()
+    await restore._drop_lost(LOST, dataclasses.replace(target, database="shard_5"))
+    assert warehouses["dropped"] == []
+
+    async def unreachable(_name: str, _database: str = "default") -> str:
+        raise OSError("connection refused")
+
+    # A service that does not answer: the run ends, and the log names the database.
+    monkeypatch.setattr(content_directory, "warehouse_client", unreachable)
+    with caplog.at_level(logging.WARNING, logger=restore.__name__):
+        await restore._drop_lost(LOST, target)
+    assert "database shard_5 of replaced shard 5 on warehouse old not dropped" in caplog.text
 
 
 async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(

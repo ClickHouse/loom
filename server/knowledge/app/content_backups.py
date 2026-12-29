@@ -10,12 +10,13 @@ each look at a shard, under the shard's lease, reads the backups its service is 
 lists the shard's backups at the destination, starts the backup the schedule calls for
 (sent async: the service goes on with it after the statement returns) unless
 `content_backup_concurrency` others run on that service, and deletes those no restore in
-the window needs. A shard a restore runs on or restores into, or that a whole shard's
-restore replaced, is left alone, and a shard's first look after a restore of it ended
-starts a backup (`server.knowledge.app.content_restore`). It reports a shard whose newest
-backup on its service failed, one whose newest complete backup started more than two
-intervals ago, and one whose due backup waits or starts once that newest complete one is
-an interval and two hours old.
+the window needs. A shard a restore runs on or restores into is left alone, and a shard's
+first look after a restore of it ended starts a backup
+(`server.knowledge.app.content_restore`). A shard a whole shard's restore replaced takes
+no backup, and its backups are deleted once the shard it was restored into has one of its
+own (`forget`). It reports a shard whose newest backup on its service failed, one whose
+newest complete backup started more than two intervals ago, and one whose due backup waits
+or starts once that newest complete one is an interval and two hours old.
 
 `check_at_boot` refuses to start a deployment with such a warehouse and no destination (or
 no boto3 to list and delete with), or with a Cloud warehouse and no API key to read its
@@ -27,6 +28,7 @@ these and on a shard with no complete backup in two intervals (`findings`).
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
@@ -34,7 +36,7 @@ from typing import Final
 from server.clients import clickhouse_cloud
 from server.core import ch, content_directory, datetimes, leases, object_store, pg
 from server.core import content_backups as backups
-from server.core.content_directory import Shard, Warehouse
+from server.core.content_directory import REPLACED, Shard, Warehouse
 from server.knowledge.store import content_backups as store
 from server.knowledge.store import content_restores
 from server.settings import settings
@@ -93,42 +95,54 @@ def _window() -> timedelta:
     return timedelta(days=settings.content_backup_window_days)
 
 
-async def _registered() -> tuple[list[Shard], list[Warehouse]]:
-    """The shards of the warehouses no ClickHouse Cloud service backs up by id, and the
-    registered warehouses by name, leaving out the shards a restore replaced and a
-    warehouse that holds only such shards."""
+async def _warehouses() -> list[Warehouse]:
+    """The registered warehouses by name, but those that hold only shards a restore
+    replaced."""
     registry = await content_directory.registry()
-    shards = [s for _, s in sorted(registry.shards.items())]
-    serving = [s for s in shards if s.state != content_directory.REPLACED]
-    replaced = {s.warehouse for s in shards} - {s.warehouse for s in serving}
-    warehouses = [registry.warehouses[n] for n in sorted(registry.warehouses) if n not in replaced]
-    ours = [s for s in serving if not registry.warehouses[s.warehouse].cloud_service]
-    return ours, warehouses
+    serving = {s.warehouse for s in registry.shards.values() if s.state != REPLACED}
+    replaced = {s.warehouse for s in registry.shards.values()} - serving
+    return [registry.warehouses[n] for n in sorted(registry.warehouses) if n not in replaced]
 
 
-async def _not_restoring(ours: list[Shard]) -> tuple[list[Shard], content_restores.Restores]:
-    """Of `ours`, the shards no restore runs on or restores into, and the restores read."""
+async def _walked() -> tuple[list[Shard], list[Shard], content_restores.Restores]:
+    """The shards of the warehouses no ClickHouse Cloud service backs up, by id, but those
+    an unfinished restore runs on or restores into: those a look backs up, and those a
+    whole shard's restore replaced, whose backups it deletes; and the restores read."""
+    registry = await content_directory.registry()
+    ours = [
+        s
+        for _, s in sorted(registry.shards.items())
+        if not registry.warehouses[s.warehouse].cloud_service
+    ]
     if not ours:
-        return [], content_restores.Restores()
+        return [], [], content_restores.Restores()
     found = await content_restores.restores()
-    return [s for s in ours if s.shard not in found.skipped], found
+    left = [s for s in ours if s.shard not in found.skipped]
+    serving = [s for s in left if s.state != REPLACED]
+    return serving, [s for s in left if s.state == REPLACED], found
 
 
 async def run() -> Result:
-    """One look at every shard of the warehouses Loom backs up."""
+    """One look at every shard of the warehouses Loom backs up, and at the backups of each
+    shard a restore replaced there."""
     result = Result()
-    ours, restores = await _not_restoring((await _registered())[0])
-    if not ours:
+    ours, replaced, restores = await _walked()
+    if ours and not settings.content_backup_destination:
+        raise RuntimeError(f"content backups: {NO_DESTINATION}")
+    # With no destination, none holds a replaced shard's backups.
+    if not ours and not (replaced and settings.content_backup_destination):
         pass_context.mark_idle()
         return result
-    if not settings.content_backup_destination:
-        raise RuntimeError(f"content backups: {NO_DESTINATION}")
     dest = backups.destination(settings.content_backup_destination)
-    for shard in ours:
+    kept = {s.shard for s in ours}
+    for shard in [*ours, *replaced]:
         pass_context.check_stop()
         try:
             async with leases.cluster_lease(f"content-backup:{shard.shard}", ttl_s=LEASE_TTL_S):
-                await back_up(shard, dest, result, restores.ended.get(shard.shard))
+                if shard.state == REPLACED:
+                    await forget(shard, dest, result, restores.replaced.get(shard.shard, 0), kept)
+                else:
+                    await back_up(shard, dest, result, restores.ended.get(shard.shard))
             result.shards += 1
         except leases.LeaseBusy:
             result.busy += 1
@@ -136,6 +150,32 @@ async def run() -> Result:
             log.warning("content backups: shard %d left for the next look: %s", shard.shard, e)
             pass_context.note_failure(e, f"content shard {shard.shard}")
     return result
+
+
+async def forget(
+    shard: Shard,
+    dest: backups.Destination,
+    result: Result,
+    into: int,
+    kept: Collection[int],
+) -> None:
+    """Delete the backups of `shard`, which a whole shard's restore replaced by shard
+    `into`, once `into` has a complete backup of its own or is not a shard this look backs
+    up (`kept`): one replaced or being restored itself, whose run needed such a backup, or
+    one its ClickHouse Cloud service backs up. No restore reads a replaced shard's backups,
+    but until then they and the batch logs are the only copy of what `into` holds."""
+    path = backups.shard_path(settings.cell_number, shard.shard)
+    listed = await store.listed(dest, path)
+    if not listed:
+        return
+    if into in kept:
+        own = await store.listed(dest, backups.shard_path(settings.cell_number, into))
+        if not any(b.complete for b in own):
+            return
+    for b in listed:
+        pass_context.check_stop()
+        await store.delete(dest, f"{path}/{b.name}")
+        result.deleted += 1
 
 
 async def back_up(
@@ -270,13 +310,13 @@ async def findings() -> list[tuple[str, str]]:
     intervals (FAIL), a Cloud configuration not read (WARN). Empty under ClickHouse-only."""
     if not pg.enabled():
         return []
-    ours, warehouses = await _registered()
+    warehouses = await _warehouses()
     destination = _destination_refusal(warehouses)
     cloud = _cloud_refusal(warehouses)
     found = [(FAIL, text) for text in (destination, cloud) if text]
     found += await _cloud_findings(warehouses)
     if destination is None:
-        found += await _overdue((await _not_restoring(ours))[0])
+        found += await _overdue((await _walked())[0])
     return found
 
 
@@ -284,7 +324,7 @@ async def check_at_boot() -> None:
     """Refuse to start when a warehouse Loom backs up has no destination or no boto3, or a
     Cloud warehouse no API key; log a Cloud configuration that falls short or was not read,
     which a change in the Cloud console can bring about while the deployment runs."""
-    _, warehouses = await _registered()
+    warehouses = await _warehouses()
     refusals = [t for t in (_destination_refusal(warehouses), _cloud_refusal(warehouses)) if t]
     if refusals:
         raise RuntimeError("refusing to start: " + "; ".join(refusals))

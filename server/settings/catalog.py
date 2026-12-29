@@ -4121,14 +4121,16 @@ class KnowledgeSettings(BaseModel):
     # Read at each look; the default is an estimate.
     content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
     # Batch log rows a content shard's restore reads at once while it replays a namespace
-    # (docs/architecture/content-shards.md#restore), shared by its writer buckets: each
-    # bucket holds its share until the batches in them are decided. One row is one batch,
-    # whose size no setting bounds. Read at each namespace; the default is an estimate.
+    # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
+    # content_restore_page_bytes is: each bucket holds the rows it read until their batches
+    # are decided. One row is one batch, whose size no setting bounds. Read at each
+    # namespace; the default is an estimate.
     content_restore_page_rows: Annotated[int, LIVE] = Field(default=100, ge=1, le=100_000)
-    # Logged payload bytes of the batches a content shard's restore holds before it inserts
-    # what the shard lacks of them. Beside these it holds the log rows read
-    # (content_restore_page_rows), one batch a writer bucket waiting for its turn and the
-    # heads of the batches whose outcome no record names; a parsed batch takes several
+    # Logged payload bytes a content shard's restore reads at once while it replays a
+    # namespace, shared by its writer buckets, and holds of the batches it decided before it
+    # inserts what the shard lacks of them; a read or a page passes this by at most one
+    # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn and
+    # the heads of the batches whose outcome no record names; a parsed batch takes several
     # times its payload. Read at each namespace; the default is an estimate.
     content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's

@@ -41,14 +41,19 @@ _NEWEST_BELOW = (
 
 
 # A restore's replay: a page of a (namespace, writer bucket)'s rows since a time, in head
-# order, after the row a page before it ended on. The kind compares as text, where the
-# empty string of a first page sorts before both kinds and 'batch' before 'closing', as
-# in the enum.
+# order, after the row a page before it ended on: up to `limit` rows, cut after the row
+# whose payload reaches `max_bytes` with the rows before it, so a page holds one row at
+# least. The kind compares as text, where the empty string of a first page sorts before
+# both kinds and 'batch' before 'closing', as in the enum.
 _PAGE = (
-    f"/* content:batch_log_replay */ SELECT {_COLUMNS} FROM {TABLE} WHERE {_KEY} "
+    f"/* content:batch_log_replay */ SELECT {_COLUMNS} FROM ("
+    f"SELECT {_COLUMNS}, sum(length(payload)) OVER (ORDER BY head_version, kind "
+    "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS bytes_before FROM ("
+    f"SELECT {_COLUMNS} FROM {TABLE} WHERE {_KEY} "
     "AND written_at >= {since:DateTime64(3)} AND head_version >= {after:UInt64} "
     "AND (head_version > {after:UInt64} OR toString(kind) > {after_kind:String}) "
-    "ORDER BY head_version, kind LIMIT {limit:UInt32}"
+    "ORDER BY head_version, kind LIMIT {limit:UInt32})) "
+    "WHERE bytes_before < {max_bytes:UInt64} ORDER BY head_version, kind"
 )
 _ENGINE = (
     "SELECT t.engine AS engine, "
@@ -166,10 +171,12 @@ async def page(
     at: datetime,
     after: Log | None,
     limit: int,
+    max_bytes: int,
 ) -> list[Log]:
     """A page of a restore's replay of a (namespace, writer bucket): up to `limit` of its
     rows written at or after `at`, in head order, after the row `after` (the last of the
-    page before; None for the first)."""
+    page before; None for the first), ending at the row whose payload brings the page to
+    `max_bytes`. Empty once no row is left."""
     params = {
         "org_id": org_id,
         "ns_id": ns_id,
@@ -178,5 +185,6 @@ async def page(
         "after": 0 if after is None else after.head_version,
         "after_kind": "" if after is None else after.kind,
         "limit": limit,
+        "max_bytes": max_bytes,
     }
     return [_log(r) for r in await client.query_all(_PAGE, params)]

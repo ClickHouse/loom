@@ -44,7 +44,7 @@ without a code row.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Protocol
@@ -193,28 +193,26 @@ class Reader:
         self._lowest: dict[int, int] = {}
         self._held: LogRow | None = None
 
-    def feed(self, rows: Iterable[LogRow]) -> list[Batch]:
-        """The batches decided by `rows`, the next rows in head order."""
-        out: list[Batch] = []
+    def feed(self, rows: Iterable[LogRow]) -> Iterator[Batch]:
+        """The batches decided by `rows`, the next rows in head order, each parsed only as
+        it is taken, so a page holds one parsed batch at a time. Take them all before the
+        next `feed` or `end`."""
         for row in rows:
             epoch = cb.epoch_of(row.head_version)
             past = row.kind == BATCH and row.head_version > self._lowest.get(epoch, 1 << 64)
             if self._held is not None:
-                landed = _record(self._held, row, past)
+                held, self._held = self._held, None
+                landed = _record(held, row, past)
                 if landed is not False:
-                    out.append(_batch(self._held, landed is True))
-                self._held = None
+                    yield _batch(held, landed is True)
             if row.kind == CLOSING:
                 self._lowest.setdefault(epoch, row.head_version)
                 withdrawn = cb.rows_of(row.payload).get("heads", [])
                 if withdrawn:
                     heads = {"heads": withdrawn}
-                    out.append(
-                        Batch(row.head_version, heads, True, row.written_at, len(row.payload))
-                    )
+                    yield Batch(row.head_version, heads, True, row.written_at, len(row.payload))
             elif not past:
                 self._held = row
-        return out
 
     def end(self) -> list[Batch]:
         """The last batch row, which no row after it records: its outcome is unknown."""

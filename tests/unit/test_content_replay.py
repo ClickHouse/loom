@@ -168,6 +168,25 @@ def test_a_log_read_a_page_at_a_time_replays_as_read_whole(size: int) -> None:
     assert reader.end() == []
 
 
+def test_a_pages_batches_are_parsed_one_at_a_time_as_they_are_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parsed: list[str] = []
+    rows_of = cb.rows_of
+
+    def counted(payload: str) -> dict[str, list[dict[str, Any]]]:
+        parsed.append(payload)
+        return rows_of(payload)
+
+    monkeypatch.setattr(cb, "rows_of", counted)
+    found = replay.Reader().feed(_MIXED)
+    assert parsed == []
+    # Only the batch taken is parsed: the second row, which the third records as landed.
+    assert next(found).head_version == cb.head_version(1, 2)
+    assert parsed == [_MIXED[1].payload]
+    assert len(list(found)) == 5
+
+
 def test_term_df_is_not_replayed() -> None:
     hv = cb.head_version(1, 1)
     rows = {"heads": [_head(DOC_A, hv, hv)], "term_df": [{"org_id": 7, "term": 1}]}

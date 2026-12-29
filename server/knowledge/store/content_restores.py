@@ -1,7 +1,7 @@
 """The statements of a content shard's restore (docs/architecture/content-shards.md
 #restore): on Postgres, the run's `loom.content_restores` row; on a warehouse's writer
 service, the `RESTORE` of a shard's database from its backup and the drop of a database
-no shard is registered in; on the restored shard, the presence reads of its replay, the
+no serving shard is registered in; on the restored shard, the presence reads of its replay, the
 deletes of the namespaces it does not restore and a per-org restore's copy back; on the
 cell's own service, the erasures a replay of a batch of unknown outcome writes over.
 
@@ -126,6 +126,8 @@ class Restores:
     # one it restored into: a backup of the shard that started before then lacks rows the
     # run wrote, or holds rows it deleted.
     ended: Mapping[int, datetime] = field(default_factory=dict)
+    # The shard a finished whole shard's run restored each shard it replaced into.
+    replaced: Mapping[int, int] = field(default_factory=dict)
 
 
 async def restores() -> Restores:
@@ -133,15 +135,18 @@ async def restores() -> Restores:
     rows = await pg.fetch("SELECT shard, target, step, ended_at FROM loom.content_restores")
     skipped: set[int] = set()
     ended: dict[int, datetime] = {}
+    replaced: dict[int, int] = {}
     for r in rows:
         shard, target = int(r["shard"]), int(r["target"])
         if r["step"] != "done":
             skipped |= {shard, target} - {0}
             continue
+        if target:
+            replaced[shard] = target
         into = target or shard
         if into not in ended or r["ended_at"] > ended[into]:
             ended[into] = r["ended_at"]
-    return Restores(frozenset(skipped), ended)
+    return Restores(frozenset(skipped), ended, replaced)
 
 
 # -- a warehouse's databases --------------------------------------------------------------
@@ -188,8 +193,9 @@ async def restore_database(
 
 
 async def drop_database(admin: ch.ContentShardClient, database: str) -> None:
-    """Drop `database`, which no registered shard names: a restore's scratch copy, a copy
-    a failed attempt left, or another shard's database a service's backup brought along."""
+    """Drop `database`, which no serving shard names: a restore's scratch copy, a copy a
+    failed attempt left, another shard's database a service's backup brought along, or the
+    database of the shard a whole shard's restore replaced."""
     with governance_journal.not_journalled("content.restore"):
         await admin.execute(
             f"/* content:restore_drop */ DROP DATABASE IF EXISTS {quote_identifier(database)} "
