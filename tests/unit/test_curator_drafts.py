@@ -868,15 +868,18 @@ async def test_a_stamped_worker_fed_copy_is_rolling_by_its_mark(world: _World) -
     }
     read = await curator_drafts.hit_documents.rolling_rows(ORG, [(NS, WORKER_COPY)])
     assert read == {(NS, WORKER_COPY): "marked"}
+    assert world.document_reads == [[(NS, WORKER_COPY)]]
     gap = _gap()
     first = world.walk((gap, [_hit(uri=WORKER_COPY)]))
     work = await world.step(first)
     assert _codes(first) == ["rolling_source"] and first.shown != {}
     assert world.prompts == [] and work.llm_calls == 0 and world.queue == {}
+    assert world.document_reads == [[(NS, WORKER_COPY)]] * 2
     world.remember(first)
     second = world.walk((gap, [_hit(uri=WORKER_COPY)]))
     await world.step(second)
     assert _codes(second) == ["unchanged"] and world.prompts == []
+    # The remembered answer stands on its material: the second pass reads no row.
     assert world.document_reads == [[(NS, WORKER_COPY)]] * 2
     assert world.source_reads == [] and world.window_reads == []
 

@@ -26,8 +26,8 @@ expire age without being derived again (`server/knowledge/app/rolling_sweep.py`)
 store outside its reach that could hold text derived from a copy is named in
 `DERIVED_STORES`, with why it needs no step: its class says what this build writes and
 its reason why. Such text can still be there, written by an earlier build or derived from
-a worker-fed copy while its source's terms bound none, which stays once they bind: a store
-with a TTL keeps it to that TTL, and the reasons of the two with none say what removes it.
+a worker-fed copy before its source's terms bound it: a store with a TTL keeps it to that
+TTL, and the reasons of the two with none say what removes it.
 """
 
 from __future__ import annotations
