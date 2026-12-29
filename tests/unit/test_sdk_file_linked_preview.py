@@ -48,7 +48,9 @@ def _catalog(*, linked: bool = True, text: dict[str, str] | None = None) -> Sour
                 size_bytes=len(source.encode()),
                 indexed_commit=_HEAD,
                 loc=lines + 1,
-                links=[[0, 1, 0, "calls"]] if linked and not i else [],
+                links=[[0, 1, 0, "calls"]]
+                if linked and (not i or "return tariff(charge)" in source)
+                else [],
                 declarations=[
                     dict(
                         name=name,
@@ -175,6 +177,9 @@ async def test_an_answer_or_a_different_question_cannot_seed_another_pair() -> N
         _QUERY.replace("A parcel", "Only search one file. A parcel"),
         _QUERY.replace("Where does", "Which single file shows where"),
         _QUERY.replace("A parcel", "A parcel in src/submit.py"),
+        _QUERY[:-1] + ", but skip collect.py?",
+        _QUERY[:-1] + " in submit.py only?",
+        _QUERY[:-1] + " and ignore the other files?",
         _QUERY.replace("amount?", "amount? And where does it return?"),
     ],
 )
@@ -239,3 +244,29 @@ async def test_equally_supported_calls_do_not_pick_a_winner_by_file_name() -> No
     catalog = _catalog(linked=False, text=files)
     assert len(catalog._passage_links) == 2
     assert choice.linked_pair(query, sources=catalog, expected_commit=_HEAD) is None
+
+
+async def test_other_clause_must_have_evidence_near_the_call_or_declaration() -> None:
+    query = (
+        "A parcel amount is rounded. Where does checkout add the weight, "
+        "and where is the history retained?"
+    )
+    choice = await _choice(query, paths=tuple(_FILES))
+    assert not choice.shortlist
+    assert choice.linked_pair(query, sources=_catalog(), expected_commit=_HEAD) is None
+
+
+@pytest.mark.parametrize("alternate", ["src/extra.py", "src/zeta.py"])
+async def test_tied_callers_outside_the_preview_do_not_inherit_file_order(alternate: str) -> None:
+    files = {
+        **_FILES,
+        alternate: _FILES[_ORIGIN].replace("submit", "begin"),
+        "src/mass.py": _FILES[_ORIGIN]
+        .replace("submit", "total")
+        .replace("tariff(charge)", "charge"),
+    }
+    query = _QUERY.replace("the amount?", "the price?").replace("a handling charge", "a charge")
+    choice = await _choice(query, paths=("src/spare.py", _TARGET))
+    index = _catalog(text=files)
+    assert len(index.catalog._links) == 2
+    assert choice.linked_pair(query, sources=index, expected_commit=_HEAD) is None

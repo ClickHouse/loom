@@ -48,7 +48,9 @@ def _questions(query: str) -> tuple[str, str] | None:
     ):
         return None
     left, right = query[first.start(1) : second.start()], query[second.start(1) : -1]
-    if min(len(left.split()), len(right.split())) < 3:
+    if min(len(left.split()), len(right.split())) < 3 or any(
+        passages._SCOPE.search(ask) or passages._LIMITED.search(ask) for ask in (left, right)
+    ):
         return None
     return left, right
 
@@ -86,12 +88,12 @@ def _connection(
     u, v = ranking.support(a, edge.left), ranking.support(b, edge.right)
     if not edge.from_left:
         a, b, u, v = b, a, v, u
+    start, end = ranking.support(a), ranking.support(b)
     if a not in pool or b not in pool:
         # Only an indexed call from the lead can bring in an outside file.
         # The target's own declaration must explain the second question better.
         if a != lead or edge.kind != "typed":
             return None
-        start, end = ranking.support(a), ranking.support(b)
         if min(u.whole, v.second, end.whole, start.first) < 0.5 or v.second <= start.second:
             return None
     together = sqrt(u.whole * v.whole)
@@ -101,8 +103,13 @@ def _connection(
         return None
     # Reward a different endpoint for each clause. An indexed call and
     # a matching identifier each add a quarter to the lexical score.
-    separate = sqrt(max(u.first * v.second, v.first * u.second))
-    score = (together + max(separate, together / 2)) / 2
+    # Both questions need support in different files. Discount evidence
+    # elsewhere in a file compared with evidence beside the actual link.
+    across = max(start.first * end.second, end.first * start.second)
+    if not across:
+        return None
+    nearby = max(u.first * v.second, v.first * u.second)
+    score = (together + max(sqrt(nearby), sqrt(across) / 2)) / 2
     indexed = edge.kind == "typed"
     score *= 1 + 0.25 * (indexed + bool(edge.terms & words))
     return score, LinkedPair(a, b, "indexed_call" if indexed else "unique_name")
@@ -128,7 +135,12 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
     survey = _Survey(*plans)
     order = [p for p, m in survey.whole.files.items() if m.score > 0]
     head = next(iter(preview))
-    lead = head if head in order and survey.support(head).whole >= 0.5 else order[0]
+    if head in order and survey.support(head).whole >= 0.5:
+        lead = head
+    elif len(order) > 1 and survey.support(order[1]).whole == 1:
+        return None
+    else:
+        lead = order[0]
     # Match the preview's three-file limit. Avoid breaking a tie by file name.
     pool = list(dict.fromkeys([lead, *order]))
     if len(pool) > 3 and survey.support(pool[2]).whole == survey.support(pool[3]).whole:

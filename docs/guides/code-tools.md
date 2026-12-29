@@ -195,9 +195,9 @@ the original question and a complete source catalog built
 with `with_sources` for the same reader, organization, namespace and commit.
 A language extension can limit the catalog if it covers every implementation
 hit in the preview. Directory filters disable the lookup. The host compares
-local passages near a call and a declaration with the whole request and
-each question. At least one file must be in the preview. The other may
-come from the catalog.
+the files with each question and gives more weight to words near a call
+and its possible target. At least one file must be in the preview. The
+other may come from the catalog.
 
 A result has `caller`, `target` and `basis`. With `indexed_call`, a call
 in the index supports the link. With `unique_name`, a call spelling
