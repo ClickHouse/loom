@@ -27727,6 +27727,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
       does not check this rule.
 
+1089. **The erasure fence's bound is its reader's start less the clock margin, never below
+      the epoch, on N only** (no migration, no stored form, no wire field; the text of
+      `ledger_sql.UNFINISHED_SINCE`, which every ClickHouse statement that carries the
+      fence takes): N compares a completion with
+      `fromUnixTimestamp(greatest({since:Int64} - {margin:UInt32}, 0))`, the margin
+      subtracted in seconds before the conversion to a `DateTime`, where N-1 converts the
+      start and subtracts the margin as an interval. For a start at or past the margin,
+      which a reader's clock start or stored server time is, the two bounds are one
+      instant, so a fence read returns the same rows on either build. The Postgres
+      ledger's read subtracts in Python (`pg_ledger._since`) and is one on both builds. A
+      decision review's first read of the org's user erasures
+      (`decision_review._stored_or_forbidden`) starts at 0: under the ClickHouse authority
+      N takes every user erasure the ledger holds there, a completed one too, and N-1
+      those that have not completed. A build with no decision review records (rule 318)
+      sends no such read. A review record a build before N stored for a confirmer whose
+      user erasure had completed names the confirmer as the decision's attestation does:
+      once every replica runs N, file that user's erasure again. Its census counts
+      `loom.decision_reviews`, and its `decision_reviews.scrub` step replaces the user as
+      the reviewer of the records it finds. A rollback restores N-1's read.
+      `tests/unit/test_erasure_session_scope.py` and `tests/unit/test_decision_review.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
