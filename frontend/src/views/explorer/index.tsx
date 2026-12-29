@@ -301,11 +301,19 @@ export function Explorer() {
   const [expanding, setExpanding] = useState<string | null>(null);
   const [notice, setNotice] = useState<ExpandNotice | null>(null);
   const [trail, setTrail] = useState<string[]>([]);
-  const [inspection, setInspection] = useState<{ scope: string; key: string; target?: RedirectTarget } | null>(null);
+  // A search result can identify the writer without carrying a memory ID.
+  type Target = Omit<RedirectTarget, "memoryId"> & { memoryId?: string };
+  const [inspection, setInspection] = useState<{ scope: string; key: string; target?: Target } | null>(null);
   const openMemory = useCallback(
-    (key: string, target?: RedirectTarget) => setInspection({ scope, key, target }),
+    (key: string, target?: Target) => {
+      // A redirect can identify a blank key. A search result or fact alone cannot.
+      if (key || target?.memoryId) setInspection({ scope, key, target });
+    },
     [scope],
   );
+  useEffect(() => {
+    if (inspection && inspection.scope !== scope) setInspection(null);
+  }, [scope, inspection]);
   const [walkedAs, setWalkedAs] = useState<string | null>(null);
   // The walk's identity block, its decisions' count, the canvas read again after a decision
   // and what the decision asks that read to select.
@@ -1110,13 +1118,12 @@ export function Explorer() {
 
       {inspection?.scope === scope && (
         <MemoryInspector
-          // Search hits and fact sources carry no writer agent; "*" reads the
-          // row whichever agent wrote it (memory.get treats it as namespace-wide).
+          // Fact sources and some results carry only the key.
           identity={inspection.target?.identity ?? inspectIdentity}
           memoryKey={inspection.key}
           expectedId={inspection.target?.memoryId}
           compareVersions={inspection.target?.versions}
-          verifyWriter={!!inspection.target}
+          verifyWriter={!!inspection.target && inspection.target.identity.agent !== "*"}
           onClose={() => setInspection(null)}
           onChanged={() => {
             /* the graph is a projection of the rows; a re-walk picks changes up */

@@ -3,7 +3,15 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listFacts, searchMemory, type FactRow, type Identity, type SearchHit, type TaxonomyResponse } from "../../api";
+import {
+  listFacts,
+  rowIdentity,
+  searchMemory,
+  type FactRow,
+  type Identity,
+  type SearchHit,
+  type TaxonomyResponse,
+} from "../../api";
 import type { Decided } from "../../components/entityDecisions";
 import { IconButton } from "../../components/IconButton";
 import { Chip, Loading, MetaList, MetaRow, Panel, SectionHeading, TextClamp, Tip } from "../../components/ui";
@@ -85,7 +93,7 @@ export interface InspectorProps {
   onExpand: (entity: string) => void;
   onPin: (entity: string) => void;
   onCollapse: (entity: string, collapsed: boolean) => void;
-  onOpenMemory: (key: string) => void;
+  onOpenMemory: (key: string, target?: { identity: Identity }) => void;
   /** Moves after each identity decision, so the Identity section reads its node again. */
   identityVersion?: number;
   /** The decision whose row the Identity section focuses once listed. */
@@ -279,15 +287,19 @@ function FactList({
                   <span className="flex items-center gap-1 min-w-0">
                     {f.sources.slice(0, 2).map((sref) => (
                       <Fragment key={sref.memory_key}>
-                        <Chip
-                          label={sref.memory_key}
-                          mono
-                          outline
-                          tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
-                          ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
-                          onClick={() => onOpenMemory(sref.memory_key)}
-                          className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
-                        />
+                        {sref.memory_key ? (
+                          <Chip
+                            label={sref.memory_key}
+                            mono
+                            outline
+                            tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
+                            ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
+                            onClick={() => onOpenMemory(sref.memory_key)}
+                            className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
+                          />
+                        ) : (
+                          <span>No key to open</span>
+                        )}
                         {/* The struck key alone does not say why: a deleted memory is named. */}
                         {sref.status === "deleted" && <span className="shrink-0">deleted</span>}
                       </Fragment>
@@ -644,6 +656,11 @@ export function Inspector({
   const isPinned = pinned.has(n.entity);
   const isCollapsed = collapsed.has(n.entity);
   const firstHit = hits && hits.length ? hits[0] : null;
+  const openHit = (hit: SearchHit) => {
+    if (!hit.memory_key) return;
+    const scope = { ...identity, namespace: hit.namespace || identity.namespace, agent: "*" };
+    onOpenMemory(hit.memory_key, { identity: rowIdentity(scope, hit) });
+  };
   const reachedBy =
     (typed || model.closure) && n.via_relation ? (
       <>
@@ -759,10 +776,14 @@ export function Inspector({
         )}
         <IconButton
           label={
-            firstHit ? `Open in Memories: ${firstHit.memory_key}` : "Open in Memories (no memory row names it yet)"
+            !firstHit
+              ? "Open in Memories (no memory row names it yet)"
+              : firstHit.memory_key
+                ? `Open in Memories: ${firstHit.memory_key}`
+                : "Open in Memories (no memory key)"
           }
-          disabled={!firstHit}
-          onClick={() => firstHit && onOpenMemory(firstHit.memory_key)}
+          disabled={!firstHit?.memory_key}
+          onClick={() => firstHit && openHit(firstHit)}
           icon="book"
           size="sm"
         />
@@ -881,21 +902,25 @@ export function Inspector({
           </div>
         )}
         <ul className="space-y-1">
-          {(hits || []).map((h) => {
+          {(hits || []).map((h, i) => {
+            if (!h.memory_key) {
+              return (
+                <li key={`unkeyed-${i}`} className="pane-card text-xs">
+                  {h.content_excerpt && <div className="break-words">{h.content_excerpt}</div>}
+                  <span className="text-text-muted">No key to open</span>
+                </li>
+              );
+            }
             const excerpt = h.content_excerpt || h.memory_key;
             return (
-              <li key={h.memory_key}>
+              <li key={JSON.stringify([h.namespace, h.agent, h.user_id, h.session_id, h.memory_key])}>
                 <Tip
                   content={
                     excerpt.length > 200 ? `${excerpt.slice(0, 600)}${excerpt.length > 600 ? "…" : ""}` : excerpt
                   }
                   side="left"
                 >
-                  <button
-                    type="button"
-                    onClick={() => onOpenMemory(h.memory_key)}
-                    className="pane-card w-full text-left text-xs"
-                  >
+                  <button type="button" onClick={() => openHit(h)} className="pane-card w-full text-left text-xs">
                     <TextClamp text={excerpt} lines={1} max={200} reach="parent" className="leading-snug" />
                     <div className="mt-0.5 flex items-center gap-1.5 min-w-0 text-xs text-text-muted">
                       <Badge text={h.memory_type} state="neutral" size="sm" className="shrink-0" />

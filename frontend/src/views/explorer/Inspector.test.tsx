@@ -275,6 +275,74 @@ describe("Inspector sources", () => {
   const serve = (rows: unknown[]) =>
     vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
 
+  it("leaves blank sources and search hits readable without opening a wildcard memory", async () => {
+    vi.mocked(listFacts).mockResolvedValueOnce({
+      rows: [
+        fact(
+          [
+            { memory_key: "", status: "active" },
+            { memory_key: "notes/kept", status: "active" },
+          ],
+          false,
+        ),
+      ],
+      truncated: false,
+    });
+    const row = { memory_type: "semantic", distance: 0, similarity: 1, rank_score: 1, confidence: 1 };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, memory_key: "", content_excerpt: "Keep receipts" },
+        { ...row, memory_key: "team/terms", content_excerpt: "Read the terms" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    const { container } = mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Keep receipts");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(screen.getAllByText("No key to open")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Open in Memories (no memory key)" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Open (active)" })).toBeNull();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Open notes/kept (active)" }));
+    await user.click(screen.getByText("Read the terms"));
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["notes/kept"],
+      ["team/terms", { identity: { ...identity, user_id: "-", session_id: "-" } }],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("opens each Graph search result with its writer, including the first result", async () => {
+    const row = {
+      memory_type: "semantic",
+      memory_key: "shared",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, agent: "ops", user_id: "owner", session_id: "week", content_excerpt: "Call the carrier" },
+        { ...row, namespace: "planning", agent: "", content_excerpt: "Check the calendar" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const second = await screen.findByText("Check the calendar");
+    await user.click(screen.getByRole("button", { name: "Open in Memories: shared" }));
+    await user.click(second);
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["shared", { identity: { ...identity, agent: "ops", user_id: "owner", session_id: "week" } }],
+      ["shared", { identity: { ...identity, namespace: "planning", agent: "", user_id: "-", session_id: "-" } }],
+    ]);
+  });
+
   it("labels a deleted source beside its key, and no other source", async () => {
     serve([
       fact(

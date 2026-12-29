@@ -566,6 +566,8 @@ const closedInspector = {
   inspectedAgent: "",
   inspectedOwner: null,
   inspectedScope: null,
+  inspectedFrom: undefined,
+  inspectedCompare: null,
 };
 
 /** What the URL opens on view `v`: the memory, document or thread its query names. */
@@ -882,7 +884,6 @@ export const useStore = create<AppState>((set, get) => ({
   navNote: null,
   arriveFocus: null,
   ...closedInspector,
-  inspectedCompare: null,
   memoryTagFilter: null,
   pendingDocSourceUri: null,
   pendingConversationThread: null,
@@ -947,7 +948,6 @@ export const useStore = create<AppState>((set, get) => ({
         deniedNamespace: null,
         linkOpened: null,
         ...closedInspector,
-        inspectedCompare: null,
         pendingConversationThread: null,
         sessionHandoff: null,
         pendingDocSourceUri: null,
@@ -1014,13 +1014,18 @@ export const useStore = create<AppState>((set, get) => ({
     const saved = here && place && place.inspected !== null;
     set({
       view,
+      ...closedInspector,
       ...opened,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      inspectedMemoryKey: saved ? place.inspected : (opened.inspectedMemoryKey ?? null),
-      inspectedAgent: saved ? place.inspectedAgent : (opened.inspectedAgent ?? ""),
-      inspectedOwner: saved ? place.inspectedOwner : (opened.inspectedOwner ?? null),
-      inspectedScope: saved ? (place.inspectedScope ?? null) : (opened.inspectedScope ?? null),
-      inspectedFrom: saved ? place.inspectedFrom : undefined,
+      ...(saved
+        ? {
+            inspectedMemoryKey: place.inspected,
+            inspectedAgent: place.inspectedAgent,
+            inspectedOwner: place.inspectedOwner,
+            inspectedScope: place.inspectedScope ?? null,
+            inspectedFrom: place.inspectedFrom,
+          }
+        : {}),
     });
     addressPageNamespace();
   },
@@ -1052,22 +1057,28 @@ export const useStore = create<AppState>((set, get) => ({
             listedOriginal: opts.listedOriginal,
           }
         : null;
-    set({
-      inspectedMemoryKey,
+    const writer = {
       inspectedAgent: agent,
       inspectedOwner: owner,
       inspectedScope: scope,
+      inspectedFrom: opts?.from,
+    };
+    set({
+      inspectedMemoryKey,
+      ...writer,
       inspectedCompare:
         inspectedMemoryKey !== null && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
-      inspectedFrom: opts?.from,
     });
-    // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
-    // session it was read as and its namespace in the entry's state for a reload.
+    // Back can leave a saved drawer on this entry. A second visit must see the
+    // latest selection or close, with the same scroll position and focus.
+    const place = readPlace(entryState());
+    const saved = place && { loomPlace: { ...place, inspected: inspectedMemoryKey, ...writer } };
     if (get().view === "memories") {
       setViewParam("memory", inspectedMemoryKey, {
+        ...saved,
         loomInspect: inspectedMemoryKey !== null ? { key: inspectedMemoryKey, agent, owner, scope } : null,
       });
-    }
+    } else if (saved) patchEntry(saved);
   },
   searchByTag: (tag) => {
     get().navigate("memories");

@@ -449,6 +449,31 @@ for (const scenario of [
   });
 }
 
+test("Graph leaves an empty search key closed when it has no memory ID", async ({ page }) => {
+  await installApi(page);
+  let emptyReads = 0;
+  await page.route("**/v1/memory.search", (r) =>
+    r.fulfill({
+      json: {
+        embedding_model: "e2e",
+        results: [{ memory_key: "", memory_type: "semantic", content_excerpt: "An unkeyed memory" }],
+      },
+    }),
+  );
+  page.on("request", (r) => {
+    if (r.url().endsWith("/v1/memory.get") && r.postDataJSON().memory_key === "") emptyReads++;
+  });
+  await page.goto(`/graph?seed=${SMALL_SEED}`);
+  const tree = page.getByRole("tree", { name: "Walk outline" });
+  await tree.getByText(`${SMALL_SEED}-h1-0`, { exact: true }).click();
+  const inspector = page.getByRole("complementary", { name: "Inspector" });
+  await inspector.getByText("An unkeyed memory", { exact: true }).click();
+  await expect(inspector.getByText("No key to open", { exact: true })).toBeVisible({ timeout: 2500 });
+  await expect(inspector.getByRole("button", { name: "Open in Memories (no memory key)" })).toBeDisabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(emptyReads).toBe(0);
+});
+
 for (const scenario of [
   "two writers",
   "key reused",
@@ -456,17 +481,22 @@ for (const scenario of [
   "empty key",
   "blank owner",
   "Graph",
+  "Graph blank redirect",
+  "Graph changed writer",
   "restored writer",
   "restored original",
 ]) {
   test(`the original of a duplicate stays bound to its ID (${scenario})`, async ({ page }) => {
     const replaced = scenario === "key reused";
-    const graph = scenario === "Graph";
+    const graph = scenario.startsWith("Graph");
     await page.setViewportSize(
       graph ? { width: 1440, height: 940 } : { width: scenario === "two writers" ? 320 : 375, height: 850 },
     );
     await installApi(page);
-    const key = scenario === "empty key" ? "" : "shipping/dispatch/notification-on-delayed-delivery/guide";
+    const key =
+      scenario === "empty key" || scenario === "Graph blank redirect"
+        ? ""
+        : "shipping/dispatch/notification-on-delayed-delivery/guide";
     const copy = {
       namespace: NAMESPACE,
       memory_id: "copy",
@@ -483,7 +513,7 @@ for (const scenario of [
       namespace: NAMESPACE,
       memory_id: "original",
       memory_key: key,
-      agent: scenario === "unnamed writer" ? "" : "dispatch",
+      agent: scenario === "unnamed writer" || scenario === "Graph blank redirect" ? "" : "dispatch",
       user_id: "plant",
       session_id: "b",
       value: "Call the carrier.",
@@ -527,6 +557,8 @@ for (const scenario of [
       if (restoredAfterOpen && body.agent === "rebound")
         return r.fulfill({ json: memoryDetail(key, { ...original, agent: body.agent, value: other }) });
       if (body.memory_key === copy.memory_key) {
+        if (scenario === "Graph changed writer")
+          return r.fulfill({ json: memoryDetail(copy.memory_key, { ...copy, agent: "planner", value: other }) });
         const row = scenario === "blank owner" ? { ...copy, user_id: "-", session_id: "-" } : copy;
         return r.fulfill({ json: memoryDetail(copy.memory_key, row) });
       }
@@ -552,10 +584,24 @@ for (const scenario of [
       await page.goto(`/graph?seed=${SMALL_SEED}`);
       const tree = page.getByRole("tree", { name: "Walk outline" });
       await tree.getByText(`${SMALL_SEED}-h1-0`, { exact: true }).click();
-      await page
-        .getByRole("complementary", { name: "Inspector" })
-        .getByRole("button", { name: `Open in Memories: ${copy.memory_key}`, exact: true })
-        .click();
+      const panel = page.getByRole("complementary", { name: "Inspector" });
+      const detail = page.waitForRequest(
+        (r) => r.url().endsWith("/v1/memory.get") && r.postDataJSON().memory_key === copy.memory_key,
+      );
+      if (scenario === "Graph changed writer") await panel.getByText(copy.value, { exact: true }).click();
+      else await panel.getByRole("button", { name: `Open in Memories: ${copy.memory_key}`, exact: true }).click();
+      expect((await detail).postDataJSON()).toMatchObject({
+        namespace: NAMESPACE,
+        agent: copy.agent,
+        user_id: copy.user_id,
+        session_id: copy.session_id,
+      });
+      if (scenario === "Graph changed writer") {
+        const drawer = page.getByRole("dialog");
+        await expect(drawer.getByText(/Memory not found/)).toBeVisible();
+        await expect(drawer.getByText(other, { exact: true })).toHaveCount(0);
+        return;
+      }
     } else {
       await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=duplicates`);
       if (!key) await expect(page.getByText(/Compare only/)).toBeVisible();
@@ -620,6 +666,14 @@ for (const scenario of [
       await page.goBack();
       await expect(page).toHaveURL(/\/admin\/review_queue\?/);
       await expect(drawer.getByText(original.value, { exact: true })).toBeVisible({ timeout: 3500 });
+      expect(opened).toEqual([original.agent, original.agent]);
+      await drawer.getByRole("button", { name: "Close inspector", exact: true }).click();
+      await page.goForward();
+      await expect(page).toHaveURL(/\/runs\?/);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/admin\/review_queue\?/);
+      await expect(page.getByRole("button", { name: copy.memory_key, exact: true })).toBeVisible({ timeout: 3500 });
+      await expect(drawer).toHaveCount(0);
       expect(opened).toEqual([original.agent, original.agent]);
     }
     if (graph) await expect(page).toHaveURL(/\/graph\?/);
