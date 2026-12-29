@@ -359,11 +359,11 @@ def _timed(shape: str, stage: Stage, started: float, *, sent: bool) -> None:
 
 # -- each shard's plan --------------------------------------------------------------------
 
-# Each slice's plan for one caller, by (shard, org_id, ns_id, model, the caller's principals'
-# digest, the sources shown), with the monotonic time its read started: its generation and
-# raised probes, and the bitmaps' counts, which each candidate statement reads again and
-# refreshes. A refresh keeps the read's expiry, so the generation and raised probes are read
-# again every TTL however often the caller searches.
+# Each slice's plan for one caller, by (shard, org_id, ns_id, model, the caller's
+# principals' digest, the sources shown): its generation, raised probes and the bitmaps'
+# counts, kept with the monotonic time its read started. Each candidate statement refreshes
+# the counts but keeps the read's expiry, so the generation and raised probes are read again
+# every TTL however often the caller searches.
 # not a setting: a guard on process memory; a slice dropped from it is only read again
 _slice_stats: TtlCache[
     tuple[int, int, int, str, bytes, frozenset[UUID]], tuple[float, SliceStats]

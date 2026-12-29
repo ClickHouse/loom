@@ -1390,6 +1390,8 @@ async def test_a_search_sends_its_own_read_once_the_shared_one_is_older_than_a_f
     monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
     if stuck == "plan":
         fakes.held.add(("plan", 2))
+    # Off its default, so the search must read the setting when it runs.
+    monkeypatch.setattr(settings, "content_shared_read_budgets", 2.5)
     shared_age = 0.3 * settings.content_shared_read_budgets
     for age in (0.0, 0.3, shared_age - 0.01):
         now[0] = age
