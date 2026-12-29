@@ -89,6 +89,8 @@ NO_CHANGE = "no_change"
 KEY_CHANGE = "key_change"
 FIELDS = "fields"
 REASON = "reason"
+# dry_run sent with an action other than correct, the one action it previews.
+DRY_RUN = "dry_run"
 # accept: the proposed revision's base is no longer the decision's current version.
 PROPOSED_REVISION_STALE = "proposed_revision_stale"
 # Every action: the decision's remaining sources are stating its version again after a

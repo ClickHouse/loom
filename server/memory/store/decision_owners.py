@@ -75,13 +75,14 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> 
 # windows and pages a decision by (`store.review_queue`), and what the owned rows below are
 # paged by, so a read of them that stops at a row bounds the queue's page there.
 SAID_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
-# The open owned rows of one namespace, newest said first, each with its owner tags, after
-# the position the cursor binds when the read continues one.
+# The open owned rows of one mirror, newest said first, each with its owner tags, after the
+# position the cursor binds when the read continues one. The label condition alone names
+# the mirror: a reserved name, so no shadow of it is read.
 _OWNED_ROWS: Final = f"""
 SELECT memory_key, toString(memory_id) AS mid, agent, user_id, session_id, source_class,
        {SAID_AT} AS said, arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags) AS owners
 FROM loom.memory FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND /*label*/ AND /*open*/ /*after*/
+WHERE org = {{org:String}} AND /*label*/ AND /*open*/ /*after*/
 ORDER BY said DESC, memory_key, mid
 LIMIT {{limit:UInt32}}"""
 _OWNED_AFTER: Final = (
@@ -102,25 +103,26 @@ class OwnedRow(NamedTuple):
 
 async def open_owned_rows(
     org: str,
-    namespace: str,
+    mirror: str,
     owner_tags: Sequence[str] | None,
     *,
     limit: int,
     after: tuple[datetime, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[OwnedRow]:
-    """The open decision rows of `namespace` whose tags hold one of `owner_tags`, or with
-    None any owner tag, newest said first (then by key and id, the review queue's order),
-    after the `(said, memory_key, memory_id)` position `after`, at most `limit`, under the
-    request's label condition. One statement; none for an empty `owner_tags`."""
+    """The open decision rows of `mirror` whose tags hold one of `owner_tags`, or with None
+    any owner tag, newest said first (then by key and id, the review queue's order), after
+    the `(said, memory_key, memory_id)` position `after`, at most `limit`, under the
+    request's label condition. A mirror has a reserved name, so no shadow of it is read and
+    every row is the mirror's own. One statement; none for an empty `owner_tags`."""
     if owner_tags is not None and not owner_tags:
         return []
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    params: dict[str, Any] = {"org": org, "limit": limit}
     if after is not None:
         params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
     sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags))
     sql = sql.replace("/*after*/", _OWNED_AFTER if after is not None else "")
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(sql, params, org=org, targets=[mirror])
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         OwnedRow(

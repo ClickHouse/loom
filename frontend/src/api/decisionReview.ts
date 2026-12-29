@@ -49,13 +49,16 @@ export interface ReviewResult {
    *  stores them. */
   stored_people?: ReviewedPeople | null;
   degraded?: string[];
+  /** True for a correction's dry run (`previewCorrection`), which stored nothing. */
+  dry_run?: boolean;
 }
 
 /** Review the decision `memoryId`: confirm it as written, correct it (`fields`, then
  *  confirmed), mark it wrong (`reason`) or accept a proposed revision (`proposedRevisionId`),
  *  at the content hash `ifMatch` the caller read; withdraw the caller's own confirmation or
  *  mark (a namespace admin's withdraw also reopens another person's); or decline a proposed
- *  revision. A review of other content than `ifMatch` is refused with 409. */
+ *  revision. A review of other content than `ifMatch` is refused with 409. `dryRun`, for a
+ *  correction alone, stores nothing (`previewCorrection`); `signal` aborts the request. */
 export async function reviewDecision(
   id: { org: string; namespace: string },
   memoryId: string,
@@ -66,9 +69,11 @@ export async function reviewDecision(
     fields?: CorrectedFields;
     reason?: string;
     proposedRevisionId?: string;
+    dryRun?: boolean;
+    signal?: AbortSignal;
   } = {},
 ): Promise<ReviewResult> {
-  return post<ReviewResult>("/v1/decision.review", {
+  const body = {
     org: id.org,
     namespace: id.namespace,
     memory_id: memoryId,
@@ -78,5 +83,21 @@ export async function reviewDecision(
     ...(opts.reason ? { reason: opts.reason } : {}),
     ...(opts.note ? { note: opts.note } : {}),
     ...(opts.proposedRevisionId ? { proposed_revision_id: opts.proposedRevisionId } : {}),
-  });
+    ...(opts.dryRun ? { dry_run: true } : {}),
+  };
+  return post<ReviewResult>("/v1/decision.review", body, opts.signal);
+}
+
+/** A correction's dry run, at the content hash `ifMatch` the caller read: checks the review,
+ *  whether the correction's text may be stored for the decision's readers and what it changes,
+ *  and stores and records nothing. The blacklist and the new version's other checks run on the
+ *  save alone; a server a release behind refuses `dry_run` itself and changes nothing. */
+export function previewCorrection(
+  id: { org: string; namespace: string },
+  memoryId: string,
+  ifMatch: string,
+  fields: CorrectedFields,
+  signal?: AbortSignal,
+): Promise<ReviewResult> {
+  return reviewDecision(id, memoryId, "correct", { ifMatch, fields, dryRun: true, signal });
 }

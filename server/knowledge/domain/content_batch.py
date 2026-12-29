@@ -45,11 +45,12 @@ LAST_EPOCH: Final = (1 << 32) - 1
 
 # The tables a batch inserts before its heads, in the order it sends them; they go out
 # concurrently, and every one is acknowledged before the head insert starts. The batch log
-# leaves `vector_codes` out, which a restore's replay codes again.
+# leaves the code rows out, which a restore's replay codes again.
 BEFORE_HEADS: Final = (
     "segments",
     "vectors",
     "vector_codes",
+    "vector_codes_org",
     "chunk_terms",
     "postings",
     "term_df",
@@ -65,7 +66,7 @@ BEFORE_HEADS: Final = (
 )
 INSERT_ORDER: Final = (*BEFORE_HEADS, "heads", "sync_entries")
 # Rows the batch log never carries: recomputed by a restore's replay.
-NOT_LOGGED: Final = frozenset({"vector_codes"})
+NOT_LOGGED: Final = frozenset({"vector_codes", "vector_codes_org"})
 # The key of a logged `term_df` row that names its delta's deduplication token, which a
 # replay inserts the delta under.
 TERM_DF_TOKEN: Final = "dedup_token"

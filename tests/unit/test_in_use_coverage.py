@@ -170,6 +170,7 @@ EXEMPT: dict[str, str] = {
     ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.content_term_stats": _DERIVED,
+    "loom.content_org_lists": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
     "loom.session_term_freq": _DERIVED,
