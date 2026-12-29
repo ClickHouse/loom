@@ -76,6 +76,13 @@ function trackedEvidence(root, deadline, answer, reply) {
     if (blob === null || /[\0\uFFFD]/u.test(blob)) return false;
     const source = blob.replaceAll("\r\n", "\n").split("\n");
     if (source.at(-1) === "") source.pop();
+    // A stale, shorter definition can match a prefix and hide a second
+    // raise. Require the body to reach a dedent or the end of the file.
+    const start = source[unit.start_line - 1];
+    if (start === undefined) return false;
+    const indent = /^[ \t]*/.exec(start)[0];
+    const next = source.slice(unit.end_line).find((line) => !/^[ \t]*(?:#|$)/.test(line));
+    if (next && !indent.startsWith(/^[ \t]*/.exec(next)[0])) return false;
     const numbered = unit.body.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
     return numbered.every((line, i) => {
       const n = unit.start_line + i;
@@ -97,6 +104,7 @@ async function locate(prompt) {
   if (!root) return { status: "unresolved" };
   const serverUrl = resolveServerUrl();
   let denied = false;
+  let unavailable = false;
   const { entry } = await lookupIndexedRepo(root, {
     cache: false,
     token,
@@ -107,11 +115,13 @@ async function locate(prompt) {
     async post(op, body, options) {
       const res = await postBoundedResult(op, body, options);
       if (refusedToken(res)) denied = true;
-      return okBody(res);
+      const reply = okBody(res);
+      if (!reply) unavailable = true;
+      return reply;
     },
   });
   if (denied || entry?.unreadable) return { status: "refused" };
-  if (entry?.unresolved || Date.now() >= deadline) return { status: "unavailable" };
+  if (unavailable || entry?.unresolved || Date.now() >= deadline) return { status: "unavailable" };
   if (
     !ownIndexed(entry) ||
     !entry.org ||
@@ -134,6 +144,8 @@ async function locate(prompt) {
     ? await postBoundedResult("code.callers", body, options)
     : await postBoundedResult("code.edit_context", body, options);
   if (refusedToken(result)) return { status: "refused" };
+  if (lookup.dispatch && result.status === 404 && result.body?.detail?.code === "RESOURCE_NOT_FOUND")
+    return { status: "unresolved" };
   const reply = okBody(result);
   if (!reply || Date.now() >= deadline) return { status: "unavailable" };
   const answer = codeLocations(lookup, reply, entry, token);

@@ -31,7 +31,7 @@ const repos = "/v1/code.repos";
 const token = "private-fixture-token";
 const exits = { found: 0, unavailable: 1, usage: 2, refused: 3, unresolved: 4 };
 
-async function fixture(t) {
+async function fixture(t, source = files) {
   const { dir } = checkout();
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-locate-")));
   t.after(() => {
@@ -40,7 +40,7 @@ async function fixture(t) {
   const git = (...args) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" }).trim();
   git("remote", "add", "origin", "https://" + LISTED.repo_key + ".git");
-  for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+  for (const [file, text] of Object.entries(source)) fs.writeFileSync(path.join(dir, file), text);
   git("add", "src");
   git("commit", "-qm", "locations");
   const head = git("rev-parse", "HEAD");
@@ -48,7 +48,8 @@ async function fixture(t) {
     [repos]: { repos: [{ ...LISTED, git_head: head }] },
     [status]: { ...LISTED, git_head: head, path_prefixes: ["src/"], fetch_overdue: false },
   };
-  const server = await stub(replies);
+  const statuses = {};
+  const server = await stub(replies, statuses);
   t.after(server.close);
   const env = hostEnv({
     PATH: process.env.PATH,
@@ -82,7 +83,7 @@ async function fixture(t) {
     }
     return seen;
   }
-  return { dir, head, replies, run };
+  return { dir, head, replies, statuses, run };
 }
 
 function flow(head) {
@@ -239,4 +240,41 @@ test("locate rejects unsafe input and unsupported questions before any request",
   for (const vars of [{ LOOM_MODE: "memory" }, { LOOM_API_KEY: "" }])
     assert.deepEqual(await run(chain, "refused", { vars }), []);
   assert.deepEqual(await run("Who calls choose_job?", "unresolved"), []);
+});
+
+test("locate declines an older negative whose matching prefix omits another raise", async (t) => {
+  const extra =
+    'def store_copy(width):\n    size = width\n    adjusted = size + 1\n    raise ValueError("bad width")\n';
+  const { replies, run } = await fixture(t, { ...files, [sink]: extra });
+  const older = {
+    ...numbered("store_copy", sink, 1),
+    end_line: 3,
+    body: "1\tdef store_copy(width):\n2\t    size = width\n3\t    adjusted = size + 1\n",
+  };
+  const definitions = [older, numbered("run_queue", worker, 2)];
+  replies[edit] = {
+    definitions,
+    edit_targets: definitions.map(({ unit_id }, i) => ({ name: unit_id, status: "resolved", definition_indices: [i] })),
+  };
+  await run(traceback, "unresolved");
+});
+
+test("locate distinguishes a status outage from a refusal", async (t) => {
+  const { replies, statuses, run } = await fixture(t);
+  replies[status] = { detail: { retryable: true } };
+  for (const code of [503, 403]) {
+    statuses[status] = code;
+    assert.equal((await run(chain, "unavailable")).at(-1).url, status);
+  }
+  replies[status] = { detail: { retryable: false } };
+  assert.equal((await run(chain, "refused")).at(-1).url, status);
+});
+
+test("locate leaves a missing dispatcher with the host", async (t) => {
+  const { replies, statuses, run } = await fixture(t);
+  statuses[callers] = 404;
+  replies[callers] = { detail: { code: "RESOURCE_NOT_FOUND" } };
+  await run(dispatch, "unresolved");
+  replies[callers] = { detail: { code: "UNKNOWN_OP" } };
+  await run(dispatch, "unavailable");
 });
