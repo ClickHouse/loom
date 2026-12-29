@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import request_work
+from server.core.diagnostics import private_work
 from server.memory.app import decision_mirror
 from server.memory.app.decision_mirror import fold
 
@@ -246,6 +247,11 @@ async def test_a_read_that_finds_a_mirror_holds_its_store_parts_back(
     monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirror", one)
     monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirrors", several)
     try:
+        request_work.begin()
+        with private_work():
+            await decision_mirror.item_mirror("o", "eng")
+            await decision_mirror.item_mirrors("o", ["eng"])
+        assert not request_work.store_parts_withheld()
         request_work.begin()
         assert await decision_mirror.item_mirror("o", "eng") == mirror
         assert request_work.store_parts_withheld() == bool(mirror)

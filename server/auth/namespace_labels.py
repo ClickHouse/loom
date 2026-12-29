@@ -1572,15 +1572,15 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
 def _readable_sets(
     entered: Mapping[str, Sequence[ShadowSet]], per_item: _SetsByShadow, own_only: _SetsByShadow
 ) -> tuple[dict[str, tuple[int, ...]], dict[str, frozenset[str]]]:
-    """Each shadow's readable sets of the `entered` ones (a set of no items, or one whose
-    items `per_item` admits) and the kept person entries they carry, with those of the sets
-    read on the reader's own rows alone (`own_only`)."""
+    """Each shadow's readable sets of the `entered` ones (a set of no items, or one
+    `per_item` holds) and the kept person entries they carry, with those of the sets read on
+    the reader's own rows alone (`own_only`)."""
     shadows: dict[str, tuple[int, ...]] = {}
     kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
-        items = per_item.get(shadow, frozenset())
+        any_row = per_item.get(shadow, frozenset())
         own = own_only.get(shadow, frozenset())
-        readable = [s for s in held if not s.item_set_id or s.label_set_id in items]
+        readable = [s for s in held if not s.item_set_id or s.label_set_id in any_row]
         if readable:
             shadows[shadow] = tuple(s.label_set_id for s in readable)
         # A set read on the reader's own rows alone serves the reader's kept rows too: the

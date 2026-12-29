@@ -284,7 +284,7 @@ async def test_the_policy_rejection_reads_the_same_counts(
     )
     rejected = await proposals.apply_policy("o", "n", ["edited", "steady", "absent"], ch=ch)
     assert decided == [["steady"]]
-    assert rejected == [
+    assert [(d.memory_key, d.decision, d.counts) for d in rejected] == [
         ("steady", "reject", proposals.GradedCounts(fails=2, last_graded_at=_GRADED))
     ]
 
@@ -335,4 +335,4 @@ async def test_the_policy_judges_no_key_whose_pending_row_the_capped_read_left_o
     )
     rejected = await proposals.apply_policy("o", "n", ["left_out", "read"], ch=ch)
     assert decided == [["read"]]
-    assert [key for key, _, _ in rejected] == ["read"]
+    assert [d.memory_key for d in rejected] == ["read"]

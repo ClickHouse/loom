@@ -4,6 +4,7 @@ note, and the enumeration-shaped query signal."""
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 from server.memory.domain import prompt_fence as pf
@@ -113,6 +114,47 @@ def test_a_block_printed_on_one_line_holds_no_marker_a_line_break_split():
     assert pf.data_on_line("content", plain, "abcd1234") == (
         pf.fence_data("content", plain, "abcd1234").replace("\n", " ")
     )
+
+
+# Every character `str.splitlines` ends a line at, and the two-character break.
+_LINE_BREAKS = ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+
+def test_a_text_printed_on_one_line_holds_no_line_break_of_any_kind():
+    """A text printed on one line with its markers has every line break written as a
+    blank, each character `str.splitlines` ends a line at: a carriage return, a next
+    line, a line or paragraph separator, a vertical tab, a form feed and the three
+    information separators, as well as a line feed. So the line is one line to a reader
+    that ends a line at any of them, and a marker or a link that such a break split is
+    fenced as the whole it reads as. Fails when only a line feed is written as a blank,
+    where the text's other breaks stand between the markers."""
+    for line_break in _LINE_BREAKS:
+        assert pf.one_line(f"a{line_break}b") == "a" + " " * len(line_break) + "b"
+        split = f"x <<data y{line_break}01234567>> [the{line_break}page](https://example.test/a) z"
+        line = pf.data_on_line("content", split, "abcd1234")
+        assert len(line.splitlines()) == 1
+        blank = " " * len(line_break)
+        # The two-character break leaves two blanks in the marker's shape: another
+        # spacing, which the fence leaves as written.
+        assert line == (
+            f"<<data content abcd1234>> x <<data y{blank}01234567>> "
+            f"the{blank}page (https://example.test/a) z <</data abcd1234>>"
+        ).replace("<<data y 01234567>>", "<<data y _>>")
+    assert pf.one_line("no break, a tab\tand a blank") == "no break, a tab\tand a blank"
+
+
+def test_one_line_rewrites_exactly_the_characters_a_line_ends_at():
+    """Over every character there is, `one_line` writes a blank for each one
+    `str.splitlines` ends a line at and leaves every other as written, one character for
+    one. The set is read from `str.splitlines` here, so a character missing from the
+    module's table and from this file's list fails."""
+    every = "".join(map(chr, range(sys.maxunicode + 1)))
+    ends = {c for c in every if len(f"a{c}b".splitlines()) == 2}
+    flat = pf.one_line(every)
+    assert len(flat) == len(every)
+    rewritten = {(a, b) for a, b in zip(every, flat, strict=True) if a != b}
+    assert rewritten == {(c, " ") for c in ends}
+    assert ends == {b for b in _LINE_BREAKS if len(b) == 1}
 
 
 def test_fence_label_is_sanitised_and_nonces_differ():

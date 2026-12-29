@@ -25,12 +25,14 @@ service, over the namespaces the masking pass works on:
    holds its index is rebuilt (`vector_codes.rebuild_bitmaps`) before they are released.
    The groups no head row references now are recorded for a later run; the records the run
    read leave with their partitions.
-4. Every table with masked parts, but the sealed ones, whose masked rows merges remove,
+4. The rows of each org list whose members were all erased, which no search probes, move
+   to their nearest remaining lists (`org_lists.move_emptied`).
+5. Every table with masked parts, but the sealed ones, whose masked rows merges remove,
    takes `APPLY DELETED MASK`; a table with patch parts (`heads`, `vectors`,
    `chunk_terms`) takes `DELETE WHERE _row_exists = 0` over the parts they may mask,
    `content_compaction_part_batch` parts a statement, each applied before the next. It
    rewrites what the steps before it deleted.
-5. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
+6. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
 A run cut short leaves its watermarks: the next one repeats what it had not finished.
 """
@@ -56,7 +58,7 @@ from server.erasure.store.content_passes import (
     TRAINING,
     Span,
 )
-from server.knowledge.app import group_deletion, vector_codes_merge, vector_training
+from server.knowledge.app import group_deletion, org_lists, vector_codes_merge, vector_training
 from server.settings import settings
 from server.workers import pass_context
 
@@ -78,6 +80,8 @@ class Result:
     heads: int = 0
     # Access groups deleted with their members.
     groups: int = 0
+    # Org list rows moved out of emptied lists.
+    moved: int = 0
     # Tables rewritten, the statements that rewrote them and the code partitions merged.
     tables: int = 0
     statements: int = 0
@@ -108,7 +112,7 @@ async def run(only: Collection[int] | None = None) -> Result:
 
 
 async def compact_shard(shard_id: int, result: Result) -> None:
-    """One run of shard `shard_id` (steps 1 to 5)."""
+    """One run of shard `shard_id` (steps 1 to 6)."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
     found = await placements(c)
@@ -121,6 +125,10 @@ async def compact_shard(shard_id: int, result: Result) -> None:
         before = now - timedelta(hours=settings.pg_erasure_evidence_hours)
         await _erased_heads(c, entries, marks, compacted, before, result)
         await _groups(c, shard_id, entries, now, result)
+        with within():
+            result.moved += await org_lists.move_emptied(
+                c, shard_id, {e.org_id: e.org for e in entries}
+            )
     await _rewrite(c, result)
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
 
