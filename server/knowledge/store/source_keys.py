@@ -69,25 +69,26 @@ FROM unnest($1::text[], $2::text[], $3::uuid[], $4::smallint[])
 """
 
 
-def _writable(source: str) -> str:
+def _writable(*, live_only: bool) -> str:
     """Whether the address `m` may take a key: its namespace's directory row is in a state
-    of $4 and its source is direct or a row of the source registry that `source` admits. A
-    mirrored source's key is in the mirror namespace, and its registry row in the parent: a
-    source id is the org's alone."""
+    of $4 and its source is direct or in the source registry, with `live_only` active and
+    not being deleted. A mirrored source's key is in the mirror namespace, and its registry
+    row in the parent: a source id is the org's alone."""
+    live = " AND s.active AND NOT s.pending_delete" if live_only else ""
     return f"""EXISTS (
     SELECT 1 FROM loom.content_namespaces d
     WHERE d.org = $1 AND d.namespace = m.namespace AND d.state = ANY($4::text[])
 ) AND (m.source_id = '{DIRECT}'::uuid OR EXISTS (
     SELECT 1 FROM loom.knowledge_sources s
-    WHERE s.org = $1 AND s.source_id = m.source_id{source}
+    WHERE s.org = $1 AND s.source_id = m.source_id{live}
 ))"""
 
 
 # A writer's: a source live in the registry.
-_WRITABLE = _writable(" AND s.active AND NOT s.pending_delete")
+_WRITABLE = _writable(live_only=True)
 # The content tier's cutover's: any registered source, so the removal of an inactive source
 # or one being deleted reaches the documents copied under its key.
-_REGISTERED = _writable("")
+_REGISTERED = _writable(live_only=False)
 
 # The address's last row, keyed or keyless.
 _LAST = """(

@@ -66,9 +66,11 @@ class Member(NamedTuple):
 # Postgres restore, for which every process is stopped.
 _done: set[str] = set()
 
-_RECORD = (
+# A consumer's position in one namespace of an org: its head there under scope ''. A copy's
+# record is the position under org '' and namespace ''.
+_POSITION = (
     "SELECT value FROM loom.cursors "
-    "WHERE org = '' AND consumer = $1 AND namespace = '' AND scope = ''"
+    "WHERE org = $2 AND consumer = $1 AND namespace = $3 AND scope = ''"
 )
 
 
@@ -77,20 +79,12 @@ async def require_done(record: str) -> None:
     record a process, kept once it reads `DONE`."""
     if record in _done:
         return
-    if await pg.fetchval(_RECORD, record) != DONE:
+    if await pg.fetchval(_POSITION, record, "", "") != DONE:
         raise NotCopied(
             f"the copy of {record} into Postgres has not ended: run `loom migrate`, "
             "or start a server, which runs it at boot"
         )
     _done.add(record)
-
-
-# A consumer's position in one namespace of an org: its head there under scope ''. A copy's
-# record is the position under org '' and namespace ''.
-_POSITION = (
-    "SELECT value FROM loom.cursors "
-    "WHERE org = $2 AND consumer = $1 AND namespace = $3 AND scope = ''"
-)
 
 
 async def copy_position(conn: Any, record: str, *, org: str = "", namespace: str = "") -> str:
@@ -248,16 +242,23 @@ async def source_ids(
     return {(r["org"], r["namespace"], r["scope"]): str(r["source_id"]) for r in rows}
 
 
+_SCOPES = """
+SELECT scope, source_id FROM loom.cursors
+WHERE org = $1 AND consumer = $2 AND namespace = $3 ORDER BY scope
+"""
+
+
 async def scopes(consumer: str, org: str, namespace: str) -> list[tuple[str, str]]:
     """Each head of a namespace, `(scope, source id)`, in scope order."""
-    rows = await pg.fetch(
-        "SELECT scope, source_id FROM loom.cursors "
-        "WHERE org = $1 AND consumer = $2 AND namespace = $3 ORDER BY scope",
-        org,
-        consumer,
-        namespace,
-    )
+    rows = await pg.fetch(_SCOPES, org, consumer, namespace)
     return [(str(r["scope"]), str(r["source_id"])) for r in rows]
+
+
+_MEMBER_PAGE = """
+SELECT map, entry, member FROM loom.cursor_entries
+WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4 AND (map, entry) > ($5, $6)
+ORDER BY map, entry LIMIT $7
+"""
 
 
 async def member_page(
@@ -265,41 +266,30 @@ async def member_page(
 ) -> list[tuple[str, str, str]]:
     """Up to `limit` members of a head past `after`, a `(map, entry)`, each `(map, entry,
     member text)`, in key order."""
-    rows = await pg.fetch(
-        "SELECT map, entry, member FROM loom.cursor_entries "
-        "WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4 "
-        "AND (map, entry) > ($5, $6) ORDER BY map, entry LIMIT $7",
-        org,
-        consumer,
-        namespace,
-        scope,
-        *after,
-        limit,
-    )
+    rows = await pg.fetch(_MEMBER_PAGE, org, consumer, namespace, scope, *after, limit)
     return [(str(r["map"]), str(r["entry"]), str(r["member"])) for r in rows]
+
+
+_MEMBER_COUNT = """
+SELECT count(*) FROM loom.cursor_entries
+WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4 AND member <> ''
+"""
 
 
 async def member_count(consumer: str, org: str, namespace: str, scope: str) -> int:
     """The members of a head that hold text."""
-    held = await pg.fetchval(
-        "SELECT count(*) FROM loom.cursor_entries "
-        "WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4 AND member <> ''",
-        org,
-        consumer,
-        namespace,
-        scope,
-    )
-    return int(held or 0)
+    return int(await pg.fetchval(_MEMBER_COUNT, org, consumer, namespace, scope) or 0)
+
+
+_NAMESPACES = """
+SELECT DISTINCT namespace FROM loom.cursors WHERE org = $1 AND consumer = $2
+ORDER BY namespace
+"""
 
 
 async def namespaces(consumer: str, org: str) -> list[str]:
     """The namespaces of `org` the consumer has a head in, in name order."""
-    rows = await pg.fetch(
-        "SELECT DISTINCT namespace FROM loom.cursors WHERE org = $1 AND consumer = $2 "
-        "ORDER BY namespace",
-        org,
-        consumer,
-    )
+    rows = await pg.fetch(_NAMESPACES, org, consumer)
     return [str(r["namespace"]) for r in rows]
 
 

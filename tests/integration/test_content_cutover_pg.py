@@ -4,12 +4,15 @@ org's documents as main keeps them, each chunk's vector in `loom.chunk_ivf` and 
 chunk row, copied onto their shards and verified against main. Every retained version
 keeps its content version as a head at epoch 0; a metadata edit's and a delete's heads hold
 the chunks they kept, with their vectors; only live heads have code rows; a get serves the
-newest and an earlier revision's text; the head's description and change note are sealed in
-its `enc`; a mirrored copy in its namespace's mirror and an inactive source's document are
-sealed under their own sources; the shard heads answer as their Postgres twins; the sync
-consumer's members read the same, a head with no source id left out; a copy verified is not
-run again, one stopped before it verified copies again from the start, and one that built
-fewer rows than main holds or a shard that holds other rows does not verify."""
+newest and an earlier revision's text, the earlier one with the head's title and tags; the
+head's description and change note are sealed in its `enc`, an earlier version's without the
+change note; a tombstone the retired purge emptied and a head stored without a hash verify
+with main's hash; a mirrored copy in its namespace's mirror and an inactive source's
+document are sealed under their own sources; the shard heads answer as their Postgres twins;
+the sync consumer's members read the same, a head with no source id left out; a copy
+verified is not run again, one stopped before it verified copies again from the start, and
+one that built fewer rows than main holds or a shard that holds other rows does not
+verify."""
 
 from __future__ import annotations
 
@@ -371,12 +374,26 @@ async def test_an_org_copies_every_version_and_verifies(
     assert (got.document.text, got.document.revision) == ("final plan\nshipped today\n", 2)
     first = await shard_reads.get(org, NS, "doc://edited", caller, revision=1)
     assert first.document is not None and first.document.text == "first draft\nof the plan\n"
+    # An earlier revision answers with the head's title and tags, as main's history read
+    # does, and the hash of that title and its text.
+    title = "title of doc://edited"
+    assert (first.document.title, first.document.tags) == (title, ("kb",))
+    assert first.document.content_sha256 == sha256_document_text(
+        f"{title}\nfirst draft\nof the plan\n"
+    )
+    assert (first.document.agent, first.document.user_id) == ("importer", "ana")
     renamed = await shard_reads.get(org, NS, "doc://renamed", caller)
     assert renamed.document is not None
     assert renamed.document.text == "kept text\nunder a new title\n"
     [noted] = [h for h in heads if bytes(h["doc_key"]) == doc_address("doc://renamed")]
     sealed = await _sealed(entry, noted)
     assert (sealed["description"], sealed["change_note"]) == ("what this doc is", "renamed")
+    # The earlier version keeps the head's sealed metadata, less its change note.
+    edited = [h for h in heads if bytes(h["doc_key"]) == doc_address("doc://edited")]
+    earlier, newest = sorted(edited, key=lambda h: int(h["content_version"]))
+    kept = await _sealed(entry, newest)
+    kept.pop("change_note")
+    assert await _sealed(entry, earlier) == kept
 
     # The hidden chunk keeps its mark on its vector.
     hidden = await _shard_rows(
@@ -414,6 +431,33 @@ async def test_a_namespace_of_deleted_documents_alone_verifies(shards: Shards) -
     entry = await _entry(org)
     assert set(await _versions(entry, "vectors")) == {(doc_address("doc://trashed"), v + 5)}
     assert await _versions(entry, "vector_codes") == {}
+
+
+async def test_heads_whose_text_the_copy_does_not_hold_verify_with_mains_hash(
+    shards: Shards,
+) -> None:
+    """Fails when the copy hashes a head from segments that do not hold main's text: a
+    tombstone whose versions the retired purge deleted, its head and its text kept, and a
+    head stored without a hash, beside a live document."""
+    org = unique_org("cutover-hash")
+    v = time.time_ns()
+    await _main_version(org, "doc://live", v, "live notes\n", revision=1)
+    await _main_head(org, "doc://live", v, "live notes\n", revision=1, chunks=v)
+    purged = "purged notes\n"
+    await _document(org, NS, "doc://purged", v + 15, purged, revision=1, superseded_at=_now())
+    await _main_head(org, "doc://purged", v + 15, purged, revision=1, chunks=v + 10, deleted=True)
+    await _main_version(org, "doc://unhashed", v + 20, "older row\n", revision=1)
+    await _main_head(
+        org, "doc://unhashed", v + 20, "older row\n", revision=1, chunks=v + 20, content_sha256=""
+    )
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    states = {bytes(h["doc_key"]): h["state"] for h in await _heads(entry)}
+    assert states[doc_address("doc://purged")] == "deleted"
+    assert (doc_address("doc://purged"), v + 15) not in await _versions(entry, "segments")
+    held = {"doc://live": 0, "doc://purged": 0, "doc://unhashed": 0}
+    twin = await pg_documents.head_hashes(org, NS, held)
+    assert await shard_heads.head_hashes(org, NS, held) == twin
 
 
 async def test_a_stopped_copy_copies_again_from_the_start(

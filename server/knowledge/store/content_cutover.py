@@ -14,7 +14,6 @@ from typing import Any, Final, NamedTuple
 from uuid import UUID
 
 from server.core import ch, pg, pg_cursors
-from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.content_cutover import (
     CHECKED_STATES,
     OldChunk,
@@ -237,14 +236,12 @@ async def chunks(
     namespace: str,
     model: str,
     uris: Sequence[str],
-    *,
-    client: _CHClient | None = None,
 ) -> dict[str, dict[int, OldVersion]]:
     """Every version main keeps of the sources `uris` under `model`, by source and version,
     each with its chunks in order, without their vectors (`vectors`)."""
     if not uris:
         return {}
-    rows = await (client or _default_client()).query_all(
+    rows = await ch.get_client().query_all(
         _CHUNKS, {"org": org, "ns": namespace, "model": model, "uris": sorted(uris)}
     )
     by_version: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
@@ -279,8 +276,6 @@ async def vectors(
     model: str,
     versions: Sequence[tuple[str, int]],
     dims: int,
-    *,
-    client: _CHClient | None = None,
 ) -> dict[tuple[str, int, int], tuple[float, ...]]:
     """The vector of each chunk of the `versions`, `(source_uri, version)`, that holds one
     under `model`, cut to `dims`, by `(source_uri, version, chunk_idx)`."""
@@ -288,7 +283,7 @@ async def vectors(
         return {}
     sql = _VECTORS if complete(namespace) else _OWN_VECTORS
     params = {**_versions_params(org, namespace, model, versions), "dims": dims}
-    rows = await (client or _default_client()).query_all(sql, params)
+    rows = await ch.get_client().query_all(sql, params)
     return {
         (str(r["source_uri"]), int(r["doc_version"]), int(r["chunk_idx"])): tuple(r["vector"])
         for r in rows
@@ -296,13 +291,13 @@ async def vectors(
 
 
 async def tally_versions(
-    org: str, namespace: str, model: str, uris: Sequence[str], *, client: _CHClient | None = None
+    org: str, namespace: str, model: str, uris: Sequence[str]
 ) -> dict[str, dict[int, int]]:
     """How many chunks main keeps of each version of the sources `uris` under `model`, by
     source and version: what the verify expects, counted apart from `chunks`."""
     if not uris:
         return {}
-    rows = await (client or _default_client()).query_all(
+    rows = await ch.get_client().query_all(
         _VERSIONS, {"org": org, "ns": namespace, "model": model, "uris": sorted(uris)}
     )
     out: dict[str, dict[int, int]] = {}
@@ -316,17 +311,13 @@ async def tally_embedded(
     namespace: str,
     model: str,
     versions: Sequence[tuple[str, int]],
-    *,
-    client: _CHClient | None = None,
 ) -> dict[tuple[str, int], int]:
     """How many chunks of each of the `versions` hold a vector under `model`, where
     `vectors` reads them: what the verify expects, counted apart from `vectors`."""
     if not versions:
         return {}
     sql = _EMBEDDED if complete(namespace) else _OWN_EMBEDDED
-    rows = await (client or _default_client()).query_all(
-        sql, _versions_params(org, namespace, model, versions)
-    )
+    rows = await ch.get_client().query_all(sql, _versions_params(org, namespace, model, versions))
     return {(str(r["source_uri"]), int(r["doc_version"])): int(r["n"]) for r in rows}
 
 

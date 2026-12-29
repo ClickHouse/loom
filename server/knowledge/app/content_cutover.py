@@ -15,8 +15,9 @@ For a namespace it:
    (`loom.chunk_ivf`), a live head's postings, `chunk_terms` rows and queue rows for chunks
    main never embedded, and the access groups the heads name, all sealed under a new
    document key per version wrapped by its source's key (`writer_keys`), the head's
-   metadata, description and change note in its `enc`; and counts, apart from those reads,
-   what main holds of the page (`Expected`);
+   metadata, description and change note in its `enc`, an earlier version with the head's
+   title, tags, metadata and description, as main's history read serves it; and counts,
+   apart from those reads, what main holds of the page (`Expected`);
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
@@ -40,7 +41,6 @@ from uuid import UUID
 
 from server.core import ch, content_directory, content_placement, pg, pg_cursors
 from server.core.content_directory import Entry
-from server.core.hashing import sha256_document_text
 from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_masking
 from server.knowledge.app import content_recount, content_term_stats, vector_training
@@ -480,30 +480,33 @@ def _head(
     document: DocumentKey,
     found: Sequence[segments.Segment],
 ) -> dict[str, Any]:
-    """A version's head row at epoch 0, at the time main wrote it: for the head's own
-    version main's head row's columns, its metadata, description and change note sealed in
-    `enc`, the hash main keeps of its title and copied text, and its commit's time; for an
-    earlier one the writer, revision and class its chunks name, the hash of its rebuilt
-    text and when its chunks were written."""
+    """A version's head row at epoch 0, at the time main wrote it, with main's head row's
+    columns and its metadata, description and change note sealed in `enc`: for the head's
+    own version its revision, its hash (`content_cutover.head_hash`) and its commit's time;
+    for an earlier one, which main's history read serves with the head's title, tags and
+    metadata, the writer, class and revision its chunks name, the hash of the head's title
+    and its rebuilt text, when its chunks were written, and no change note."""
     key_no, source_key = doc.key
     wrap_key, _ = content_seal.subkeys(source_key)
     doc_key = content_seal.doc_address(doc.head.source_uri)
     text = segments.join(found)
+    plain = cc.head_columns(doc.row)
     if cv == doc.head.version:
-        plain = cc.head_columns(doc.row)
-        revision, sha = doc.head.revision, cc.text_hash(doc.row, text)
-        enc = ""
-        if metadata := cc.sealed_fields(doc.row):
-            at = content_seal.place("heads", "enc", out.entry.org_id, out.entry.ns_id, doc_key, cv)
-            enc = content_seal.seal(metadata, document, at)
-        checked = ""
-        if doc.group.access_json:
-            checked = from_json(str(doc.row.get("access_json") or "")).checked_at
-        written = doc.head.committed_at
+        revision, written = doc.head.revision, doc.head.committed_at
+        sha = cc.head_hash(doc.row, text)
+        metadata = cc.sealed_fields(doc.row)
     else:
         assert old is not None
-        plain, enc, checked = dict(old.columns), "", ""
-        revision, sha, written = old.revision, sha256_document_text(text), old.at
+        plain |= old.columns
+        revision, sha, written = old.revision, cc.text_hash(doc.row, text), old.at
+        metadata = cc.sealed_fields(doc.row, earlier=True)
+    enc = ""
+    if metadata:
+        at = content_seal.place("heads", "enc", out.entry.org_id, out.entry.ns_id, doc_key, cv)
+        enc = content_seal.seal(metadata, document, at)
+    checked = ""
+    if doc.group.access_json:
+        checked = from_json(str(doc.row.get("access_json") or "")).checked_at
     head = cb.head_row(
         {
             **plain,

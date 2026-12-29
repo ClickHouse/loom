@@ -275,14 +275,16 @@ def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def sealed_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+def sealed_fields(row: Mapping[str, Any], *, earlier: bool = False) -> dict[str, Any]:
     """What of main's head row `row` and its text fields no plain column or segment holds:
     the version's metadata, its description and its change note, which the copy seals into
-    the head's `enc`, a time as its ISO text."""
+    the head's `enc`, a time as its ISO text. For an `earlier` version, which main's history
+    read serves with the head's metadata, all but the change note, which names the head's
+    own change."""
     return {
         k: v.isoformat() if isinstance(v, datetime) else v
         for k, v in row.items()
-        if k not in _PLAIN
+        if k not in _PLAIN and not (earlier and k == "change_note")
     }
 
 
@@ -290,6 +292,18 @@ def text_hash(row: Mapping[str, Any], text: str) -> str:
     """The `content_sha256` main keeps of a document whose head row is `row` and whose text
     is `text`: the hash of its title and text (`documents.build_document_row`)."""
     return sha256_document_text(f"{row.get('title') or ''}\n{text}")
+
+
+def head_hash(row: Mapping[str, Any], text: str) -> str:
+    """The `content_sha256` of the head copied from main's head row `row` whose segments
+    join to `text`. Where they hold main's text, the hash of what was copied, which the
+    verify compares with main's stored one. Otherwise main's stored hash as it is: a head
+    main keeps no chunks of (a tombstone whose versions the retired purge deleted), one
+    rebuilt from its chunks, or one stored without a hash ('')."""
+    stored = str(row.get("content_sha256") or "")
+    if stored and text == row.get("content"):
+        return text_hash(row, text)
+    return stored
 
 
 def checksum(rows: Iterable[tuple[bytes, int, str, str]]) -> int:
