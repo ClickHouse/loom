@@ -3327,9 +3327,8 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """What inspect adds to its sync block: the live copies a withheld source holds, one
-    statement (`count_assigned_copies`) sent for a withheld source alone, and the container
-    past the health's bound longest, worked out from `detail` with no read."""
+    """Inspect's two reads of its sync block: the live copies a withheld source holds, and
+    the container past the health's bound longest."""
     if output.sync.copies_withheld is not None:
         output.sync.copies_withheld = await store.count_assigned_copies(
             src.org, src.namespace, src.source_id
@@ -7067,6 +7066,9 @@ async def _set_mining(
 
 # Reads the window a source's copies are kept under once a call is made.
 WindowRead = Callable[[], Awaitable[rolling.Rolling | None]]
+# A source's stored controls and the mining options a change leaves in them: what
+# `merged_mining` read and merged, for `write_mining` to store.
+MergedMining = tuple[controls_domain.StoredControls, dict[str, Any]]
 
 
 async def merged_mining(
@@ -7076,7 +7078,7 @@ async def merged_mining(
     window: WindowRead | None = None,
     *,
     stored_as: KnowledgeSource | None = None,
-) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+) -> MergedMining | None:
     """`src`'s stored controls and its mining options with the options `sent` merged over
     them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
     either None for none; None when they hold both already. A switch on that the source
@@ -7120,9 +7122,7 @@ async def _stored_window(src: KnowledgeSource) -> rolling.Rolling | None:
     return (await source_windows.windows([src]))[src.source_id]
 
 
-async def write_mining(
-    src: KnowledgeSource, merged: tuple[controls_domain.StoredControls, dict[str, Any]] | None
-) -> bool:
+async def write_mining(src: KnowledgeSource, merged: MergedMining | None) -> bool:
     """Write `merged`, the answer `merged_mining` gave under the sources lease the caller
     holds since, to `src`'s controls row with its other controls kept, and whether that
     wrote: None, a row that holds the options already, writes nothing."""

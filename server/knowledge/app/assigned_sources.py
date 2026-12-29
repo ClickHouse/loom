@@ -1096,9 +1096,7 @@ def _mining_gate(row: KnowledgeSource) -> int:
 
 
 async def _write_mining(
-    plan: _Plan,
-    mined: _Mining,
-    merged: tuple[controls_domain.StoredControls, dict[str, Any]] | None,
+    plan: _Plan, mined: _Mining, merged: source_ops.MergedMining | None
 ) -> bool:
     """Store `mined` in the mining options of `plan`'s source under the sources lease, and
     whether that wrote: a new controls row of the defaults with its keys for a source the
@@ -1115,23 +1113,20 @@ async def _write_mining(
     return await source_ops.write_mining(row, merged)
 
 
-async def _merged_switch(
-    plan: _Plan, switch: bool | None
-) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+async def _merged_switch(plan: _Plan, switch: bool | None) -> source_ops.MergedMining | None:
     """The controls `plan`'s held source stores with a later call's `switch` merged into
     their mining options (`source_ops.merged_mining`), judged as the source the call
-    leaves, under the window it is then kept under (`_window_after`); None for no switch
-    and for one the source holds. Controls this build cannot read refuse the call, with
-    the step the held source takes (`stored_as`): a refused switch leaves its access
-    stored. An assignment reads them here once, before its first write, and
-    `_write_mining`, which runs after the retirement an access change queues, stores this
-    answer: the sources lease the assignment holds keeps every other write of the row out
-    until then."""
-    held = plan.held
-    if switch is None or held is None:
+    leaves, under the window it is then kept under (`_window_after`); None for no switch,
+    the case of every source the assignment makes (`_later_switch`), and for one the
+    source holds. Controls this build cannot read refuse the call, with the step the held
+    source takes (`stored_as`): a refused switch leaves its access stored. An assignment
+    reads them here once, before its first write, and `_write_mining`, which runs after
+    the retirement an access change queues, stores this answer: the sources lease the
+    assignment holds keeps every other write of the row out until then."""
+    if switch is None:
         return None
     return await source_ops.merged_mining(
-        plan.row, None, switch, lambda: _window_after(plan), stored_as=held
+        plan.row, None, switch, lambda: _window_after(plan), stored_as=plan.held
     )
 
 
