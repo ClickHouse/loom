@@ -1032,7 +1032,8 @@ key against; a root change itself rolls through the publish token. */}}
 
 {{/* The pod's name labels its ledger rows. Every pod of the deployment shares
 the `deploy:k8s:` family, so a new workers leader finds the previous leader's
-passes and runs an overdue worker instead of restarting its interval. */}}
+passes and takes each worker's due time from its last pass instead of starting
+that wait again. */}}
 {{- define "loom.podEnv" -}}
 - name: POD_NAME
   valueFrom:

@@ -15,12 +15,10 @@ from typing import Any
 
 from server.core import request_work
 from server.core.background import bounded_gather, close_unstarted
-from server.core.request_work import note_unreadable as note_unreadable
 
-# One note for every layer: `note_unreadable` and its flag live in `request_work`, so a read
-# below the auth layer notes a failure too (`public_grants.serves`); the auth layer's checks
-# call it from here.
-_unreadable = request_work.unreadable_read
+# `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
+# failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
+from server.core.request_work import note_unreadable as note_unreadable
 
 
 class _Heard:
@@ -81,11 +79,11 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
 def reset() -> None:
     """Forget any failed read noted so far: at a request's start (a batch's
     earlier entry may have left one set) and before one access decision."""
-    _unreadable.set(False)
+    request_work.unreadable_read.set(False)
 
 
 def unreadable() -> bool:
-    return _unreadable.get()
+    return request_work.unreadable_read.get()
 
 
 async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
@@ -129,16 +127,16 @@ def marks_unverified[**P, R](check: Callable[P, Awaitable[R]]) -> Callable[P, Aw
 
     @functools.wraps(check)
     async def checked(*args: P.args, **kwargs: P.kwargs) -> R:
-        token = _unreadable.set(False)
+        token = request_work.unreadable_read.set(False)
         try:
             return await check(*args, **kwargs)
         except PermissionError as e:
-            if _unreadable.get():
+            if request_work.unreadable_read.get():
                 setattr(e, "unverified", True)  # noqa: B010 — PermissionError declares no field
             raise
         finally:
-            if not _unreadable.get():
-                _unreadable.reset(token)
+            if not request_work.unreadable_read.get():
+                request_work.unreadable_read.reset(token)
 
     return checked
 
