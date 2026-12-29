@@ -6029,10 +6029,12 @@ namespace admin turns it on or off with `mine_decisions` sent alone or with `min
 (`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
 source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
 person's connected account and for a mirrored or observed rolling Drive source
-(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
-rolling Drive source, and the update also refuses `false` named alone there
-(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
-again.
+(`BAD_CONFIG`); the decisions such a source mined into the mirror before a window bounded
+its copies, while an org admin's terms attestation held, say, are purged with the window
+as a rolling source's are ([rolling Drive sources](#rolling-drive-sources)). A source of
+the `crawl` credential mode takes no kind options, so it is a rolling Drive source, and
+the update also refuses `false` named alone there (`BAD_CONFIG`): the switch changes
+nothing, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -6093,13 +6095,13 @@ included, mines nothing and reads off with reason `rolling`, until an admin sets
 `mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
 when its default stored it on. A mirrored one under such a window mines nothing whatever
 its switch, its mining view says why in `not_mined`, and turning it on is refused
-(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
-namespace's mirror, where the window's purge removes none of them. Decisions it mined
-there before a window bounded its copies stay: once a copy is purged, the decision cascade
-hands each to an item of the list that still cites it, or keeps it with no governing item.
-The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+(`BAD_CONFIG`), at an assignment and its preview too. The decisions it mined into the
+namespace's mirror before a window bounded its copies are purged with the window: the
+rolling sweep stamps each, and the decision cascade purges it rather than hand it to
+another item of the list
+([rolling sources](../architecture/source-governance.md#rolling-sources)). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the

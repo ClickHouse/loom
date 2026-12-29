@@ -550,13 +550,16 @@ async def mark_source(
     after: tuple[str, str] = ("", ""),
     stop: Callable[[], bool] | None = None,
     due: Callable[[LineageEdge], bool] | None = None,
+    uri_suffix: str = "",
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
-    that carry no privacy cause yet, that are `due` when it is given, and whose address
-    `held` does not cover: every such edge past the keyset position `after`, a page of
-    `MARK_PAGE` at a time until a page is written short or `stop` answers true between two
-    pages, or with `uris` those of these addresses alone.
+    whose address ends in `uri_suffix` (in a mirror, the source's `#<id>`: there a document
+    is its source's by that id, never by its name), that carry no privacy cause yet, that
+    are `due` when it is given, and whose address `held` does not cover: every such edge
+    past the keyset position `after`, a page of `MARK_PAGE` at a time until a page is
+    written short or `stop` answers true between two pages, or with `uris` those of these
+    addresses alone.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
     and the judged version stay, and the cascade then decides each decision by its rules.
     With `due`, which needs a provider's terms (`TERMS_CAUSES`) as `cause`, a `kept` edge
@@ -614,11 +617,13 @@ async def mark_source(
 
     if uris is not None:
         found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
-        await stamp([e for e in found if e.source_name == source_name])
+        await stamp(
+            [e for e in found if e.source_name == source_name and e.source_uri.endswith(uri_suffix)]
+        )
     else:
         out.after = after
         while page := await store.edges_of_source(
-            org, namespace, source_name, after=out.after, limit=MARK_PAGE
+            org, namespace, source_name, after=out.after, limit=MARK_PAGE, uri_suffix=uri_suffix
         ):
             await stamp(page)
             if not out.complete:

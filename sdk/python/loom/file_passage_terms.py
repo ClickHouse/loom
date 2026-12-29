@@ -49,6 +49,8 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
+_MEMO_WORDS = 4096
+_Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
 _Digest = Callable[[str], bytes]
 
@@ -78,23 +80,27 @@ def _parts(word: str) -> tuple[str, ...]:
     )
 
 
-def _tokens(line: str, memo: dict[str, tuple[str, ...]]) -> Iterator[tuple[str, int]]:
+def _tokens(line: str, memo: dict[str, _Spelling]) -> Iterator[tuple[str, int]]:
     previous = ""
     for match in _WORD.finditer(line, 0, _MAX_LINE):
         word = match[0]
+        start = match.start()
         if word[0].isdigit():
-            yield "#" + word, match.start()
+            yield "#" + word, start
             continue
-        if "_" in word or any(c.isupper() for c in word[1:]):
-            yield "@" + word.lower(), match.start()
-        if word not in memo:
-            if len(memo) >= 4096:
+        cached = memo.get(word)
+        if cached is None:
+            if len(memo) >= _MEMO_WORDS:
                 memo.clear()
-            memo[word] = _parts(word)
-        for part in memo[word]:
+            exact = "@" + word.lower() if "_" in word or any(c.isupper() for c in word[1:]) else ""
+            cached = memo[word] = (exact, _parts(word))
+        name, parts = cached
+        if name:
+            yield name, start
+        for part in parts:
             if previous and part != previous:
-                yield ":" + previous + " " + part, match.start()
-            yield part, match.start()
+                yield ":" + previous + " " + part, start
+            yield part, start
             previous = part
 
 
@@ -153,7 +159,7 @@ def _build(
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
-    memo: dict[str, tuple[str, ...]] = {}
+    memo: dict[str, _Spelling] = {}
     lexicon: dict[str, bytes] = {}
     docs = []
     for path, text in verified.items():

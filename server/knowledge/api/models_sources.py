@@ -6201,8 +6201,7 @@ class WorkerAssignFields(BaseModel):
         "assignment takes the default for the source's origin, reported in `applied`, and on "
         "a later change keeps the stored value. true is refused (BAD_CONFIG, the preview "
         "too) for a mirrored source whose terms in force bound how long its copies are kept, "
-        "whose decisions would outlive them in the namespace's mirror; send null to keep the "
-        "stored value on such a source.",
+        "which is not mined under them; send null to keep the stored value on such a source.",
     )
     collection_wide_ack: str | None = Field(
         default=None,
