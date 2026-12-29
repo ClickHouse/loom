@@ -262,8 +262,10 @@ def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
     }
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
     assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "off"
-    # One statement a read, for the mirrored source alone; the inspect's is sequential.
-    assert [read for read in asked if NAME in read[0]] == [([NAME], False), ([NAME], True)]
+    # For the mirrored source alone, each read sends one statement for its mining view and
+    # one for the option, which the inspect reads sequentially.
+    view = ([NAME], False)
+    assert [read for read in asked if NAME in read[0]] == [view, view, view, ([NAME], True)]
     # A row of an earlier source of the name is not this source's option.
     stale = {NAME: {"source_id": "other", "disclosure": "off"}}
 
@@ -307,7 +309,8 @@ def test_a_controls_read_that_fails_answers_off_and_is_noted(
         _read(app.handle_knowledge_source_list, KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
     assert [e.disclosure for e in listed.sources] == ["off"]
-    assert noted == [unread]
+    # The mining view reads the same row, and notes its own loss.
+    assert noted == ["knowledge.source.list: mining_unread (RuntimeError)", unread]
     inspected, noted = asyncio.run(
         _read(
             app.handle_knowledge_source_inspect,
@@ -315,7 +318,7 @@ def test_a_controls_read_that_fails_answers_off_and_is_noted(
         )
     )
     assert inspected.disclosure == "off"
-    assert noted == [unread]
+    assert noted == ["knowledge.source.inspect: mining_unread (RuntimeError)", unread]
 
 
 # Fails when a list or an inspect of a mirrored source whose controls store a value this
