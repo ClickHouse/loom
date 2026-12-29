@@ -37,6 +37,64 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 
+def search_body(
+    query: str,
+    *,
+    top_k: int = 5,
+    token_budget: int | None = None,
+    path_prefix: str = "",
+    bodies: str | None = None,
+    annotate: bool = True,
+    pattern: str = "",
+    regex: bool = False,
+    case_sensitive: bool = False,
+    path_globs: list[str] | None = None,
+    exclude_globs: list[str] | None = None,
+    langs: list[str] | None = None,
+    namespaces: list[str] | None = None,
+    repo_group: str | None = None,
+    focus_paths: list[str] | None = None,
+    delivered_ranges: list[dict[str, Any]] | None = None,
+    connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
+    include_lessons: bool = True,
+) -> dict[str, Any]:
+    """The `code.search` body `CodeClient.search` sends for these arguments. It names no
+    org and no namespace: the server fills the deployment's code namespace, and a framework
+    adapter that posts this body through `Agent.automatic_read` blanks the scope that read
+    would otherwise stamp."""
+    body: dict[str, Any] = {
+        "query": query,
+        "top_k": top_k,
+        "path_prefix": path_prefix,
+        "annotate": annotate,
+    }
+    if token_budget is not None:
+        body["token_budget"] = token_budget
+    if bodies is not None:
+        body["bodies"] = bodies
+    if pattern:
+        body.update({"pattern": pattern, "regex": regex, "case_sensitive": case_sensitive})
+    if path_globs:
+        body["path_globs"] = list(path_globs)
+    if exclude_globs:
+        body["exclude_globs"] = list(exclude_globs)
+    if langs:
+        body["langs"] = list(langs)
+    if namespaces:
+        body["namespaces"] = list(namespaces)
+    if repo_group:
+        body["repo_group"] = repo_group
+    if focus_paths:
+        body["focus_paths"] = list(focus_paths)
+    if delivered_ranges:
+        body["delivered_ranges"] = list(delivered_ranges)
+    if connectivity != "off":
+        body["connectivity"] = connectivity
+    if not include_lessons:
+        body["include_lessons"] = False
+    return body
+
+
 class CodeClient:
     """`callers` / `callees`: `min_confidence` drops parser-tier edges below
     the grade (scip is always 1.0; treesitter 1.0 same-file, 0.8 enclosing
@@ -109,37 +167,29 @@ class CodeClient:
         no `next_cursor` under fan-out. `repo_group` searches the group's
         members, up to 16, the same way. `repo_group` and `lessons` as in the
         class docstring."""
-        body: dict[str, Any] = {
-            "query": query,
-            "top_k": top_k,
-            "path_prefix": path_prefix,
-            "annotate": annotate,
-        }
-        if token_budget is not None:
-            body["token_budget"] = token_budget
-        if bodies is not None:
-            body["bodies"] = bodies
-        if pattern:
-            body.update({"pattern": pattern, "regex": regex, "case_sensitive": case_sensitive})
-        if path_globs:
-            body["path_globs"] = list(path_globs)
-        if exclude_globs:
-            body["exclude_globs"] = list(exclude_globs)
-        if langs:
-            body["langs"] = list(langs)
-        if namespaces:
-            body["namespaces"] = list(namespaces)
-        if repo_group:
-            body["repo_group"] = repo_group
-        if focus_paths:
-            body["focus_paths"] = list(focus_paths)
-        if delivered_ranges:
-            body["delivered_ranges"] = list(delivered_ranges)
-        if connectivity != "off":
-            body["connectivity"] = connectivity
-        if not include_lessons:
-            body["include_lessons"] = False
-        return await self._agent.transport.post("/v1/code.search", body)
+        return await self._agent.transport.post(
+            "/v1/code.search",
+            search_body(
+                query,
+                top_k=top_k,
+                token_budget=token_budget,
+                path_prefix=path_prefix,
+                bodies=bodies,
+                annotate=annotate,
+                pattern=pattern,
+                regex=regex,
+                case_sensitive=case_sensitive,
+                path_globs=path_globs,
+                exclude_globs=exclude_globs,
+                langs=langs,
+                namespaces=namespaces,
+                repo_group=repo_group,
+                focus_paths=focus_paths,
+                delivered_ranges=delivered_ranges,
+                connectivity=connectivity,
+                include_lessons=include_lessons,
+            ),
+        )
 
     async def file_catalog(
         self,

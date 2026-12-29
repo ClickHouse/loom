@@ -51,7 +51,7 @@ CALLBACKS: list[tuple[str, str, tuple[str, ...], frozenset[str]]] = [
         "dspy",
         "_LoomRetriever",
         ("_sync_search", "acall"),
-        frozenset({"knowledge.search", "memory.search"}),
+        frozenset({"knowledge.search", "memory.search", "code.search"}),
     ),
     (
         "langchain",
@@ -70,10 +70,12 @@ CALLBACKS: list[tuple[str, str, tuple[str, ...], frozenset[str]]] = [
     ),
 ]
 
-# The knowledge readers, which warn when an answer left out per-item documents.
+# The knowledge readers, and the code retriever, which warn when an answer left out
+# per-item documents.
 WARNS: list[tuple[str, str]] = [
     ("llamaindex", "LoomRetriever"),
     ("dspy", "LoomKnowledgeRetriever"),
+    ("dspy", "LoomCodeRetriever"),
     ("langchain", "LoomKnowledgeRetriever"),
     ("haystack", "LoomRetriever"),
     ("google_adk", "LoomMemoryService"),

@@ -9,46 +9,46 @@ data is stored in your Loom deployment (ClickHouse, and Postgres for live memory
 [Postgres memory authority](../../architecture/storage-authority.md)), and no adapter adds
 or needs another database, vector store or cache.
 
-| Framework                      | Adapter                                         | SDK                                                       | Framework interface                                                      |
-| ------------------------------ | ----------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------ |
-| LangChain                      | `LoomKnowledgeRetriever`, `LoomMemoryRetriever` | Python, `loom.integrations.langchain`                     | `BaseRetriever`                                                          |
-| LangChain.js                   | `LoomKnowledgeRetriever`, `LoomMemoryRetriever` | TypeScript, `@clickhouse/loom/integrations/langchain`     | `BaseRetriever` from `@langchain/core`                                   |
-| LlamaIndex                     | `LoomRetriever`, `LoomMemoryBlock`              | Python, `loom.integrations.llamaindex`                    | `BaseRetriever`, `BaseMemoryBlock`                                       |
-| OpenAI Agents SDK              | `loom_tools`, `LoomSession`                     | Python, `loom.integrations.openai_agents`                 | `FunctionTool`, the `Session` protocol                                   |
-| OpenAI Agents SDK (TypeScript) | `loomTools`, `LoomSession`                      | TypeScript, `@clickhouse/loom/integrations/openai-agents` | `tool()` from `@openai/agents`, `Session`                                |
-| CrewAI                         | `LoomCrewMemory`, `loom_tools`                  | Python, `loom.integrations.crewai`                        | `crewai.memory.Memory`, `crewai.tools.BaseTool`                          |
-| AutoGen                        | `LoomMemory`                                    | Python, `loom.integrations.autogen`                       | `autogen_core.memory.Memory`                                             |
-| AG2                            | `LoomRecallPolicy`, `loom_tools`                | Python, `loom.integrations.ag2`                           | `ag2.assembly.AssemblyPolicy`, `tool()` from `ag2.tools`                 |
-| Claude API memory tool         | `LoomMemoryTool`, `AsyncLoomMemoryTool`         | Python, `loom.integrations.claude_memory`                 | `BetaAbstractMemoryTool`, `BetaAsyncAbstractMemoryTool` from `anthropic` |
-| Claude API memory tool         | `loomMemoryTool`                                | TypeScript, `@clickhouse/loom/integrations/claude-memory` | `betaMemoryTool` from `@anthropic-ai/sdk`                                |
-| Microsoft Agent Framework      | `LoomContextProvider`                           | Python, `loom.integrations.agent_framework`               | `agent_framework.ContextProvider`                                        |
-| Google ADK                     | `LoomMemoryService`                             | Python, `loom.integrations.google_adk`                    | `google.adk.memory.BaseMemoryService`                                    |
-| Google ADK (TypeScript)        | `LoomMemoryService`                             | TypeScript, `@clickhouse/loom/integrations/google-adk`    | `BaseMemoryService` from `@google/adk`                                   |
-| Pydantic AI                    | `loom_toolset`                                  | Python, `loom.integrations.pydantic_ai`                   | `FunctionToolset`                                                        |
-| Mastra                         | `loomTools`, `LoomMemoryStorage`                | TypeScript, `@clickhouse/loom/integrations/mastra`        | `createTool`, `MemoryStorage` from `@mastra/core`                        |
-| AI SDK                         | `loomTools`                                     | TypeScript, `@clickhouse/loom/integrations/ai-sdk`        | `tool()` from `ai`                                                       |
-| n8n                            | Loom Chat Memory, Loom                          | `@clickhouse/n8n-nodes-loom`                              | AI Memory sub-node and action/tool node                                  |
-| LangGraph                      | `LoomStore`                                     | Python, `loom.integrations.langgraph`                     | `BaseStore`                                                              |
-| LangGraph.js                   | `LoomStore`                                     | TypeScript, `@clickhouse/loom/integrations/langgraph`     | `BaseStore` from `@langchain/langgraph-checkpoint`                       |
-| Strands Agents                 | `LoomMemoryStore`                               | Python, `loom.integrations.strands`                       | the `MemoryStore` protocol                                               |
-| Strands Agents                 | `LoomMemoryStore`                               | TypeScript, `@clickhouse/loom/integrations/strands`       | the same protocol, structurally                                          |
-| Pipecat                        | `LoomMemoryService`                             | Python, `loom.integrations.pipecat`                       | recall and capture `FrameProcessor`s                                     |
-| Dify                           | Remember, Recall, Search knowledge              | `integrations/dify` standalone plugin                     | Native Dify tools                                                        |
-| Haystack                       | `LoomDocumentStore`, `LoomRetriever`            | Python, `loom.integrations.haystack`                      | `DocumentStore` protocol, retrieval component                            |
-| Agno                           | `LoomMemoryDb`                                  | Python, `loom.integrations.agno`                          | `BaseDb` user-memory methods                                             |
-| Langflow                       | Loom                                            | `integrations/langflow` custom component                  | Langflow `Component`                                                     |
-| DSPy                           | `LoomKnowledgeRetriever`, `LoomMemoryRetriever` | Python, `loom.integrations.dspy`                          | a retriever callable returning `dspy.Prediction`, `dspy.Tool`            |
-| Semantic Kernel                | `loom_plugin`                                   | Python, `loom.integrations.semantic_kernel`               | `KernelPlugin` of `kernel_function` tools                                |
+| Framework                      | Adapter                                                                                | SDK                                                       | Framework interface                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------ |
+| LangChain                      | `LoomKnowledgeRetriever`, `LoomMemoryRetriever`                                        | Python, `loom.integrations.langchain`                     | `BaseRetriever`                                                          |
+| LangChain.js                   | `LoomKnowledgeRetriever`, `LoomMemoryRetriever`                                        | TypeScript, `@clickhouse/loom/integrations/langchain`     | `BaseRetriever` from `@langchain/core`                                   |
+| LlamaIndex                     | `LoomRetriever`, `LoomMemoryBlock`                                                     | Python, `loom.integrations.llamaindex`                    | `BaseRetriever`, `BaseMemoryBlock`                                       |
+| OpenAI Agents SDK              | `loom_tools`, `LoomSession`                                                            | Python, `loom.integrations.openai_agents`                 | `FunctionTool`, the `Session` protocol                                   |
+| OpenAI Agents SDK (TypeScript) | `loomTools`, `LoomSession`                                                             | TypeScript, `@clickhouse/loom/integrations/openai-agents` | `tool()` from `@openai/agents`, `Session`                                |
+| CrewAI                         | `LoomCrewMemory`, `loom_tools`                                                         | Python, `loom.integrations.crewai`                        | `crewai.memory.Memory`, `crewai.tools.BaseTool`                          |
+| AutoGen                        | `LoomMemory`                                                                           | Python, `loom.integrations.autogen`                       | `autogen_core.memory.Memory`                                             |
+| AG2                            | `LoomRecallPolicy`, `loom_tools`                                                       | Python, `loom.integrations.ag2`                           | `ag2.assembly.AssemblyPolicy`, `tool()` from `ag2.tools`                 |
+| Claude API memory tool         | `LoomMemoryTool`, `AsyncLoomMemoryTool`                                                | Python, `loom.integrations.claude_memory`                 | `BetaAbstractMemoryTool`, `BetaAsyncAbstractMemoryTool` from `anthropic` |
+| Claude API memory tool         | `loomMemoryTool`                                                                       | TypeScript, `@clickhouse/loom/integrations/claude-memory` | `betaMemoryTool` from `@anthropic-ai/sdk`                                |
+| Microsoft Agent Framework      | `LoomContextProvider`                                                                  | Python, `loom.integrations.agent_framework`               | `agent_framework.ContextProvider`                                        |
+| Google ADK                     | `LoomMemoryService`                                                                    | Python, `loom.integrations.google_adk`                    | `google.adk.memory.BaseMemoryService`                                    |
+| Google ADK (TypeScript)        | `LoomMemoryService`                                                                    | TypeScript, `@clickhouse/loom/integrations/google-adk`    | `BaseMemoryService` from `@google/adk`                                   |
+| Pydantic AI                    | `loom_toolset`                                                                         | Python, `loom.integrations.pydantic_ai`                   | `FunctionToolset`                                                        |
+| Mastra                         | `loomTools`, `LoomMemoryStorage`                                                       | TypeScript, `@clickhouse/loom/integrations/mastra`        | `createTool`, `MemoryStorage` from `@mastra/core`                        |
+| AI SDK                         | `loomTools`                                                                            | TypeScript, `@clickhouse/loom/integrations/ai-sdk`        | `tool()` from `ai`                                                       |
+| n8n                            | Loom Chat Memory, Loom                                                                 | `@clickhouse/n8n-nodes-loom`                              | AI Memory sub-node and action/tool node                                  |
+| LangGraph                      | `LoomStore`                                                                            | Python, `loom.integrations.langgraph`                     | `BaseStore`                                                              |
+| LangGraph.js                   | `LoomStore`                                                                            | TypeScript, `@clickhouse/loom/integrations/langgraph`     | `BaseStore` from `@langchain/langgraph-checkpoint`                       |
+| Strands Agents                 | `LoomMemoryStore`                                                                      | Python, `loom.integrations.strands`                       | the `MemoryStore` protocol                                               |
+| Strands Agents                 | `LoomMemoryStore`                                                                      | TypeScript, `@clickhouse/loom/integrations/strands`       | the same protocol, structurally                                          |
+| Pipecat                        | `LoomMemoryService`                                                                    | Python, `loom.integrations.pipecat`                       | recall and capture `FrameProcessor`s                                     |
+| Dify                           | Remember, Recall, Search knowledge                                                     | `integrations/dify` standalone plugin                     | Native Dify tools                                                        |
+| Haystack                       | `LoomDocumentStore`, `LoomRetriever`                                                   | Python, `loom.integrations.haystack`                      | `DocumentStore` protocol, retrieval component                            |
+| Agno                           | `LoomMemoryDb`                                                                         | Python, `loom.integrations.agno`                          | `BaseDb` user-memory methods                                             |
+| Langflow                       | Loom                                                                                   | `integrations/langflow` custom component                  | Langflow `Component`                                                     |
+| DSPy                           | `LoomKnowledgeRetriever`, `LoomMemoryRetriever`, `LoomCodeRetriever`, `LoomSaveLesson` | Python, `loom.integrations.dspy`                          | a retriever callable returning `dspy.Prediction`, `dspy.Tool`            |
+| Semantic Kernel                | `loom_plugin`                                                                          | Python, `loom.integrations.semantic_kernel`               | `KernelPlugin` of `kernel_function` tools                                |
 
 A bot's write that declares nothing after its run read nothing in Loom is refused 422
 `derivation_required` ([labels](../../architecture/labels.md#writer-rules)). An adapter
 cannot tell where the framework's text came from, but a run that read nothing in Loom took
 none of it from Loom, so the adapters that write `memory.set` (CrewAI's `remember`,
-AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`, LangGraph's `put` and
-Strands' `add`, in Python; LangGraph.js's `put`, Mastra's `LoomMemoryStorage` and Strands'
-`add`, in TypeScript) send such a refused write once more with `labels: []`. A refusal
-that names a namespace the run read, or the target's `label_person_writes` setting,
-raises.
+AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`, LangGraph's `put`,
+Strands' `add` and DSPy's `LoomSaveLesson`, in Python; LangGraph.js's `put`, Mastra's
+`LoomMemoryStorage` and Strands' `add`, in TypeScript) send such a refused write once more
+with `labels: []`. A refusal that names a namespace the run read, or the target's
+`label_person_writes` setting, raises.
 
 Attribution follows the run, the session and the token: a write carries the per-item items
 that its run, its MCP session's run and its token or sign-in session read, the last within
@@ -248,7 +248,7 @@ documents and the search of its `LoomRetriever`.
 | LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
 | LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                                                         |
 | Haystack                          | `LoomRetriever` (`knowledge.search`)                                                                                                              |
-| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`), `LoomCodeRetriever` (`code.search`)                       |
 | CrewAI                            | `LoomCrewMemory.recall` (`memory.search`), `LoomSearchDocumentsTool` (`knowledge.search`)                                                         |
 | AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read unless its caller owns automatic work (`family.automatic()`) |
 | AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                                                              |
@@ -263,7 +263,7 @@ the mark: it still reads as the client's setting says. A model's own tool calls
 CrewAI's `loom_search_code` and `loom_save_memory`) are deliberate reads and send no
 mark.
 
-When a knowledge reader's answer left out per-item documents the caller may read
+When a knowledge reader's answer, or `LoomCodeRetriever`'s, left out per-item documents the caller may read
 (`applied`'s `include_per_item` entry counts them), the reader warns once per process
 for each reader class, naming the count and `automatic_per_item`. Python issues a
 `loom.LoomPerItemWarning`, a `UserWarning` that names the reader's own line in the SDK:
@@ -648,18 +648,24 @@ directly from the imported component works as in the example.
 
 ## DSPy
 
-`LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
-`LoomMemoryRetriever` its memories (`memory.search`). Each is a retriever callable, the
-shape of DSPy's own `dspy.retrievers.Embeddings`: a program calls it in `forward` and gets
-a `dspy.Prediction` whose `passages` are the texts, with `sources`, `scores` and
-`metadata` in the same order, so the program can cite what it used. `as_tool()` hands the
-same search to `dspy.ReAct`. Install with `pip install 'clickhouse-loom[dspy]==1.4.1'`
-(`dspy` 3.5.x).
+`LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`),
+`LoomMemoryRetriever` its memories (`memory.search`) and `LoomCodeRetriever` the indexed
+source (`code.search`). `LoomSaveLesson` saves one lesson with `memory.set`. Each retriever
+is a retriever callable, the shape of DSPy's own `dspy.retrievers.Embeddings`: a program
+calls it in `forward` and gets a `dspy.Prediction` whose `passages` are the texts, with
+`sources`, `scores` and `metadata` in the same order, so the program can cite what it used.
+`as_tool()` hands that search to `dspy.ReAct`, and `LoomSaveLesson.as_tool()` hands it the
+save. Install with `pip install 'clickhouse-loom[dspy]==1.4.1'` (`dspy` 3.5.x).
 
 ```python
 import dspy
 from loom import SyncAgent
-from loom.integrations.dspy import LoomKnowledgeRetriever, LoomMemoryRetriever
+from loom.integrations.dspy import (
+    LoomCodeRetriever,
+    LoomKnowledgeRetriever,
+    LoomMemoryRetriever,
+    LoomSaveLesson,
+)
 
 
 class Answer(dspy.Module):
@@ -675,9 +681,14 @@ class Answer(dspy.Module):
 
 with SyncAgent(org="acme", namespace="support") as agent:
     answer = Answer(LoomKnowledgeRetriever(agent, k=3))(question="Do annual plans refund?")
+    code = LoomCodeRetriever(agent, k=3)
     react = dspy.ReAct(
         "question -> answer",
-        tools=[LoomMemoryRetriever(agent, user_id="alice").as_tool()],
+        tools=[
+            LoomMemoryRetriever(agent, user_id="alice").as_tool(),
+            code.as_tool(),
+            LoomSaveLesson(agent).as_tool(),
+        ],
     )
 ```
 
@@ -689,22 +700,41 @@ The adapter does not use `dspy.configure(rm=...)` and `dspy.Retrieve`: DSPy 3.5'
 own retrievers (`dspy.retrievers.Embeddings`) are plain callables that a program calls or
 hands to `dspy.ReAct` as a tool.
 
-| Retriever                | passage         | source                                 | `metadata`                                                                                                 |
-| ------------------------ | --------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `LoomKnowledgeRetriever` | the chunk       | `<namespace>/<source_uri>#<chunk_idx>` | `source_uri`, `chunk_idx`, `similarity`, `section`, `namespace`, `tags` and the [stale signal](#langchain) |
-| `LoomMemoryRetriever`    | the memory text | `<namespace>/<memory_key>`             | `namespace`, `memory_key`, `memory_type`, `similarity`, `source`, `valid_at` when the row has one          |
+| Retriever                | passage                                                                   | source                                                                    | `metadata`                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `LoomKnowledgeRetriever` | the chunk                                                                 | `<namespace>/<source_uri>#<chunk_idx>`                                    | `source_uri`, `chunk_idx`, `similarity`, `section`, `namespace`, `tags` and the [stale signal](#langchain) |
+| `LoomMemoryRetriever`    | the memory text                                                           | `<namespace>/<memory_key>`                                                | `namespace`, `memory_key`, `memory_type`, `similarity`, `source`, `valid_at` when the row has one          |
+| `LoomCodeRetriever`      | the unit's body, else its signature, description or symbol, else the path | `path:start-end#symbol`, and the hit's `namespace/` in front on a fan-out | `path`, `symbol`, `kind`, `start_line`, `end_line`, `namespace`, `score`                                   |
 
-`scores` is each hit's similarity, rounded to four places. The retrievers take the same
-search fields as the LangChain retrievers above (`k`, default 3, `search_tags`,
-`uri_prefix`, `namespace_scope`, `search_kwargs`; `memory_type`, `user_id`, `session_id`,
-`run_id`, `agent_id`, `honour_abstain`). When Loom abstains, `LoomMemoryRetriever`
-returns no passages unless `honour_abstain=False`. A search error is raised, not turned
-into an empty result. Session protection works as for the LangChain retrievers.
+`scores` is each hit's similarity, rounded to four places. The document and memory
+retrievers take the same search fields as the LangChain retrievers above (`k`, default 3,
+`search_tags`, `uri_prefix`, `namespace_scope`, `search_kwargs`; `memory_type`, `user_id`,
+`session_id`, `run_id`, `agent_id`, `honour_abstain`). When ClickHouse Loom abstains,
+`LoomMemoryRetriever` returns no passages unless `honour_abstain=False`. A search error is
+raised, not turned into an empty result. Session protection works as for the LangChain
+retrievers.
 
-`as_tool()` returns a `dspy.Tool` named `loom_search_documents` or
-`loom_search_memories` (pass `name=` to rename it) that returns one `[source] passage`
-line per hit. With a `SyncAgent` the tool is sync; with an `Agent` it is async, for
-`dspy.ReAct`'s `acall`.
+`LoomCodeRetriever` sends the same search fields as `CodeClient.search`. `k` is `top_k`
+(default 3). `path_prefix`, `namespaces` and `repo_group` are constructor fields, and
+further fields go in `search_kwargs`; `k` and those constructor fields win. It sends a
+blank `org` and no `namespace`, so ClickHouse Loom fills the deployment's code namespace,
+the same default `CodeClient.search` uses. The search is a read the client makes on its
+own, so it sends `automatic_per_item` and warns once per process when the answer left out
+per-item documents the caller may read. When the answer abstains, it returns no passages
+unless `honour_abstain=False`.
+
+`LoomSaveLesson` writes one lesson under `dspy/<the first 20 hex of the sha256 of the
+text>` (`key_prefix` changes the prefix). The same text is one memory. `files` lists
+repository-relative paths the lesson is about; omit them and ClickHouse Loom keeps the
+references it detects. The write waits for the conflict verdict (`wait_for_verdict`). A
+write refused because the run read nothing and declared nothing is sent once more with
+`labels: []`.
+
+`as_tool()` returns a `dspy.Tool` named `loom_search_documents`, `loom_search_memories`,
+`loom_search_code` or `loom_save_lesson` (pass `name=` to rename it). A search tool returns
+one `[source] passage` line per hit. The lesson tool returns `saved <memory_key>` or
+`noop <memory_key>`, and the conflict verdict when the answer has one. With a `SyncAgent`
+the tool is sync; with an `Agent` it is async, for `dspy.ReAct`'s `acall`.
 
 ## OpenAI Agents SDK
 
