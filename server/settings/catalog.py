@@ -4261,6 +4261,29 @@ class KnowledgeSettings(BaseModel):
     # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
     # with their int8 vectors.
     content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Seconds between passes of the embedding drain, which sends each content shard's
+    # queued chunks to the content embedder and steps the namespaces that change model
+    # (docs/architecture/content-shards.md#the-embedding-drain).
+    content_embed_drain_interval_seconds: int = Field(default=10, ge=1, le=600)
+    # Seconds one embedding drain pass may run: each shard's turn takes an even share of
+    # what is left.
+    content_embed_drain_pass_seconds: int = Field(default=300, ge=30, le=3600)
+    # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
+    # live past their last renewal.
+    content_embed_drain_lease_ttl_seconds: int = Field(default=30, ge=6, le=300)
+    # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
+    # statement.
+    content_embed_drain_batch_chunks: Annotated[int, LIVE] = Field(default=1000, ge=1, le=1000)
+    # Most queued chunks one read of a shard's queue takes: each org's newest, of as many
+    # orgs as it holds a batch of, an even share each.
+    content_embed_drain_read_chunks: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Tokens a round of the drain's round-robin gives each org with queued chunks, times its
+    # weight (`/v1/admin/content_embedding.set`): the most an org takes ahead of its share.
+    content_embed_drain_quantum_tokens: Annotated[int, LIVE] = Field(default=8192, ge=1)
+    # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
+    # was sent today, beside the tokens it sent since: the drains of the org's shards may
+    # pass the budget by what they send in that time.
+    content_embed_budget_read_seconds: Annotated[float, LIVE] = Field(default=60.0, gt=0, le=3600)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,

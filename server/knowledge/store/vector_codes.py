@@ -65,6 +65,7 @@ from server.knowledge.domain.vector_lists import (
     newest_lists,
 )
 from server.knowledge.store import access_groups as group_store
+from server.knowledge.store.content_vectors import unembedded_metric
 
 # The `pass_marks` passes a slice's training reads and writes: its own mark, the masking
 # pass's watermark, which the mark records, and the probes the recall check raised a space
@@ -1177,11 +1178,14 @@ def counts_sql(
 def _slices_sql(readers: str) -> str:
     """What each slice's probes are planned by: the lists of its serving model's complete
     generations, the probes the recall check raised it to under that model, and the bitmaps'
-    counts of its code rows and of those of the groups the caller reads by (`readers`).
-    `pass_marks` and `access_principal_groups` are read by key."""
+    counts of its code rows and of those of the groups the caller reads by (`readers`); and
+    its `metering` count of chunks without a vector under that model, which a search's
+    coverage names. `pass_marks`, `access_principal_groups` and `metering` are read by
+    key."""
     return (
         "/* content:vector_slices */ SELECT n.ns_id AS ns_id, c.gens AS gens, "
-        "m.probes AS probes, m.cleared AS cleared, b.rows AS rows, b.readable AS readable "
+        "m.probes AS probes, m.cleared AS cleared, b.rows AS rows, b.readable AS readable, "
+        "u.unembedded AS unembedded "
         "FROM (SELECT arrayJoin({ns:Array(UInt64)}) AS ns_id) AS n "
         "LEFT JOIN (SELECT ns_id, groupArray((generation, list)) AS gens FROM vector_centres "
         "WHERE org_id = {org_id:UInt64} "
@@ -1190,7 +1194,11 @@ def _slices_sql(readers: str) -> str:
         "LEFT JOIN (SELECT ns_id, probes, cleared FROM pass_marks FINAL "
         "WHERE org_id = {org_id:UInt64} "
         "AND (ns_id, pass) IN {marks:Array(Tuple(UInt64, String))}) AS m ON n.ns_id = m.ns_id "
-        f"LEFT JOIN ({_counted(readers)}) AS b ON n.ns_id = b.ns_id"
+        f"LEFT JOIN ({_counted(readers)}) AS b ON n.ns_id = b.ns_id "
+        "LEFT JOIN (SELECT ns_id, sum(value) AS unembedded FROM metering "
+        "WHERE org_id = {org_id:UInt64} "
+        "AND (ns_id, metric) IN {unembedded:Array(Tuple(UInt64, String))} "
+        "GROUP BY ns_id) AS u ON n.ns_id = u.ns_id"
     )
 
 
@@ -1211,6 +1219,7 @@ async def slice_stats(
         "ns": ns_ids,
         "slices": [(ns, models[ns]) for ns in ns_ids],
         "marks": [(ns, probes_pass(models[ns])) for ns in ns_ids],
+        "unembedded": [(ns, unembedded_metric(models[ns])) for ns in ns_ids],
         "r_all": PRINCIPAL_ALL,
     }
     sql = _slices_sql(_readers(params, scope, ns_ids, shown))
@@ -1226,6 +1235,7 @@ async def slice_stats(
             int(r["rows"] or 0),
             int(r["readable"] or 0),
             raised,
+            max(0, int(r["unembedded"] or 0)),
         )
     return out
 

@@ -45,6 +45,7 @@ from server.knowledge.domain.content_vectors import code_scores, dot, int8_of, s
 from server.knowledge.domain.vector_lists import COARSE, FINE, Candidate, Slice
 from server.knowledge.store import content_search as search_store
 from server.knowledge.store import vector_codes as store
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.settings.catalog import PROBE_COARSE_CEILING, KnowledgeSettings, parse_probe_table
 from tests.unit import clickhouse_local
@@ -71,6 +72,7 @@ class Shard:
         "vectors",
         "pass_marks",
         "placement",
+        "metering",
     )
 
     def __init__(self, path: Path) -> None:
@@ -522,6 +524,22 @@ async def test_the_slices_plan_reads_its_generations_mark_and_bitmap_counts(
     shard.insert("pass_marks", [{**mark, "probes": 40, "cleared": 1}])
     cleared = await store.slice_stats(client, ORG, {NS: "m"}, _scope(ANA))
     assert cleared[NS].raised == 0
+    # The namespace's count of chunks without a vector under its serving model: the sum of
+    # its signed deltas, and none below 0, which a count's drift could leave.
+    hour = "2026-01-01 00:00:00"
+    count = {"org_id": ORG, "org": "o", "namespace": "n", "hour": hour}
+    shard.insert(
+        "metering",
+        [
+            {**count, "ns_id": NS, "metric": unembedded_metric("m"), "value": 3},
+            {**count, "ns_id": NS, "metric": unembedded_metric("m"), "value": -1},
+            {**count, "ns_id": NS, "metric": unembedded_metric("n"), "value": 5},
+            {**count, "ns_id": MIRROR, "metric": unembedded_metric("m"), "value": -2},
+        ],
+    )
+    counted = await store.slice_stats(client, ORG, {NS: "m", MIRROR: "m"}, _scope(ANA))
+    assert (counted[NS].unembedded, counted[MIRROR].unembedded) == (2, 0)
+    assert (await store.slice_stats(client, ORG, {NS: "n"}, _scope(ANA)))[NS].unembedded == 5
     assert all(s == ch.SHARD_KEYED_READ for _, s in shard.sent)
 
 

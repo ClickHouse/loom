@@ -3,6 +3,7 @@ per endpoint, and the typed return shapes the OpenAPI document shows."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -151,6 +152,30 @@ class TenantInflightSetInput(BaseModel):
     def _cap_or_clear(self) -> TenantInflightSetInput:
         if self.clear == (self.per_process is not None):
             raise ValueError("exactly one of per_process or clear: true")
+        return self
+
+
+class ContentEmbeddingSetInput(BaseModel):
+    """Install an org's content embedding controls ({org, weight, daily_tokens, window_days,
+    sources}, each optional, an unset one at its default), or remove them so the defaults
+    apply again ({org, clear: true})."""
+
+    org: str = Field(min_length=1, max_length=256)
+    # The org's share of each shard's embedding drain against the other orgs there.
+    weight: float = Field(1.0, gt=0, le=1000)
+    # Tokens the drain may send for the org in a UTC day; unset, no budget.
+    daily_tokens: int | None = Field(None, ge=1)
+    # Only chunks of documents changed within this many days are embedded; unset, any.
+    window_days: int | None = Field(None, ge=1, le=36500)
+    # Only chunks of these sources (their ids; the zero id for direct writes and uploads)
+    # are embedded; unset, every source's.
+    sources: list[uuid.UUID] | None = Field(None, max_length=1000)
+    clear: bool = False
+
+    @model_validator(mode="after")
+    def _controls_or_clear(self) -> ContentEmbeddingSetInput:
+        if self.clear and self.model_fields_set - {"org", "clear"}:
+            raise ValueError("clear: true takes no control")
         return self
 
 
@@ -483,6 +508,15 @@ class TenantInflightSetOutput(BaseModel):
     # The request cap the answering process applies to the org now: its own cap held to
     # the request pool less the tenant reserve, or the formula's share; 0 = no cap.
     applied: int
+
+
+class ContentEmbeddingSetOutput(BaseModel):
+    ok: bool
+    org: str
+    # The org's controls now, each left out at its default; {} once cleared.
+    controls: dict[str, Any]
+    # The org's controls before; {} when the defaults applied.
+    previous: dict[str, Any]
 
 
 class SettingRow(BaseModel):

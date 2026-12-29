@@ -3,9 +3,10 @@ and ClickHouse shard databases of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#vectors-of-record,
 docs/architecture/content-shards.md#a-change-of-model): a placement names the content model;
 a writer's reuse reads one version's vectors through the key prefix and writes them back
-under the new version's digest; a switch queues the live chunks the new model lacks, flips
-once the new space holds every chunk the serving one does, a chunk written meanwhile and
-queued under both included, and deletes the old model's vectors (by a patch part, with no
+under the new version's digest; a switch queues the live chunks the new model lacks that
+the serving one has or waits for, never one outside its org's embedding cap, flips once the
+new space holds every chunk the serving one does, a chunk written meanwhile and queued under
+both included, and deletes the old model's vectors (by a patch part, with no
 mutation), codes, centres and queued chunks of that namespace alone, under its journal path;
 and a boot that changes the model again retires a switch's space, which a step deletes
 before the next switch starts."""
@@ -301,6 +302,10 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     await _version(client, team, 2, VERSION + 1, 2, (OLD,))
     await _version(client, team, 2, VERSION + 2, 1, (OLD,))
     await _version(client, wiki, 1, VERSION, 2, (OLD,))
+    # team: document 4's live chunk, outside its org's embedding cap: no vector and never
+    # queued, so the backfill queues it under neither model and the flip does not wait.
+    await _head(client, team, 4, VERSION, "live", 1)
+    await _version(client, team, 4, VERSION, 1, ())
 
     monkeypatch.setattr(settings, "content_embedding_model", "")
     started = await model_switch.start_at_boot()
@@ -335,7 +340,9 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     ] == [
         (d, v, c, org, "team", "writer", "-", "-", v // 1_000_000 * 1_000_000) for d, v, c in live
     ]
-    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == len(live)
+    # Both counts hold document 4's chunk, which neither space has.
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == len(live) + 1
+    assert await store.unembedded(client, team.org_id, team.ns_id, OLD) == 1
     # Queued under NEW alone, so a second step reads the queue and queues nothing again.
     assert await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
     assert await model_switch.advance(team) == team
@@ -420,8 +427,8 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     for table in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert await _count(client, table, team, OLD) == 0, table
     assert await _count(client, "vectors", team, NEW) == len(live)
-    # Document 3's chunk still counts under NEW; OLD's count went with its space.
-    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 1
+    # Documents 3's and 4's chunks still count under NEW; OLD's count went with its space.
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 2
     assert await store.unembedded(client, team.org_id, team.ns_id, OLD) == 0
     assert await _count(client, "vectors", wiki, OLD) == 2
     assert await _count(client, "vector_codes", wiki, OLD) == 2

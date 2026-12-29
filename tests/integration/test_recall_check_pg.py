@@ -131,10 +131,13 @@ def _metrics(
 
 
 async def _counts(entry: content_directory.Entry) -> dict[str, int]:
+    """The recall check's counts of the namespace; its writes count their chunks without a
+    vector beside them."""
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
     rows = await writer.query_all(
         "SELECT metric, sum(value) AS value FROM metering "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY metric",
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "AND startsWith(metric, 'recall_') GROUP BY metric",
         {"org_id": entry.org_id, "ns_id": entry.ns_id},
     )
     return {str(r["metric"]): int(r["value"]) for r in rows}
