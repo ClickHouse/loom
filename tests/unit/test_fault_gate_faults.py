@@ -494,7 +494,7 @@ async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     runner = Runner(_Replicas({}), cast(Workload, workload), 0)
     runner.phase = "F5"
     await runner.until_sagas_registered()
-    assert runner.report["faults"]["F5"]["sagas_at_kill"] == {"user_id": "in_progress"}
+    assert runner.report["faults"]["F5"]["sagas_before_kill"] == {"user_id": "in_progress"}
 
 
 class _Deleted(ReplicatedDeployment):
@@ -602,8 +602,6 @@ async def test_the_leakage_restarts_publish_the_embedder_while_no_server_runs() 
         *(("start", n, "auto", "stub") for n in "BC"),
         ("sender stopped",),
     ]
-
-    assert runner.report["faults"]["F5"]["sagas_before_kill"] == {"user_id": "in_progress"}
 
 
 async def test_the_wait_for_a_judged_read_ends_at_the_first_one_or_after_a_minute(
