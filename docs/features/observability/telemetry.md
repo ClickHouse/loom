@@ -472,7 +472,10 @@ A request alone does not establish that Loom used the graph.
 A method flag such as `connectivity_support=1` together with positive
 `connectivity_candidates` shows that the walk scored candidates. Check
 `connectivity_sampled` and `connectivity_partial` before counting a complete
-walk. The map also reports work counts and elapsed milliseconds.
+walk. A walk can use all eight seeds and still cover every eligible match.
+If a ninth independent match qualifies, the walk keeps the first eight
+and sets `connectivity_partial`. When the walk succeeds, `partial_reason`
+names the seed limit. The map also reports work counts and elapsed milliseconds.
 `out_session_rank` reports active file counts and swaps, verified delivery
 counts, overlapping results and moves when available. Neither map includes
 paths, source text or session history.
