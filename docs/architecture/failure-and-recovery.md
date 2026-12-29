@@ -1777,8 +1777,8 @@ share namespace names, user ids, session ids and memory keys, so a leak has some
 find, and every written text carries a sentinel naming its org and its write.
 
 The preload writes each org's memories, documents and turns, and a write of each kind in
-every scope a fault erases; one the server refuses for its content, or for load for two
-minutes, fails the run. Then the writers and the readers send a request a second each over
+every scope erased while a fault holds; one the server refuses for its content, or for load
+for two minutes, fails the run. Then the writers and the readers send a request a second each over
 the four orgs, which the four CPUs of the runner answer while the workers run: past what
 they answer, the servers refuse most writes and the checks below have fewer acknowledged
 ones to judge. Before each kill of a store the gate sends twelve bulk writes over six
@@ -1951,7 +1951,7 @@ oracle's budget and the job timeout, each from a timed run of the rung; the gate
 rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
 run's; the org that creates them has no registry row, so setup stops with 404
 `ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
-workers-lease term, which F1b and F6 time against, and its documents, and refuses a cell
+workers-lease term, which F1b, F5 and F6 time against, and its documents, and refuses a cell
 holding less than 90% of the row's, or running fewer than the two web pods F4 needs. It
 waits until the deliveries owed stop growing at the rung's load, and the run fails when
 that steady phase offered less than 95% of the row's rate of writes, searches or gets, or

@@ -457,5 +457,9 @@ def test_each_kill_of_a_store_finds_writes_in_flight(profile: str) -> None:
             if step.name in ("kill_primary", "kill_replica", "kill_both_replicas"):
                 assert before.name == "bulk_burst", step
                 assert before.at_s + before.args["spread_s"] == step.at_s, step
-    if profile == "postgres":  # server B alone reaches the replica F8a kills
+    if profile == "postgres":
+        # The holder dies during a delivery pass, which a burst gives rows to deliver.
+        names = [s.name for s in _phase("postgres", "F5").steps]
+        assert names[names.index("kill_holder") - 1] == "bulk_burst"
+        # Server B alone reaches the replica F8a kills.
         assert _phase("postgres", "F8").steps[0].args["server"] == "B"

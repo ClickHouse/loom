@@ -796,6 +796,8 @@ class Workload:
         e.ref = str(row.get("erasure_id") or e.ref)
         if e.accepted is None and row.get("requested_at"):
             at = datetime.fromisoformat(str(row["requested_at"]))
+            # erasure.list gives the second alone, the answer of the request more.
+            at = at.replace(microsecond=0)
             e.accepted = (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
 
     def _seen(self, e: Erasure, body: Any) -> None:
@@ -981,8 +983,9 @@ class Workload:
         meet: Callable[[list[dict[str, Any]]], list[str]],
     ) -> dict[str, Any]:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
-        turns over the sessions, one write of each kind in every scope a fault erases, and
-        two meetings an org. A call the servers do not take within RESEND_S ends the run."""
+        turns over the sessions, one write of each kind in every scope erased while a fault
+        holds, and two meetings an org. A call the servers do not take within RESEND_S ends
+        the run."""
         gate, entries = asyncio.Semaphore(self.preload_calls), self.preload_entries
         per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
@@ -1148,7 +1151,9 @@ class Workload:
                 why = refused.get(w.key) or {}
                 w.verdict = f"{why.get('code') or ''} {why.get('reason') or ''}".strip()
                 self._record(w, a)
-            made = sum(chunks.values())
+            # Committed under an error, the documents are stored and the answer lists none.
+            stored_all = a.committed and not 200 <= a.status < 300
+            made = len(keys) * CHUNKS_PER_DOC if stored_all else sum(chunks.values())
             return a
 
         async with gate:

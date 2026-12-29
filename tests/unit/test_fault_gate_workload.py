@@ -304,7 +304,7 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
             return Answer(200, {"results": rows})
         if op == "erasure.request" and asked.count(op) == 1:
             return refusal
-        return Answer(200, done)
+        return Answer(200, {**done, "requested_at": "2026-01-01T00:00:09.700000Z"})
 
     monkeypatch.setattr(load.client, "call", call)
     with idle_time(asyncio.get_running_loop(), ManualClock()):
@@ -313,7 +313,7 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert asked.count("erasure.request") == sends
     assert e.state == "completed" and e.t_done is not None and e.t_send <= e.t_done
     assert [o["answer"] for o in load.ledger.other] == [str(refusal)]
-    # Registered when the server says so, also when the request's own answer was lost.
+    # Registered in the second the server says, also when the request's own answer was lost.
     assert e.accepted == datetime(2026, 1, 1, 0, 0, 9, tzinfo=UTC).timestamp()
 
 
@@ -819,6 +819,23 @@ async def test_the_preload_sends_a_call_the_servers_did_not_take_again(
             with pytest.raises(RuntimeError, match=f"refused for 0 s: {refusal}"):
                 await load._taken(send)
     await load.client.close()
+
+
+async def test_documents_stored_but_not_yet_published_count_their_chunks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The preload would write them again, up to four times the chunks it was asked for."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    pending = Answer(503, None, "PUBLICATION_PENDING", committed=True)
+
+    async def call(*_: Any, **__: Any) -> Answer:
+        return pending
+
+    monkeypatch.setattr(load.client, "call", call)
+    made = await load._docs("fg-a", "ns-1", ["doc-1", "doc-2"], asyncio.Semaphore(1))
+    await load.client.close()
+    assert made == 2 * workload.CHUNKS_PER_DOC
+    assert all(w.acknowledged() for w in load.ledger.writes)
 
 
 @pytest.mark.parametrize("retryable", [True, False])

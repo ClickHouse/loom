@@ -9,7 +9,7 @@ endpoint the fault proxy sidecars poll (control.py), and the stub embedder, in p
 its own, which the cell's embedding base URL names, so F7 can take it down. It reaches the
 cell's web Service, the stores (for the oracle), the provider's failover call and the
 Kubernetes API, and refuses to start without any of them (REQUIRED). Setup reads the cell's
-workers-lease term, which the F1b and F6 timings follow, and its documents, and checks that
+workers-lease term, which the F1b, F5 and F6 timings follow, and its documents, and checks that
 F1 can see a standby rebuilt and that F4 has its two web pods.
 
 F1 goes through the provider's failover call and waits until another primary answers; F1b's
@@ -815,9 +815,10 @@ class HostedRunner(Runner):
     async def until_delivery_pass(self) -> None:
         sql = "SELECT count(*) FROM loom.memory_deliveries WHERE held"
         for _ in range(300):  # a minute at most
-            if int(await self.blocking(self.d.pg, sql) or 0):
+            if held := bool(int(await self.blocking(self.d.pg, sql) or 0)):
                 break
             await asyncio.sleep(0.2)
+        self.fact("delivery_held_at_kill", held)
 
     async def delete_holder_pod(self) -> None:
         holder = await self.blocking(self.d.holder)
