@@ -99,10 +99,20 @@ def _never(_row: directory.Cell) -> str:
 async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
     import asyncpg
 
+    # The database names another zone, so the zone read below is the one a session names.
+    admin = await asyncpg.connect(dsn)
+    try:
+        await admin.execute(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET TimeZone = %L', "
+            "current_database(), 'Europe/Berlin'); END $$"
+        )
+    finally:
+        await admin.close()
     assert isinstance(await directory.migrate(), list)
     assert await directory.migrate() == []  # applied once
     # Every pool connection commits synchronously under read committed and counts time in
-    # UTC, and the server bounds its statements and idle transactions.
+    # UTC whatever zone its database names, and the server bounds its statements and idle
+    # transactions.
     async with (await directory.pool()).acquire() as pooled:
         shown = {
             name: await pooled.fetchval(f"SHOW {name}")

@@ -16,6 +16,7 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
+from server.cli import cell_move_copy
 from server.core import background, pg, request_work, retirement
 from server.erasure.app import saga
 from server.erasure.app.saga_steps import ErasureStepError
@@ -503,7 +504,8 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch, sent) -> 
 async def test_every_session_counts_and_renders_time_in_utc(monkeypatch, sent) -> None:
     """The pool, a dedicated session and the retirement proof each start with `TimeZone`
     set to `UTC`, so a day of an interval is 24 hours whatever zone the server, the
-    database or the role names; a cell's pool sends the tenancy marker beside it."""
+    database or the role names; a cell's pool sends the tenancy marker beside it, and
+    the text format settings a move's copy adds to its session name the same zone."""
     monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(pg, "_pools", weakref.WeakKeyDictionary())
@@ -517,6 +519,7 @@ async def test_every_session_counts_and_renders_time_in_utc(monkeypatch, sent) -
     for startup in sent:
         assert startup["TimeZone"] == "UTC", startup
     assert sent[0][pg.TENANCY_MARKER] == "on"
+    assert cell_move_copy.TEXT_SETTINGS["TimeZone"] == pg.UTC_SESSION["TimeZone"]
 
 
 @pytest.mark.asyncio
