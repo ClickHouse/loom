@@ -50,7 +50,8 @@ from server.code.domain.units import symbol_signature
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.code.store.index.symbols import FUNCTION_KINDS
-from server.core import request_work
+from server.core import ch, request_work
+from server.core.background import gather_pair_or_cancel
 from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
 from server.observability.budgets import effective_budget_ms
@@ -311,13 +312,19 @@ class _Read:
             if span.status == "complete" and span.indexed_commit == pins[span.path]:
                 bodies[sid] = span.windows[0].text
 
-    async def sources(self, owners: list[str]) -> None:
+    async def sources(self, owners: list[str], fetched: dict[str, str] | None = None) -> None:
         missing = list(dict.fromkeys(s for s in owners if s not in self.facts))
         room = _MAX_BODIES - len(self.facts)
         if len(missing) > room:
             self.stop = self.stop or "source_limit"
             missing = missing[:room]
-        retained = await gather_edit_reads(missing, self.retained)
+
+        async def fetch(sid: str) -> str:
+            if fetched is not None and sid in fetched:
+                return fetched[sid]
+            return await self.retained(sid)
+
+        retained = await gather_edit_reads(missing, fetch)
         bodies = dict(zip(missing, retained, strict=True))
         await self.verify_missing(bodies)
 
@@ -330,8 +337,35 @@ class _Read:
         answers = await gather_edit_reads(missing, parse)
         self.facts.update(zip(missing, answers, strict=True))
 
+    def mandatory_caller(self, ids: list[str], rows: list[Row]) -> str:
+        # Loading the target can join compiler IDs to parser spans. Only a
+        # current parser caller with its own body slot is already certain.
+        if len(ids) != 1 or len(rows) != 1:
+            return ""
+        sid, row = ids[0], rows[0]
+        if (
+            row["from_symbol_id"] == sid
+            and sid not in self.aliases
+            and sid not in self.facts
+            and len(self.facts) < _MAX_BODIES
+            and row["tier"] == "treesitter"
+            and self.owns(row)
+            and self.nodes[sid]["tier"] == "treesitter"
+            and row["to_symbol_id"]
+            and row["to_symbol_id"] not in self.seen
+            and len(self.seen) < MAX_NODES
+        ):
+            return sid
+        return ""
+
     async def edges(
-        self, frontier: set[str], side: int, kind: str, *, expand: bool = True
+        self,
+        frontier: set[str],
+        side: int,
+        kind: str,
+        *,
+        expand: bool = True,
+        fetched: dict[str, str] | None = None,
     ) -> list[Row]:
         ids = sorted(frontier | {sid for sid, owner in self.aliases.items() if owner in frontier})
         room = self.remaining_edges
@@ -368,10 +402,16 @@ class _Read:
         if expand:
             # The bindings in this very layer can introduce the two IDs of
             # one definition. Resolve them before selecting the compiler edge.
-            await self.load(
+            caller = self.mandatory_caller(ids, scoped) if kind == "calls" and not side else ""
+            load = self.load(
                 [r["from_symbol_id" if side else "to_symbol_id"] for r in scoped],
                 intermediate=kind == "calls",
             )
+            if caller and fetched is not None and ch.pool_has_room(2):
+                with ch.stops_when_cut():
+                    _, fetched[caller] = await gather_pair_or_cancel(load, self.retained(caller))
+            else:
+                await load
         if not self.aliases:
             return scoped
         return [self.joined_edge(row) for row in scoped]
@@ -404,7 +444,8 @@ class _Read:
         )
 
     async def layer(self, walk: Walk, side: int) -> list[Row]:
-        rows = await self.edges(walk.front[side], side, "calls")
+        fetched: dict[str, str] = {}
+        rows = await self.edges(walk.front[side], side, "calls", fetched=fetched)
         if side:
             # Incoming rows alone hide another target at this same call site.
             # Inspect the caller's bindings before admitting a reverse hop.
@@ -412,7 +453,7 @@ class _Read:
             rows = await self.edges(owners, 0, "calls", expand=False)
         await self.current_compiler_paths(rows)
         current = [r for r in rows if self.owns(r)]
-        await self.sources([r["from_symbol_id"] for r in current])
+        await self.sources([r["from_symbol_id"] for r in current], fetched)
         sites: dict[tuple[str, int, str], list[Row]] = defaultdict(list)
         for row in current:
             key = row["from_symbol_id"], row["line"], bare_name(row["to_qualified_name"])

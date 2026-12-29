@@ -43,6 +43,7 @@ from server.memory.store.dedup import (
     find_orphan_duplicates,
     live_ids_in_scope,
     status_by_rows,
+    successor_ids,
     superseded_successors,
 )
 from server.memory.store.delete_checks import (
@@ -485,6 +486,7 @@ __all__ = [
     "stub_heads",
     "supersede_active_record",
     "supersede_duplicates",
+    "successor_ids",
     "superseded_successors",
     "tombstone_by_id",
     "tombstone_cascade_by_ids",

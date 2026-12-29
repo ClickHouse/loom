@@ -1956,6 +1956,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.owner.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.owner.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.plan_ontology": (
         "sdk_method",
         "dashboard",

@@ -85,6 +85,29 @@ ICU_LOCALE = "en"
 _WORD_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl"})
 
 
+# Soft hyphen, word joiner and byte order mark. U+200C and U+200D affect spelling.
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u2060\ufeff"))
+_ZERO_WIDTH_SPACES = re.compile("\u200b+")
+
+
+def query_text(text: str) -> str:
+    """Remove invisible formatting inside a pasted search term before splitting or stemming."""
+    text = (text or "").translate(_INVISIBLE)
+    if "\u200b" not in text:
+        return text
+
+    def boundary(match: re.Match[str]) -> str:
+        # An explicit word break can separate Thai words or a Thai word and a Latin one.
+        if not match.start() or match.end() == len(text):
+            return ""
+        left, right = text[match.start() - 1], text[match.end()]
+        if is_separator(left) or is_separator(right):
+            return ""
+        return match[0] if has_unspaced(left + right) else ""
+
+    return _ZERO_WIDTH_SPACES.sub(boundary, text)
+
+
 def is_separator(ch: str) -> bool:
     """Whether `splitByNonAlpha` ends a token at the character `ch`."""
     return ch in SEPARATORS
@@ -139,7 +162,7 @@ def joined_words(text: str, *, min_len: int) -> list[str]:
     written without spaces, a Latin word written against such text (`使用ClickHouse`)
     included. A text index holds the whole run, so none of them is an index token, and a
     pattern that needs a word boundary finds none between `用` and `C`."""
-    runs = _RUN.findall((text or "").lower())
+    runs = _RUN.findall(query_text(text).lower())
     return _kept((word for run in runs if _UNSPACED.search(run) for word in words(run)), min_len)
 
 
@@ -185,14 +208,18 @@ def query_tokens(text: str, *, min_len: int) -> list[str]:
     `words` over the lower-cased text, kept when `length(t) >= min_len` (bytes, as
     ClickHouse counts), de-duplicated in order (IDFs are aligned by position). Digits
     stay in the token: `s3bucket`, `k8s`, `ipv6`."""
-    return _kept(words((text or "").lower()), min_len)
+    return _kept(words(query_text(text).lower()), min_len)
 
 
-def run_tokens(text: str, *, min_len: int) -> list[str]:
+def run_tokens(text: str, *, min_len: int, literal: bool = False) -> list[str]:
     """The query's terms as the session plane's views and statements write them:
     `splitByNonAlpha` over the lower-cased text, which keeps a run of a script written
-    without spaces whole; kept and de-duplicated as `query_tokens` keeps them."""
-    return _kept(_RUN.findall((text or "").lower()), min_len)
+    without spaces whole; kept and de-duplicated as `query_tokens` keeps them. `literal`
+    keeps invisible characters, for a phrase that is also matched as it was typed."""
+    text = text or ""
+    if not literal:
+        text = query_text(text)
+    return _kept(_RUN.findall(text.lower()), min_len)
 
 
 def _kept(tokens: Iterable[str], min_len: int) -> list[str]:

@@ -2290,6 +2290,18 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
         raise accounts.unavailable()
 
 
+async def _sources_and_states(
+    org: str, namespace: str
+) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]]]:
+    """The namespace's sources and their sync states, both read sequentially: a list that
+    follows the caller's own change of a source, as the dashboard's does, holds the items
+    and channels that change stored."""
+    with sequential_reads():
+        found = await store.list_sources(org, namespace)
+        states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
+    return found, states
+
+
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
@@ -2302,10 +2314,7 @@ async def handle_knowledge_source_list(
     ch.set_query_tag("knowledge.source.list")
     if input.presentable:
         return await presenters.list_presentable(input)
-    found = await store.list_sources(input.org, input.namespace)
-    states = await store.read_states(
-        input.org, input.namespace, {s.name: s.source_id for s in found}
-    )
+    found, states = await _sources_and_states(input.org, input.namespace)
     lists = await exclusion_store.read(input.org, input.namespace, [s.name for s in found])
     entries = []
     caller = _Caller()
@@ -5480,7 +5489,8 @@ async def _set_screening(
     `rollout_incomplete` before: an older build's controls write would drop them). Each
     pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
     source's controls under the sources lease, its other controls carried; a value the
-    source already holds writes nothing."""
+    source already holds writes nothing, and controls this build cannot read refuse the
+    change (`stored_for_change`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
     sent = domain.changed_fields(input)
@@ -5507,7 +5517,9 @@ async def _set_screening(
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        stored = await source_controls.stored_controls(fresh)
+        stored = await source_controls.stored_for_change(
+            fresh, "its secret and author settings are unchanged"
+        )
         now = stored.controls
         after = dataclasses.replace(
             now,
@@ -5540,11 +5552,8 @@ DISCLOSURE_NAMESPACE_TEXT: Final = (
     "source {name!r} is read by every reader of its namespace, so no item's list leaves a "
     "reader out: disclosure is set on a mirrored source"
 )
-DISCLOSURE_UNREADABLE_TEXT: Final = (
-    "Loom couldn't read this source's controls, or they store a value this server does not "
-    "write, so its disclosure option is unchanged. Send the change again in a minute, or "
-    "after the upgrade if they store such a value."
-)
+# What a refused change of the option leaves as it is (`stored_for_change`).
+_DISCLOSURE_UNCHANGED: Final = "its disclosure option is unchanged"
 
 
 async def _set_disclosure(
@@ -5559,12 +5568,9 @@ async def _set_disclosure(
     `off` as a restrictive change before the write (a refused record refuses the call with
     nothing changed), `declassify_role` as a widening one after it (a refused record leaves
     the option stored, named in `degraded`). A value the source already holds writes
-    nothing. Controls this build cannot read (a failed read, a row that does not decode, a
-    stored option it does not write) refuse the change 409 `retention_unreadable` with
-    nothing written or journalled: the write would replace values this build cannot carry,
-    and a stored option it does not write, which reads as `off`, is another build's."""
-    from server.knowledge.app import source_controls  # it imports this module
-
+    nothing. Controls this build cannot read refuse the change 409 `retention_unreadable`
+    with nothing written or journalled, except `off` over a row whose own option it reads
+    (`_disclosure_write`)."""
     if other := sorted(domain.changed_fields(input) - {"disclosure"}):
         raise ValidationError(
             f"disclosure is set in its own call: send it without {', '.join(other)}",
@@ -5576,13 +5582,8 @@ async def _set_disclosure(
     await machines.require_fleet(ch.get_client(), controls_domain.DISCLOSURE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        try:
-            stored = await source_controls.stored_controls(fresh)
-        except controls_domain.ControlsUnreadable:
-            raise PreconditionFailedError(
-                DISCLOSURE_UNREADABLE_TEXT, reason=controls_domain.RETENTION_UNREADABLE
-            ) from None
-        if stored.controls.disclosure != option:
+        held, write = await _disclosure_write(fresh, option)
+        if held != option:
             change = governance_journal.Change(
                 kind=DISCLOSURE_JOURNAL_KIND,
                 effect="restrictive" if option == "off" else "widening",
@@ -5594,12 +5595,7 @@ async def _set_disclosure(
             )
             if option == "off":
                 await governance_journal.record(change)
-            await source_controls.write_controls(
-                fresh,
-                dataclasses.replace(stored.controls, disclosure=option),
-                actor=writer_actor(),
-                raw_scope=stored.raw_scope,
-            )
+            await write()
             # A retry would find the option stored and record nothing: the answer stays
             # the stored change and names the missing record.
             if option != "off" and not await governance_journal.record_widening(
@@ -5607,6 +5603,34 @@ async def _set_disclosure(
             ):
                 degradations.partial("knowledge.source.update", "journal_record_unwritten")
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def _disclosure_write(
+    fresh: KnowledgeSource, option: str
+) -> tuple[str, Callable[[], Awaitable[None]]]:
+    """The disclosure option `fresh` stores and the write that stores `option` in its
+    controls with every other control carried, under the sources lease the caller holds.
+    Controls this build cannot read (a failed read, a row that does not decode, a stored
+    option it does not write) refuse the change (`stored_for_change`): the write would
+    replace values this build cannot carry, and a stored option it does not write, which
+    reads as `off`, is another build's. The one change taken over a row that does not
+    decode is `off` over an option this build writes: it restricts whatever the row's
+    other controls hold, and every read of the option reads its column alone, so the row is
+    written back as stored with the option alone changed (`write_disclosure_off`)."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    try:
+        stored = await source_controls.stored_for_change(fresh, _DISCLOSURE_UNCHANGED)
+    except PreconditionFailedError:
+        found = await source_controls.undecoded_for_off(fresh) if option == "off" else None
+        if found is None:
+            raise
+        held, row = found
+        return held, lambda: source_controls.write_disclosure_off(fresh, row, actor=writer_actor())
+    after = dataclasses.replace(stored.controls, disclosure=option)
+    return stored.controls.disclosure, lambda: source_controls.write_controls(
+        fresh, after, actor=writer_actor(), raw_scope=stored.raw_scope
+    )
 
 
 async def _set_rate_budget(
@@ -6212,6 +6236,10 @@ async def recording_links_in_force(src: KnowledgeSource) -> bool:
         return False
 
 
+# What a refused change of the links switch leaves as it is (`stored_for_change`).
+_LINKS_UNCHANGED: Final = "its recording links are unchanged"
+
+
 class _LinksAsked(NamedTuple):
     """The `recording_links` an update answers, and whether `_commit_update` writes it."""
 
@@ -6224,9 +6252,10 @@ async def _recording_links_asked(
 ) -> _LinksAsked:
     """The `recording_links` an update sets, or the value in force when it sends none.
     Turning links on needs `confirm` equal to the source's name (CONFIRM_REQUIRED, with the
-    transcripts that would carry one); turning them off needs nothing. Writes nothing:
-    `_commit_update` writes a change after its own refusals, so a refused update leaves the
-    switch as it was."""
+    transcripts that would carry one); turning them off needs nothing. Controls this build
+    cannot read refuse a sent switch (`stored_for_change`). Writes nothing: `_commit_update`
+    writes a change after its own refusals, so a refused update leaves the switch as it
+    was."""
     if input.recording_links is None:
         return _LinksAsked(await recording_links_in_force(src), write=False)
     if input.recording_links and domain.recording_mirrored(src):
@@ -6234,14 +6263,7 @@ async def _recording_links_asked(
     from server.knowledge.app import source_controls  # it imports this module
 
     await source_controls.require_controls_fleet()
-    try:
-        controls = await source_controls.controls_of(src)
-    except controls_domain.ControlsUnreadable:
-        raise PreconditionFailedError(
-            "Loom couldn't read this source's controls: save its retention again with "
-            "knowledge.source.set_retention, then change its recording links.",
-            reason=controls_domain.RETENTION_UNREADABLE,
-        ) from None
+    controls = (await source_controls.stored_for_change(src, _LINKS_UNCHANGED)).controls
     asked = input.recording_links
     if asked == controls.recording_links:
         return _LinksAsked(asked, write=False)
@@ -6260,10 +6282,12 @@ async def _recording_links_asked(
 
 async def _write_recording_links(fresh: KnowledgeSource, asked: bool) -> None:
     """Write `recording_links` into the source's controls as the store holds them now, its
-    retention and scope carried forward; the caller holds the sources lease."""
+    retention and scope carried forward; the caller holds the sources lease. Controls that
+    turned unreadable since the update's first read refuse the write
+    (`stored_for_change`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    stored = await source_controls.stored_controls(fresh)
+    stored = await source_controls.stored_for_change(fresh, _LINKS_UNCHANGED)
     if stored.controls.recording_links != asked:
         await source_controls.write_controls(
             fresh,
@@ -6786,10 +6810,11 @@ async def merged_mining(
 ) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
     """`src`'s stored controls and its mining options with the options `sent` merged over
     them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
-    either None for none; None when they hold both already."""
+    either None for none; None when they hold both already. Controls this build cannot
+    read refuse the change (`stored_for_change`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    stored = await source_controls.stored_controls(src)
+    stored = await source_controls.stored_for_change(src, "its mining options are unchanged")
     before = controls_domain.mining_options(stored.controls.mining_json)
     after = before
     if sent is not None:

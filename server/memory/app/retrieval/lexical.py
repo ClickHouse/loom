@@ -174,7 +174,7 @@ async def _bm25_precursor(ch: _CHClient, q: SearchQuery) -> SearchQuery:
         # Pass both forms so the IDF lookup hits whichever the MV indexed.
         # Every form keeps the MV's own length floor: a shorter token has no
         # df there and would take the maximum IDF though the view never counted it.
-        _lemmas = _bm25.floor_tokens(_lt(q.query_text) or [])
+        _lemmas = _bm25.floor_tokens(_lt(_bm25.query_text(q.query_text)) or [])
         # Raw tokenization mirroring the MV's words (`bm25.words`), which keep
         # digits: a run id, a commit hash or a version is a term there, and
         # the rarest one a templated report carries.
