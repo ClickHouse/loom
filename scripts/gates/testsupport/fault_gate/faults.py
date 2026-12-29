@@ -56,6 +56,7 @@ class Runner:
         # I4's spans in which a content shard's search service may read a scanned part cold.
         self.windows: list[cold_reads.Window] = []
         self.sender: Any = None
+        self.workers_before: dict[str, str] = {}  # the leakage file: each server's workers
         self.phase = ""
         # The ledger's erasures before this phase's.
         self.erasures_from = 0
