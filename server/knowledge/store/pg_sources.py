@@ -501,6 +501,23 @@ async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
     return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
 
 
+# A row whose options hold an audience admission. CASE, not AND, guards the cast: Postgres
+# does not promise the order AND evaluates in.
+_HOLDS_ADMISSION = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN jsonb_typeof(options_json::jsonb) = 'object' "
+    "AND options_json::jsonb ? 'audience_admission' END, false)"
+)
+
+
+async def admission_rows(org: str) -> list[dict[str, Any]]:
+    """Every column of the org's rows, active or not, whose options hold an audience
+    admission, by namespace and name."""
+    if not _held(org):
+        return []
+    return await rows(f"org = $1 AND {_HOLDS_ADMISSION}", org)
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):
@@ -1238,6 +1255,7 @@ __all__ = [
     "ASSIGNED",
     "COLUMNS",
     "TABLE",
+    "admission_rows",
     "copy",
     "org_cursor",
     "refuse",

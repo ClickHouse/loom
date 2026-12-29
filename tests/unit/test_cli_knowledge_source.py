@@ -67,7 +67,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"acknowledge_wide_credential": None}
     base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
     base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
-    base |= {"no_unfurl": None}
+    base |= {"no_unfurl": None, "audience_admission": [], "no_audience_admission": None}
+    base |= {"accountable": None, "host_enforced": False, "preview_sha256": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -3878,6 +3879,10 @@ def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> 
     own |= {"profile_file", "dry_run", "apply", "json", "derivation"}
     # Given alone, with a lone --dry-run: `_ack_update` refuses --pause beside them.
     own |= {"collection_wide_ack", "upstream_rights"}
+    # Routed first: `_audience_update` refuses --pause beside them, and the flags that
+    # qualify a binding are refused without one.
+    own |= {"audience_admission", "no_audience_admission", "accountable", "host_enforced"}
+    own |= {"preview_sha256"}
     assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
 
 

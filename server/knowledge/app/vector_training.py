@@ -7,10 +7,10 @@ writer of the namespace's lowest writer bucket on the shard checks the slice aft
 once `content_training_check_seconds` have passed since its last check, one check of the
 slice at a time (`content_writer`). A check (`check`) trains each space that is due: one
 with no complete generation once its code rows pass `content_exhaustive_rows`, a trained one
-once they reach `content_retrain_growth` times the rows its generation was trained on, and
-the serving model's once the recall check raised the slice's probes. It deletes what a
-training that stopped or failed left of a space that is not due. It trains generation g+1
-under that bucket's lease (`train`):
+once they reach `content_retrain_growth` times the rows its generation was trained on, and a
+trained one once the recall check raised its model's probes mark after its newest complete
+row. It deletes what a training that stopped or failed left of a space that is not due. It
+trains generation g+1 under that bucket's lease (`train`):
 
 1. It writes the slice's `training` mark with the lease's nonce, records the masking pass's
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
@@ -25,9 +25,10 @@ under that bucket's lease (`train`):
    `ins_time`, so a narrowing or a widening written since, coded against the same
    centres, wins over it.
 4. The re-list once more, which finds only rows that landed during the first; the centre
-   recompute of g+1; its complete row; the slice's raised probes cleared; then generation
-   g's centres deleted and, once the send bound has passed, its code rows. The mark is
-   cleared once those deletes have applied.
+   recompute of g+1; its complete row; the space's probes mark, read after that row, cleared
+   where the space's growth made the training due, and kept where only a raise did; then
+   generation g's centres deleted and, once the send bound has passed, its code rows. The
+   mark is cleared once those deletes have applied.
 
 A mark is live while the lease that wrote it is held under the same nonce
 (`live_training`): one whose lease expired, was released, taken over or handed over is a
@@ -54,7 +55,7 @@ from server.knowledge.domain import vector_lists
 from server.knowledge.domain.vector_lists import COARSE, FINE, UNTRAINED, Centres
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import vector_codes as store
-from server.knowledge.store.vector_codes import MASKING, PROBES, TRAINING
+from server.knowledge.store.vector_codes import MASKING, TRAINING
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -117,35 +118,47 @@ async def run(t: Trainer) -> None:
 
 
 async def check(t: Trainer) -> None:
-    """Train each space of the slice that is due (`vector_lists.due`), one at a time, and
-    clean up a space that is not: what a training that stopped or failed left, every
-    generation but the newest complete one. Only the slice's trainer checks it, one check
-    at a time, so no training of the slice runs meanwhile. A check whose bucket lost its
-    lease, or is stopping, while it waited for its turn reads nothing."""
+    """Train each space of the slice that its growth made due (`vector_lists.due`) or a
+    raise of its probes did (`_raise_open`), one at a time, and clean up a space that is
+    not: what a training that stopped or failed left, every generation but the newest
+    complete one. Only the slice's trainer checks it, one check at a time, so no training of
+    the slice runs meanwhile. A check whose bucket lost its lease, or is stopping, while it
+    waited for its turn reads nothing."""
     t.raise_if_stopped()
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
+    models = _models(t.entry)
     found = await store.generations(t.shard, org_id, ns_id)
     coded = await store.slice_rows(t.shard, org_id, ns_id)
-    probes = (await store.marks(t.shard, org_id, ns_id, [PROBES])).get(PROBES)
-    raised = probes is not None and not probes.cleared
-    for model in _models(t.entry):
+    marks = await store.marks(t.shard, org_id, ns_id, [store.probes_pass(m) for m in models])
+    for model in models:
         done = vector_lists.newest_complete(found, model)
         current = UNTRAINED if done is None else done.generation
-        serving = model == t.entry.models[0]
-        if vector_lists.due(
+        grown = vector_lists.due(
             coded.get((model, current), 0),
             done,
             exhaustive_rows=settings.content_exhaustive_rows,
             growth=settings.content_retrain_growth,
-            probes_raised=raised and serving,
-        ):
-            await train(t, model, found, coded, probes=probes if serving else None)
+        )
+        if grown or _raise_open(marks.get(store.probes_pass(model)), done):
+            # A raise the training answers stays: its slice misses at the probe table's
+            # probes, and a training that only moves the centres would miss again. Growth
+            # changes the lists, so their table's probes apply again.
+            await train(t, model, found, coded, clear_probes=grown)
             continue
         left_centres, left_codes = _left(model, current, found, coded)
         if left_centres or left_codes:
             async with _marked(t) as active:
                 if active:
                     await _keep_only(t, model, current, centres=left_centres, codes=left_codes)
+
+
+def _raise_open(probes: store.Mark | None, done: vector_lists.Generation | None) -> bool:
+    """Whether the recall check raised a space's probes (`probes`, its mark) after the
+    complete row of its newest complete generation `done`, so no training has answered the
+    raise yet. A space with no complete generation is read whole, which no raise changes."""
+    if done is None or probes is None or probes.cleared:
+        return False
+    return probes.ins_time > done.completed
 
 
 def _left(
@@ -167,14 +180,15 @@ async def train(
     found: Sequence[vector_lists.Generation],
     coded: dict[tuple[str, int], int],
     *,
-    probes: store.Mark | None = None,
+    clear_probes: bool = False,
 ) -> None:
     """Train the generation after `model`'s newest complete one on `t`'s slice, from the
     generations (`found`) and code rows (`coded`) a check read, under the slice's training
-    mark (`_marked`), which is cleared once generation g's deletes applied."""
+    mark (`_marked`), which is cleared once generation g's deletes applied. With
+    `clear_probes`, the space's probes mark is cleared after the new complete row."""
     async with _marked(t) as active:
         if active:
-            await _build(t, model, found, coded, probes)
+            await _build(t, model, found, coded, clear_probes)
 
 
 async def _build(
@@ -182,7 +196,7 @@ async def _build(
     model: str,
     found: Sequence[vector_lists.Generation],
     coded: dict[tuple[str, int], int],
-    probes: store.Mark | None,
+    clear_probes: bool,
 ) -> None:
     """A training's steps under its mark (the module docstring)."""
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
@@ -240,8 +254,13 @@ async def _build(
             "vector_centres",
             [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
         )
-    if probes is not None and not probes.cleared:
-        await _clear(t, probes)
+    if clear_probes:
+        # Read after the complete row, so a raise written while this training ran, which
+        # measured the old lists, goes too; one written later is after the complete row.
+        pass_ = store.probes_pass(model)
+        mark = (await store.marks(t.shard, org_id, ns_id, [pass_])).get(pass_)
+        if mark is not None and not mark.cleared:
+            await _clear(t, mark)
     await _keep_only(t, model, target, centres=done is not None, codes=True)
 
 

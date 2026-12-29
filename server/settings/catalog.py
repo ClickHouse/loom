@@ -4093,6 +4093,42 @@ class KnowledgeSettings(BaseModel):
     # unrescored candidate is given: rescoring stops once that estimate is less than the
     # 10th rescored score. A calibration of the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
+    # Share of content searches a process samples for the recall check, chosen by request id
+    # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
+    # searches a shard a day at the design's search rate, about 2x10^5 shard statements a
+    # shard a day. A sampled search samples each slice it probed, so a slice gathers samples
+    # in proportion to its share of its shard's searches that probe.
+    content_recall_sample_share: Annotated[float, LIVE] = Field(default=5e-05, ge=0, le=1)
+    # Most samples a process holds in memory for the recall check while their exact top 10
+    # waits; a slice sampled past it is not checked.
+    content_recall_pending: Annotated[int, LIVE] = Field(default=32, ge=0)
+    # Rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds
+    # that many rows at once: this bounds its memory, not its scan, which reads the whole
+    # slice. A sample with fewer than 10 readable rows among them is not counted: at the
+    # default, one whose caller reads under about 5x10^-5 of the slice.
+    content_recall_truth_rows: Annotated[int, LIVE] = Field(default=200_000, ge=1)
+    # Threads the recall check's exact top 10 runs on, a few of a search replica's cores, so
+    # the searches beside it keep the rest.
+    content_recall_truth_threads: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Seconds the recall check's exact top 10 may run, its scan of the slice. The default
+    # covers a slice of about 10^9 rows of 1,024 dimensions read from the cache on 4
+    # threads, about 2.5 s a million rows; reads from object storage are slower. A sample
+    # past it is not counted.
+    content_recall_truth_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
+    # Recall@10 below which the daily recall check raises a slice's probes.
+    content_recall_floor: Annotated[float, LIVE] = Field(default=0.95, gt=0, le=1)
+    # Fewest samples a slice's window holds before the recall check judges it: 20 samples of
+    # 10 results put a recall of 0.95 within about 0.015 at one standard error. At about 10
+    # samples a shard a day, a window of content_recall_window_days holds about 300 a shard,
+    # so a slice with under about 1/15 of its shard's sampled probing searches is not judged
+    # and keeps the probe table's probes; the daily pass counts those slices as `unjudged`.
+    content_recall_min_samples: Annotated[int, LIVE] = Field(default=20, ge=1)
+    # How many times its samples' mean probes a slice below content_recall_floor is raised
+    # to; an estimate until the recall measurements set it.
+    content_recall_probe_growth: Annotated[float, LIVE] = Field(default=1.5, gt=1)
+    # Days of samples the daily recall check reads a slice's recall from, those since the
+    # slice's last training or raise.
+    content_recall_window_days: Annotated[int, LIVE] = Field(default=30, ge=1)
     # Share of a `vector_codes` partition's rows outside its largest part past which the
     # forced merge merges the partition into one part.
     content_codes_merge_share: Annotated[float, LIVE] = Field(default=0.0025, gt=0, lt=1)
@@ -4297,7 +4333,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
     # postings a second, the default's 1,650 s read the corpus postings of a namespace of
-    # some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount).
+    # some 3 billion chunks. A pass with less than twice LOOM_CH_TIMEOUT_READ_S left after
+    # the settle wait reads nothing and notes a failure
+    # (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_pass_seconds: int = Field(default=3600, ge=900, le=86_400)
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
@@ -4528,6 +4566,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_observed_presenters_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=100_000
     )
+    # Fewest members a group audience bound to a bot enrolled on a source may resolve to
+    # (`audience_admission` on knowledge.source.update): under a smaller group the bot reads
+    # no per-item item of the source. A runtime override is journalled: lowering it widens.
+    knowledge_audience_admission_min_members: Annotated[int, LIVE] = Field(default=2, ge=2, le=500)
+    # Most members such a group may resolve to; under a larger one, or one whose members
+    # cannot all be read, the bot reads no per-item item of the source. Below the fewest,
+    # no group qualifies. A runtime override is journalled: raising it widens.
+    knowledge_audience_admission_max_members: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
     # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
@@ -4723,8 +4769,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
     )
-    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
-    # it that mirror's counts answer null and the dry run's hash still confirms.
+    # Rows of loom.documents one reads_as or audience admission dry run may read to count a
+    # mirror's copies; past it that mirror's counts, or each binding's, answer null and the
+    # dry run's hash still confirms.
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
     )

@@ -73,6 +73,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shlex
 import sys
 import unicodedata
@@ -111,7 +112,9 @@ from server.cli._client import (
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
 from server.core.hashing import sha256_text
+from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
+from server.knowledge.domain.audience_admission import CONVERSATION_RE
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -913,6 +916,7 @@ def _register_update(ssub: Any) -> None:
         "withholds it when the source gives no answer; 0 turns it off. Given alone.",
     )
     _acknowledging(p_update, "update", rights=True)
+    _admitting(p_update)
     _profiling(p_update)
     p_update.add_argument(
         "--derivation",
@@ -925,6 +929,51 @@ def _register_update(ssub: Any) -> None:
     _unfurling(p_update)
     _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
+
+
+def _admitting(p: argparse.ArgumentParser) -> None:
+    """`update`'s audience admission flags, given with no other change but `--dry-run`."""
+    p.add_argument(
+        "--audience-admission",
+        action="append",
+        default=[],
+        metavar="BOT=GROUP@CONVERSATION",
+        help="A source read per item: enrol bot BOT and bind it to group audience GROUP "
+        "(group:<id>) in the private conversation CONVERSATION a chat source of the "
+        "collection holds; BOT=GROUP with --host-enforced. Repeatable: the flags name every "
+        "binding the source keeps, and replace the stored ones. A namespace admin's, on "
+        "their own sign-in; --dry-run prints what each binding admits and the hash "
+        "--preview-sha256 confirms",
+    )
+    p.add_argument(
+        "--no-audience-admission",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Clear every bot enrolled on the source",
+    )
+    p.add_argument(
+        "--accountable",
+        default=None,
+        metavar="EMAIL",
+        help="With --audience-admission: the active person accountable for every binding the "
+        "run names; by default you. Bindings that name different people are set on the "
+        "source card's Answer in team channels",
+    )
+    p.add_argument(
+        "--host-enforced",
+        action="store_true",
+        help="With --audience-admission: the bot's host keeps its answers to each group, so "
+        "every binding the run names is BOT=GROUP, with no conversation. Host-enforced "
+        "bindings beside ones in a conversation are set on the source card",
+    )
+    p.add_argument(
+        "--preview-sha256",
+        default=None,
+        metavar="HASH",
+        help="With --audience-admission: the preview_sha256 its --dry-run printed, which a "
+        "binding the source does not hold needs",
+    )
 
 
 def _unfurling(p: argparse.ArgumentParser) -> None:
@@ -4811,6 +4860,191 @@ def _alone_update(args: argparse.Namespace, field: str) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def audience_bindings(
+    specs: Sequence[str], *, host_enforced: bool, accountable: str | None
+) -> list[dict[str, Any]] | str:
+    """`--audience-admission` specs as the update's `audience_admission`, one enrolment per
+    bot in the order first named; or the refusal's text. A spec is BOT=GROUP@CONVERSATION,
+    the conversation after the last `@`, since a group id may hold one; with
+    `host_enforced` it is BOT=GROUP. A group not spelled `group:<id>` takes the prefix."""
+    by_bot: dict[str, list[dict[str, Any]]] = {}
+    for spec in specs:
+        bot, sep, rest = spec.partition("=")
+        bot, rest = bot.strip(), rest.strip()
+        if not sep or not bot or not rest:
+            return f"--audience-admission {spec}: give BOT=GROUP@CONVERSATION"
+        group, conversation = rest, ""
+        if not host_enforced:
+            group, sep, conversation = rest.rpartition("@")
+            if not sep or not group or not re.fullmatch(CONVERSATION_RE, conversation):
+                return (
+                    f"--audience-admission {spec}: name the conversation after the last @, "
+                    "or give --host-enforced"
+                )
+        if not group.startswith(GROUP):
+            group = GROUP + group
+        binding: dict[str, Any] = {"group": group}
+        if host_enforced:
+            binding["host_enforced"] = True
+        else:
+            binding["conversation"] = conversation
+        if accountable is not None:
+            binding["accountable"] = accountable
+        by_bot.setdefault(bot, []).append(binding)
+    return [{"bot": bot, "bindings": bindings} for bot, bindings in by_bot.items()]
+
+
+# The dests of `update`'s audience admission flags (`_admitting`), each None, [] or False
+# when not given.
+_ADMISSION_FLAGS = (
+    "audience_admission",
+    "no_audience_admission",
+    "accountable",
+    "host_enforced",
+    "preview_sha256",
+)
+
+
+def _admission_given(args: argparse.Namespace) -> list[str]:
+    """The audience admission flags the run gives."""
+    return [d for d in _ADMISSION_FLAGS if getattr(args, d) not in (None, [], False)]
+
+
+def _routed_first(args: argparse.Namespace) -> int | None:
+    """`update`'s exit status when the run changes the derivation, or the audience
+    admission by `--audience-admission` or `--no-audience-admission`; None for any other
+    update. It exits 2 for `--accountable` or `--host-enforced` without
+    `--audience-admission`, beside `--no-audience-admission` too, and for
+    `--preview-sha256` with neither."""
+    if args.derivation is not None:
+        return _derivation_update(args)
+    qualified = args.accountable is not None or args.host_enforced
+    if args.audience_admission or (args.no_audience_admission and not qualified):
+        return _audience_update(args)
+    if qualified or args.preview_sha256 is not None:
+        print(
+            "--accountable, --host-enforced and --preview-sha256 go with --audience-admission",
+            file=sys.stderr,
+        )
+        return 2
+    return None
+
+
+def _audience_update(args: argparse.Namespace) -> int:
+    """`update --audience-admission` (or `--no-audience-admission`), with `--dry-run` or
+    `--preview-sha256`: given with no other change, as the server takes it. A dry run
+    prints, on stderr, each binding's members and the items it admits, each bot's write
+    cost and the command that confirms it."""
+    other = _other_changes(args)
+    if args.profile_file is not None:
+        other.append("profile_file")
+    other += [d for d in ("apply", "json") if getattr(args, d)]
+    other += [d for d in ("collection_wide_ack", "upstream_rights") if getattr(args, d)]
+    if args.audience_admission and args.no_audience_admission:
+        other.append("no_audience_admission")
+    if other:
+        print(
+            "--audience-admission is given alone: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    if args.dry_run and args.preview_sha256 is not None:
+        print("--dry-run prints the hash: run it without --preview-sha256", file=sys.stderr)
+        return 2
+    enrolments = audience_bindings(
+        args.audience_admission, host_enforced=args.host_enforced, accountable=args.accountable
+    )
+    if isinstance(enrolments, str):
+        print(enrolments, file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "audience_admission": enrolments}
+    if args.dry_run:
+        body["dry_run"] = True
+    if args.preview_sha256:
+        body["preview_sha256"] = args.preview_sha256
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _admission_lines(out.get("audience_admission"), args):
+            print(line, file=sys.stderr)
+
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=show, whole=True))
+
+
+def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
+    """A dry run's bindings and bots in words, and the command that confirms it; the
+    stored enrolments' count after a confirm."""
+    if not isinstance(found, dict):
+        return []
+    previews = [b for b in found.get("bindings") or () if isinstance(b, dict)]
+    if not previews and args.dry_run:
+        return [
+            "No binding: nothing was written, and the run without --dry-run clears every "
+            "binding the source holds."
+        ]
+    if not previews:
+        stored = sum(len(e.get("bindings") or ()) for e in found.get("enrolments") or ())
+        return [f"Bindings stored: {stored}."]
+    least, most = found.get("min_members"), found.get("max_members")
+    lines = []
+    for b in previews:
+        lines.append(_binding_line(b, least, most))
+        lines += [f"  {line}" for line in _presence_lines(b)]
+        if warnings := b.get("warnings"):
+            lines.append("  warnings: " + ", ".join(str(w) for w in warnings))
+    for bot in found.get("bots") or ():
+        if isinstance(bot, dict):
+            lines.append(f"{bot.get('bot')}: {bot.get('write_cost')}")
+            if remedy := bot.get("remedy"):
+                lines.append(f"  {remedy}")
+    if confirm := str(found.get("preview_sha256") or ""):
+        lines.append(
+            f"Nothing was written. Confirm with --preview-sha256 {confirm} in place of --dry-run."
+        )
+    return lines
+
+
+def _binding_line(b: Mapping[str, Any], least: Any, most: Any) -> str:
+    """A previewed binding's line in the source card's words (`bindingLine` in
+    `frontend/src/lib/audienceAdmission.ts`): where the bot answers, the group's size,
+    with the bounds when it lies outside them, and the items it admits."""
+    where = "host-enforced" if b.get("host_enforced") else f"in {b.get('conversation')}"
+    members = b.get("members")
+    if members is None:
+        size = "members unknown"
+    else:
+        size = f"{members} member{'' if members == 1 else 's'}"
+        if not b.get("members_within_bounds"):
+            size += f" (a binding allows {least} to {most}: admits nothing)"
+    admitted = b.get("items_admitted")
+    items = (
+        "items not counted"
+        if admitted is None
+        else f"{admitted} of {b.get('items') or 0} items admitted"
+    )
+    return f"{b.get('bot')} · {b.get('group')} {where}: {size}; {items}"
+
+
+def _presence_lines(b: Mapping[str, Any]) -> list[str]:
+    """A previewed binding's members presenting, on an observed source, and its accountable
+    person's state, in the source card's words (`frontend/src/lib/audienceAdmission.ts`)."""
+    lines = []
+    present, members = b.get("members_presenting"), b.get("members")
+    if present is not None and members is not None:
+        lines.append(
+            f"{present} of {members} member{'' if members == 1 else 's'} present; items are "
+            f"admitted only when all of {b.get('group')} present"
+        )
+    accountable = b.get("accountable")
+    if b.get("accountable_presenting") is False:
+        lines.append(f"{accountable} presents: no")
+    elif (on := b.get("items_accountable")) is not None:
+        lines.append(f"{accountable} is on {on} of {b.get('items')} items' lists")
+    return lines
+
+
 def _ack_update(args: argparse.Namespace) -> int:
     """`update --dry-run` alone, and `--collection-wide-ack` and `--upstream-rights`, given
     with no other change, as the server takes them: the source card's Renew. Refused
@@ -4860,8 +5094,8 @@ def _tier_update(args: argparse.Namespace) -> int:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
-    if args.derivation is not None:
-        return _derivation_update(args)
+    if (alone := _routed_first(args)) is not None:
+        return alone
     acking = args.collection_wide_ack is not None or args.upstream_rights is not None
     if acking or (args.dry_run and args.profile_file is None and not args.json):
         return _ack_update(args)
@@ -5155,6 +5389,7 @@ def _derivation_update(args: argparse.Namespace) -> int:
         other.append("profile_file")
     alone = ("dry_run", "apply", "json", "collection_wide_ack", "upstream_rights")
     other += [d for d in alone if getattr(args, d) not in (None, False)]
+    other += _admission_given(args)
     if other:
         print(
             "--derivation is given alone: run it without "
