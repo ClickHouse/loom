@@ -695,9 +695,7 @@ STORED_PEOPLE_UNDER: Final = frozenset({"stored_people"})
 # copied decision's cannot be told from a written one's. An `owner` column of another
 # row held there (a dataset's sample row, a query's result row) is fenced by the same
 # rule when its row holds a basis or those fields, and is not when the row names neither
-# a basis nor a memory. A lean reply leaves an empty `memory_key` out, and a projection
-# keeps no other field that names the memory, so a row whose key is empty is read
-# without the mark: a person with no basis there is not fenced.
+# a basis nor a memory.
 UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {"rows": frozenset({"memory_key"})}
 # The keys whose records name the class their memory row stores, '' for a row that stores
 # none (`DecisionTrustOptional.names_stored_class`), each with the fields that tell such

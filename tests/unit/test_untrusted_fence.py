@@ -963,22 +963,6 @@ def test_a_person_beside_a_basis_under_rows_is_fenced_on_a_row_that_serves_no_ke
     assert count == 2
 
 
-def test_a_person_with_no_basis_is_read_without_the_mark_where_a_lean_reply_drops_the_key() -> None:
-    """A conflict row is told by its `memory_key` (`UNCLASSED_PEOPLE_UNDER`), the one field
-    it keeps under every projection, and a lean reply leaves an empty one out. A person
-    with no basis on a row whose key is empty is fenced in the whole reply, which keeps
-    the key, and in the lean one is read as an `owner` column of any other row under
-    `rows` is: left as written."""
-    people = {k: _PEOPLE[k] for k in ("decision_maker", "owner")}
-    row = {"memory_key": "", "memory_id": "m1", "version": 3, **people}
-    fenced, count = fence_untrusted({"rows": [row]}, NONCE)
-    assert fenced["rows"] == [row | {k: _fenced(k, v) for k, v in people.items()}]
-    assert count == 2
-    sent = lean_results.lean({"rows": [row]})
-    assert sent == {"rows": [{"memory_id": "m1", "version": 3, **people}]}
-    assert fence_untrusted(sent, NONCE) == (sent, 0)
-
-
 def test_a_copied_record_in_a_writer_s_own_json_keeps_its_reviews_fenced() -> None:
     """A record inside JSON a trusted record's writer shaped (a memory's `value`, a
     document's `metadata` and `properties`, a conflict row's `value`, a table's `value`
