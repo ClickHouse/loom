@@ -117,8 +117,11 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
         marked[name] = then
         return 1
 
-    async def clear_ch(client, table, org):
+    async def clear_ch(client, table, org, *, before):
+        assert before is guard
+        await before()
         events.append(f"ch {table.physical}")
+        return True
 
     async def exists(*_args):
         return True
@@ -129,9 +132,6 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     async def ch_found(store):
         return {n: SimpleNamespace(physical=n, projected=False) for n in ch_tables}
 
-    async def count(*_args):
-        return 1
-
     async def records(store, the):
         events.append("records")
 
@@ -140,7 +140,6 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     monkeypatch.setattr(remove, "_pg_holds", exists)
     monkeypatch.setattr(remove, "_pg_tables", pg_found)
     monkeypatch.setattr(remove, "_ch_tables", ch_found)
-    monkeypatch.setattr(remove, "_ch_count", count)
     monkeypatch.setattr(remove, "_move_records", records)
     deleted = await remove.empty(remove.Store(None, None, {}), THE, guard)
     assert deleted["postgres_rows"]["loom.namespaces"] == 1
@@ -157,6 +156,54 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     # Each batch of `code_repos` marks the org for every process's next registry read.
     assert marked.pop("code_repos") is pg_code_repos.mark
     assert set(marked.values()) == {None}
+
+
+class _CountedCH:
+    """A cell's ClickHouse whose probe finds the org in `holding` alone, logging each read
+    and statement by the table it names."""
+
+    def __init__(self, events: list[str], holding: str) -> None:
+        self.events, self.holding = events, holding
+
+    def _probe(self, sql: str) -> dict[str, int]:
+        table = sql.split(" FROM ")[2].split()[0]
+        self.events.append(f"read {table}")
+        return {"n": int(table == self.holding)}
+
+    async def query_one(self, sql: str, params: Any) -> dict[str, int]:
+        return self._probe(sql)
+
+    async def query_all(self, sql: str, params: Any, *, settings: Any = None) -> list[Any]:
+        return [self._probe(sql)]
+
+    async def execute(self, sql: str, params: Any, *, settings: Any) -> None:
+        self.events.append(sql.split(" WHERE ")[0])
+
+
+async def test_removal_reads_each_clickhouse_table_once(monkeypatch):
+    events: list[str] = []
+    first, second = inventory.removed(inventory.CLICKHOUSE)[:2]
+
+    async def guard() -> None:
+        events.append("guard")
+
+    async def pg_found(store):
+        return set()
+
+    async def ch_found(store):
+        return {n: cell_move_copy.ChTarget(n, False) for n in (first, second)}
+
+    async def records(store, the):
+        events.append("records")
+
+    monkeypatch.setattr(remove, "_pg_tables", pg_found)
+    monkeypatch.setattr(remove, "_ch_tables", ch_found)
+    monkeypatch.setattr(remove, "_move_records", records)
+    store = remove.Store(None, _CountedCH(events, first), {})
+    deleted = await remove.empty(store, THE, guard)
+    # The read that finds the org decides the delete, which follows its own guard.
+    assert events == [f"read {first}", "guard", f"DELETE FROM {first}", f"read {second}", "records"]
+    assert deleted == {"postgres_rows": {}, "clickhouse_tables": [first]}
 
 
 @pytest.mark.parametrize(
@@ -600,8 +647,25 @@ async def test_recover_of_an_aborted_move_settles_it_before_letting_the_cells_go
     assert steps == ["end_before_flip", "recovered", "release"]
     # A run that stopped after settling left the move unstopped, holding its cells: the rerun
     # names `abort`, which frees them.
-    with pytest.raises(move.Refused, match="`abort`"):
+    with pytest.raises(move.Refused, match="run `loom cell move abort` to end it"):
         await _recover(monkeypatch, {**found, "stopped": False}, None, None)
+
+
+@pytest.mark.parametrize(
+    ("state", "steps"),
+    [
+        ("open", "`loom cell move apply` or `loom cell move abort`"),
+        ("flipping", "`loom cell move apply` or `loom cell move abort`"),
+        # `abort` refuses a flipped move, and `apply` and `remove` an aborted one.
+        ("flipped", "`loom cell move apply` or `loom cell move remove`"),
+        ("aborted", "`loom cell move abort` to end it"),
+    ],
+)
+async def test_recover_names_the_steps_of_a_move_no_restore_stopped(monkeypatch, state, steps):
+    found = {**_stopped(state, []), "stopped": False}
+    with pytest.raises(move.Refused) as refused:
+        await _recover(monkeypatch, found, None, None)
+    assert str(refused.value) == f"no restore stopped move {found['move_id']}: run {steps}"
 
 
 async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
@@ -625,6 +689,32 @@ async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
     cells = SimpleNamespace(source=SimpleNamespace(cell="c1"))
     got = await remove.remove(cells, Done(), "acme")
     assert got["state"] == "done" and ended == [(THE.move_id, THE.owner)]
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        # An aborted move never flips: `abort` alone ends it.
+        ("aborted", "is aborted; run `loom cell move abort` to end it"),
+        ("open", "is open: `apply` flips it first"),
+        ("flipping", "is flipping: `apply` flips it first"),
+    ],
+)
+async def test_remove_names_the_step_an_unflipped_move_needs(monkeypatch, state, said):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "cell", "c2")
+    monkeypatch.setattr(move, "check_stores", _nothing)
+
+    class Unflipped:
+        async def check(self, org, from_cell, to_cell):
+            found = {"move_id": THE.move_id, "from_cell": "c1", "to_cell": "c2", "state": state}
+            return {"move": found}
+
+    cells = SimpleNamespace(source=SimpleNamespace(cell="c1"))
+    with pytest.raises(move.Refused) as refused:
+        await remove.remove(cells, Unflipped(), "acme")
+    assert str(refused.value) == f"move {THE.move_id} {said}"
 
 
 # --- `loom cell restore` ------------------------------------------------------------------
@@ -723,7 +813,8 @@ async def test_a_restore_that_stops_a_move_prints_the_recover_command(monkeypatc
     stopped = await restore_moves.stop(FakeConn(), directory, "c1", points)
     result = {"configuration_recovery_required": False, "org_rows_loaded": True}
     cell_restore._report({**result, "stopped_move": stopped})
-    assert "`loom cell move recover --org acme --to c2`" in capsys.readouterr().err
+    printed = "`loom cell move recover --org acme --to c2 --source-env <file>`"
+    assert printed in capsys.readouterr().err
 
 
 async def test_a_restore_of_a_cell_a_move_names_needs_a_point():

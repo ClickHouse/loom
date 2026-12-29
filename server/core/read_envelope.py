@@ -185,6 +185,8 @@ REASON_WORDS: Final = {
     # A part of a composite read.
     "input_unavailable": "a part it reads from did not return",
     "input_empty": "a part it reads from found nothing",
+    # A page whose head check refused more candidates than its refills replaced.
+    "page_short": "page filled only in part",
     "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.

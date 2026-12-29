@@ -36,7 +36,12 @@ from clickhouse_connect.driver.exceptions import ProgrammingError
 from server.clients import upstream_draw
 from server.core import ttl_cache, upstream_budget
 from server.core.background import create_deferred_task, retrieve_task
-from server.core.ch_errors import error_code, error_name, is_transient_network_error
+from server.core.ch_errors import (
+    NOTHING_TO_KILL_CODE,
+    error_code,
+    error_name,
+    is_transient_network_error,
+)
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
 from server.live.app import broker, column_types, registrations
@@ -674,7 +679,7 @@ async def _kill_on(
                 headers=statement_headers(ctx),
             )
     except Exception as e:  # noqa: BLE001 — a kill that fails reads unconfirmed; the leg still answers
-        if error_code(e) != outcomes.NOTHING_TO_KILL:
+        if error_code(e) != NOTHING_TO_KILL_CODE:
             log.info("live clickhouse kill failed: %s", error_name(e) or type(e).__name__)
         return False
     return any(r.get("query_id") == qid and r.get("kill_status") == "finished" for r in rows)

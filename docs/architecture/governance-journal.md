@@ -620,9 +620,14 @@ cluster lease `governance_journal_drain`, so one process appends at a time. A pa
    it saw, reads the window's ids a page at a time and appends the late rows (stragglers);
 5. checks the oldest outbox day that ended 8 days ago and lies behind the watermark, 2,000
    record ids a pass, appending any the journal lacks, and drops the day once the journal
-   holds each: a whole ClickHouse partition, or one fenced Postgres delete. A page whose
-   rows read back short of its absent ids is checked again on the next pass, and the day
-   stays.
+   holds each: a whole ClickHouse partition, or one Postgres delete under the workers term,
+   which deletes nothing once a later term has begun ([background
+   workers](failure-and-recovery.md#background-workers)). In Postgres the read of the oldest
+   day, the check and the delete leave out the rows of each org a move fences at the cell:
+   the check reads those orgs once when it begins, and the delete also leaves out an org
+   fenced since. Those rows stay until the move has ended there ([moving an
+   org](cells.md#moving-an-org)). A page whose rows read back short of its absent ids is
+   checked again on the next pass, and the day stays.
 
 A pass reads no further page once 20 seconds have gone, and leaves steps 4 and 5 to a later
 pass while it is behind. It counts as appended only the records it wrote, never one a

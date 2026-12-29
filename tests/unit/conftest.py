@@ -234,6 +234,19 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_namespace_classification_kept() -> Iterator[None]:
+    """The restricted and closed namespaces a process keeps per org, with when their read
+    began: past `jwt_revocation_max_stale_seconds` every name of the org may be closed, so
+    a snapshot an earlier test left would change what a later one is told, by how long
+    ago it ran. Each test starts and ends with none."""
+    from server.identity.app import namespace_classification
+
+    namespace_classification._reset_for_tests()
+    yield
+    namespace_classification._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_audit_key_history_kept() -> Iterator[None]:
     """The governance journal's audit key history a process keeps (`audit_signing`)
     starts and ends each test empty, so no test signs under another's journal."""
@@ -2450,15 +2463,17 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
     """A statement that reads documents or chunks first reads its namespaces' assigned
     sources, their stamps and the switches still retiring copies there
-    (`copy_freshness.stamps`), and the cards of its native sources set to withhold
-    (`copy_freshness._native`), which a process keeps. Unit fakes answer statements by
-    shape, so the stamps read answers no source unless a test is marked `copy_stamps`,
-    the card read answers no card unless a test is marked `withhold_cards`, and no test
-    sees what another kept."""
+    (`copy_freshness.stamps`), and the cards of its native sources set to withhold and
+    its native sources due an acknowledgement (`copy_freshness._native`), which a process
+    keeps. Unit fakes answer statements by shape, so the stamps read answers no source
+    unless a test is marked `copy_stamps`, the card read answers no card unless a test is
+    marked `withhold_cards`, the due read answers none unless a test is marked `ack_due`,
+    and no test sees what another kept."""
     from server.knowledge.app import copy_freshness
 
     before = copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in
     cards = copy_freshness.catalog_store.withholding_cards
+    due = copy_freshness.store.ack_due_in
     if not request.node.get_closest_marker("copy_stamps"):
 
         async def _none(org: str, namespaces: list[str], **_k: object) -> list[object]:
@@ -2475,11 +2490,18 @@ def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
             return []
 
         copy_freshness.catalog_store.withholding_cards = _no_cards  # type: ignore[assignment]
+    if not request.node.get_closest_marker("ack_due"):
+
+        async def _none_due(org: str, namespaces: list[str], **_k: object) -> list[object]:
+            return []
+
+        copy_freshness.store.ack_due_in = _none_due  # type: ignore[assignment]
     copy_freshness.reset()
     yield
     copy_freshness.reset()
     copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in = before
     copy_freshness.catalog_store.withholding_cards = cards
+    copy_freshness.store.ack_due_in = due
 
 
 @pytest.fixture(autouse=True)

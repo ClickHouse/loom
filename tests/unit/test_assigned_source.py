@@ -1528,6 +1528,38 @@ def test_a_preview_answers_the_acknowledgement_the_assignment_keeps(
     assert rule.acknowledged_at is not None
 
 
+def test_an_assignment_that_ends_a_withhold_asks_for_a_full_turn(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an assignment whose declaration ends the withhold of a source past its
+    deadline stores it without first asking for the full turn that sends what its uploads
+    were kept out of meanwhile (each was answered as kept, so the worker's cursor moved
+    past it), or when one that leaves the source as it was asks for one."""
+    from server.knowledge.app import collection_wide_ack
+    from server.knowledge.domain import exposure
+
+    asked: list[tuple[KnowledgeSource, int]] = []
+
+    async def request_turn_after(src: KnowledgeSource) -> None:
+        asked.append((src, len(registry.written)))
+
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    monkeypatch.setattr(assigned.document_rules, "require_person", lambda *_a, **_k: None)
+    _assign()
+    registry.rows["notes"] = exposure.with_ack(
+        registry.rows["notes"], due="2020-01-01T00:00:00+00:00"
+    )
+    assert collection_wide_ack.withheld(registry.rows["notes"])
+    _assign()
+    assert asked == []
+    _assign(upstream_rights="none")
+    [(src, written)] = asked
+    assert not src.ack_due_at and not collection_wide_ack.withheld(src)
+    # Asked before the row that ends the withhold is written.
+    assert registry.written[written].upstream_rights["value"] == "none"
+    assert all(not row.upstream_rights for row in registry.written[:written])
+
+
 def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
     registry: _Registry,
 ) -> None:
@@ -1684,6 +1716,16 @@ def test_a_mirrored_assignment_stores_its_access_and_bound(
         {"name": "notes", "source_id": row.source_id, "created": True, "changed": True},
     )
     assert (audited["access"], audited["permission_lag_bound_s"]) == ("mirrored", 7200)
+
+
+def test_the_audit_row_of_an_assignment_names_a_declaration_it_sent() -> None:
+    """Fails when the audit row of an assignment that sends `upstream_rights` leaves out
+    its value, from which the source card names who declared, or when one that sends none
+    names it."""
+    answer = {"name": "notes", "source_id": "s-1", "created": False, "changed": True}
+    sent = assigned.worker_assign_audit_subject(_body(upstream_rights="per_item"), answer)
+    assert sent["upstream_rights"] == "per_item"
+    assert "upstream_rights" not in assigned.worker_assign_audit_subject(_body(), answer)
 
 
 def test_a_call_without_access_keeps_the_held_access_and_bound(

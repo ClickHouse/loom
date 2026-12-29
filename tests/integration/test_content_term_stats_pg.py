@@ -12,6 +12,7 @@ import math
 import time
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,7 @@ from server.core import ch, content_directory
 from server.core.content_directory import Entry
 from server.knowledge.app import content_bm25, content_term_stats
 from server.knowledge.domain import content_postings as postings
-from server.knowledge.store import content_postings as store
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import content_term_stats as rollup
 from server.settings import settings
 from tests.integration import _content_documents as documents
@@ -153,15 +154,18 @@ async def test_a_word_only_documents_written_since_the_refresh_hold_is_found(
     await refresh_term_stats([shard])
     await documents.write(c, ns, "b", ["alpha newword"])
     terms = content_bm25.query_terms("newword")
-    scope = await content_bm25.scope_stats(ns.org_id, [(ns.ns_id, shard)], terms)
+    scope = await content_bm25.scope_stats(
+        ns.org_id, [(ns.ns_id, shard)], terms, max_age_s=math.inf
+    )
     assert scope.terms == {}
     plan = content_bm25.lexical_plan(scope, terms, 1.0)
     assert [r.limit is not None for r in plan.reads] == [True]
-    sql, params = content_bm25.leg_statement(
-        ns.org_id, [ns.ns_id], plan, store.readable_groups({ns.ns_id: [0]})
-    )
-    hits = await store.leg(c, sql, params)
-    assert {h.doc_key8 for h in hits} == {postings.doc_key8(documents.doc_key("b"))}
+    # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
+    params: dict[str, Any] = {"org_id": ns.org_id, "rg": [0]}
+    summed = plan.summed
+    arm = search_store.lexical_sql(params, [ns.ns_id], plan.reads, summed.idfs, summed.avgdl, 10)
+    rows = await c.query_all(f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params)
+    assert {int(r["doc_key8"]) for r in rows} == {postings.doc_key8(documents.doc_key("b"))}
 
 
 async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
@@ -187,10 +191,11 @@ async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
 
     tag = f"it-scope-{uuid.uuid4().hex[:12]}"
     with ch.query_tag(tag):
-        scope = await content_bm25.scope_stats(org_id, scope_slices, terms)
+        scope = await content_bm25.scope_stats(org_id, scope_slices, terms, max_age_s=math.inf)
         plan = content_bm25.lexical_plan(scope, terms, 1.0)
         # A second search of the scope is served from the process's entry.
-        assert await content_bm25.scope_stats(org_id, scope_slices, terms) == scope
+        again = await content_bm25.scope_stats(org_id, scope_slices, terms, max_age_s=math.inf)
+        assert again == scope
     # The scope's three documents: 1 + 2 + 3 chunks of 3, 4 and 2 words.
     assert (scope.chunks, scope.length) == (6, 3 + (3 + 4) + (3 + 4 + 2))
     assert {t: s.chunks for t, s in scope.terms.items()} == {

@@ -13060,6 +13060,7 @@ class DecisionRow(TypedDict, total=False):
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
     rederiving: NotRequired[bool]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class Confirmation(TypedDict, total=False):
@@ -30325,7 +30326,11 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     recheck_after_s: NotRequired[Optional[int]]
     acknowledged_at: NotRequired[Optional[str]]
     reader_count: NotRequired[Optional[int]]
-    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due"]]]
+    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due", "withheld"]]]
+    acknowledgement_due_at: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    upstream_rights_at: NotRequired[Optional[str]]
+    upstream_rights_by: NotRequired[Optional[str]]
     public_grant: NotRequired[bool]
 
 
@@ -36940,6 +36945,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     audience_label: NotRequired[str]
+    access: NotRequired[Literal["", "per_item"]]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
@@ -48947,7 +48953,7 @@ class ProfileRenderInput(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -48968,7 +48974,7 @@ class ProfileRenderBody(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]

@@ -1903,12 +1903,18 @@ between cells](../operations/cell-move.md).
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
   rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
-  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
-  governance outbox's day check leaves out the same orgs but a `moved` one whose move has
-  ended here, whose rows its delete takes as any org's, as the ClickHouse partition drop
-  does. It reads the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and
-  leaves them out of its reads and of the day's delete, which also leaves out an org fenced
-  since, so the delete removes only rows the check read.
+  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). A sweep
+  that reads its rows before it deletes them (the context offloads', the upload jobs')
+  leaves those orgs out of both statements, so an org fenced between the two keeps its rows.
+  The offloads sweep deletes the objects before the heads, so an org fenced inside its batch
+  keeps its expired heads without their objects. No read serves an expired head, and the
+  sweep's [rescan from the head](storage-authority.md#retention-sweeps) deletes those heads
+  once the org is unfenced, since its cursor may already have passed them. The governance
+  outbox's day check leaves out the same orgs but a `moved` one whose move has ended here,
+  whose rows its delete takes as any org's, as the ClickHouse partition drop does. It reads
+  the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and leaves them
+  out of its reads and of the day's delete, which also leaves out an org fenced since, so
+  the delete removes only rows the check read.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
@@ -1959,7 +1965,8 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
   is not serving, a closed or full target, and adds the org to the target's `placed`; an
   abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
-  by no run, and only it aborts or releases. The operator routes live under
+  only by another `abort`'s, a `recover`'s or a `restore`'s, and only an `abort`'s or a
+  `recover`'s owner aborts the move or releases its cells. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
   `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
   `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404
@@ -2269,8 +2276,8 @@ then:
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
    at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and statement it reads C2's row: anything but `held` under the move and the
-   removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
+   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;
@@ -2318,27 +2325,28 @@ its backup (`server/cli/cell_restore_moves.py`).
   the org's row at the cell under the move and that owner; a re-run records again. Until a
   `recover` settles those records the router refuses every owner but a `recover`'s, so
   `apply`, `abort`, `backed-up` and `remove` stop, and the restore names
-  `loom cell move recover --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a
-  move that was `open` or `aborted` as `abort` does, C1 staying the authority, and settles
-  the records. For a `flipping` or `flipped` move C2 becomes or stays the authority: it puts
-  the move's fence on both cells again, since a restore may bring their tables back without
-  it, and each of C2's stores is judged on its own by the restores no `recover` has settled.
-  Its Postgres by the org's row as it came back, read through an earlier restore's seal:
-  `held` under the move, 9c's commit, holds the copy and every write C2 accepted up to the
-  point, and any other row holds no write C2 accepted. Its ClickHouse only when a restore
-  gave its point: a point an hour or more past the store's W holds the copy, a point before
-  an hour past T may lack it, and a point between the two is refused, since it may hold
-  writes C2 took while the store lacked the copy. Unless C2's row is `held` under the move
-  already, `recover` copies again from C1, whole, each store judged lacking and no other,
-  since C1 has taken no write of the org since its seal, and a store it does not copy keeps
-  the writes C2 accepted; it then writes C2's registry row and task stamps again (9a, 9b),
-  which a run may have stopped before, and switches C2. Its end settles the records and
-  records the end of each copy again as that store's W, which clears the recorded backups.
-  Once removal has started C1's copy is not whole, and `recover` stops instead, naming the
-  backup to restore each lacking store from. Where removal had finished at C1 (its row
-  `moved` with no move) before the router recorded `done`, `recover` leaves C1 alone, and
-  `remove` then ends the move. The router keeps a stopped move's cells until a `recover`
-  settles it, so `check` finds every move a restore stopped.
+  `loom cell move recover --org <org> --to <cell> --source-env <file>`. `recover`
+  (`server/cli/cell_move_recover.py`) ends a move that was `open` or `aborted` as `abort`
+  does, C1 staying the authority, and settles the records. For a `flipping` or `flipped`
+  move C2 becomes or stays the authority: it puts the move's fence on both cells again,
+  since a restore may bring their tables back without it, and each of C2's stores is judged
+  on its own by the restores no `recover` has settled. Its Postgres by the org's row as it
+  came back, read through an earlier restore's seal: `held` under the move, 9c's commit,
+  holds the copy and every write C2 accepted up to the point, and any other row holds no
+  write C2 accepted. Its ClickHouse only when a restore gave its point: a point an hour or
+  more past the store's W holds the copy, a point before an hour past T may lack it, and a
+  point between the two is refused, since it may hold writes C2 took while the store lacked
+  the copy. Unless C2's row is `held` under the move already, `recover` copies again from
+  C1, whole, each store judged lacking and no other, since C1 has taken no write of the org
+  since its seal, and a store it does not copy keeps the writes C2 accepted; it then writes
+  C2's registry row and task stamps again (9a, 9b), which a run may have stopped before, and
+  switches C2. Its end settles the records and records the end of each copy again as that
+  store's W, which clears the recorded backups. Once removal has started C1's copy is not
+  whole, and `recover` stops instead, naming the backup to restore each lacking store from.
+  Where removal had finished at C1 (its row `moved` with no move) before the router recorded
+  `done`, `recover` leaves C1 alone, and `remove` then ends the move. The router keeps a
+  stopped move's cells until a `recover` settles it, so `check` finds every move a restore
+  stopped.
 - **No move names the cell.** Every move it took part in has ended, so each org's row
   follows its placement: `held` with no move columns where the org is placed on the cell,
   and `moved` to the cell it is placed on, naming the org's host there, where that is

@@ -889,7 +889,8 @@ def test_a_loom_search_memory_leg_reads_partial_only_for_what_its_own_reads_cost
 
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", kept)
-    monkeypatch.setattr(fanout, "_memory_input", lambda plan: None)
+    sent = MemorySearchInput(org="acme", namespace="team", query="who owns billing")
+    monkeypatch.setattr(fanout, "_memory_input", lambda plan: sent)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(audience_label, "audience_labels", labels)
     plan = SimpleNamespace(

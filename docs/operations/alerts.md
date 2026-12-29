@@ -3083,6 +3083,42 @@ Then, for that source:
 - Designate another source with `org.set_identity_source` only if this one no longer
   reads the directory; the new source's first complete turn replaces the evidence.
 
+## LoomCollectionWideAckDue
+
+For 15 minutes, a source that every reader of its namespace reads was due an
+acknowledgement or an `upstream_rights` declaration within
+`knowledge_collection_wide_ack_alert_days` of its deadline. From the deadline the source
+is withheld: searches leave it out and name it in a `source_withheld` coverage note, its
+sync stores nothing new and decisions are no longer mined from it, while deletions still
+apply. A source stored before the upgrade got its deadline, now plus
+`knowledge_collection_wide_ack_grace_days`, from the first `knowledge_source_retire` pass
+after every live process kept acknowledgements. The counter
+`loom.knowledge.collection_wide_ack.due` says so: each pass adds the sources it found,
+by `state`, with no org, namespace or source. The alert reads `due_soon` alone. A
+`withheld` source does not fire it, since an admin may leave a source withheld on
+purpose; `loom doctor` and the worklist still name it.
+
+First step: as a namespace admin, `loom worklist --kind acknowledgement_due` and
+`loom worklist --kind declaration_due` name each due source, its state and its deadline;
+a source assigned to a worker that has not declared its upstream's rights is listed under
+`declaration_due` alone. Library → Sources shows the same banner on the source's card.
+
+Then, for each source, a person who administers its namespace, signed in over HTTP:
+
+- Acknowledges who reads it: Renew on the source's Acknowledgement row previews the
+  readers and stores the acknowledgement, as `knowledge.source.update` with `dry_run`
+  answers the `ack_hash` that, sent back as `collection_wide_ack`, stores it.
+- Declares, for a source assigned to a worker, whether its upstream restricts items per
+  reader (`upstream_rights` `per_item` or `none`) in its assigner's Edit assignment.
+  Declaring `none` is a person's act; an MCP call is refused.
+- Or narrows who reads it: a mirrored or per-item path, when the source offers one, needs
+  no acknowledgement.
+
+A source acknowledged or declared before its deadline keeps serving. One past it serves
+again within 30 seconds, as each process keeps what it read of a namespace's sources that
+long. The write that ends the withhold asks for a full sync, which takes what changed
+upstream while the source was withheld.
+
 ## LoomAnswerQualityShift
 
 Within a day of a build or live-settings change, the share of assistant answers that are

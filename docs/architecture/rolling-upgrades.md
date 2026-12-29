@@ -183,7 +183,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    resume cursor carries the copy age scan's position in N, after the org hash in its second
    string. N-1 reads that string whole as the queue's position, where it sorts as the hash
    does, so its page is the same; it writes the cursor back without the scan's position, and
-   N's scan starts over (rule 81). The `adoption_telemetry` resume cursor appends the last
+   N's scan starts over (rule 81). N appends the grace deadline stamps' position after the
+   scan's, six strings in one list: a build that keeps the scan's position alone reads a
+   list of six as no position and starts its scan over, and writes back the scan's three
+   strings alone, from which N keeps the scan's place and starts the stamps over (rule
+   1044). The `adoption_telemetry` resume cursor appends the last
    processed snapshot timestamp after the report window. The suffix preserves N-1's report
    window comparison. If N-1 advances the report cursor, N can send a snapshot on its next
    pass.
@@ -26100,8 +26104,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reader of its collection keeps, in its options, the acknowledgement of a person who
       confirmed what it exposes and how many people read it (`collection_wide_ack`), a
       worker, push or table source's declaration of its upstream's rights
-      (`upstream_rights`), and the time an acknowledgement fell due (`ack_due_at`). N-1
-      reads none of them. Its rewrite of a source holding its own credential (a pause, an
+      (`upstream_rights`), and the deadline from which a source lacking the one it needs is
+      withheld (`ack_due_at`). N-1 reads none of them, so it withholds no source past its
+      deadline. Its rewrite of a source holding its own credential (a pause, an
       update) builds the options from the fields it knows and drops them, and so does its
       assignment that changes a worker source, which encodes the row again from the call;
       any other N-1 rewrite of a worker row keeps them in its history options. Its add,
@@ -26113,18 +26118,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       after N answered 409 `acknowledgement_stale`, which N answers only once the mark
       holds. Before every live process reports the migration
       (`instances.fleet_at_cached`), N stores an add or assignment that needs an
-      acknowledgement and carries no valid hash as due (`ack_due_at`, and `applied` naming
-      `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
-      `declaration_due`) and refuses none, checks and stamps no grant write, nor stamps
-      after the mark one whose check before its write ran before it, and turns no join
-      into a request. A source whose keys an N-1 rewrite dropped reads as one never
-      acknowledged: no grant is checked against it, a worker source's card answers
+      acknowledgement and carries no valid hash as due with no deadline (no `ack_due_at`,
+      and `applied` naming `collection_wide_ack` with `acknowledgement_due`, or
+      `upstream_rights` with `declaration_due`) and refuses none, and an update that
+      outgrows an acknowledgement drops it and stores no deadline either
+      (`collection_wide_ack.stored_due`), so no N process withholds a source an N-1 process
+      serves. It checks and stamps no grant write, nor stamps after the mark one whose
+      check before its write ran before it, and turns no join into a request. The grace
+      deadline stamps of the `knowledge_source_retire` worker
+      (`collection_wide_ack.stamp_due`) start only once the mark holds: the first pass
+      after it stores now plus `knowledge_collection_wide_ack_grace_days` on each source
+      due with no deadline, so no N-1 process is left to rewrite a stamped source's options
+      without its deadline. The worker's resume cursor keeps the stamps' position beside
+      the copy age scan's (rule 4). A source whose keys an N-1 rewrite dropped reads as one
+      never acknowledged: no grant is checked against it, a worker source's card answers
       `declaration_due` until it is declared, and its admin declares and renews it from its
       card. From the mark, a person's add or assignment without the hash a dry run
       answered is refused 422 `acknowledgement_required` (`upstream_rights_missing`
       without a declaration), a grant, invitation or approval that adds a person past a
       stored count is refused 409 `acknowledgement_stale` until a person confirms it with
-      the dry run's `preview_sha256`, and such a join becomes a request. A dry run's Who
+      the dry run's `preview_sha256`, and such a join becomes a request; any other stamp (a
+      registration without a valid hash from a caller that is not a person over HTTP, an
+      update that outgrows an acknowledgement, a grant write outside those calls that
+      widens a source past its count) stores the deadline now, which withholds the source
+      at once. A dry run's Who
       reads offers (`paths`) leave out `mirrored` until the fleet holds
       `LIST_ORIGIN_MIGRATION` (and `ACCESS_LISTS_MIGRATION` on an assignment's preview)
       and `observed` until it holds `OBSERVED_MIGRATION`
@@ -26132,8 +26149,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       store as `namespace`. A rollback leaves the option keys in place until an older
       build rewrites the row as above, and N reads those left on the next upgrade.
       `tests/unit/test_collection_wide_ack.py` checks the due path before the mark,
-      `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
-      gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
+      `tests/unit/test_collection_wide_ack_stamp.py` the stamps waiting for it and their
+      place in the cursor, `tests/unit/test_knowledge_source_retirements.py` the cursor a
+      build without the stamps' position wrote, `tests/unit/test_path_offers.py` the offers
+      each mark gates, and the mixed-version gate the offers while N-1 serves
+      (`who_reads_offers_wait_for_the_fleet`).
 
 1045. **A disclosure, a skill review, a decision on a change request and a dry run of a
       skill decision keep no stored answer** (no migration; wire change: `replays` of
@@ -26359,16 +26379,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refusal reads, so an offer can hold fewer than the source has to give. N-1's
       `live_promotion` pass over the source proposes no draft for its shape: while the
       shape is among the 20 with the most runs of the shapes past the thresholds that hold
-      a record a spec may copy and have no draft and no operation, it holds one of those
-      20 places at each pass. A code-only release leaves the workers with N-1's leader
-      until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
-      `learnings.list` serves a draft N proposed for such a shape with no hash to approve
-      it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
-      the pending spec an earlier approval of that draft set, with the reason `NO_RECORD`.
-      After a rollback such a draft stays pending until N serves again or an admin rejects
-      it. No stored row changes, so a rollback needs no step.
-      `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
-      check N's side, and the mixed-version gate does not check this rule.
+      a record a spec may copy and have no draft and no operation, it is read again at
+      each pass and, where more than 20 of those shapes exist, keeps another out. A
+      code-only release leaves the workers with N-1's leader until it stops (rule 6); N's
+      pass proposes the shape by the rule of any other. N-1's `learnings.list` serves a
+      draft N proposed for such a shape with no hash to approve it by, and N-1's
+      `learnings.review` refuses its promotion with a 422 and withdraws the pending spec
+      an earlier approval of that draft set, with the reason `NO_RECORD`. After a rollback
+      such a draft stays pending until N serves again or an admin rejects it. No stored
+      row changes, so a rollback needs no step. `tests/unit/test_live_proven_keep.py` and
+      `tests/unit/test_live_proven_record.py` check N's side, and the mixed-version gate
+      does not check this rule.
 
 1053. **A source's audience admission** (`517_audience_admission_gate.sql`,
       statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
@@ -26525,7 +26546,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
 
-1058. **Rejects of one change request sent together record one decision** (no migration,
+1058. **`profile.render` takes `format` as `xml` or `markdown`** (no migration; a wire
+      field narrowed to its two words, and nothing stored changes form): N's input model
+      declares the two words, so N refuses a call that names another format before its
+      handler runs, with 422 `VALIDATION_FAILED` naming `format`, and the request ledger
+      row of that call holds no `format` entry. N-1 refuses the same call, once its
+      gates admit it, in its handler with 422 `INVALID_FORMAT`, a code N does not
+      answer, and fills the row's `args` by its own rule. A client that reads the code
+      of this refusal reads either while both builds serve; a call that names `xml`,
+      `markdown` or no format is answered alike by both. Neither build rewrites a row. A
+      rollback needs no step.
+      `tests/unit/test_profile_ops.py`, `tests/unit/test_event_args.py` and
+      `tests/unit/test_unchecked_namespace_admission.py` check N; the mixed-version gate
+      does not check this rule.
+
+1059. **A per-item source's documents are mined into its namespace's mirror**
+      (`519_decision_scope_gate.sql`, no statement;
+      `decision_scope.DECISION_SCOPE_MIGRATION`). N mines a mirrored or observed source
+      that is no person's connected account, and reads its switch from the source's
+      controls (`mining_json`), never from its registration row, whose option every
+      mirrored source added before holds on. Each decision lives in the mirror, keyed by
+      its document's list origin (`~` and 16 hex after the namespace key), and is read
+      only through the current list of the item it governs from. N-1 refuses mining on
+      such a source, reads its switch from the row, mines no document of a mirror, serves
+      no decision of a mirror, which opens to no token, and reads a key that carries a
+      list origin's or a scope's digest as no decision key (`is_decision_key`). So N
+      mines a per-item document, gives a new decision a disambiguated key (`~s` and 8 hex)
+      and folds per-item decisions into `decision.precedents` and `search.query` only once
+      every live process runs migration 519, as one read of the heartbeats kept 30
+      seconds says (`instances.fleet_at_cached`); until then a per-item document waits as
+      `waiting/rollout`, and an add of a per-item source or a
+      `knowledge.source.worker_assign` that makes a mirrored assignment, either sending
+      no switch, takes no default. An add that turns a per-item source's mining on or
+      sends its mining options, an update of its switch or options, and a worker
+      assignment that sends a mirrored assignment's switch read the fleet live
+      (`machines.require_fleet`) and answer 503 `rollout_incomplete` before. The record
+      keys `scope` and `origin_item` are known to N-1, which carries them forward on a
+      version. A rollback to N-1 leaves the per-item decisions in the mirror, which N-1
+      serves to nobody and erases with the namespace, and the switches in the controls,
+      which N-1 does not read, so mining stops.
+      `tests/unit/test_schema_baseline.py` checks that the constant names the migration,
+      `tests/unit/test_decision_scope.py` that no key is disambiguated before the mark,
+      `tests/unit/test_source_mining_switch.py` that turning a mirrored source on waits
+      for it, and `tests/unit/test_mining_defaults.py` that a mirrored assignment's switch
+      and default wait for it; the mixed-version gate does not check this rule.
+
+1060. **Rejects of one change request sent together record one decision** (no migration,
       no wire change). On N a reject of a change that waits takes a claim on the change
       (`server.core.leases`, named by the org, the namespace, the memory's stored id and
       the change's fingerprint, so each spelling of the id takes one claim), reads the

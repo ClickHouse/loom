@@ -2202,6 +2202,10 @@ class _KeptClient:
         return argparse.Namespace(result_rows=[tuple(r.values()) for r in rows])
 
     def command(self, sql: str, parameters: Any = None, settings: Any = None) -> None:
+        # `KeptCH.execute` ignores settings, and a mutation not waited for ends with its
+        # process.
+        if (sync := (settings or {}).get("mutations_sync")) is not None:
+            sql += f" SETTINGS mutations_sync = {sync}"
         asyncio.run(self.kept.execute(sql, parameters or {}))
 
     def insert(self, table: str, rows: list[list[Any]], column_names: list[str], **_: Any) -> None:

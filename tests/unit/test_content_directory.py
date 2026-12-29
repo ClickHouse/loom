@@ -837,8 +837,12 @@ CALLER_ROLES = {
     ("server/knowledge/app/recall_check.py", "_adjust_shard"): "writer",
     ("server/knowledge/app/recall_check.py", "_count"): "writer",
     ("server/knowledge/app/recall_check.py", "_truth"): "search",
-    ("server/knowledge/app/vector_leg.py", "_rescore_shard"): "search",
-    ("server/knowledge/app/vector_leg.py", "candidates"): "search",
+    ("server/knowledge/app/content_search.py", "_fresh_client"): "search",
+    ("server/knowledge/app/content_search.py", "hedged"): "search",
+    ("server/knowledge/app/content_search.py", "_read_plans"): "search",
+    ("server/knowledge/app/content_search.py", "admitted"): "search",
+    ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
+    ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }
 _RESOLVERS = {
@@ -858,6 +862,7 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "search_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
+    ("server/knowledge/app/content_search.py", "_fresh_client"),
 }
 
 

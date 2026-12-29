@@ -34,10 +34,11 @@ from server.knowledge.app.source_notices import notice_sha256
 from server.knowledge.domain import mining, mining_defaults, rolling
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
-from server.knowledge.domain.source_controls import MiningOptions, mining_options
+from server.knowledge.domain.source_controls import MiningOptions, mining_json_of, mining_options
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import mining_spend
+from server.knowledge.store import source_controls as controls_store
 from server.observability import degradations
 from server.settings import settings
 
@@ -151,6 +152,24 @@ def pending_notice(
     )
 
 
+async def stored_options(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource], *, op: str
+) -> dict[str, str]:
+    """source name -> its stored mining options (`Controls.mining_json`), for each of
+    `sources` whose switch is in its controls (`mining.switch_in_controls`), read from
+    their controls rows in one statement: the switch `mining.mines` reads. A source whose
+    row is absent or unreadable has none, and so has every one when the read fails, which
+    is noted for `op`: their switch reads off."""
+    held = [s for s in sources if mining.switch_in_controls(s)]
+    if not held:
+        return {}
+    names = [s.name for s in held]
+    rows = await _or_empty(controls_store.read_controls(org, namespace, names), {}, op)
+    return {
+        s.name: mining_json_of(rows.get(s.name), kind=s.kind, source_id=s.source_id) for s in held
+    }
+
+
 async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
     """`read`'s answer, or `empty` when it fails, noted for `op`."""
     try:
@@ -160,4 +179,4 @@ async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
         return empty
 
 
-__all__ = ["pending_notice", "views"]
+__all__ = ["pending_notice", "stored_options", "views"]

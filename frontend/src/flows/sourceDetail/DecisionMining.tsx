@@ -25,9 +25,11 @@ import {
   type KnowledgeSourceDetail,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
+  minesPerItem,
   miningPending,
   miningWaitLine,
   okChannelNames,
+  PER_ITEM_MINING_LINE,
   ROLLING_MINED_LINE,
   ROLLING_MINING_HELP,
   SOURCE_FIELD_LABELS,
@@ -244,6 +246,7 @@ function MiningBlock({
       ) : (
         <p className="text-sm">{on ? (underWindow(detail) ? ROLLING_MINED_LINE : "On") : "Off"}</p>
       )}
+      {minesPerItem(detail) && <p className="text-sm">{PER_ITEM_MINING_LINE}</p>}
       {!!reason && <p className="text-sm">{reason}</p>}
       {!!progress && <p className="text-sm">{progress}</p>}
       {!!waiting && (

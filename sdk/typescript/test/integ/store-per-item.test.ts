@@ -27,8 +27,7 @@ import { LoomStore } from "../../src/integrations/langgraph.js";
 import { LoomMemoryStorage } from "../../src/integrations/mastra-memory.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import { type AutomaticPerItem, KEPT_WRITE_WARNING } from "../../src/per-item.js";
-import { SessionProtection } from "../../src/session-protection.js";
-import { apiKey, baseUrl, recorded, type Sent } from "./recorded.js";
+import { apiKey, baseUrl, protection, recorded, type Sent } from "./recorded.js";
 
 const org = process.env.LOOM_ORG ?? "dev";
 const namespace = process.env.LOOM_NAMESPACE ?? "store-per-item-test";
@@ -123,17 +122,6 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
 describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
   "a store's save kept for its person on live Loom",
   () => {
-    /** A session protection handle of one client's own, whose state lasts as long as the case. */
-    function protection(): SessionProtection {
-      let state: "clean" | "protected" = "clean";
-      return new SessionProtection({
-        read: async () => state,
-        mark: async () => {
-          state = "protected";
-        },
-      });
-    }
-
     const agent = (name: string, setting: AutomaticPerItem) =>
       new Agent(org, keptNamespace, name, {
         baseUrl,

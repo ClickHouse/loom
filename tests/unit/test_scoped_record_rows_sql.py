@@ -188,7 +188,7 @@ def test_every_value_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     bound = {str(e) for v in params.values() for e in (v if isinstance(v, list) else [v])}
     assert {"eng", LAPSED} <= bound
     assert "'eng'" not in sql and LAPSED not in sql and "acme" not in sql
-    assert tag == "knowledge.links.confirm knowledge.links.records"
+    assert tag == "knowledge.links.confirm record_heads"
 
 
 def test_a_write_reads_the_namespace_s_own_record_whatever_the_request_may_see(
