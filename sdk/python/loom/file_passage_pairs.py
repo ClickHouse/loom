@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import combinations
-from math import sqrt
+from math import isclose, sqrt
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -146,15 +146,26 @@ class _Partner:
         return self.edge.symbol if self.edge else None
 
 
-def _credit(current: Match, candidate: Match, sites: tuple[tuple[int, int], ...]) -> float:
-    """Credit a full-file advantage only where its code terms occur together."""
-    near = candidate.near(sites)
-    if near and (
-        not current.local
-        or any(i in candidate.supported for lo, hi in sites for i in range(lo, hi))
+def _action_gain(
+    current: Match,
+    candidate: Match,
+    leader: float,
+    challenger: float,
+    sites: tuple[tuple[int, int], ...],
+) -> float:
+    """Use the file score only where its winning code terms occur together."""
+    peak = candidate.peak(sites)
+    if not peak or not candidate.score:
+        return -leader
+    usable = candidate.score
+    if current.local and not any(
+        i in candidate.supported for lo, hi in sites for i in range(lo, hi)
     ):
-        return 1.0
-    return near
+        usable = min(peak, usable)
+    # Blending equal window scores can round a tie into a tiny advantage.
+    if isclose(usable, current.score, rel_tol=1e-12):
+        return 0.0
+    return (usable - current.score) * challenger / candidate.score
 
 
 def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
@@ -200,9 +211,10 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
         # An unrelated passage can win the whole-file comparison for a generic
         # helper. Compare only support at the link if it drops winning terms.
         if grounded and not specific:
-            first = _credit(lead.left, other.left, sites)
-            second = _credit(lead.right, other.right, sites)
-            gain = max(first * other.first - lead.first, second * other.second - lead.second)
+            gain = max(
+                _action_gain(lead.left, other.left, lead.first, other.first, sites),
+                _action_gain(lead.right, other.right, lead.second, other.second, sites),
+            )
             grounded = gain > 0
     return _Partner(other, support, gain, strength, winner, specific, grounded)
 

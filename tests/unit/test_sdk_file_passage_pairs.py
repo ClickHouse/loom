@@ -320,3 +320,12 @@ def test_a_distant_second_action_cannot_pull_in_an_unrelated_caller() -> None:
     assert select(whole, left, right, whole, _TERMS, _links(edge)) == (_A,)
     right[0] = replace(right[0], windows={0: 5, 8: 10})
     assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+@pytest.mark.parametrize("peak", [3.0, 3.0000000000000004])
+def test_normalizing_each_score_cannot_break_a_tie_at_the_link(peak: float) -> None:
+    whole = _rank(10, 9, 8)
+    left, right = _rank(3, 4, 5), _rank(10, 7, 3)
+    edge = _call(_A, _B, sha256(b"helper").digest())
+    left[1] = replace(left[1], windows={0: peak, 8: 4}, supported=frozenset({8}))
+    assert not select(whole, left, right, whole, _TERMS, _links(edge))

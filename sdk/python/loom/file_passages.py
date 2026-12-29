@@ -398,11 +398,11 @@ class Match:
     # Windows containing all the winning passage's code terms.
     supported: frozenset[int] = field(default_factory=frozenset, repr=False, compare=False)
 
+    def peak(self, ranges: tuple[tuple[int, int], ...]) -> float:
+        return max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
+
     def near(self, ranges: tuple[tuple[int, int], ...]) -> float:
-        if self.score <= 0:
-            return 0.0
-        peak = max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
-        return min(1.0, peak / self.score)
+        return min(1.0, self.peak(ranges) / self.score) if self.score > 0 else 0.0
 
 
 def _eligible(path: str) -> bool:
