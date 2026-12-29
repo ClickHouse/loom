@@ -991,7 +991,11 @@ flowchart TD
   of a text sent as an outcome, the key of a memory, a word its writer chose, member
   names, the keys of proposals, a commit or the agent of a scope. The entries under the
   names of the other counts, flags, modes, measurements and fixed words and under
-  `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
+  `source_id` stay as written. Of a call's arguments the ledger writes an entry under
+  one of those names only where its op declares the argument and the field takes the
+  value sent, under `consumer` and `traffic_class` the client's tag and the class word
+  the server reads of the call, and under `source_id` only the source a request proved
+  or a worker pass ran for. `knowledge.reads` counts a `knowledge.get` call on a
   rewritten row under no document, a history rule's `args_equal` on a rewritten entry
   does not match the row, the mentor counts no large set and no tracker-tagged set for a
   rewritten row, and the skill fetch counts leave it out. For a user erasure the user's

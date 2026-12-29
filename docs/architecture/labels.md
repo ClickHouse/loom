@@ -2807,8 +2807,8 @@ before them, and a failed link write stores no chunk
 columns and the call's evidence ids: the shadow holds every attributed capture's turns of
 the session, each under its own label, so the retry chunks and links the call's turns
 alone, and a failure that names no id stays active. None is recorded as
-`memory_chunk_sources`, whose repair links every chunk of the session to every turn of the
-source, another capture's included. The user corrections the turns hold and the assistant
+`memory_chunk_sources`, whose repair links chunks that are already stored: until it ran, a
+person erasure would not find them. The user corrections the turns hold and the assistant
 rules filed from them as learning candidates are not stored: neither table carries a
 label, the namespace's admins read every author's correction events and review the
 candidates, and an accepted offer or a promoted rule is stored for every reader. The call
@@ -4254,9 +4254,11 @@ row's person deletes a gone row kept for them, and an admin of the namespace a g
 labelled row, a gone row kept for a writer identity, or any row kept for a person who
 left. Whether the row's items are gone is read again, with sequential consistency, before
 the delete. Any other caller, a bot's token and any other id are answered
-`deleted: false`, as a missing row is. A kept row's open publication requests close as
-`gone`. MCP does not list the op and the dashboard offers no control, since the row reads
-for nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
+`deleted: false`, as a missing row is. The answer serves no row, so it carries no
+`mirrored` mark: the check of which summaries the caller reads marks no mirror read
+(`per_item_scope.checking_rows`). A kept row's open publication requests close as `gone`.
+MCP does not list the op and the dashboard offers no control, since the row reads for
+nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
 `loom worklist --namespace <ns> --kind label_item_gone` (or `--kind kept_person_inactive`)
 prints under each one the `loom call memory.delete_unreadable` that deletes it.
 

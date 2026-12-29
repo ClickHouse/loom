@@ -9956,15 +9956,17 @@ export interface KnowledgeAccessExplainInput {
   namespace: string;
   /** The item's address as its source names it. */
   item: string;
-  /** The person: an email or a sign-in subject. */
+  /** The person: an email or a sign-in subject. With `audience`, the bot as its subject names it: `sa:<bot>`. */
   principal: string;
+  /** A group audience, `group:<id>`: explain the read of the bot `principal` names under it, as the bindings of each copy's source admit it. Empty for a person. */
+  audience?: string;
 }
 
 export interface KnowledgeAccessExplainOutput {
   /** Whether the person can read the item now. */
   reads: boolean;
   /** Why, each code once, in the order the reference lists them. */
-  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "group_cap_exceeded" | "group_cap_unknown" | "not_listed" | "not_discoverable">;
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "not_presenting" | "listing_in_progress" | "listing_stale" | "single_presenter_not_opted_in" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "group_cap_exceeded" | "group_cap_unknown" | "not_listed" | "not_discoverable" | "audience_no_namespace_grant" | "audience_unbound" | "audience_too_large" | "audience_too_small" | "audience_stale" | "conversation_unverified" | "conversation_member_outside_group" | "accountable_person_inactive" | "audience_member_not_listed" | "accountable_person_not_listed">;
 }
 
 export interface DerivedFromIn {
@@ -14613,7 +14615,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. */
+  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), off for a rolling gdri */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -14952,7 +14954,7 @@ export interface ConsolidateRetiring {
   shared?: number;
   /** Items only this registration holds. */
   only_here?: number;
-  /** The addresses of items only it holds, each only where its list admits the caller, at most 200; the rest are counted in `only_here`. */
+  /** The addresses of items only it holds, each only where its list admits the caller and a read serves it, at most 200; the rest are counted in `only_here`. */
   only_here_named?: string[];
   /** More items only it holds than `only_here_named` names. */
   only_here_named_truncated?: boolean;
@@ -15720,6 +15722,8 @@ export interface KnowledgeSourceMiningView {
   pending_notice?: KnowledgeSourceMiningNotice | null;
   /** Why the source's documents are never mined; left out when they may be. */
   not_mined?: string;
+  /** Whether the source keeps its copies for a limited window, its decisions going with them unless an org admin attests the terms; left out when it does not. */
+  rolling?: boolean;
 }
 
 export interface KnowledgeSourceMiningSelected {
@@ -15748,6 +15752,18 @@ export interface KnowledgeSourceGroupEvidenceShown {
   authoritative_directory?: boolean;
   identity_source?: string[] | null;
   identity_read_at?: string;
+}
+
+export interface KnowledgeSourceAudienceEnrolmentStored {
+  bot: string;
+  bindings: KnowledgeSourceAudienceBindingStored[];
+}
+
+export interface KnowledgeSourceAudienceBindingStored {
+  group: string;
+  conversation: string;
+  host_enforced: boolean;
+  accountable: string;
 }
 
 export interface KnowledgeSourceWorker {
@@ -16134,6 +16150,8 @@ export interface KnowledgeSourceInspectOutput {
   reads_as_unchecked?: string[] | null;
   /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry n */
   group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
+  /** To a namespace admin, with sign-in on: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none. Else null, as  */
+  audience_admission?: KnowledgeSourceAudienceEnrolmentStored[] | null;
   identity_stream?: boolean;
   identity_kind?: string;
   repo?: string;
@@ -17143,6 +17161,24 @@ export interface KnowledgeSourceGroupEvidence {
   authoritative_directory?: boolean;
 }
 
+export interface KnowledgeSourceAudienceEnrolment {
+  /** The bot, by name. */
+  bot: string;
+  /** Its audiences. */
+  bindings: KnowledgeSourceAudienceBinding[];
+}
+
+export interface KnowledgeSourceAudienceBinding {
+  /** The audience, `group:<id>`, as the bot's requests name it; the id is a group entry of the source's access lists, whose members its group evidence holds. */
+  group: string;
+  /** The private conversation the bot answers the group's members in, by the id a chat source of the same collection holds it under; '' with host_enforced. */
+  conversation?: string;
+  /** The bot's host keeps its answers to the group's members, so the binding names no conversation. */
+  host_enforced?: boolean;
+  /** The active person accountable for the binding, by login handle or verified address; null for the caller. Every item the bot reads under the audience must admit  */
+  accountable?: string | null;
+}
+
 export interface KnowledgeSourceMailboxAttestation {
   /** The mailbox's address. */
   address: string;
@@ -17266,6 +17302,8 @@ export interface KnowledgeSourceUpdateInput {
   group_evidence?: KnowledgeSourceGroupEvidence | null;
   /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged.  */
   preview_sha256?: string;
+  /** Namespace admins only, by their own act over HTTP, on a source whose copies are read per item; sent with no other change but dry_run and preview_sha256: the bot */
+  audience_admission?: KnowledgeSourceAudienceEnrolment[] | null;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
   /** Namespace admins only, sent with no other change, on a source holding its own credential: why the source is kept beside another registration of the same upstrea */
@@ -17410,6 +17448,40 @@ export interface KnowledgeSourceEvidenceGroup {
   added: number;
 }
 
+export interface KnowledgeSourceAudienceAdmission {
+  enrolments?: KnowledgeSourceAudienceEnrolmentStored[];
+  min_members: number;
+  max_members: number;
+  bindings?: KnowledgeSourceAudienceBindingPreview[];
+  bots?: KnowledgeSourceAudienceBotPreview[];
+  preview_sha256?: string;
+}
+
+export interface KnowledgeSourceAudienceBindingPreview {
+  bot: string;
+  group: string;
+  conversation: string;
+  host_enforced: boolean;
+  accountable: string;
+  conversation_state?: "" | "private" | "not_read_yet" | "members_unread" | "members_over_limit" | "not_readable";
+  members?: number | null;
+  members_within_bounds?: boolean;
+  members_presenting?: number | null;
+  accountable_presenting?: boolean | null;
+  items?: number | null;
+  items_admitted?: number | null;
+  items_members?: number | null;
+  items_accountable?: number | null;
+  warnings?: Array<"group_unresolved" | "group_too_small" | "group_too_large" | "accountable_reads_fewer" | "accountable_erased" | "accountable_not_presenting" | "members_not_presenting" | "conversation_not_read_yet" | "conversation_unreadable" | "items_uncounted">;
+}
+
+export interface KnowledgeSourceAudienceBotPreview {
+  bot: string;
+  isolates_contexts: boolean;
+  write_cost: string;
+  remedy?: string;
+}
+
 export interface KnowledgeSourceUpdateOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -17465,6 +17537,8 @@ export interface KnowledgeSourceUpdateOutput {
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
+  /** With audience_admission: the enrolments as stored after the call, or with dry_run as it would store them, with what each binding admits; left out otherwise. */
+  audience_admission?: KnowledgeSourceAudienceAdmission | null;
   /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
   derivation?: KnowledgeSourceDerivation | null;
   /** The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null wh */
@@ -32791,8 +32865,11 @@ export interface WorkingMemoryAppendInput {
   block_key?: string;
   addition: string;
   separator?: string;
+  /** What an append that would pass the block's `char_limit` does: `error` (the default) refuses it with 422; `compact` archives the block's oldest text, leaves a po */
   on_overflow?: "error" | "compact";
+  /** One line on the text an overflowing append archives under `on_overflow: compact`, written after its pointer; empty (the default) takes the start of that text. */
   compact_summary?: string;
+  /** How long the text an overflowing append archives under `on_overflow: compact` stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by defaul */
   ttl_seconds?: number;
 }
 

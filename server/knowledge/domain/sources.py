@@ -35,6 +35,7 @@ from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import (
+    audience_admission,
     failures,
     recording_scope,
     revalidation,
@@ -42,6 +43,7 @@ from server.knowledge.domain import (
     source_probe_state,
 )
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING, NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
@@ -254,6 +256,13 @@ ISSUE_EVENTS_MIGRATION = 479
 # source's entry `not_rolling` and skips a removal's, and it shows a running clock as a
 # chat source's deletion date.
 TERMS_ATTESTATION_MIGRATION = 510
+# The migration whose build first mines a rolling source and keeps none of its decisions
+# under the provider's terms: the decision cascade keeps no confirmed, pinned or restored
+# decision for `rolling_expired`, and the governance pass stamps each decision mined from
+# a rolling copy before the copy's window ends. Mining is turned on for a rolling source
+# only once every live process runs it, since an older build's cascade keeps a confirmed
+# decision past the window.
+ROLLING_MINING_MIGRATION = 515
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -395,6 +404,8 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "rolling_mined",
+        "rolling_terms_spent",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
         "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
@@ -510,6 +521,10 @@ class KnowledgeSource:
     # when off, so a row without the key reads on. An assigned source's switch is its
     # controls' `mining_json`, never this field.
     mine_decisions: bool = True
+    # When an admin turned mining on for the source while it was rolling (ISO UTC), the
+    # one act that mines a rolling source; '' none, and once mining is turned off. Stored
+    # under MINING_ENABLED_AT in a native row's options only when set.
+    mining_enabled_at: str = ""
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
@@ -564,6 +579,14 @@ class KnowledgeSource:
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
     group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
+    # The bots a collection admin enrolled on the source, each bound to the group audiences
+    # it may read the source's per-item copies under (`audience_admission.Enrolment`); ()
+    # for none. Stored under AUDIENCE_ADMISSION in the row's options, a worker row's in its
+    # history bytes, only when set.
+    audience_admission: tuple[Enrolment, ...] = ()
+    # Whether the row's stored audience admission does not read, so it enrols no bot;
+    # never stored. A value written over it replaces it, `[]` included.
+    audience_admission_unread: bool = False
     # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
     # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
     # TENANT_KEY in a native row's options only when known. A connected source keeps its
@@ -1569,10 +1592,11 @@ def same_registration(row: KnowledgeSource, held: KnowledgeSource) -> KnowledgeS
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential and no `reads_as`
-    mapping, whose principals name people, and a crawl's selected addresses, approval and
-    registrant go with it: retirement needs none. Its tier stays, and its tier override,
-    an admin's reason, goes."""
+    """The inactive row a retired source leaves. It holds no credential, no `reads_as`
+    mapping, whose principals name people, and no audience admission, whose bindings name
+    their accountable people, and a crawl's selected addresses, approval and registrant go
+    with it: retirement needs none. Its tier stays, and its tier override, an admin's
+    reason, goes."""
     row = replace(
         src,
         active=False,
@@ -1581,14 +1605,39 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         pending_delete=pending_delete,
         reads_as={},
         reads_as_unread=False,
+        audience_admission=(),
+        audience_admission_unread=False,
         tier_override="",
     )
     history = src.worker_history
-    if history is not None and READS_AS in json_object(history.options_json):
-        options = with_option(history.options_json, READS_AS, {})
-        row = replace(row, worker_history=replace(history, options_json=options))
+    if history is not None:
+        options = history.options_json
+        for key, empty in ((READS_AS, {}), (AUDIENCE_ADMISSION, [])):
+            if key in json_object(options):
+                options = with_option(options, key, empty)
+        if options != history.options_json:
+            row = replace(row, worker_history=replace(history, options_json=options))
     if src.credential_mode == "crawl":
         row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
+    return row
+
+
+def accountable_forgotten(
+    src: KnowledgeSource, spellings: Collection[str]
+) -> KnowledgeSource | None:
+    """The row a user erasure leaves of `src` whose audience admission names one of the
+    lower-cased `spellings` as a binding's accountable person: `audience_admission.ERASED`
+    in their place, in the field and, for a worker row, in its history options; the
+    bindings stay and admit nothing. None when no binding names them."""
+    if not audience_admission.names_accountable(src.audience_admission, spellings):
+        return None
+    enrolments = audience_admission.accountable_erased(src.audience_admission, spellings)
+    row = replace(src, audience_admission=enrolments)
+    if (history := src.worker_history) is not None:
+        options = with_option(
+            history.options_json, AUDIENCE_ADMISSION, audience_admission.stored(enrolments)
+        )
+        row = replace(row, worker_history=replace(history, options_json=options))
     return row
 
 
@@ -2217,6 +2266,18 @@ def paused_option(options: Mapping[str, Any]) -> bool:
     """Whether a native row's stored options pause its sync: true alone does, so options
     that do not read pause nothing."""
     return options.get(PAUSED) is True
+
+
+# The key of a native source's stored options that records when an admin turned mining on
+# for it while it was rolling (`KnowledgeSource.mining_enabled_at`); written only when set,
+# and only once every live process runs ROLLING_MINING_MIGRATION.
+MINING_ENABLED_AT = "mining_enabled_at"
+
+
+def mining_enabled_option(options: Mapping[str, Any]) -> str:
+    """A native row's stored `MINING_ENABLED_AT`: an ISO time, else ''."""
+    value = options.get(MINING_ENABLED_AT)
+    return value if isinstance(value, str) else ""
 
 
 def takes_recheck(src: KnowledgeSource) -> bool:
@@ -2906,6 +2967,7 @@ __all__ = [
     "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
     "MAX_WORKSPACES",
+    "MINING_ENABLED_AT",
     "MIRRORED_ACCESS",
     "MIRROR_ACCESS",
     "NAMESPACE_ACCESS",
@@ -2939,6 +3001,7 @@ __all__ = [
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROLLING_MINING_MIGRATION",
     "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
@@ -2972,6 +3035,7 @@ __all__ = [
     "MappedSource",
     "WorkerSourceHistory",
     "access_rule",
+    "accountable_forgotten",
     "backfill_state_at",
     "blocked_reason",
     "changed_alone",
@@ -3019,6 +3083,7 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
+    "mining_enabled_option",
     "mirror_capable",
     "mirror_synced",
     "mirror_uri",

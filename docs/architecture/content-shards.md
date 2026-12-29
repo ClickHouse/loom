@@ -351,11 +351,13 @@ through it carries them, and none can be sent without them
 
 Only these reads send `ch.SHARD_KEYED_READ` as well: the read of the stored vectors a batch
 codes again (`vector_codes.vectors_of`), the reads of the lists and members of the groups it
-interns again for them (`access_groups.stored_groups`), and the read of a slice's marks a
-training makes (`vector_codes.marks`). The settings are 64 KiB cache segments and reads, one
-read task a key and the I/O pool's streams, so a miss reads only its keys' blocks, a granule
-in each part whose range brackets a key. Every other statement keeps the defaults, which read
-long ranges in fewer requests, other reads by key among them.
+interns again for them (`access_groups.stored_groups`), the read of a slice's marks a
+training makes (`vector_codes.marks`), and a search's read of its slices' plan and its
+rescoring ([the vector leg](#the-vector-leg)). The settings are 64 KiB cache segments and
+reads, one read task a key and the I/O pool's streams, so a miss reads only its keys'
+blocks, a granule in each part whose range brackets a key. Every other statement keeps the
+defaults, which read long ranges in fewer requests: other reads by key, and the recall
+check's scans ([the recall check](#the-recall-check)).
 
 ## Sealing
 
@@ -651,38 +653,51 @@ settle time after its end.
 A namespace's sweep walks its steps in term order and may span passes. A walk that held
 steps is followed by one through the term ranges of the steps it held, adjacent ones joined;
 past a few separate ranges they are joined into one from the first held term to the last.
-The sweep ends with a walk that holds nothing: the pass clears the mark with a row of the
-same key and `ins_time`, which hides the mark it read and leaves a later mark standing. The
-pass's cursor keeps each unfinished sweep's mark, its ranges still to read and the ranges
-its walk held, or only the mark for a walk through held steps over the whole term space; a
-mark written since starts the sweep over. A full cursor drops the walks through held steps
-first and the namespace the pass ended on last, and a dropped sweep starts over as a first
-walk. A pass killed between its last insert and the clear leaves the mark, and the next
-sweep finds nothing to correct. While writes land in every step's window, the namespace
-keeps its mark, each walk reads the steps again, and a key a written document holds stays
-uncorrected until the writes stop; the other keys' corrections are written at every walk.
+The sweep ends with a walk that holds nothing: the check of its last step clears the mark
+with a row of the same key and `ins_time`, which hides the mark it read and leaves a later
+mark standing. The pass's cursor keeps each unfinished sweep's mark, its ranges still to
+read and the ranges its walk held, or only the mark for a walk through held steps over the
+whole term space; a mark written since starts the sweep over. A full cursor drops the walks
+through held steps first and the namespace the pass ended on last, and a dropped sweep
+starts over as a first walk. A pass killed between its last insert and the clear leaves the
+mark, and the next sweep finds nothing to correct. While writes land in every step's window,
+the namespace keeps its mark, each walk reads the steps again, and a key a written document
+holds stays uncorrected until the writes stop; the other keys' corrections are written at
+every walk.
 
 Each pass starts after the namespace the previous pass ended on, so a namespace too large
 for one pass does not keep the others waiting. A step starts only while the time left after
-the settle wait covers twice the longest step so far, and its statements end within half of
-that time; a heavy term is read within its step, so the pass's length bounds the largest
-one. A namespace's plan, the read of its `term_df` sums and corpus postings that cuts its
-ranges, is sent under the same rule and gets the same half, and each statement of a step's
-check gets half of what the pass has left when it is sent; neither gets less than the read
-class's `ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows
-with a namespace is not cut at that bound in every pass, one that overruns its half fails
-its namespace and leaves the pass time for the others, and one sent late in a pass ends no
-sooner than it would outside one. A statement that fails stops that namespace's sweep for
-the pass, and the pass goes on with the next namespace. A pass that runs out of time in a
-first walk is followed by the next no later than
-`knowledge_content_recount_behind_interval_seconds` after it, even when a statement in it
-failed, as long as it moved a walk past a step. A walk through held steps does not bring the
-next pass sooner, and a pass reads such walks only after every first walk, since under
-steady writes a sooner read would hold their steps again. Any other pass with a failed
-statement, such as one whose every read or insert failed, is retried after
-`worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
-interval. Each pass reports the corrections it held back (`held`), the steps it held
-(`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
+the settle wait and the checks still to run covers twice the longest step so far, and twice
+the read class's `ch_timeout_read_s`, and its statements end within half of that time; a
+heavy term is read within its step, so the pass's length bounds the largest one. A
+namespace's plan, the read of its `term_df` sums and corpus postings that cuts its ranges,
+is sent under the same rule and gets the same half, and each statement of a step's check
+gets half of what the pass has left when it is sent; neither gets less than the read class's
+`ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows with a
+namespace is not cut at that bound in every pass, one that overruns its half fails its
+namespace and leaves the pass time for the others, and one sent late in a pass ends no
+sooner than it would outside one. The checks still to run are those of the steps waiting for
+theirs in a namespace that goes on and of the step about to start, each counted as long as
+the longest check the pass has run, its clear included; until the pass has run one, they
+count as nothing. A check starts only while the pass has as much time left as that longest
+check: one it has no time for is not run, its namespace stops, and a later pass reads that
+step again. Before a namespace's plan, the pass runs the checks that are due. So no step or
+plan is sent with less time than it has outside a supervised pass, a pass that runs out of
+time after it has run a check stops reading with time left for its checks and clears, only a
+check that runs longer than every check before it ends past the pass, and a namespace the
+pass stops at before its first step keeps its turn: the next pass starts at it. A pass with
+no time for its first namespace's first step, under twice `ch_timeout_read_s` after the
+settle wait, reads nothing and notes a failure. A statement that fails stops that
+namespace's sweep for the pass, and the pass goes on with the next namespace. A pass that
+runs out of time in a first walk, before one of its steps or one of their checks, is
+followed by the next no later than `knowledge_content_recount_behind_interval_seconds` after
+it, even when a statement in it failed, as long as it moved a walk past a step. A walk
+through held steps does not bring the next pass sooner, and a pass reads such walks only
+after every first walk, since under steady writes a sooner read would hold their steps
+again. Any other pass that notes a failure, such as one whose every read or insert failed,
+is retried after `worker_partial_retry_s`, doubled for each further failing pass in a row,
+up to the interval. Each pass reports the corrections it held back (`held`), the steps it
+held (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's
@@ -817,7 +832,10 @@ one a switch builds (`vector_lists.due`):
 - a space with no complete generation once its code rows pass `content_exhaustive_rows`;
 - a trained one once it holds `content_retrain_growth` times the rows its complete row
   records;
-- the serving model's once the recall check raised the slice's `probes` mark.
+- a trained one once the recall check raised its probes after its newest complete
+  generation's complete row, so a raise trains the space once. The raise is a `pass_marks`
+  row of the space's own model (`vector_codes.probes_pass`), so a raise measured under one
+  model never applies to another after a change of model.
 
 Of a space that is not due, the check deletes what a training that stopped or failed left,
 every generation but the newest complete one, under the training mark as step 1 below does:
@@ -848,11 +866,15 @@ A training builds generation g+1 after g, the newest complete one:
    centres, wins over it.
 4. A second re-list codes the rows that batches which read the generations before step 2
    landed during the first. The centre recompute sets g+1's centres, the complete row
-   records its lists and the rows trained on, and a raised `probes` mark is cleared. Then
-   g's centres are deleted, the send bound waited, and g's code rows deleted: a batch that
-   read the generations before the complete row or the centres' delete may still code into
-   g, and lands within the bound, so none codes into g after its rows' delete. The mark is
-   cleared once those deletes applied: a lightweight delete waits for its mutation.
+   records its lists and the rows trained on, and the space's probes mark, read after that
+   row, is cleared if the space's growth made the training due, so a raise written while it
+   ran, measured on g's lists, goes too. A training only a raise made due keeps the raise it
+   answered: a slice that misses at the probe table's probes would miss again at them with
+   new centres. It also keeps a raise written while it ran, as it keeps the one it answered.
+   Then g's centres are deleted, the send bound waited, and g's code rows deleted: a batch
+   that read the generations before the complete row or the centres' delete may still code
+   into g, and lands within the bound, so none codes into g after its rows' delete. The mark
+   is cleared once those deletes applied: a lightweight delete waits for its mutation.
 
 A search reads g until g+1's complete row lands and g+1 after it, one consistent set of
 centres and lists. A mark is live while its nonce still holds the bucket's lease
@@ -894,6 +916,147 @@ the default read settings; the read of the marks sends `ch.SHARD_KEYED_READ`. Th
 run under the housekeeping paths `knowledge.vector_training` and `knowledge.centre_recompute`
 of the governance journal ([governance journal](../reference/governance-journal.md)): no
 search reads the rows they remove.
+
+## The vector leg
+
+A search's vector leg runs one statement on each shard in scope over every slice of the
+scope the shard holds, on the warehouse's search service (`vector_codes.leg_sql`,
+`server/knowledge/app/vector_leg.py`). It reads `vector_codes`, `vector_centres` and
+`access_principal_groups`, and no table by key, so it keeps the default read settings.
+
+The statement finds each slice's newest complete generation from the complete rows of
+`vector_centres`. A slice with no complete generation scores every code row of list 0, and
+one at or below `content_exhaustive_rows` code rows every code row of its newest complete
+generation: the rows a training codes into its next generation are not read before its
+complete row lands. A larger slice ranks its newest complete generation's coarse centres by
+the query's dot product, takes the `coarse` best, and reads the code rows of the best
+`probes` lists among the fine centres under them. A centre is its newest row, so a recompute
+stopped between its insert and its delete reads the new centre. A code row's score is its
+code's score against the query's 4-bit words (`content_vectors.code_scores`).
+
+Each namespace is read under its serving model, so while a namespace of the shard changes
+model ([a change of model](#a-change-of-model)) one statement can score two models of
+different widths. A statement over more than one model scores each through a `multiIf` on
+the row's model and runs with `short_circuit_function_evaluation = 'force_enable'`: without
+it ClickHouse computes every model's dot product or code score on every row, and a row of
+another width fails the statement. A statement over one model keeps the default. The
+setting is sent beside the statement's text, not in a `SETTINGS` clause, which inside a
+subquery or a `WITH` item does not reach its expressions: a statement that composes the leg
+sends it for the whole.
+
+A slice's probes come from `content_probe_table` (`vector_lists.plan`): the probes a lone
+slice read whole takes at its list count, interpolated in log space and grown at the table's
+slope past its ends, times a factor for the caller's readable share of the slice times the
+request filter's estimated share, and a factor for the slices in scope, at most every list.
+The recall check's probes mark of the slice's serving model raises them. One keyed statement
+a shard reads what the plan needs (`vector_codes.slice_stats`): the lists of each slice's
+newest complete generation, that mark, and the bitmaps' counts of its code rows and of the
+caller's readable ones, both upper bounds ([bitmaps](#bitmaps)). Each shard's plan reads
+`content_probe_table` once and carries its `coarse` to that shard's statement.
+
+The caller's access is tested while the codes are scanned. Each namespace's readable bitmap
+is computed once in the statement: the OR of the caller's principals' rows under source 0,
+and under a source the request shows for a fetch-only group, with principal 0's rows in an
+ordinary namespace, less (`bitmapAndnot`) the `ALL` rows of each source the request
+withholds there (`AccessScope.withheld_sources`). A code row passes when its namespace's
+bitmap holds its group index (`bitmapContains`). In a mirror namespace principal 0's rows
+pass no one. The page's head check still decides each row: a code row carries no state.
+
+Each shard returns its best `vector_lists.shard_keep` candidates by code score, equal scores
+by key: twice `content_rescore_limit` over the shards, at least `content_rescore_round` and
+at most the limit. A shard that returns that many reports the last one's code score as its
+bound, which its rows not returned score at most. A statement continues below a candidate
+with `after`.
+
+The union of the shards' candidates is rescored by int8 in rounds of
+`content_rescore_round`, best code score first. Each round sends one statement to each shard
+holding any of its candidates, all at once, on the search service: it reads `vectors` by
+key, content version first, and returns the dot product of the query with each int8 vector
+times its scale, and the chunk's `hidden` flag and passage (`vector_codes.rescore`). A
+candidate whose vector is gone has no answer. After each round, a least-squares line of the
+rescored int8 scores on their code scores gives the best unrescored candidate's estimate:
+the line at its code score plus `content_rescore_margin` times the line's residual standard
+deviation. Rescoring stops once that estimate is below the 10th rescored score
+(`vector_lists.rescoring_done`), or at `content_rescore_limit` candidates. The best
+unrescored code score is the union's next one, or the bound of a shard whose returned
+candidates are all rescored, where that is higher. The margin is in deviations, so a code
+score is never compared with an int8 score.
+
+The leg and the rescoring carry the query's vector and words in their text, so both run with
+`LOG_TEXT_CUT`: the query log keeps neither.
+
+A probed list reads whole 256-row granules in each part of its partition, so small parts
+beside a partition's big one add granules to every list read. The forced merge
+(`vector_codes_merge.forced_merge`, run by the compaction pass) merges each `vector_codes`
+partition whose rows outside its largest part pass `content_codes_merge_share` into one part
+with `OPTIMIZE TABLE … PARTITION ID … FINAL`, on the writer service, one partition at a
+time. It starts none while a training mark of the shard is live, and none while a due
+partition merges on any replica. On ClickHouse Cloud `OPTIMIZE` returns before its merge
+lands, and the merge may not be listed yet, so after each `OPTIMIZE` the partitions are read
+again. When a partition it merged is due again, fewer rows outside its largest part than
+before the merge mean the merge landed and writers refilled it, and the run goes on to the
+next due partition; as many or more mean the merge may be in flight, and the run ends. The
+merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
+answering server alone only where it has no `default` cluster; any other failure, such as a
+replica that does not answer, ends the run with no merge.
+
+## The recall check
+
+The recall check (`server/knowledge/app/recall_check.py`) measures what probing costs a
+slice's searches, and raises a slice's probes where its searches miss. Each process samples
+the searches it serves by request id, hashed under a key of its own so that a caller cannot
+choose to be sampled: `content_recall_sample_share` of them, about 10 a shard a day at the
+search rate the design plans for. A sampled search offers each slice it probed
+(`recall_check.offer`); a slice read whole, a mirror namespace's slice and every slice of a
+search a mirror leg marked are not kept. A sample holds the slice's model and probes, the
+query's vector, the caller's access, the slice's rescored candidates and the search's 10th
+best rescored score over every slice. It stays in the process's memory and is never written;
+a process keeps at most `content_recall_pending` of them, and the slices past it are not
+checked.
+
+Off the request path, one at a time, the process ranks each sample's exact top 10 on the
+shard's search service: the best of the slice's `vectors` rows under its model whose code
+row the caller's bitmaps admit, as the leg tests them, by the query's int8 dot product. One
+statement (`vector_codes.truth_sql`) ranks the slice's best `content_recall_truth_rows` rows
+with a top-N sort and tests only those against the code rows the bitmaps admit, so its
+memory follows the rows it ranks and not the slice; its scan still reads every row of the
+slice, under a deadline of its own, `content_recall_truth_seconds`, since a search's read
+deadline is far shorter than a large slice's scan. A sample with fewer than 10 readable rows
+among those ranked, or past the deadline, is not counted, and a caller the bitmaps count no
+readable row for ranks nothing. It runs on `content_recall_truth_threads` threads, with the
+default read settings and `read_from_filesystem_cache_if_exists_otherwise_bypass_cache`, so
+it fills no filesystem cache, though the marks of the parts it reads load into the mark
+cache as any read's do, and with `LOG_TEXT_CUT`, since its text carries the query. Of those
+ten, the search's top 10 should have held each that scores at least its 10th best: a row
+that other slices' better rows kept out is not a miss of this slice
+(`vector_lists.recall_counts`). The process adds to the slice's `metering` rows of the hour,
+on the writer service, the sample (`recall_samples:<model>`), those rows
+(`recall_wanted:<model>`), the ones the search rescored (`recall_hits:<model>`) and the
+probes it read (`recall_probes:<model>`), under the slice's model, and nothing else. A
+sample that should have held none is not counted.
+
+The `content_recall` worker runs once a day under the Postgres authority, and at start. On
+each shard's writer service it reads each active slice's counts under each model of the last
+`content_recall_window_days`, those since that model's newest complete row and probes mark
+were last written (`vector_codes.recall_windows`), and judges only the window of the model
+the content directory names as the namespace's serving one. A slice with at least
+`content_recall_min_samples` samples whose recall@10, hits over wanted, is below
+`content_recall_floor` gets a probes mark of that model of its samples' mean probes times
+`content_recall_probe_growth`, rounded up and at most its lists
+(`vector_lists.raised_probes`). A slice whose samples already probed every list is not
+raised: more probes cannot find more there. A search probes at least that many of the
+slice's lists ([the vector leg](#the-vector-leg)) while that model serves, and the slice's
+next training check trains it again once ([training](#training)); the mark stays until a
+training its growth makes due clears it. A raise starts the model's window again, so a pass
+run twice raises once, and two runners at a handover of the workers lease ([background
+workers](failure-and-recovery.md#background-workers)) write the same mark, of which the
+slice keeps one. The worker writes nothing but the marks, which its next pass computes again
+from the counts. A suspended org's slices are left as they are.
+
+The samples bound which slices are judged. At about 10 samples a shard a day, a window holds
+about 300 a shard, so a slice with under about 1/15 of its shard's sampled probing searches
+gathers too few to be judged and keeps the probe table's probes; the pass counts those
+slices in its `unjudged` outcome.
 
 ## The content embedder
 

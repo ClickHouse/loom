@@ -1737,9 +1737,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, their reads_as
-    # mappings (the emails and group names a bot's labels read as), their tier overrides
-    # (`tier_override`: an admin's free-text reason and actor id), and a crawl's
-    # selected addresses, approval and registrant: configuration an admin wrote (ids,
+    # mappings (the emails and group names a bot's labels read as), their audience
+    # admissions (bots, groups, conversation ids and accountable people's login handles),
+    # their tier overrides (`tier_override`: an admin's free-text reason and actor id), and
+    # a crawl's selected addresses, approval and registrant: configuration an admin wrote (ids,
     # names, a filter's name fragment), and each source's controls (an assigned source's
     # first-run window among them: a day count, and the unfurl option: the hosts, limits
     # and key patterns an admin wrote), pending changes (values, change ids, counts and
@@ -1766,6 +1767,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         "loom.knowledge_source_cards",
         "loom.knowledge_source_unread",
     ),
+    # The accountable person of an audience binding a namespace admin stored in a source's
+    # options (a login handle): a user erasure writes `<erased>` in their place on every
+    # source of the org, and the binding stays and admits nothing; the live versions
+    # rewritten and the older ones that name them deleted, not counted.
+    "knowledge_sources.forget_accountable": ("loom.knowledge_sources",),
     # The requester of a source removal and the admins who wrote, confirmed or removed a
     # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`
     # deletes: blanked in a user erasure and counted again by the step itself.
@@ -1849,7 +1855,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # its staging table.
     "memory_chunk_vectors.drop": ("loom.memory_vector_state",),
     # The memory index's reset rows a user erasure writes around its delete of the memory
-    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`.
+    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`, and the
+    # `build/memory/derived` row of each target it reaches, whose recall reference and
+    # cursor are keys of the derived shadow's memories.
     "memory_copies.delete": ("loom.memory_vector_state",),
     # The same for each class with a shared graph table, whose `build` row's cursor and
     # recall sample are base rows' keys, which can encode a user id or an entity's text:
