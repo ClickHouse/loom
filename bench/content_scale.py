@@ -10,8 +10,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   in Q) and of the generator, the generator's calibration
                                   and check, and the vector-growth section of a rung's
                                   results: the shared-slope fits; no server. Its points go
-                                  to F's .npz. With each real row's document in D, V
-                                  holding the held-out rows alone, the generator's
+                                  to F's .npz. With D, each real row's document, and V
+                                  holding only the held-out rows, the generator's
                                   filtered check too
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
@@ -283,10 +283,11 @@ def rig(args: argparse.Namespace) -> int:
     if filtered:
         out["filtered_check"] = [asdict(c) for c in filtered]
     Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
-    tied = {"spec": asdict(spec)}
+    rig_meta = {"rung": "rig"}
+    generator_meta = {**rig_meta, "spec": asdict(spec)}
     save_points(
         points_path(args.out),
-        [(p, {"rung": "rig", **(tied if p.source == fits.GENERATOR else {})}) for p in points],
+        [(p, generator_meta if p.source == fits.GENERATOR else rig_meta) for p in points],
     )
     print(json.dumps(out["vector_growth"], indent=2))
     return 0
@@ -337,8 +338,9 @@ def growth(args: argparse.Namespace) -> int:
     found = [pm for path in args.points for pm in load_points(path)]
     rig_out = json.loads(Path(args.rig).read_text()) if args.rig else {}
     # The rig's checks and the slope check count for the generator at the rig's spec alone.
-    specs = [m.get("spec") for p, m in found if p.source == fits.GENERATOR]
-    if args.rig and any(s != rig_out["spec"] for s in specs):
+    if args.rig and any(
+        m.get("spec") != rig_out["spec"] for p, m in found if p.source == fits.GENERATOR
+    ):
         raise SystemExit(f"generator points of another spec than {args.rig}'s")
     checks = rig_out.get("generator_check", [])
     passed = bool(checks) and all(c["verdict"] == "pass" for c in checks)

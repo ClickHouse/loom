@@ -263,7 +263,7 @@ class Source:
     name: str
     queries: list[corpus.Query]
     batches: Callable[[Wanted], Iterator[Batch]]
-    spec: dict[str, Any] | None = None
+    spec: corpus.Spec | None = None
 
 
 async def _drawn(docs: list[corpus.Document]) -> list[corpus.Document]:
@@ -277,7 +277,7 @@ def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> S
                 chunks = [(d.index, list(d.texts)) for d in kept]
                 yield Batch(chunks, functools.partial(_drawn, kept))
 
-    return Source(fits.GENERATOR, corpus.queries(spec, count), batches, asdict(spec))
+    return Source(fits.GENERATOR, corpus.queries(spec, count), batches, spec)
 
 
 def texts(path: Path) -> Iterator[tuple[int, str]]:
@@ -768,7 +768,7 @@ async def growth_point(run: Run, n: int) -> None:
         "parts": await slices.parts(search, entry.ns_id),
     }
     if run.source.spec is not None:
-        meta["spec"] = run.source.spec
+        meta["spec"] = asdict(run.source.spec)
     run.points.append((fits.Point(run.source.name, float(n), records), meta))
     run.keep(run.points)
     run.results["checkpoints"] = [m for _, m in run.points]
