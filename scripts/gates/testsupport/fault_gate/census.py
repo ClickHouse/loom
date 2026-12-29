@@ -455,12 +455,19 @@ MECHANISMS: tuple[Mechanism, ...] = (
                 "a held document outlives its erasure until the hold's release",
                 ("held_keys", "hold_waits"),
             ),
-            (
-                "content-erasure-scopes",
-                "an erased version's rows leave every content table",
-                ("pass_marks", "pass_sets"),
-            ),
         )
+    ),
+    # The masking and compaction passes, whose cases (cases.PLAN) land with the content
+    # profile.
+    Mechanism(
+        name="content masking and compaction passes",
+        protects="an erased version's rows leave every content table",
+        code=("server/erasure/app/content_masking.py", "server/erasure/app/content_compaction.py"),
+        tests=(),
+        cases={},
+        shard_tables=("pass_marks", "pass_sets"),
+        workers=("content_masking", "content_compaction"),
+        owner="content-erasure-scopes",
     ),
 )
 

@@ -581,9 +581,9 @@ async def hand_back(org: str, namespace: str, bucket: int) -> None:
 
 @contextlib.asynccontextmanager
 async def operation_leases(
-    org: str, namespace: str, buckets: int
+    org: str, namespace: str, buckets: Iterable[int]
 ) -> AsyncIterator[list[leases.RowLease]]:
-    """The leases of `namespace`'s first `buckets` buckets, all taken at once for an
+    """The leases of `buckets` of `namespace`, in their order, all taken at once for an
     operation (`take_for_operation`), so it waits for its slowest take alone, and handed
     back when the block ends. Every take ends before any failure is raised, so each lease
     taken is handed back."""
@@ -595,7 +595,7 @@ async def operation_leases(
         return lease
 
     try:
-        found = await asyncio.gather(*map(take_one, range(buckets)), return_exceptions=True)
+        found = await asyncio.gather(*map(take_one, buckets), return_exceptions=True)
         _raise_first(found)
         yield [f for f in found if isinstance(f, leases.RowLease)]
     finally:
@@ -629,7 +629,7 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
             # close's too.
             await _sends_over(stopped)
 
-    async with operation_leases(org, namespace, entry.writer_buckets) as held:
+    async with operation_leases(org, namespace, range(entry.writer_buckets)) as held:
         # Every close ends before a lease is handed back, a failed one's included.
         closes = map(close, range(entry.writer_buckets), held)
         _raise_first(await asyncio.gather(*closes, return_exceptions=True))
