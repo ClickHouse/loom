@@ -207,3 +207,22 @@ def test_redirected_tables_and_hidden_builtins_are_not_evidence(
     assert local and not local.shortlist(
         _ASK.replace("null values", "booleans"), expected_commit=_REV
     )
+
+
+def test_an_escaped_surrogate_in_a_literal_does_not_break_source_lookup() -> None:
+    files = {**_SOURCE, _TABLE: _SOURCE[_TABLE].replace("'weight_kg'", r"'weight_kg\ud800'")}
+    local = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(_ASK, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("name", ["isinstance", "bool", "int"])
+def test_a_write_to_the_helper_module_can_shadow_a_builtin(name: str) -> None:
+    files = {
+        **_SOURCE,
+        _IMPL: _SOURCE[_IMPL].replace("amount is None", "isinstance(amount, bool)"),
+        _TABLE: _SOURCE[_TABLE].replace("class Parcel:", f"convert.{name} = str\nclass Parcel:"),
+    }
+    local = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(
+        _ASK.replace("null values", "booleans"), expected_commit=_REV
+    )

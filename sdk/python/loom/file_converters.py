@@ -218,6 +218,9 @@ def _tables(cls: ast.ClassDef) -> Iterator[tuple[str, str, str, str]]:
         if len(set(keys)) != len(values.keys) or "*" in names:
             continue
         for key, ref in zip(keys, values.values, strict=True):
+            # Parsed literals may include escaped surrogates even in an ASCII file.
+            if not key.isascii() or not key.isidentifier() or len(key) > 128:
+                continue
             match ref:
                 case ast.Attribute(ast.Name(module), name) if module not in names:
                     yield table, key, module, name
@@ -320,6 +323,8 @@ def entries(
     if not any(name in helpers for *_, name in references):
         return ()
     writes = {word for path in paths for word in _writes(trees[path])}
+    if not writes.isdisjoint(_BUILTINS):
+        return ()
     writes.update(word for path in paths for word in _updates(trees[path]))
     exports = cache(package_names)
     out = []
