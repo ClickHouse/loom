@@ -159,9 +159,9 @@ _POSTGRES_ENV: dict[str, str] = {
     "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
     "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
     "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
-    # Each entry checked for conflicts ranks its namespace's vectors, about 36 ms of CPU. The
-    # preload's small calls would have every entry checked, 75 minutes on a runner. The
-    # writers' calls have three entries, all checked.
+    # Each entry checked for conflicts ranks its namespace's vectors. The preload's small
+    # calls would have every entry checked, 75 minutes on a runner. The writers' calls have
+    # three entries, all checked.
     "LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES": "10",
 }
 # The profiles in which a search document can follow its write's answer.

@@ -1804,7 +1804,10 @@ find, and every written text carries a sentinel naming its org and its write.
 
 The preload writes each org's memories, documents and turns, and a write of each kind in
 every scope erased while a fault holds; one the server refuses for its content, or that no
-server takes for two minutes, fails the run. Then the writers and the readers send a request
+server takes for two minutes, fails the run. Under the Postgres authority the servers check
+the first ten entries of a bulk call for conflicts and store the rest unchecked
+(`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`), since that check ranks the namespace's vectors for
+each entry and would take most of the preload's time. Then the writers and the readers send a request
 a second each over the four orgs, beside a search for the erased text of each erasure
 completed so far, about once a second. The four CPUs of the runner answer that while the
 workers run: past what they answer, the servers refuse most writes and the checks below have
