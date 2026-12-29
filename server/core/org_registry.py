@@ -703,8 +703,10 @@ def fenced(org: str) -> bool:
 def pg_unfenced_sql(column: str) -> str:
     """A cell-wide sweep's term that leaves out the orgs a move lists in a state that
     refuses work (`org_move.REFUSES_WORK`): there the store's fence would fail the sweep's
-    whole statement on one of their rows. `column` is qualified by its table or alias, so
-    the term cannot read it as the tenancy row's own `org`."""
+    whole statement on one of their rows. A sweep that reads its rows before it deletes them
+    puts the term in both statements: an org fenced between the two would fail the delete.
+    `column` is qualified by its table or alias, so the term cannot read it as the tenancy
+    row's own `org`."""
     if "." not in column:
         raise ValueError(f"a qualified column, not {column!r}")
     states = org_move.sql_list(org_move.REFUSES_WORK)

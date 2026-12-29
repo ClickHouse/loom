@@ -482,6 +482,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "calls no model",
     "bench.documents_scale_load": "judges each load entry's rates, latencies and errors "
     "against fixed bars; calls no model",
+    "bench.documents_scale_observed:judge_recheck": "judges the recheck arm's calls, added "
+    "latency, clamps and dropped items; calls no model",
     "bench.documents_scale_remedy": "judges each cell's p95, with the served overhead added, "
     "and its recall@10 against fixed bars; calls no model",
     "bench.goal_records": "reads stored run records and their judged labels; calls no model",

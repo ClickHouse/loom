@@ -66,6 +66,7 @@ class Command:
                 "org": "acme",
                 "namespace": "handbook",
                 "token_file": str(token),
+                "session_protection_dir": str(tmp_path / "session-protection"),
             },
             "platform": {"adapter": "testing"},
             "store": store,

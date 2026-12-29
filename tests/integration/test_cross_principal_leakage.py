@@ -43,6 +43,7 @@ import functools
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -22596,9 +22597,10 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
 
     org, tag = unique_org("leak-listed-names"), uuid.uuid4().hex[:6]
     first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
-    # As many names as the conversations leg reads beside the first under the limit the
-    # deployment holds for the test, so that limit leaves the last one unread.
-    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit)]
+    # One more name than the conversations leg reads beside the first under the limit the
+    # deployment holds for the test, so that limit leaves the last of them and `later`
+    # unread.
+    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit + 1)]
     admin = mint_test_token(
         org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
     )
@@ -22638,10 +22640,15 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
             bound = unread(out)[0] == "partial"
             return out if out["knowledge"]["results"] and follows and bound else None
 
-        answer = await eventually(listed, max_wait=30, description="a page of next documents")
+        answer = await eventually(
+            listed, max_wait=30, description="a page of next documents under the lowered limit"
+        )
         state, reason, names = unread(answer)
         assert (state, reason) == ("partial", "fanout_limit") and names, answer["coverage"]
         assert later in names
+        # The name the limit left unread that the caller reads after the revoke.
+        kept = [name for name in names if name != later]
+        assert kept == [between[-1]], answer["coverage"]
         # In the view that names every namespace, as the first answer was asked.
         follow = {**answer["knowledge"]["cut"]["next"]["arguments"], "coverage": "full"}
         before = await pages._page(http, "search.query", follow)
@@ -22655,8 +22662,7 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
         await eventually(refused, max_wait=30, description="the revoke is read")
         page = await pages._page(http, "search.query", follow)
     assert "abstain_code" not in page
-    still = [name for name in names if name != later] or None
-    assert unread(page) == (state, reason, still), page["coverage"]
+    assert unread(page) == (state, reason, kept), page["coverage"]
     assert page["coverage"]["complete"] is False
     assert later not in json.dumps(page)
     assert page["knowledge"]["results"]
@@ -29437,7 +29443,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     from server.knowledge.domain import content_postings as postings
     from server.knowledge.domain.content_postings import Chunk
     from server.knowledge.domain.hidden_text import ChunkMark
-    from server.knowledge.store import content_postings as store
+    from server.knowledge.store import content_search as search_store
     from tests.integration import _content_documents as documents
 
     # The refresh writes, and the planner reads, the cell's term statistics.
@@ -29458,7 +29464,9 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     async def summed() -> postings.Summed:
         await _content_shards.refresh_term_stats([shard])
         content_bm25.reset_cache()
-        scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+        scope = await content_bm25.scope_stats(
+            a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf
+        )
         return postings.summed(scope, terms)
 
     before = await summed()
@@ -29474,18 +29482,18 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     assert after == before
     # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
     monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
-    scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+    scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf)
     plan = content_bm25.lexical_plan(scope, terms, 1.0)
     assert plan.summed == after
-    sql, params = content_bm25.leg_statement(
-        a.org_id, [a.ns_id], plan, store.readable_groups({a.ns_id: [0]})
-    )
-    hits = await store.leg(c, sql, params)
-    assert {h.group_index for h in hits} == {0}
-    keys = {h.doc_key8: h for h in hits}
+    # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
+    params: dict[str, Any] = {"org_id": a.org_id, "rg": [0]}
+    arm = search_store.lexical_sql(params, [a.ns_id], plan.reads, after.idfs, after.avgdl, 200)
+    rows = await c.query_all(f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params)
+    assert {int(r["group_index"]) for r in rows} == {0}
+    keys = {int(r["doc_key8"]): r for r in rows}
     assert postings.doc_key8(documents.doc_key("listed")) not in keys
     # A hidden chunk's hit says so, for the page to withhold.
-    assert keys[postings.doc_key8(documents.doc_key("hidden"))].hidden == 1
+    assert int(keys[postings.doc_key8(documents.doc_key("hidden"))]["hidden"]) == 1
     content_bm25.reset_cache()
 
 

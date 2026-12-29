@@ -35,7 +35,8 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 Outcome = Literal["granted", "expired", "not_given", "unreachable", "unavailable"]
 
-# The status and the one sentence of each outcome's page. The page never says
+# The status and the one sentence of each outcome's page; `{sources_word}` is the sources
+# command's word (`ui.commands.sources`), the way to a fresh link. The page never says
 # "connected": the app keeps that word for a person's own account on a source.
 _PAGES: dict[Outcome, tuple[int, str]] = {
     "granted": (
@@ -43,7 +44,11 @@ _PAGES: dict[Outcome, tuple[int, str]] = {
         "Done. The app can now read as you in your direct messages with it. "
         "You can close this tab and ask again.",
     ),
-    "expired": (400, "This link has expired."),
+    "expired": (
+        400,
+        'This link has expired. Send "{sources_word}" to the app in a direct message for a '
+        "new link.",
+    ),
     "not_given": (400, "Permission was not given. The app still cannot read as you."),
     "unreachable": (503, "Loom is not reachable; try the link again in a minute."),
     "unavailable": (503, "The app could not finish this; try the link again in a minute."),
@@ -64,9 +69,9 @@ _HEADERS = [
 _QUERY_MAX = 4096
 
 
-def page_text(outcome: Outcome) -> str:
-    """The one sentence of the page for `outcome`."""
-    return _PAGES[outcome][1]
+def page_text(cfg: ChatAppConfig, outcome: Outcome) -> str:
+    """The one sentence of the page for `outcome`, with the configured sources word."""
+    return _PAGES[outcome][1].replace("{sources_word}", cfg.ui.commands.sources)
 
 
 def app(cfg: ChatAppConfig, store: Store, agent: loom.Agent) -> ASGIApp:
@@ -133,7 +138,7 @@ def app(cfg: ChatAppConfig, store: Store, agent: loom.Agent) -> ASGIApp:
             logs.warning("delegation_callback", outcome=outcome, error=error)
         else:
             logs.info("delegation_callback", outcome=outcome)
-        await _answer(send, _PAGES[outcome][0], page_text(outcome))
+        await _answer(send, _PAGES[outcome][0], page_text(cfg, outcome))
 
     return callback
 

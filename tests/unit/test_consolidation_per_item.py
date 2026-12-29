@@ -34,7 +34,11 @@ async def test_the_candidates_are_read_under_the_per_item_mode_none(
 
     class Client:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{"memory_id": "m1", "value": "v", "n": 0}]
+            if "FROM loom.conflict_allowlist" in sql or "AS peer_hash" in sql:
+                return []
+            return [
+                {"memory_id": "m1", "memory_key": "k", "content_sha256": "h", "value": "v", "n": 0}
+            ]
 
     async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return rows

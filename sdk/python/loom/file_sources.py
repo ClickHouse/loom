@@ -21,11 +21,15 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_call_values,
     file_checked_arguments,
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_converters,
+    file_decoder_pairs,
     file_encoders,
+    file_factory_defaults,
     file_field_writes,
     file_generators,
     file_java_conditions,
@@ -34,6 +38,7 @@ from loom import (
     file_paired_columns,
     file_paired_inputs,
     file_path_builders,
+    file_result_uses,
     file_rust_conditions,
     file_rust_reports,
     file_scoped_pairs,
@@ -69,7 +74,7 @@ from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
 from loom.file_filters import filter_request
-from loom.file_handoffs import Calls, can_pair, handoffs, pair_paths
+from loom.file_handoffs import Calls, can_pair, handoffs, pair_paths, result_link
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import (
@@ -808,6 +813,12 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | Non
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_converters.request(catalog, query, _terms):
+        return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
+    if (factory := file_factory_defaults.paths(catalog, query)) is not None:
+        return bool(
+            factory and all(p.endswith(".py") for p in paths) and _locations(query, factory)
+        )
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
@@ -864,6 +875,12 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
+        return bool(decode)
+    if values := file_call_values.request(query):
+        return all(p.endswith(".py") for p in paths) and any(
+            values.candidate(link) for link in catalog._links
+        )
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
         return bool(checked)
     if (component := file_optional_components.paths(catalog, query)) is not None:
@@ -1233,9 +1250,12 @@ def source_catalog(
         _handlers=file_class_handlers.sites(python_files, trees, branch_index.direct),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
+        _decoders=file_decoder_pairs.sites(catalog, python_files, trees),
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
+        _converters=file_converters.entries(catalog, python_files, trees, _terms),
+        _factory_defaults=file_factory_defaults.defaults(catalog, python_files, trees),
         _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
@@ -1329,6 +1349,11 @@ class _Match:
     score: float
     lead: float
     supported: bool
+
+
+class _ResultPreview(NamedTuple):
+    request: file_result_uses.Request
+    endpoints: tuple[tuple[str, str, int, int], ...]
 
 
 class _Pair(NamedTuple):
@@ -1618,7 +1643,7 @@ class _Reported(NamedTuple):
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | _Reported | None:
+) -> _Pair | Behavior | Members | _Reported | _ResultPreview | None:
     if (
         len(query) > 256
         or org != catalog.org
@@ -1629,6 +1654,29 @@ def _preview_request(
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
+    if file_result_uses.asks_about_result(query, _terms):
+        request = file_result_uses.request(query, _terms)
+        rows = preview["results"][:2]
+        if (
+            not isinstance(request, file_result_uses.Request)
+            or len(rows) != 2
+            or not can_pair(catalog, query, _terms)
+        ):
+            return None
+        if any(
+            row.get("via") != "both"
+            or row.get("kind") not in ("method", "function")
+            or row["path"] not in files
+            for row in rows
+        ):
+            return None
+        return _ResultPreview(
+            request,
+            tuple(
+                (row["path"], files[row["path"]], row["start_line"], row["end_line"])
+                for row in rows
+            ),
+        )
     prior: _Pair | Behavior | None = None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
@@ -1660,8 +1708,10 @@ def check_classes(
         or preview["as_of"]["commit"] != catalog.commit
     ):
         return False
-    return catalog._missing_class(query, paths) or (
-        method_roles(source_command(query, catalog._owners), preview) is not None
+    return (
+        file_result_uses.asks_about_result(query, _terms)
+        or catalog._missing_class(query, paths)
+        or (method_roles(source_command(query, catalog._owners), preview) is not None)
     )
 
 
@@ -1777,8 +1827,11 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
+    _decoders: tuple[file_decoder_pairs.Site, ...] = field(repr=False)
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
+    _converters: tuple[file_converters.Entry, ...] = field(repr=False)
+    _factory_defaults: frozenset[file_factory_defaults.Default] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
@@ -2156,8 +2209,19 @@ class SourceCatalog:
         )
 
     def _confirm_request(
-        self, query: str, request: _Pair | Behavior | Members | _Reported
+        self, query: str, request: _Pair | Behavior | Members | _Reported | _ResultPreview
     ) -> tuple[str, ...]:
+        if isinstance(request, _ResultPreview):
+            link = result_link(request.request, self._handoffs, _terms)
+            if not link:
+                return ()
+            expected = {
+                (row.path, row.qualified.replace("::", "."), row.start, row.end)
+                for row in (link.caller, link.target)
+            }
+            if set(request.endpoints) != expected:
+                return ()
+            return _locations(query, tuple(row[0] for row in request.endpoints))
         if isinstance(request, _Reported):
             paths = request.owners.paths(self._branches.scoped)
             if paths or not request.prior:
@@ -2244,6 +2308,20 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
+            return decode
+        if values := file_call_values.request(query):
+            return file_call_values.paths(query, values, self._handoffs.routes)
+        if file_result_uses.asks_about_result(query, _terms):
+            if not isinstance(file_result_uses.request(query, _terms), file_result_uses.Request):
+                return ()
+            return pair_paths(query, self._handoffs, _terms)
+        if converter := file_converters.request(self.catalog, query, _terms):
+            return _locations(query, file_converters.locate(converter, self._converters))
+        if (
+            factory := file_factory_defaults.paths(self.catalog, query, self._factory_defaults)
+        ) is not None:
+            return _locations(query, factory)
         if self._generators and (forward := file_generators.request(query, _terms)):
             if (paths := forward.paths(self._generators)) is not None:
                 return _locations(query, paths)

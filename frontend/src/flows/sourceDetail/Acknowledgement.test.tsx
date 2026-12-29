@@ -21,14 +21,24 @@ const WIDE: AccessRule = {
   acknowledgement: "ok",
 };
 
-function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn()) {
+function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), worker = false) {
   render(
     <MetaList>
-      <Acknowledgement org="acme" namespace="docs" name="handbook" rule={rule} admin={admin} onRenewed={onRenewed} />
+      <Acknowledgement
+        org="acme"
+        namespace="docs"
+        name="handbook"
+        rule={rule}
+        admin={admin}
+        worker={worker}
+        onRenewed={onRenewed}
+      />
     </MetaList>,
   );
   return onRenewed;
 }
+
+const DUE = "2026-12-20T08:00:00Z";
 
 afterEach(() => {
   cleanup();
@@ -68,6 +78,62 @@ describe("Acknowledgement", () => {
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "declaration_due" }, true);
     expect(screen.getByText(DECLARATION_DUE)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+  });
+
+  // Fails when a due source hides its deadline from a reader, shows a banner with no
+  // deadline to tell, or a withheld one serves no banner to a reader or offers a Renew
+  // that cannot lift a missing declaration.
+  it("names the deadline in a banner every reader sees, before and past it", () => {
+    const due: AccessRule = { ...WIDE, acknowledged_at: null, acknowledgement: "ack_due", acknowledgement_due_at: DUE };
+    card(due, true);
+    expect(screen.getByText(`Not acknowledged · due by ${listTimeTitle(DUE)}`)).toBeInTheDocument();
+    cleanup();
+    card(due, false);
+    expect(
+      screen.getByText(
+        `Acknowledgement due by ${listTimeTitle(DUE)}: from then it serves nothing until an admin renews its acknowledgement.`,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    card({ ...due, acknowledgement: "declaration_due" }, false, vi.fn(), true);
+    expect(
+      screen.getByText(
+        `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its upstream rights are declared in Edit assignment.`,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    // A due source with no deadline yet serves on: a reader is told nothing.
+    card({ ...due, acknowledgement_due_at: null }, false);
+    expect(screen.queryByText("Acknowledgement")).toBeNull();
+    cleanup();
+    card({ ...WIDE, acknowledged_at: null, acknowledgement: "withheld", acknowledgement_due_at: DUE }, false);
+    expect(
+      screen.getByText(
+        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until an admin renews its acknowledgement.`,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+    cleanup();
+    const withheld: AccessRule = { ...WIDE, acknowledgement: "withheld", acknowledgement_due_at: DUE };
+    card(withheld, true);
+    expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
+    cleanup();
+    card({ ...withheld, upstream_rights: null }, true, vi.fn(), true);
+    expect(screen.getByText(/until its upstream rights are declared in Edit assignment/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+  });
+
+  // Fails when a worker source's declaration is not shown with who made it and when, or
+  // names someone when the audit row that names them could not be read.
+  it("shows a worker source's declaration, who made it and when", () => {
+    const declared: AccessRule = { ...WIDE, upstream_rights: "none", upstream_rights_at: AT };
+    card({ ...declared, upstream_rights_by: "ana@example.com" }, false, vi.fn(), true);
+    expect(
+      screen.getByText(`Upstream rights: not restricted per item, declared by ana@example.com ${listTimeTitle(AT)}`),
+    ).toBeInTheDocument();
+    cleanup();
+    card({ ...declared, upstream_rights: "per_item" }, false, vi.fn(), true);
+    expect(screen.getByText(`Upstream rights: restricted per item, declared ${listTimeTitle(AT)}`)).toBeInTheDocument();
   });
 
   // Fails when a source a public grant opens reads as if its count bounded who reads it.
