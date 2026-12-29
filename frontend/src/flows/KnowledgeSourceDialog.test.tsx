@@ -478,7 +478,7 @@ describe("AddSourceDialog", () => {
     const chips = within(screen.getByRole("group", { name: "Add a file type" }));
     const every = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html";
     expect(all).toHaveAccessibleDescription(
-      "Images, archives and other files with no readable text are never pulled; audio and video only when named.",
+      "Files of any other type, such as images, archives and .doc files, are never pulled; audio and video only when named.",
     );
     // The four defaults are some of the readable types.
     expect(all).toBePartiallyChecked();
@@ -501,7 +501,7 @@ describe("AddSourceDialog", () => {
       },
     });
 
-    // Unticked, the field holds the defaults, never nothing.
+    // Unticked, the field holds what it held at the tick: here the defaults.
     fireEvent.click(all);
     expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
     expect(field).not.toHaveAttribute("aria-invalid");
@@ -517,6 +517,39 @@ describe("AddSourceDialog", () => {
     expect(all).toBeChecked();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when unticking drops the types the admin named before the tick, or puts back an
+  // earlier field after the field stopped naming every readable type.
+  it("unticked, All readable file types puts back the admin's own types while the tick holds", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All readable file types" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    const every = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html";
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(all);
+    expect(field).toHaveValue(every);
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.pdf");
+
+    // Audio added after the tick stays when the earlier types come back.
+    fireEvent.click(all);
+    fireEvent.click(chips.getByRole("button", { name: "Add *.mp3" }));
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.pdf, *.mp3");
+
+    // Once the field stops naming every readable type, the earlier field is gone: a later
+    // untick gives the defaults.
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(all);
+    fireEvent.change(field, { target: { value: every.replace(", *.html", "") } });
+    expect(all).toBePartiallyChecked();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.html" }));
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
   });
 
   it("shows All readable file types beside pasted Drive links too", () => {

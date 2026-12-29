@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
@@ -94,19 +94,27 @@ const FILE_TYPES_HELP =
   "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
 const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
 const USE_DEFAULT_FILE_TYPES = "Use the default file types";
-/** The checkbox that names every type with readable text, and what it says under it. */
+/** The checkbox that names every type Loom reads as a document, and what it says under it:
+ *  the server lists Drive by these types alone, so a .doc file is never pulled either. */
 const ALL_READABLE_LABEL = "All readable file types";
 const ALL_READABLE_HELP =
-  "Images, archives and other files with no readable text are never pulled; audio and video only when named.";
+  "Files of any other type, such as images, archives and .doc files, are never pulled; audio and video only when named.";
 
 /** A Drive source's file types: patterns typed in one field, a checkbox that names every
- *  readable type or puts the defaults back, each type Loom reads as a chip that adds its
- *  pattern, and the action that puts the default types back. */
+ *  readable type or puts back what the field held, each type Loom reads as a chip that adds
+ *  its pattern, and the action that puts the default types back. */
 function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
   const media = mediaKindsNotice(named);
+  const all = allReadableChecked(form.fileTypes);
+  // The field as it stood when All readable file types was ticked, which unticking puts
+  // back; "" once the field stops naming every readable type, as the tick no longer holds.
+  const beforeAll = useRef("");
+  useEffect(() => {
+    if (all !== true) beforeAll.current = "";
+  }, [all]);
   return (
     <div>
       <TextField
@@ -139,8 +147,11 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
         <Checkbox
           id="ksrc-file-types-all"
           label={ALL_READABLE_LABEL}
-          checked={allReadableChecked(form.fileTypes)}
-          onCheckedChange={() => set("fileTypes", pressAllReadable(form.fileTypes))}
+          checked={all}
+          onCheckedChange={() => {
+            if (all !== true) beforeAll.current = form.fileTypes;
+            set("fileTypes", pressAllReadable(form.fileTypes, beforeAll.current));
+          }}
           aria-describedby="ksrc-file-types-all-help"
         />
         <p id="ksrc-file-types-all-help" className="mt-1 text-xs text-text-muted">
