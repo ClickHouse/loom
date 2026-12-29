@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
-from tests.unit.test_sdk_file_handoffs import _check
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
 
 _PAIR = ("lib/message.py", "lib/convert.py")
 _SOURCE = {
@@ -181,3 +183,50 @@ def test_restoring_a_packet_does_not_override_the_decoder() -> None:
 def test_attribute_hooks_cannot_replace_the_property_result() -> None:
     extra = "    def __getattribute__(self, key): return other\n"
     _check({**_SOURCE, _PAIR[0]: _SOURCE[_PAIR[0]] + extra}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "    encoding = 'latin-1'\n",
+        "    @property\n    def encoding(self): return 'latin-1'\n",
+        "    def __init__(self): self.encoding = 'latin-1'\n",
+    ],
+)
+def test_an_unreachable_fallback_cannot_explain_the_report(replacement: str) -> None:
+    sources = {**_SOURCE, _PAIR[0]: _SOURCE[_PAIR[0]] + replacement}
+    _check(sources, _REPORT + _QUERY, (), links=_LINKS)
+
+
+def test_the_empty_cache_cannot_be_the_input_or_already_initialized() -> None:
+    sources = _cached()
+    text = sources[_PAIR[0]]
+    for altered in (
+        text.replace("self.data", "self._saved"),
+        text + "    def __init__(self): self._saved='ready'\n",
+    ):
+        _check({**sources, _PAIR[0]: altered}, _QUERY, (), links=_LINKS)
+
+
+def test_invalid_codec_literal_does_not_prevent_other_catalog_reads() -> None:
+    text = _SOURCE[_PAIR[0]].replace("utf-8", r"\udcff")
+    _check({**_SOURCE, _PAIR[0]: text}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("role", ["caller", "target"])
+def test_an_extra_span_cannot_supply_an_unlinked_method(role: str) -> None:
+    catalog = _catalog(_SOURCE, links=_LINKS)
+    links = list(catalog._links)
+    row = links[2].caller if role == "caller" else links[2].target
+    changed = replace(row, start=row.start + 1)
+    links[2] = (
+        replace(links[2], caller=changed) if role == "caller" else replace(links[2], target=changed)
+    )
+    table = dict(catalog._owners)
+    table[row.name] = (*table[row.name], changed)
+    altered = replace(catalog, _owners=table, _links=tuple(links))
+    eager = altered.with_sources(_SOURCE, expected_commit=_REV)
+    lazy = altered.defer_sources(lambda rev, paths: _SOURCE, expected_commit=_REV)
+    assert eager and lazy
+    for target in (eager, lazy):
+        assert not target.shortlist(_QUERY, expected_commit=_REV)

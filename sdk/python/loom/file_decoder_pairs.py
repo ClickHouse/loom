@@ -14,7 +14,7 @@ from loom.file_keyed_records import replacements
 from loom.file_lookups import _body, _params
 from loom.file_selection import _locations
 from loom.file_string_parts import _writes
-from loom.file_validators import _bindings, _digest
+from loom.file_validators import _bindings, _digest, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
@@ -101,17 +101,50 @@ def _candidates(
     candidates = file_subjects._candidates(
         catalog, lambda edge: (edge.caller, edge.target.path, edge.target.qualified) in calls
     )
+
+    def unique(row: _Declaration) -> bool:
+        # Catalog equality omits line numbers. A second span with the same
+        # qualified name could lend a method a different declaration's edge.
+        return catalog._owners[row.name].count(row) == 1
+
     result = []
     for site, methods in candidates:
         caller, target = site.link.caller, site.link.target
         edges = calls[caller, target.path, target.qualified]
         linked = {m.name for m in methods if (m, m.start, m.end) in edges}
-        if linked == {"decode", "flush"}:
+        if (
+            linked == {"decode", "flush"}
+            and unique(caller)
+            and all(unique(m) for m in methods if m.name in ("__init__", "flush", "decode"))
+        ):
             result.append((site, methods))
     return result
 
 
-def _encoding(expr: ast.expr, name: str, param: str) -> str:
+def _can_fall_back(owner: ast.ClassDef, key: str) -> bool:
+    """An assigned value or a constant getter can preclude the reported fallback."""
+    for stmt in owner.body:
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == key:
+            if any(_name(d) == "property" for d in stmt.decorator_list):
+                match _body(stmt):
+                    case [ast.Return(ast.Constant(value))]:
+                        return not value
+                continue
+            if any(
+                isinstance(d, ast.Attribute) and d.attr == "setter" and _name(d.value) == key
+                for d in stmt.decorator_list
+            ):
+                continue
+            return False
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__":
+            if ("self", key) in replacements(ast.Module(body=stmt.body, type_ignores=[])):
+                return False
+        if _bindings(ast.Module(body=[stmt], type_ignores=[]), namespace_only=True)[key]:
+            return False
+    return True
+
+
+def _encoding(expr: ast.expr, name: str, param: str, owner: ast.ClassDef) -> str:
     match expr:
         case ast.Call(ast.Name(cls), [value], []) if cls == name:
             pass
@@ -124,12 +157,12 @@ def _encoding(expr: ast.expr, name: str, param: str) -> str:
             return codec
         case ast.BoolOp(
             ast.Or(), [ast.Attribute(ast.Name("self"), key), ast.Constant(str() as codec)]
-        ) if key == param:
+        ) if key == param and _can_fall_back(owner, key):
             return codec
     return ""
 
 
-def _assembled(expr: ast.expr | None, receiver: str, source: str) -> bool:
+def _assembled(expr: ast.expr | None, receiver: str, source: str, result: str) -> bool:
     match expr:
         case ast.BinOp(left, ast.Add(), right):
             pass
@@ -148,7 +181,7 @@ def _assembled(expr: ast.expr | None, receiver: str, source: str) -> bool:
             ),
             ast.Call(ast.Attribute(ast.Name(b), "flush"), [], []),
         ):
-            return a == b == receiver and (not source or source == field)
+            return a == b == receiver and field != result and (not source or source == field)
     return False
 
 
@@ -195,6 +228,12 @@ def _result(site: file_subjects.Constructor, tree: ast.Module, param: str) -> st
         ] if cache == empty == dest == result and test == data:
             if (
                 "hasattr" in site.hidden
+                or source == cache
+                or cache == param
+                or ("self", cache)
+                in replacements(
+                    ast.Module(body=[n for n in site.cls.body if n is not fn], type_ignores=[])
+                )
                 or data in ("self", receiver)
                 or not _plain_fields(tree, site.cls.name, {cache}, _bindings(tree))
                 or (site.cls.name, cache) in replacements(tree)
@@ -202,9 +241,9 @@ def _result(site: file_subjects.Constructor, tree: ast.Module, param: str) -> st
                 return ""
         case _:
             return ""
-    if receiver == "self" or not _assembled(expr, receiver, source):
+    if receiver == "self" or not _assembled(expr, receiver, source, fn.name):
         return ""
-    return _encoding(init, site.source.link.target.name, param)
+    return _encoding(init, site.source.link.target.name, param, site.cls)
 
 
 def _policy(site: file_subjects.Constructor, tree: ast.Module) -> tuple[str, str, bool] | None:
@@ -311,7 +350,8 @@ def sites(
             for tree in (caller, target)
         ):
             continue
-        if codec := _result(site, caller, param):
+        codec = _result(site, caller, param)
+        if re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", codec):
             found.append(
                 Site(
                     _digest(site.cls.name.lower()),
