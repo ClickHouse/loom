@@ -1529,6 +1529,19 @@ backup in step 5. The 1.4 server seals stored credentials under its signing root
 Even a deployment without saved provider keys can have an analyst credential that
 `insights.query` needs. Readiness alone does not check that credential.
 
+If `LOOM_SKIP_START=1` left a 1.4 install with no first boot, finish that boot
+with its installed 1.4 stack before starting the upgrade. Check the ClickHouse
+address and permissions first if a database you expect to hold data looks empty.
+
+With authentication on, confirm the signing root on 1.4 before the stop. Run
+`loom doctor` against the deployment. A deployment without a workers leader may
+have no recorded root. Check for the record with
+`SELECT count() FROM loom.signing_keys FINAL WHERE kid = 'default' AND sealed_key != ''`.
+Only if the count is zero, verify `LOOM_JWT_SECRET` against the deployment's
+original secret and run `loom signing-key record-root` on 1.4. If the record
+disagrees with your key, restore the matching secret. Never overwrite a mismatched
+record. Once migrations start, returning to 1.4 requires restoring the backup.
+
 For an installer deployment, run the destination release's installer at step 6.
 It stops Loom, keeps `LOOM_JWT_SECRET` and adds a separate `LOOM_SEALING_SECRET` to
 `.env` if the deployment has no sealing root. It runs the commands below in the
@@ -1560,8 +1573,8 @@ the same settings. A retry leaves credentials already under the sealing root alo
 The last command checks the result without the 1.4 root. Only then start Loom.
 Rollback requires the backup and the matching 1.4 settings.
 
-Tracker feed tokens live outside this check. Configure a token for each repository
-that uses one and [sync the feeds](./deployment.md#identity-and-authentication)
+Tracker feed tokens live outside this check. On the destination,
+[configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
 under the sealing root.
 
 ### Deployments with a sealing root
@@ -1575,8 +1588,7 @@ it expires, up to 30 days after it was issued.
 
 For upgrades past 1.5.0 the installer runs the check on the installed release before
 replacing its files. The chart runs it in a `pre-upgrade` Job ahead of the other
-hooks. Argo CD skips that Job, so run the check yourself
-([Kubernetes](./kubernetes.md)).
+hooks. Argo CD skips that Job, so run the check yourself.
 
 ## Derived namespace names and labels
 

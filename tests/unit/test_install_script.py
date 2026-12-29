@@ -1191,6 +1191,25 @@ def test_14_upgrade_rejects_the_wrong_configuration_before_stopping(
     assert "stop loom" not in log.read_text()
 
 
+def test_14_upgrade_keeps_version_until_the_image_pin_is_saved(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env = target / ".env"
+    env.write_text(env.read_text().replace("LOOM_VERSION=9.9.9", "LOOM_VERSION=1.4.2"))
+    _start_stubs(installer_env)
+    move = Path(installer_env["PATH"].split(":")[0]) / "mv"
+    move.write_text('#!/bin/sh\ncase "$1" in */env.updated) exit 17 ;; esac\nexec /bin/mv "$@"\n')
+    move.chmod(0o755)
+    assert run(LOOM_SKIP_START="0").returncode == 17
+    assert (target / "VERSION").read_text().strip() == _env(target)["LOOM_VERSION"] == "1.4.2"
+    move.unlink()
+    assert run(LOOM_SKIP_START="0").returncode == 0
+    assert (target / "VERSION").read_text().strip() == _env(target)["LOOM_VERSION"] == "9.9.9"
+
+
 @pytest.mark.parametrize("failure", ["--from-1-4 --dry-run", "--strict", "--check-open"])
 def test_14_upgrade_retries_with_the_same_root_and_keeps_loom_stopped_on_failure(
     install, installer_env: dict[str, str], failure: str

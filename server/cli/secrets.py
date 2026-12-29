@@ -594,12 +594,28 @@ async def _from_1_4(ch: Any, *, dry_run: bool) -> int:
     """Import the stopped ClickHouse deployment's credentials before any server boots."""
     from server.auth import keyring, sealing
     from server.core import instances, pg, secrets_at_rest
+    from server.core.schema.status import schema_status
     from server.settings import settings
 
     if pg.enabled() or settings.storage != "clickhouse":
         raise ValueError("--from-1-4 requires the ClickHouse authority on a ClickHouse server")
     if not secrets_at_rest.configured():
         raise ValueError(SET_ROOT_FIRST)
+    if dry_run:
+        columns, _ = await _live_columns(ch)
+        if not columns:
+            raise ValueError(
+                "no tables visible in the ClickHouse database. Check its address and permissions. "
+                "If 1.4 was staged with LOOM_SKIP_START=1 and never started, finish the first "
+                "start with the installed 1.4 stack, then stop it and retry the upgrade."
+            )
+    else:
+        # A scan skips tables absent on the old schema. A write needs every destination.
+        ledger = await schema_status(ttl_s=0)
+        if "error" in ledger:
+            raise ValueError("cannot read the ClickHouse migration ledger")
+        if ledger["pending"] or ledger["ledger_only"]:
+            raise ValueError("finish this build's `loom migrate` before importing 1.4 credentials")
     if await instances.read_live(ch, all_deployments=True, cache=False):
         raise ValueError("stop every Loom process before importing 1.4 credentials")
     await sealing.refresh()
@@ -610,8 +626,15 @@ async def _from_1_4(ch: Any, *, dry_run: bool) -> int:
         raise ValueError("keep the 1.4 LOOM_JWT_SECRET and set a distinct sealing root")
     with secrets_at_rest.import_sealed_values(source):
         root = keyring.status(await ch.query_all(keyring.READ_SQL))["root_row"]
-        if root == "other" or (root != "match" and settings.auth_actually_required()):
-            raise ValueError("cannot confirm the 1.4 signing root against this deployment")
+        if root == "other":
+            raise ValueError(
+                "restore the 1.4 LOOM_JWT_SECRET that matches the recorded signing root"
+            )
+        if root == "absent" and settings.auth_actually_required():
+            raise ValueError(
+                "no signing root recorded. Verify the original LOOM_JWT_SECRET and run "
+                "`loom signing-key record-root` on 1.4 before upgrading."
+            )
         # The preflight works on the 1.4 schema. A retry may find both kinds of rows.
         missing, _ = await check_open(ch)
         if missing:

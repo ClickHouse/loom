@@ -401,9 +401,10 @@ by hand.
 Every upgrade first runs a `pre-upgrade` Job, before every other hook:
 `loom secrets reseal --check-open` from the new image. When a stored value does not open
 under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS`, the upgrade stops there with
-nothing changed, and the Job's log names each value. From a release older than 1.5.0,
-upgrade to 1.5.0 first: its `post-upgrade` reseal moves the values sealed under
-`LOOM_JWT_SECRET` to the sealing root. From 1.5.0 on, set the root that sealed them as
+nothing changed, and the Job's log names each value. From 1.4 on ClickHouse alone,
+complete the [offline credential import](./upgrades.md#clickhouse-docker-deployments-on-14)
+in the destination image during the full stop, before this Job. The import does
+not support the Postgres authority. With a separate sealing root, set the root that sealed them as
 `secrets.sealingSecretPrevious`, run `loom secrets reseal` in a pod of the running release,
 which moves those it opens, or enter each value again. When the check cannot run (no
 sealing root set, a key manager or a store that does not answer), the upgrade stops the

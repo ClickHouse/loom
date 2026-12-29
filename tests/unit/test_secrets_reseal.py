@@ -1063,17 +1063,56 @@ def test_a_bucket_journals_month_keys_are_resealed_and_checked(
     assert _run(store, monkeypatch, check_open=True) == 0
 
 
-def test_offline_upgrade_moves_the_analyst_secret_once(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def offline_ledger(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     from server.core import instances
+    from server.core.schema import status
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(instances, "read_live", AsyncMock(return_value=[]))
+    ledger = AsyncMock(return_value={"pending": [], "ledger_only": []})
+    monkeypatch.setattr(status, "schema_status", ledger)
+    return ledger
+
+
+def test_staged_install_names_how_to_finish_setup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], offline_ledger: AsyncMock
+) -> None:
+    store = Store()
+    store.missing.update(e.table for e in STORED)
+    assert _run(store, monkeypatch, from_1_4=True, dry_run=True) == 2
+    assert "LOOM_SKIP_START" in capsys.readouterr().err
+    assert not store.inserted
+
+
+@pytest.mark.parametrize("pending", [None, ["290_live_sources.sql"]])
+def test_import_waits_for_all_migrations_before_writing(
+    monkeypatch: pytest.MonkeyPatch, offline_ledger: AsyncMock, pending: list[str] | None
+) -> None:
+    store = _seeded()
+    entry = next(e for e in SCANNED if e.table == "loom.code_repos")
+    row = next(iter(store.rows[entry.table].values()))
+    store.put(entry.table, row | {entry.column: _value(entry, SIGNING)})
+    offline_ledger.return_value = (
+        {"error": "unavailable", "pending": None, "ledger_only": None}
+        if pending is None
+        else {"pending": pending, "ledger_only": []}
+    )
+    assert _run(store, monkeypatch, from_1_4=True, dry_run=True) == 0
+    assert _run(store, monkeypatch, from_1_4=True) == 2
+    assert not store.inserted
+
+
+def test_offline_upgrade_moves_the_analyst_secret_once(
+    monkeypatch: pytest.MonkeyPatch, offline_ledger: AsyncMock
+) -> None:
 
     store = _seeded()
     entry = next(e for e in SCANNED if e.table == "loom.analysis_secrets")
     row = next(iter(store.rows[entry.table].values()))
     old = _value(entry, SIGNING)
     store.put(entry.table, row | {entry.column: old, "version": 9})
-    monkeypatch.setattr(settings, "auth_required", False)
-    monkeypatch.setattr(settings, "storage", "clickhouse")
-    monkeypatch.setattr(instances, "read_live", AsyncMock(return_value=[]))
     assert _run(store, monkeypatch, check_open=True) == 1
     assert _run(store, monkeypatch, from_1_4=True, dry_run=True) == 0
     assert not store.inserted
@@ -1092,7 +1131,10 @@ def test_offline_upgrade_moves_the_analyst_secret_once(monkeypatch: pytest.Monke
     "reason", ["live", "unknown", "rotation", "same", "lite", "unsigned", "other", "missing"]
 )
 def test_offline_upgrade_refuses_before_writing(
-    monkeypatch: pytest.MonkeyPatch, reason: str
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    offline_ledger: AsyncMock,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from server.auth import keyring
     from server.core import instances
@@ -1115,3 +1157,8 @@ def test_offline_upgrade_refuses_before_writing(
         monkeypatch.setattr(settings, "sealing_secret", "")
     assert _run(store, monkeypatch, from_1_4=True) != 0
     assert not store.inserted
+    error = capsys.readouterr().err
+    if reason == "unsigned":
+        assert "signing-key record-root" in error
+    if reason == "other":
+        assert "restore" in error and "record-root" not in error

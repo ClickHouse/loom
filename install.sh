@@ -457,7 +457,6 @@ main() {
 
   mkdir -p "$INSTALL_DIR"
   cp "$bundle/compose.yaml" "$INSTALL_DIR/compose.yaml"
-  cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
   # Releases before the deploy/ layout kept these two at the top level.
   rm -rf "$INSTALL_DIR/clickhouse-config" "$INSTALL_DIR/lemmagen3" "$INSTALL_DIR/deploy"
   cp -R "$bundle/deploy" "$INSTALL_DIR/deploy"
@@ -621,6 +620,8 @@ main() {
   esac
   chmod 600 "$INSTALL_DIR/.env"
   umask "$saved_umask"
+  # A retry must never run a later release's checks with the 1.4 image pin.
+  cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
 
   # Said on every run while .env leaves telemetry on, before the server starts; the marker
   # cannot tell a first start from a later one, so the Ctrl-C step is stated as a condition.
