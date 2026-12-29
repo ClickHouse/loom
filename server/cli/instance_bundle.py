@@ -40,6 +40,8 @@ FORMAT = "loom-instance-bundle"
 # `labels` names each namespace an entry names at its incarnation; a build that reads 3
 # would land them unlabelled.
 VERSION = 4
+# An older reader would accept the heads while ignoring their revisions.
+HISTORY_VERSION = 5
 MANIFEST = "manifest.json"
 ORIGINALS = "originals"
 _CHUNK = 1 << 20
@@ -96,6 +98,7 @@ class BundleWriter:
     hashes and `high` memories, and no manifest a reader would accept."""
 
     out: Path
+    with_memory_history: bool = False
     _sections: dict[str, _Section] = field(default_factory=dict)
     _originals: int = 0
 
@@ -158,7 +161,7 @@ class BundleWriter:
             sections[name] = {"file": s.file, "rows": s.rows, "bytes": size, "sha256": sha}
         manifest = {
             "format": FORMAT,
-            "version": VERSION,
+            "version": HISTORY_VERSION if self.with_memory_history else VERSION,
             **meta,
             "sections": sections,
             "originals": self._originals,
@@ -293,6 +296,19 @@ def _shaped(m: dict[str, Any]) -> bool:
     """Whether a manifest holds, in the types an export writes, every field a reader of the
     bundle reads: one a reader would fail on part way is refused when it opens instead. Its
     namespaces are of its orgs, as every export writes them."""
+    if m.get("version") == HISTORY_VERSION:
+        counts = m.get("counts")
+        if not isinstance(counts, dict) or not all(
+            isinstance(names, dict)
+            and all(
+                isinstance(values, dict)
+                and isinstance(values.get("memory_revisions", 0), int)
+                and values.get("memory_revisions", 0) >= 0
+                for values in names.values()
+            )
+            for names in counts.values()
+        ):
+            return False
     return (
         _names(m.get("orgs"))
         and _by_org(m.get("namespaces"))
@@ -339,9 +355,10 @@ class Bundle:
             raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"the bundle is not a {FORMAT}")
-        if manifest.get("version") != VERSION:
+        if manifest.get("version") not in (VERSION, HISTORY_VERSION):
             raise BundleError(
-                f"the bundle is version {manifest.get('version')}; this build reads {VERSION}"
+                f"the bundle is version {manifest.get('version')}; this build reads {VERSION} "
+                f"and {HISTORY_VERSION}"
             )
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):
@@ -388,6 +405,15 @@ class Bundle:
                     record = None
                 if not isinstance(record, dict):
                     raise BundleError(f"section {name!r} holds a record that is not a JSON object")
+                if name == "memories":
+                    if self.manifest["version"] == HISTORY_VERSION:
+                        revisions = record.get("revisions")
+                        if not isinstance(revisions, list) or not all(
+                            isinstance(r, dict) for r in revisions
+                        ):
+                            raise BundleError("a memory lacks its list of earlier revisions")
+                    elif "revisions" in record:
+                        raise BundleError("a bundle of current memories holds unexpected revisions")
                 # Decoded as UTF-8, only a `\u` escape gives a lone surrogate: an export writes
                 # none, so only a line holding one is read again.
                 if (b"\\ud" in line or b"\\uD" in line) and not _text(record):

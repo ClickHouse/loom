@@ -415,7 +415,7 @@ async def test_a_decision_stored_as_a_proposal_supersedes_nothing(
     monkeypatch.setattr(h, "follow_beside_response", lambda **kw: None)
     world.rows = [_row("team-d", _D), _row("team-e", _E)]
     proposal = {**_NEW_ROW, "status": "proposed"}
-    written = h.WrittenDecision(record_id="rec-1", row=proposal)
+    written = h.WrittenDecision(record_id="rec-1", row=proposal, fields={})
     inp = record_input(supersedes=[_D, _E, _D, _NEW, "not-a-key"])
     result = await h._supersede(inp, _NEW, written, [])
     assert result.superseded_keys == []
@@ -483,7 +483,7 @@ async def test_supersede_failure_names_the_recorded_key(
     monkeypatch.setattr(h, "follow_beside_response", lambda **kw: followed.append(kw))
     world.rows = [_row("team-d", _D)]
     world.fail = failure
-    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW)
+    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW, fields={})
     # Named twice, beside the call's own key and text that is no key.
     inp = record_input(supersedes=[_D, f" {_D} ", _NEW, "not-a-key"])
     with pytest.raises(LoomServerError) as failed:
@@ -524,7 +524,7 @@ async def test_the_same_call_again_supersedes_what_a_failed_call_retired(
     ]
     world.fail, world.fail_after_write = TimeoutError("the mirror did not answer"), True
     inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
-    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW)
+    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW, fields={})
     with pytest.raises(LoomServerError) as failed:
         await h._supersede(inp, _NEW, written, [])
     assert failed.value.code == "BACKEND_UNAVAILABLE"
@@ -548,7 +548,7 @@ async def test_a_retirement_no_read_confirmed_fails_the_call_until_it_is_sent_ag
     world.rows = [_row("team-d", _D), _row("team-e", _E)]
     world.unconfirmed = {"team-d"}
     inp = record_input(supersedes=[_D, _E], user_id="u1", session_id="s1")
-    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW)
+    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW, fields={})
     with pytest.raises(LoomServerError) as failed:
         await h._supersede(inp, _NEW, written, [])
     assert (failed.value.status_code, failed.value.code) == (503, "BACKEND_UNAVAILABLE")

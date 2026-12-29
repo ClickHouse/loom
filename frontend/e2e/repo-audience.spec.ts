@@ -6,18 +6,20 @@ import { CODE_REPO, codeReposFixture, installApi } from "./fixtures";
 // and removes groups, each change one `code.repo.set_access` call that sends the whole list;
 // readable outside the org is a dry run with its counts, then its confirm with the dry
 // run's hash. A server a release behind refuses the call, and the card says the change was
-// not applied.
+// not applied. While the org's public grants are off, readable outside the org is offered
+// disabled, saying why.
 
 const HASH = "a".repeat(64);
 const COUNTS = { namespaces: ["code-clickhouse", "code-clickhouse-25-8"], chunks: 1200, files: 340, rows: 7 };
 const ACTION = "Grant readable outside the org…";
 const TITLE = "Make this readable outside the org?";
+const OFF = "Public grants are off for this org. An org admin turns them on in Guardrails.";
 
 type Body = Record<string, unknown>;
 
 async function open(
   page: Page,
-  opts: { role: "viewer" | "admin"; viewer?: boolean; releaseBehind?: boolean },
+  opts: { role: "viewer" | "admin"; viewer?: boolean; releaseBehind?: boolean; switchOff?: boolean },
 ): Promise<{ grants: ReturnType<Page["getByRole"]>; posted: Body[] }> {
   let held = ["group:eng"];
   const rows = () =>
@@ -28,7 +30,7 @@ async function open(
       trunk_namespace: r.primary_namespace,
       ...(r.namespace === r.primary_namespace ? { audience_grants: held, audience_grants_source: "op" } : {}),
     }));
-  await installApi(page, { codeRepos: rows(), viewer: opts.viewer });
+  await installApi(page, { codeRepos: rows(), viewer: opts.viewer, publicGrantsOff: opts.switchOff });
   // `code.repos` as a server with audience grants answers it, the trunk named on every row,
   // whatever `fields` names.
   await page.route("**/v1/code.repos", (route) => route.fulfill({ json: { repos: rows() } }));
@@ -138,4 +140,17 @@ test("a server a release behind refuses a group, and the card says the change wa
     "Not applied by this server: audience grants. Try again after the upgrade.",
   );
   await expect(grants.getByText("group:qa", { exact: true })).toHaveCount(0);
+});
+
+test("while the org's public grants are off a maintainer is offered readable outside the org disabled, with why", async ({
+  page,
+}) => {
+  const { grants, posted } = await open(page, { role: "admin", switchOff: true });
+  const action = grants.getByRole("button", { name: ACTION });
+  await expect(action).toHaveAttribute("aria-disabled", "true");
+  await expect(action).toHaveAccessibleDescription(OFF);
+  await action.click({ force: true });
+  await expect(grants.getByRole("region", { name: TITLE })).toHaveCount(0);
+  expect(await violations(page)).toEqual([]);
+  expect(posted).toHaveLength(0);
 });

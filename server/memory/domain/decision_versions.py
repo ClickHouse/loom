@@ -176,6 +176,11 @@ class EdgeRead:
     quotes: tuple[Quote, ...]  # each with the version it supports, when tagged
     record_ids: tuple[str, ...]  # () on an edge written with no version named and never pinned
 
+    @property
+    def address(self) -> tuple[str, str]:
+        """The cited document: (doc_namespace, source_uri)."""
+        return (self.doc_namespace, self.source_uri)
+
 
 @dataclass(frozen=True, slots=True)
 class VersionRead:
@@ -200,3 +205,9 @@ class VersionRead:
     rederived: bool = False  # derived again from its remaining sources (`rederived_from`)
     # The class its record stores; '' for a record that stores none and for a proposal.
     source_class: str = ""
+
+
+def active_version(versions: Sequence[VersionRead]) -> str | None:
+    """The record id of the active version among `versions` (a proposal is never one);
+    None when none is active."""
+    return next((v.version_id for v in versions if not v.proposal and v.status == "active"), None)

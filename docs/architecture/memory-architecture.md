@@ -3911,10 +3911,12 @@ through `guidance_heads`, which reads Postgres heads there.
   there are: a bound list of them would outgrow one form field at about 3,000 ids. A
   `LIMIT 1` probe of the same subquery, behind the cached answer of whether the org holds
   any ref, answers an empty page without reading `loom.memory` when no memory is in the
-  state, and a poll whose namespace version has not moved reads no ref. `marker` lists the
-  memory whose id starts with the marker's 12 hex digits and reads `loom.memory` only,
-  since a marker in an open rules pull request has no ref yet. Both are refused beside a
-  time field: they read today's state.
+  state. A `known_version` poll under `instruction_state` is never answered `unchanged`: a
+  sync writes refs and no version of the namespace, so the namespace version stands while
+  the memories the filter matches change. `marker` lists the memory whose id starts with
+  the marker's 12 hex digits and reads `loom.memory` only, since a marker in an open rules
+  pull request has no ref yet. Both are refused beside a time field: they read today's
+  state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,

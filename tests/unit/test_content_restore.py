@@ -6,8 +6,8 @@ change of count added, the target a whole shard's run restores into and what it 
 there, the lost shard's database it drops, told from every serving shard's by its UUID,
 clears of this cell's rows where another cell's namespaces serve from it, or keeps whole
 where its `placement` does not read, a run on a replaced shard that does that step again, a
-per-org run's scratch database, the backups a run refuses, what the runs mean for the
-backups, and a restore whose status row is gone.
+per-org run's scratch database and the tables it leaves, the backups a run refuses, what the
+runs mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -297,6 +297,7 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
     monkeypatch.setattr(restore, "_settle_queue", step("queue"))
     monkeypatch.setattr(restore, "_count_unembedded", step("unembedded"))
+    monkeypatch.setattr(restore, "_count_documents", step("documents"))
     monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", step("term_stats"))
     monkeypatch.setattr(restore.content_placement, "insert", step("placement"))
 
@@ -320,6 +321,7 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     assert order.index("epochs") < order.index("unembedded") < order.index("serves")
     # The queue rows the drain has nothing to send for go before the counts are read.
     assert order.index("epochs") < order.index("queue") < order.index("unembedded")
+    assert order.index("epochs") < order.index("documents") < order.index("serves")
 
 
 async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(
@@ -376,6 +378,38 @@ async def test_each_queued_models_unembedded_count_is_moved_to_an_exact_read(
     await restore._count_unembedded(object(), entry)  # type: ignore[arg-type]
     assert reads == [("old", "old"), ("new", "new")]
     assert added == [("old", 3, "acme/docs")]
+
+
+async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The batch logs' `metering` deltas are not replayed: the count of live documents is
+    # read again from the heads, and only a drift is written, under the run's own token.
+    exact = [restore.content_postings.Count(5, 2), restore.content_postings.Count(5, 5)]
+    inserted: list[tuple[list[dict[str, Any]], str]] = []
+
+    async def documents(_c: Any, org_id: int, ns_id: int) -> Any:
+        assert (org_id, ns_id) == (7, 9)
+        return exact.pop(0)
+
+    async def insert(_c: Any, rows: list[dict[str, Any]], token: str) -> None:
+        inserted.append((rows, token))
+
+    monkeypatch.setattr(restore.content_postings, "documents", documents)
+    monkeypatch.setattr(restore.metering_store, "insert", insert)
+    await restore._count_documents(object(), _run(), _entry())  # type: ignore[arg-type]
+    ((row,), token) = inserted[0]
+    assert (row["metric"], row["value"], row["org"], row["namespace"]) == (
+        "documents",
+        3,
+        "acme",
+        "docs",
+    )
+    assert row["hour"] == restore.metering_store.COUNT_HOUR
+    assert token == f"metering:restore:{uuid.UUID(int=1)}:7:9:documents:3"
+    # A count already right writes nothing.
+    await restore._count_documents(object(), _run(), _entry())  # type: ignore[arg-type]
+    assert len(inserted) == 1
 
 
 # -- the leases ---------------------------------------------------------------------------
@@ -825,6 +859,15 @@ def test_each_per_org_run_has_a_scratch_database_of_its_own() -> None:
     names = {restore._scratch_name(LOST, a), restore._scratch_name(LOST, b)}
     assert len(names) == 2
     assert all(n.startswith("shard_5_restore_") and n != "shard_5_restore" for n in names)
+
+
+def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
+    # Its `metering` rows count the usage since the backup too, which the backup's would
+    # lose; the running counts among them are moved to exact reads after the replay.
+    assert set(restore._COPIED) == set(content_masking.DROPPED_TABLES) - {
+        "writer_epochs",
+        "metering",
+    }
 
 
 # -- the backup a run restores ------------------------------------------------------------

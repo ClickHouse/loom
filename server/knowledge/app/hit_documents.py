@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.api.models_knowledge import _SearchHit
@@ -108,10 +108,19 @@ def _mark(hit: _SearchHit, uri: str, meta: dict[str, Any]) -> None:
         hit._rolling = rolling.marked(meta)
 
 
-async def rolling_rows(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bool]:
+# What `rolling_rows` reads a live row as: a rolling source's copy by its own mark
+# (`rolling.marked`), which stays with the row whatever its source's terms become; a copy
+# that its source's window binds now (`rolling.unresolved_at`), which a later window may
+# not; or no rolling source's copy.
+RowRolling = Literal["marked", "window", "no"]
+
+
+async def rolling_rows(
+    org: str, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], RowRolling]:
     """Whether the live row at each stored address of `keys` is a copy of a rolling source,
-    for a reader that keeps text derived from it past its request: as its metadata marks
-    it (`rolling.marked`), and a copy that only its source's window decides
+    for a reader that keeps text derived from it past its request (`RowRolling`): as its
+    metadata marks it (`rolling.marked`), and a copy that only its source's window decides
     (`rolling.unresolved_at`) as that window says, its source read in the row's
     namespace, once for all the rows (`source_windows.resolve_rolling`). An address with
     no row read (`page_rows`) has no entry, which such a reader counts as rolling. A
@@ -122,10 +131,13 @@ async def rolling_rows(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[
     resolved = await source_windows.resolve_rolling(
         org, {(ns, uri): (ns, uri, meta) for (ns, uri), meta in unresolved.items()}
     )
-    return {
-        key: resolved[key] is not None if key in resolved else rolling.marked(meta)
-        for key, meta in metas.items()
-    }
+    read: dict[tuple[str, str], RowRolling] = {}
+    for key, meta in metas.items():
+        if key in resolved:
+            read[key] = "no" if resolved[key] is None else "window"
+        else:
+            read[key] = "marked" if rolling.marked(meta) else "no"
+    return read
 
 
 async def any_rolling(org: str, hits: Sequence[_SearchHit]) -> bool:
@@ -185,4 +197,12 @@ async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], 
         return unread
 
 
-__all__ = ["any_rolling", "fill", "page_rows", "rolling_rows", "source_states", "stored_at"]
+__all__ = [
+    "RowRolling",
+    "any_rolling",
+    "fill",
+    "page_rows",
+    "rolling_rows",
+    "source_states",
+    "stored_at",
+]

@@ -3,18 +3,20 @@ it named that the asker reads and the audience does not, its cut (`runtime._audi
 the gate's audience step and then the whole gate for the asker alone decide the cut when
 the answer opens, the answer's token never reads it, and each tool call counts the
 candidates of it that rank onto its page apart from its result
-(`coverage_tally.AnswerCut`). Only the answer's coverage then counts them
-under `withheld.audience`, or reads its live leg skipped or partly searched for the
-audience when the cut holds a live source, so `asker_note` tells the asker alone; the
-text, the citations, every tool result the model reads and the rest of the coverage stay
-as they are without the cut.
+(`coverage_tally.AnswerCut`), and the rows of the set its label check left out for a
+label naming the cut. Only the answer's coverage then counts them under
+`withheld.audience` and `withheld.label`, or reads its live leg skipped or partly
+searched for the audience when the cut holds a live source, so `asker_note` tells the
+asker alone; the text, the citations, every tool result the model reads and the rest of
+the coverage stay as they are without the cut.
 
 A defect these fail on: a cut name in the answer's token or set, a name the gate could
 not check, refused, refused for a default label the asker cannot read, or the audience
 reads counted as cut, a live source that is not ready counted, a count that reaches a tool
 result the model reads, an answer whose cut matched nothing or holds nothing telling the
-asker, a matched cut or a live source in it the asker is not told of, a `live: false`
-answer told of a live source, or the threaded answer changed by the cut."""
+asker, a matched cut, a row labelled with it or a live source in it the asker is not told
+of, a `live: false` answer told of a live source, or the threaded answer changed by the
+cut."""
 
 from __future__ import annotations
 
@@ -238,17 +240,25 @@ def _ticket(cut: tuple[str, ...], *, live: bool = False) -> runtime.Ticket:
     )
 
 
-def _searched(matched: Collection[tuple[str, str]]) -> Any:
+def _searched(
+    matched: Collection[tuple[str, str]], labelled: Collection[tuple[str, str]] = ()
+) -> Any:
     """Each document search answers one hit of `NS` read for the group, with its
     documents leg searched, and hands over `matched`, candidates of the answer's cut its
-    read ranked beside a page shorter than `top_k`, as a read made with the answer's token
-    does (`coverage_tally.rank_withheld` with `carried`); any other read answers nothing."""
+    read ranked beside a page shorter than `top_k`, and `labelled`, rows of `NS`'s shadow
+    left out for a label naming a namespace of the cut, as a read made with the answer's
+    token does (`coverage_tally.rank_withheld` with `carried`); any other read answers
+    nothing."""
 
     def answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         if name != SEARCH:
             return {"results": [], "audience": "group:g"}
         held = [(address, -0.5) for address in matched]
         coverage_tally.rank_withheld("semantic", [NS], held, [-0.1], 2, carried=True)
+        rows = [(address, -0.5) for address in labelled]
+        coverage_tally.rank_withheld(
+            "semantic", [NS], rows, [-0.1], 2, reason="label", carried=True
+        )
         leg = LegCoverage(leg="knowledge", state="searched", hits=1)
         block = present_coverage([leg], empty=False, view="summary", narrowed=True)
         return {
@@ -265,13 +275,14 @@ def _answered(
     ticket: runtime.Ticket,
     matched: Collection[tuple[str, str]] = (),
     live: bool | None = None,
+    labelled: Collection[tuple[str, str]] = (),
 ) -> tuple[runtime.Answer, ScriptedModel]:
     scripted = ScriptedModel([Turn(calls=[(SEARCH, {"query": "deploy freeze"})]), ANSWER])
     answer, events = run_answer(
         monkeypatch,
         "When do deploys freeze?",
         agent_model=scripted,
-        tools_answer=_searched(matched),
+        tools_answer=_searched(matched, labelled),
         ticket=ticket,
         # A citation the model's reads do not hold plays no correction turn.
         options=AskOptions(citation_retry=False, live=live),
@@ -354,3 +365,32 @@ def test_a_live_source_in_the_cut_tells_the_asker_unless_live_reads_were_left_ou
         assert leg is not None and (leg["state"], leg["reason"]) == ("skipped", "audience")
     assert "withheld" not in coverage or "audience" not in coverage["withheld"]
     assert FINANCE not in json.dumps(coverage) + json.dumps(scripted.requests)
+
+
+# The shadow row of `NS` whose label names `FINANCE` beside `NS`: the group reads `NS`,
+# the asker reads both.
+LABELLED_ROW = (f"{NS}~derived", "kb://freeze-plan.md")
+
+
+def test_a_row_labelled_with_the_cut_tells_the_asker_alone_and_changes_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row of the answer's set left out for a label naming a namespace of its cut,
+    which its tool read counted into the answer (`AnswerCut.labelled`): the coverage counts
+    it under `withheld.label`, which tells the asker alone, and the text, the citations,
+    every tool result the model read and the rest of the coverage are the answer's with no
+    such row; nothing names the row or the label. Fails when the row goes untold, reaches
+    the model or the threaded answer, or is counted under another reason."""
+    before, before_model = _answered(monkeypatch, _ticket((FINANCE,)))
+    ticket = _ticket((FINANCE,))
+    after, after_model = _answered(monkeypatch, ticket, labelled={LABELLED_ROW})
+    assert ticket.audience_cut is not None
+    assert ticket.audience_cut.labelled == {LABELLED_ROW} and ticket.audience_cut.found == set()
+    assert asker_note({"coverage": _coverage(before)}) is None
+    assert asker_note({"coverage": _coverage(after)}) == WITHHELD_FOR_AUDIENCE
+    assert _thread(after, after_model) == _thread(before, before_model)
+    was, now = _coverage(before), _coverage(after)
+    assert (now["complete"], now["withheld"]) == (False, {"label": 1})
+    assert now["summary"] == f"{was['summary']} {ABSENCE_SENTENCE}"
+    told = json.dumps(after_model.requests) + json.dumps(now)
+    assert all(part not in told for part in (*LABELLED_ROW, FINANCE))

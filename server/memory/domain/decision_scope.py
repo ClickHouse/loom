@@ -70,14 +70,24 @@ def decision_key(category: str, scenario: str) -> str:
 
 def item_key(category: str, scenario: str, list_origin: str) -> str:
     """A per-item decision's key: the namespace key with the first 16 hex of the list
-    origin's digest. Derived once, at the decision's first write, and kept for its life."""
-    return f"{decision_key(category, scenario)}~{_digest(list_origin, ITEM_KEY_HEX)}"
+    origin's digest (`under_origin`). Derived once, at the decision's first write, and
+    kept for its life."""
+    return under_origin(decision_key(category, scenario), list_origin)
+
+
+def under_origin(key: str, list_origin: str) -> str:
+    """`key` with the first 16 hex of `list_origin`'s digest: a per-item decision's key
+    from a namespace key, as a narrowing derives the key of a part it splits off a
+    collection's decision from that decision's key."""
+    return f"{key}~{_digest(list_origin, ITEM_KEY_HEX)}"
 
 
 def disambiguated(key: str, scope: Scope) -> str:
     """`key` with `scope` as a further identity field: '~s' and 8 hex of the scope's
     digest, for a new decision whose key a decision of the collection's other store
-    holds, so (collection, key) still names one decision."""
+    holds, so (collection, key) still names one decision, and for the part a narrowing
+    splits off a collection's decision whose key the decision the mirror mined from the
+    part's item holds."""
     named = f"{scope.namespace}\n{scope.list_origin}"
     return f"{key}~s{_digest(named, SCOPE_KEY_HEX)}"
 

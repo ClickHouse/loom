@@ -1406,6 +1406,43 @@ describe("Assistant: the worklist card", () => {
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "meetings_chat" } });
   });
 
+  // Fails when the private decisions whose owner lost access are not counted as one entry,
+  // name a person or decision, or open another list than the Decisions tab filtered to them.
+  it("counts a collection's decisions whose owner lost access on its one entry", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("decision_owner_unadmitted", 1, { settle_op: "decision.review", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "decision_owner_unadmitted",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "open",
+          label: "Decisions whose owner lost access",
+          open_count: 2,
+        }),
+      ],
+    });
+    const rows = rowsOf(card, "Decisions whose owner lost access");
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toHaveTextContent("2 decisions · Owner can't read them · waiting since");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Open the decisions whose owner lost access in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "meetings_chat", kind: "owner_unadmitted" },
+    });
+  });
+
   it("says a capped count of orphaned decisions as a floor", async () => {
     const card = await openWorklist({
       ...WORKLIST,
@@ -1426,6 +1463,28 @@ describe("Assistant: the worklist card", () => {
     });
     const [row] = rowsOf(card, "Orphaned decisions to delete");
     expect(row).toHaveTextContent("More than 10,000 decisions · No one can read them");
+  });
+
+  it("says a capped count of decisions whose owner lost access as a floor", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("decision_owner_unadmitted", 1, { settle_op: "decision.review" })],
+      entries: [
+        entry({
+          kind: "decision_owner_unadmitted",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "capped",
+          label: "Decisions whose owner lost access",
+          open_count: 40,
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Decisions whose owner lost access");
+    expect(row).toHaveTextContent("At least 40 decisions · Owner can't read them");
   });
 
   // Fails when a memory that reads for nobody opens anything, hides its id, or reads its

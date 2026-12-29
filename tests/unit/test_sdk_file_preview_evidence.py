@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections import ChainMap
 from dataclasses import replace
 from typing import Any
@@ -232,13 +233,17 @@ async def test_only_names_with_a_matching_parser_span_count(
 ) -> None:
     pytest.importorskip("tree_sitter_" + module)
     line = 1 + declaration.count("\n")
-    assert evidence._declarations("ledger." + ext, declaration) == {("credit", line, line)}
+    assert evidence._syntax("ledger." + ext, declaration, declaration.split("\n")).functions == {
+        ("credit", line, line)
+    }
 
 
 async def test_missing_or_invalid_syntax_offers_no_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_behaviors, "_parser", lambda ext: None)
-    assert not evidence._declarations("ledger.ts", "function credit() {}")
-    assert not evidence._declarations("ledger.py", "def credit(")
+    assert not evidence._syntax(
+        "ledger.ts", "function credit() {}", ["function credit() {}"]
+    ).functions
+    assert not evidence._syntax("ledger.py", "def credit(", ["def credit("]).functions
 
 
 @pytest.mark.parametrize("negative", ["didn't", "doesn’t"])
@@ -247,3 +252,84 @@ async def test_a_negative_observation_can_still_describe_a_symptom(negative: str
     choice = await _choice(query)
     hints = choice.preview_evidence(query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD)
     assert hints[1].names == ("tariff",)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('r"""start\nbalance\nend"""\n', {1, 2, 3}),
+        ('class Bill:\r\n    "hello" "amount"  # explanation\r\n', {2}),
+        ('async def adjust():\n    ("value"\n     "zero")\n    return 0\n', {2, 3}),
+        ('def f():\n    "amount"; # note\n    return 2\n', {2}),
+        ('"amount";\n', {1}),
+        ('def change(): "amount"; return 2\n', set()),
+        ('def change():\n    "têst"; amount = 1\n', set()),
+        ('def change():\n    """têst\n    amount"""; return 2\n', {2}),
+        ('price = """start\namount\nend"""\n', set()),
+        ('class Bill:\n    pass\n    "amount"\n', set()),
+        ('def change():\n    f"amount"\n', set()),
+        ('def change(:\n    "amount"\n', set()),
+        ('pass\r"amount"\n', set()),
+    ],
+)
+async def test_only_whole_python_docstring_lines_are_prose(text: str, expected: set[int]) -> None:
+    syntax = evidence._syntax("fees.py", text, text.split("\n"))
+    assert {i for i, flag in enumerate(syntax.docstrings) if flag} == expected
+
+
+def _opening(text: str) -> dict[str, Any]:
+    lines = text.splitlines()
+    body = "".join(f"{i}\t{line}\n" for i, line in enumerate(lines[:3], 1))
+    return dict(_row(_ORIGIN), end_line=len(lines), body=body)
+
+
+async def test_code_beats_docstring_continuations_without_another_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = _FILES[_ORIGIN].split("\n")
+    original[1:1] = [
+        '    """Notes.',
+        "    Check the negative parcel amount and return zero.",
+        '    """',
+        "    # check the value",
+    ]
+    files = _FILES | {_ORIGIN: "\n".join(original)}
+    index = _catalog(text=files)
+    opening = _opening(files[_ORIGIN])
+    choice = await _choice(_QUERY, results=[opening, _row(_TARGET)])
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
+    hints = choice.preview_evidence(_QUERY, sources=index, texts=files, expected_commit=_HEAD)
+    assert hints[0].path == _ORIGIN
+    assert hints[0].lines
+    assert not set(hints[0].lines) & {2, 3, 4, 5}
+    assert parse.call_count == len(hints)
+
+
+@pytest.mark.parametrize("suffix", ["", "    parcel_amount = " + "value + " * 17 + "1\n"])
+async def test_docstrings_still_help_when_no_matching_code_fits(suffix: str) -> None:
+    text = (
+        'def submit(data):\n    """Notes.\n    Check the parcel amount.\n    """\n'
+        + suffix
+        + "    pass\n"
+    )
+    files = _FILES | {_ORIGIN: text}
+    choice = await _choice(_QUERY, results=[_opening(text), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        _QUERY, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert hints[0].lines == (3,)
+
+
+async def test_a_trailing_semicolon_does_not_make_a_docstring_code() -> None:
+    text = (
+        "def submit(data):\n"
+        '    """Check the negative parcel amount and return zero if value is missing."""; # note\n'
+        "    return checked_value(data or default_parcel_with_an_expensive_name)\n"
+    )
+    files = _FILES | {_ORIGIN: text}
+    choice = await _choice(_QUERY, results=[_opening(text), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        _QUERY, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert hints[0].lines == (3,)

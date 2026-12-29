@@ -22,7 +22,7 @@ namespace it brought back is `active` again, so a run started again picks up the
    still places on the lost shard, are deleted before anything serves, and the rest are
    fenced as on the lost shard. One org: the backup restored into a scratch database of the
    run's own on the shard's service, the org's rows deleted from the shard and copied back
-   from it.
+   from it, but for its `writer_epochs` and `metering` rows, which stay.
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started are replayed a page at a time, every bucket's in the order
    they were logged (`content_replay`), and a user erasure that may have missed a batch of
@@ -32,9 +32,9 @@ namespace it brought back is `active` again, so a run started again picks up the
    newest complete generation and every vector without a code row gets one; its access
    bitmaps are rebuilt; its `term_df` is recounted from its postings; its queue rows the
    drain has nothing to send for are deleted and its counts of chunks without a vector
-   recounted from its chunks; its term statistics are written whole; then it is `active`
-   two generations above the one it was restored at, on the new shard after a whole
-   shard's restore, and its leases go back.
+   recounted from its chunks; its count of live documents is recounted from its heads; its
+   term statistics are written whole; then it is `active` two generations above the one it
+   was restored at, on the new shard after a whole shard's restore, and its leases go back.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -73,16 +73,19 @@ from server.knowledge.app import (
     vector_training,
 )
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_replay
 from server.knowledge.store import (
     access_groups,
     batch_logs,
+    content_postings,
     embed_queue,
     mirrors,
     shard_writes,
     vector_codes,
 )
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store.content_restores import Run
@@ -570,6 +573,20 @@ async def _count_unembedded(c: ch.ContentShardClient, entry: Entry) -> None:
             )
 
 
+async def _count_documents(c: ch.ContentShardClient, run: Run, entry: Entry) -> None:
+    """Move the namespace's running count of live documents to an exact read of its heads,
+    as the daily recount does: the batch logs' deltas are not replayed
+    (`content_replay.NOT_REPLAYED`), and the run holds its writer leases, so no batch moves
+    the count meanwhile."""
+    found = await content_postings.documents(c, entry.org_id, entry.ns_id)
+    delta = found.found - found.counted
+    if delta:
+        o, n = entry.org_id, entry.ns_id
+        row = metering_store.count_row(o, n, entry.org, entry.namespace, cm.DOCUMENTS, delta)
+        token = f"metering:restore:{run.run_id}:{o}:{n}:{cm.DOCUMENTS}:{delta}"
+        await metering_store.insert(c, [row], token)
+
+
 async def _bring_back(
     c: ch.ContentShardClient,
     run: Run,
@@ -593,6 +610,7 @@ async def _bring_back(
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
     await _settle_queue(c, entry)
     await _count_unembedded(c, entry)
+    await _count_documents(c, run, entry)
     await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
     generation = entry.generation + 2
     serving = content_placement.placed_row(entry, "active", generation)
@@ -1013,16 +1031,19 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     return report
 
 
-# Every table a per-org restore deletes and copies back: a namespace's `writer_epochs` stay,
-# so its next epoch is above every one its buckets had.
-_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t != "writer_epochs")
+# Every table a per-org restore deletes and copies back. A namespace's `writer_epochs` stay,
+# so its next epoch is above every one its buckets had, and so do its `metering` rows: they
+# count the usage that happened, and its running counts are moved to exact reads.
+_KEPT: Final = frozenset({"writer_epochs", "metering"})
+_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t not in _KEPT)
 
 
 async def _copy_back(
     c: ch.ContentShardClient, shard: Shard, run: Run, entries: Sequence[Entry]
 ) -> None:
     """Step 2 of one org: the shard's backup restored into a scratch database, the org's
-    rows deleted from the shard and copied back from it, then the scratch dropped."""
+    rows of `_COPIED` deleted from the shard and copied back from it, then the scratch
+    dropped."""
     for e in entries:
         found = await content_placement.rows(c, e.org_id, [e.ns_id])
         content_placement.check_target(e, found.get(e.ns_id))

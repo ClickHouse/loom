@@ -3587,14 +3587,14 @@ def _keys_name_alone(
     """What a user's step fails with when `rows` of a page, each the namespace and id of
     a `kind`, hold `person_keys` that name the user while none of their names does: a
     Loom error, whose text the ledger keeps, that says how many they are and names none.
-    It is a `BackendUnavailableError`, which the saga runs again as it does the three
-    user steps that write all they read and then fail counting what they left: a row a
-    newer build wrote, under a name this build does not read, reads once that build runs
-    recovery. The page reads rows of every namespace and the ledger row carries the text
-    to every reader of the erasure, so the server log alone names the rows, in one
-    warning written here: the erasure, the org and each row's namespace and id as
-    `quoted_name` writes them, in order, the leading ones within the bound on listed
-    names and the count of the rest (`leading_names`)."""
+    It is a `BackendUnavailableError`, as `saga_steps._left_unread` returns for a user
+    step that writes all it reads and then fails counting what it left, and the saga
+    runs the step again: a row a newer build wrote, under a name this build does not
+    read, reads once that build runs recovery. The page reads rows of every namespace
+    and the ledger row carries the text to every reader of the erasure, so the server
+    log alone names the rows, in one warning written here: the erasure, the org and each
+    row's namespace and id as `quoted_name` writes them, in order, the leading ones
+    within the bound on listed names and the count of the rest (`leading_names`)."""
     what = (
         f"1 {kind} of a page holds person_keys that name the user while none of its names does"
         if len(rows) == 1

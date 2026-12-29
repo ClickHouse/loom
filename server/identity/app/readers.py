@@ -3,7 +3,8 @@
 above it, directly or through a group. A grant that reaches more people than it names
 leaves the readers uncounted, and so does a set past `READERS_EXPAND_MAX`. The people
 granted a higher role are found the same way (`people_holding`); `holding` answers which
-of some people hold a role."""
+of some people hold a role. A grant to `public` counts only while the org's public grants
+are on (`server.core.public_grants`): a stored one reads nothing while they are off."""
 
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ from collections.abc import Iterable
 from typing import Final
 
 from server.auth import sharing
-from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT
+from server.core import public_grants
+from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, is_public
 from server.identity.store import grants as grants_repo
 from server.operations.base import grant_rank
 
@@ -37,8 +39,7 @@ async def people_holding(org: str, namespace: str, role: str) -> frozenset[str] 
     on `namespace`, as `people_reading` finds its readers, and None where it answers None,
     for a grant at that rank."""
     wanted = grant_rank(role)
-    lineage = (await sharing.tree(org)).lineage(namespace)
-    ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
+    ranks = await _reach(org, namespace)
     people: set[str] = set()
     groups: list[str] = []
     for subject, rank in ranks.items():
@@ -69,8 +70,7 @@ async def holding(org: str, namespace: str, role: str, people: Iterable[str]) ->
     is asked once which of the people it lists (`sharing.listed_in`), so the reads grow
     with the groups granted, not with the people. A failed read raises."""
     wanted = grant_rank(role)
-    lineage = (await sharing.tree(org)).lineage(namespace)
-    granted = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
+    granted = await _reach(org, namespace)
     held = {subject.lower() for subject, rank in granted.items() if rank >= wanted}
     persons = [p for p in dict.fromkeys(people) if _kind(p) == "person"]
     if held & _UNCOUNTED:
@@ -82,6 +82,18 @@ async def holding(org: str, namespace: str, role: str, people: Iterable[str]) ->
             break
         out |= await sharing.listed_in(org, group, rest)
     return frozenset(out)
+
+
+async def _reach(org: str, namespace: str) -> dict[str, int]:
+    """Each subject's rank on `namespace` from the live grants on it and the collections
+    above (`sharing.reach_map`), less the public's while the org's public grants are off.
+    The switch is read as stored, and only when the public holds a rank there; a failed
+    read raises (`public_grants.enabled`), as a failed grant read does."""
+    lineage = (await sharing.tree(org)).lineage(namespace)
+    ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
+    if any(is_public(s) for s in ranks) and not await public_grants.enabled(org):
+        return {s: rank for s, rank in ranks.items() if not is_public(s)}
+    return ranks
 
 
 def _kind(subject: str) -> str:

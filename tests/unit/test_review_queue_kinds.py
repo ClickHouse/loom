@@ -307,17 +307,43 @@ def test_mine_holds_the_decisions_the_caller_owns_or_decided() -> None:
     assert not mine(["decision:owner:k2"])
 
 
+def test_mine_does_not_hold_a_decision_by_an_owner_served_as_a_name_alone() -> None:
+    """Fails when `participant_mine` keeps a per-item decision the page matched only by
+    the tag of an owner a read serves as a name alone, though its edge quotes the item the
+    page listed it by, or a recorded one so matched; or leaves out one whose item the
+    caller took part in."""
+    row = _row(1).model_copy(update={"tags": ["decision:owner:k1"]})
+    edge = _edge(row)
+    ids = CallerIds(("ana@acme.com",), frozenset({"k1"}))
+
+    def mine(*emails: str, served: bool = False, recorded: bool = False) -> bool:
+        kept = rq._fold(row, RecordsRead({}, frozenset()))
+        assert kept is not None
+        kept.origin, kept.page_item = "meeting", edge.address
+        kept.edge = None if recorded else edge
+        docs = decision_trust.CitedDocs({NS}, {edge.address: _facts("zoom://m1", *emails)}, set())
+        tags = frozenset({"decision:owner:k1"})
+        return rq._mine(kept, "human:ana@acme.com", ids, tags, docs, owner_served=served)
+
+    assert mine(served=True) and mine(served=True, recorded=True)
+    assert not mine() and not mine(recorded=True)
+    assert mine("ana@acme.com")
+
+
 def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     """Fails when an arm of `x` carries keys of every date into the joins, when an owner
-    who left is windowed, or when the decision rows are read by a key that is no prefix of
-    the table's sort key."""
+    who left, a version stated again or one the list does not admit is windowed, or when
+    the decision rows are read by a key that is no prefix of the table's sort key."""
     f = store.QueueFilters(origins=("meeting",), since=NOW, kinds=REVIEW_KINDS)
     sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
-    revision, lead, owner = x.split("UNION ALL")
+    revision, returned, lead, owner, unadmitted = x.split("UNION ALL")
     assert "said_at >= {since:DateTime64(3, 'UTC')}" in revision
+    assert "{since:" not in returned
     assert "ifNull(valid_at, created_at), 3, 'UTC') >= {since:DateTime64(3, 'UTC')}" in lead
     assert "{since:" not in owner
+    assert "{since:" not in unadmitted
+    assert "toString(memory_id) IN {unadmitted:Array(String)}" in unadmitted
     xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
     assert "{since:" not in xk
     xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
@@ -354,4 +380,4 @@ def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:
     sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
     assert "/*" not in sql
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
-    assert x.count("memory_key = {memory_key:String}") == 3
+    assert x.count("memory_key = {memory_key:String}") == 5

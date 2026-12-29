@@ -22,6 +22,7 @@ import pytest
 from server.cli.instance_bundle import (
     ORIGINALS,
     SECTIONS,
+    VERSION,
     Bundle,
     BundleError,
     BundleWriter,
@@ -243,7 +244,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 3}, "^the bundle is version 3; this build reads 4$"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4 and 5$"),
         ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
@@ -649,7 +650,9 @@ def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
     """No row, plan line or response holds a lone surrogate, which a JSON escape gives, or
     bytes no UTF-8 holds: a record or a manifest holding either refuses the bundle, and an
     escaped pair is its character."""
-    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    bundle = Bundle(
+        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+    )
     for lone in ("\\ud800", "\\uDC00"):
         with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
             fh.write('{"k": "ok"}\n{"user_id": "' + lone + '"}\n')
@@ -686,7 +689,9 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
     from server.cli import instance_bundle
 
     monkeypatch.setattr(instance_bundle, "_RECORD_MAX", 16)
-    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    bundle = Bundle(
+        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+    )
     for body, why in (
         ('{"k": "ok"}\n{"k": "past the bound"}\n', "holds a record past 16 bytes"),
         ('{"k": "ok"}\n[1, 2]\n', "holds a record that is not a JSON object"),
@@ -753,7 +758,9 @@ async def test_the_plan_reads_every_section_before_any_write() -> None:
 async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:
     with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
         fh.writelines(json.dumps({"i": i}) + "\n" for i in range(20))
-    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    bundle = Bundle(
+        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+    )
     ticks = 0
 
     async def tick() -> None:
@@ -2752,6 +2759,7 @@ _GROUPED = {
     "composite_reads",
     "tracker_sources",
     "model_calls_off",
+    "public_grants_on",
     "org_retention",
     "outbound_screen",
     "directory_erasures",
@@ -2766,11 +2774,12 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     owner's namespace while it is not deleted; a stewardship target counts while its newest
     assignment names a review interval, the namespace's own while it names a steward; a
     composite read counts once while a version of it serves or waits for approval; a tracker
-    source, the model-call switch, the default retention, an outbound screen term or
-    detector action and an address kept out of the org's directory count with the org's own
-    settings (namespace '') while the source is active, the switch off, the retention set,
-    the term or action not removed and the address erased, and so does an address that was a
-    person's, once whichever stores saw it; a skill counts while its acts hold a revision
+    source, the model-call switch, the public grants switch, the default retention, an
+    outbound screen term or detector action and an address kept out of the org's directory
+    count with the org's own settings (namespace '') while the source is active, the
+    model-call switch off, the public grants switch on, the retention set, the term or action
+    not removed and the address erased, and so does an address that was a person's, once
+    whichever stores saw it; a skill counts while its acts hold a revision
     that is not void; a closed correction counts while its plan waits for review or was
     applied in part; a page's link counts when its writer named it in a field, not in the
     text's frontmatter; an item's link counts when an agent or a person asserted it, not a
@@ -2847,6 +2856,11 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     setup.append(
         "INSERT INTO loom.org_model_calls (org, enabled, version) VALUES ('o', 1, 1), "
         "('o', 0, 2), ('p', 0, 1)"
+    )
+    # o's public grants went on after they were off; p is another org.
+    setup.append(
+        "INSERT INTO loom.org_public_grants (org, enabled, version) VALUES ('o', 0, 1), "
+        "('o', 1, 2), ('p', 1, 1)"
     )
     setup.append(
         "INSERT INTO loom.org_retention (org, retention_days, version) VALUES ('o', 0, 1), "
@@ -2944,6 +2958,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
         ("outbound_screen", "", 2),
+        ("public_grants_on", "", 1),
         ("skills", "n", 1),
         ("skills", "other", 1),
         ("stewards", "n", 2),
@@ -2967,6 +2982,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("model_calls_off", "", 1),
         ("org_retention", "", 1),
         ("outbound_screen", "", 2),
+        ("public_grants_on", "", 1),
         ("skills", "n", 1),
         ("stewards", "n", 2),
         ("suites", "n", 2),
@@ -4111,6 +4127,199 @@ def _head(namespace: str, key: str, **row: Any) -> dict[str, Any]:
         "pinned": False,
         **row,
     }
+
+
+def test_a_history_bundle_requires_the_revisions_and_names_their_count(tmp_path: Path) -> None:
+    from server.cli.instance_import import plan_lines
+
+    for with_history in (True, False):
+        w = BundleWriter(tmp_path / str(with_history), with_memory_history=with_history)
+        with w.section("memories") as sink:
+            sink.write(_head("n", "key", revisions=[]))
+            sink.write(_head("n", "bad"))
+        _finish(w, {"source": AT_THIS_VERSION, "counts": {"acme": {"n": {"memory_revisions": 2}}}})
+        b = Bundle.open(w.out)
+        rows = b.records("memories")
+        if with_history:
+            assert "2 earlier memory revision" in plan_lines(b, _plan([]), {"acme": EMPTY})[0]
+            assert next(rows)["revisions"] == []
+            with pytest.raises(BundleError, match="lacks its list"):
+                next(rows)
+        else:
+            with pytest.raises(BundleError, match="unexpected revisions"):
+                next(rows)
+
+
+def test_revisions_share_a_key_and_creation_instant_and_keep_version_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(imp.pg, "enabled", lambda: False)
+    run: Any = SimpleNamespace(user_id=lambda org, user: user, actor="process:import", holders={})
+    d = NsDecision("acme", "n", "acme", "west", "create")
+    raw = _head("n", "key", created_at=AT, version=12)
+    head = imp._row(run, d, raw)
+    older = {**raw, "version": 11, "created_at": AT.removesuffix("Z"), "value": '"prior"'}
+    rows = imp._history_rows(run, d, head, [older])
+    assert [r["version"] for r in rows] == [12, 11]
+    assert all(r["namespace"] == "west" and r["source_class"] == "imported" for r in rows)
+    assert all(r["actor"] == run.actor and str(r["memory_id"]) == raw["memory_id"] for r in rows)
+    for change in (
+        {"version": 12},
+        {"version": 0},
+        {"memory_id": str(uuid.uuid4())},
+        {"agent": "b"},
+        {"memory_key": "other"},
+        {"created_at": None},
+        {"redacted_at": AT},
+        {"input_namespaces": ["other#1"]},
+    ):
+        with pytest.raises(BundleError):
+            imp._history_rows(run, d, head, [{**older, **change}])
+    with pytest.raises(TransferRefused, match="fresh namespace"):
+        imp._history_rows(run, NsDecision("acme", "n", "acme", "west", "merge"), head, [older])
+    monkeypatch.setattr(settings, "ch_restore_batch_rows", 1)
+    with pytest.raises(TransferRefused, match="batch size"):
+        imp._history_rows(run, d, head, [older])
+
+
+@pytest.mark.parametrize(
+    "reason", ["refusal", "erased", "redacted", "labelled", "deleted", "older"]
+)
+async def test_revision_export_stops_at_a_hidden_version(
+    reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import instance_export as exp
+    from server.memory.app import past_time
+
+    began = datetime.fromisoformat(AT)
+    head = _head("n", "key", version=4, created_at=began, source_class="observed")
+    bad = {**head, "version": 2}
+    if reason == "redacted":
+        bad["redacted_at"] = began
+    elif reason == "labelled":
+        bad["label_set_id"] = 9
+    elif reason == "deleted":
+        bad["tombstoned_at"] = began
+    elif reason == "older":
+        bad["memory_id"] = str(uuid.uuid4())
+
+    class Source:
+        async def query_all(self, sql: str, params: Any, **kwargs: Any) -> Any:
+            assert (params["org"], params["ns"], params["memory_key"]) == ("acme", "n", "key")
+            return [head, {**head, "version": 3}, bad, {**head, "version": 1}]
+
+    async def guard(*args: Any) -> past_time.HistoryGuard:
+        key = ("a", "-", "-", "key")
+        return past_time.HistoryGuard(
+            "key",
+            frozenset({key}) if reason == "erased" else frozenset(),
+            {},
+            frozenset({(head["memory_id"], 2)}) if reason == "refusal" else frozenset(),
+            life_began={key: began},
+        )
+
+    monkeypatch.setattr(past_time, "history_guard", guard)
+    rows = await exp._revisions(Source(), "acme", "n", head)
+    assert [r["version"] for r in rows] == ([] if reason == "erased" else [3])
+    with pytest.raises(TransferRefused, match="changed during export"):
+        await exp._revisions(Source(), "acme", "n", {**head, "version": 5})
+
+
+def test_an_earlier_revision_names_a_verifier_and_locker_in_the_plan(tmp_path: Path) -> None:
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b", with_memory_history=True)
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "owner"))
+    with w.section("memories") as sink:
+        earlier = {"verified_by": "human:vera", "locked_by": "human:lee"}
+        sink.write(_head("team", "key", revisions=[earlier]))
+    _finish(w, {"source": AT_THIS_VERSION, "namespaces": {"acme": ["team"]}, "counts": {}})
+    rules = parse_map({"subjects": {"acme/owner": "drop"}})
+    p = imp.build_plan(Bundle.open(w.out), rules, {"acme": EMPTY}, {})
+    assert p.proposals == {"subjects": {"acme/lee": "drop", "acme/vera": "drop"}}
+
+
+async def test_a_history_plan_checks_earlier_values_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.memory.app import blacklist_guard
+    from server.memory.store import refusals
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(imp.pg, "enabled", lambda: False)
+    d = NsDecision("acme", "team", "acme", "west", "create")
+    run: Any = SimpleNamespace(
+        ch=None,
+        holders={},
+        actor="process:import",
+        user_id=lambda org, user: user,
+        refusals={("acme", "team"): []},
+        now=datetime.fromisoformat(AT),
+    )
+    raw = _head("team", "key", created_at=AT, version=12)
+    record = {**raw, "revisions": [{**raw, "value": '"prior"', "version": 11}]}
+    head = imp._row(run, d, record)
+    seen = []
+
+    async def probe(**kwargs: Any) -> Any:
+        seen.append(kwargs["value"])
+        return _cached("acme", "prior") if kwargs["value"] == '"prior"' else None
+
+    async def clean(**kwargs: Any) -> None:
+        return None
+
+    async def forgotten(ch: Any, rows: list[dict[str, Any]]) -> list[int]:
+        assert [r["namespace"] for r in rows] == ["west", "west"]
+        return [1]
+
+    monkeypatch.setattr(blacklist_guard, "find_match", probe)
+    assert "refusal" in (await imp._memory_problem(run, d, head, record) or "")
+    assert seen == ['"v"', '"prior"']
+    monkeypatch.setattr(blacklist_guard, "find_match", clean)
+    monkeypatch.setattr(refusals, "refused_rows", forgotten)
+    assert "deletion" in (await imp._memory_problem(run, d, head, record) or "")
+    run.refusals["acme", "team"] = [_cached("acme", "prior")]
+    assert "refusal" in (await imp._memory_problem(run, d, head, record) or "")
+    merge = NsDecision("acme", "team", "acme", "west", "merge")
+    assert "fresh namespace" in (await imp._memory_problem(run, merge, head, record) or "")
+
+
+async def test_a_partial_history_never_completes_on_a_retry() -> None:
+    from server.cli import instance_import as imp
+
+    head = _head("west", "key", version=12)
+    rows = [head, {**head, "version": 11}]
+    archived: list[dict[str, int]] = []
+
+    class Target:
+        async def query_all(self, sql: str, params: Any, **kwargs: Any) -> Any:
+            assert "memory_versions FINAL" in sql and "memory FINAL" in sql
+            assert params["id"] == head["memory_id"] and params["versions"] == [11, 12]
+            return archived
+
+    ch = Target()
+    await imp._verify_history(ch, rows, retry=True)  # another memory holds the key
+    with pytest.raises(TransferRefused, match="incomplete"):
+        await imp._verify_history(ch, rows, retry=False)
+    for version, stored in ((12, 0), (12, 1)):
+        archived.append({"version": version, "archived": stored})
+        for retry in (False, True):
+            with pytest.raises(TransferRefused, match="incomplete"):
+                await imp._verify_history(ch, rows, retry=retry)
+    archived.append({"version": 11, "archived": 1})
+    for retry in (False, True):
+        await imp._verify_history(ch, rows, retry=retry)
 
 
 async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_other(

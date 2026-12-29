@@ -906,19 +906,21 @@ an op that changes who administers the org or how its people sign in (`org.admin
 (`org.issuers.*`, `org.domain.*`), whose directory it trusts (`org.set_identity_source`)
 or who a person is (`person.alias_*`), and a setting of the whole org
 (`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
-`org.set_model_calls`), is an administrator's act over HTTP, an SDK, the CLI or the
-dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
-`org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden with their writes,
-and so are the org's accounts (`admin.users`) and its repair queue of failed projections
-(`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable, and so does
-`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
-view; granting one and ending one (`delegation.admin_consent.set`,
-`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
-pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
-org or deployment is an administrator's. Every other op that declares the `org_admin` or
-`platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
-hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
+`org.set_model_calls`, `org.set_public_grants`), is an administrator's act over HTTP, an
+SDK, the CLI or the dashboard, never an agent's. The reads of what an org trusts
+(`org.sso.get`, `org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden
+with their writes, and so are the org's accounts (`admin.users`) and its repair queue of
+failed projections (`ops.projection_failures.*`). `org.retention`, `org.model_calls` and
+`org.public_grants`, which each read one setting (`org.public_grants` with counts of the
+org's collections and repositories that hold a grant to `public`), and
+`extraction_policy.get` stay callable, and so does `delegation.admin_consent.list`, which
+lists the org's group consents cut to the admin's view; granting one and ending one
+(`delegation.admin_consent.set`, `delegation.admin_consent.revoke`) are hidden.
+`blacklist.add` serves a namespace's pattern and refuses `scope` `org` or `global` with
+`OP_NOT_ON_MCP`: a pattern for a whole org or deployment is an administrator's. Every
+other op that declares the `org_admin` or `platform_admin` role, and every other op of the
+`org`, `person` and `instance` groups, is hidden unless an agent has a use for it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`).
 The rule reads the role an op declares: `erasure.request` declares `writer` and stays
 callable. It serves the `session` scope, one session's raw turns in one namespace, and
 refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with

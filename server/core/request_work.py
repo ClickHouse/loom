@@ -14,7 +14,8 @@ client, the Postgres pool, code spans, the ask service, the provider clients, th
 broker and the schema guard write into it. `event_args` flattens it onto the ledger row.
 It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
-a read the check needed failed.
+a read the check needed failed. Beside the bag, `note_unreadable` notes such a failed read
+for the check running, which `fail_closed` turns into that outcome when the check refuses.
 The bag also holds the wall of each traced span (`timed`, fed by `otel.traced` and the
 fences' admission and release) and when the request's first durable write returned
 (`note_accepted`), which `loom.write_trace` records. A step the request runs after its
@@ -444,6 +445,20 @@ def bind(bag: RequestWork | None) -> Iterator[None]:
 
 def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
+
+
+# Whether a read the running access check needs failed, so it carried on as if the read
+# found nothing. Per task, unlike the bag: `server.auth.fail_closed` reads and resets it
+# around each check. Kept here so a read below the auth layer notes one too.
+unreadable_read: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "authz_unreadable", default=False
+)
+
+
+def note_unreadable() -> None:
+    """A read the running access check needs failed, and it carries on as if the read found
+    nothing: a refusal the check makes is the server's (`server.auth.fail_closed`)."""
+    unreadable_read.set(True)
 
 
 def share_key() -> object | None:
