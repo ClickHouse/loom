@@ -15,6 +15,7 @@ import { policiesChecked } from "./Sidebar";
 const AGENTS_EVERY_N_TICKS = 5;
 
 interface Props {
+  initialDecisions: number;
   identity: Identity | null;
   pollsBadges: boolean;
   roleHere: NamespaceRoleRead["role"];
@@ -24,9 +25,18 @@ interface Props {
   memoryHere: boolean;
 }
 
-export function SidebarPoll({ identity, pollsBadges, roleHere, whoami, badgeKey, wholeNamespace, memoryHere }: Props) {
+export function SidebarPoll({
+  initialDecisions,
+  identity,
+  pollsBadges,
+  roleHere,
+  whoami,
+  badgeKey,
+  wholeNamespace,
+  memoryHere,
+}: Props) {
   const decisions = useStore((s) => s.reviewDecisions);
-  const decisionsCounted = useRef(decisions);
+  const decisionsCounted = useRef(initialDecisions);
   // A new namespace starts on the tick that reads all counts.
   const agentsTick = useRef(0);
   useEffect(() => {

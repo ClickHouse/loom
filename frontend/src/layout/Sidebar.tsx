@@ -329,6 +329,8 @@ export function Sidebar() {
   // Lean notification surface: badge admin items that have actionable state right now. The
   // answer is kept in the store, where the phone's More sheet reads it too.
   const badges = useStore((s) => s.adminBadges);
+  // A decision made while the poll loads still needs a count, even if its first read fails.
+  const [initialDecisions] = useState(() => useStore.getState().reviewDecisions);
 
   const whoami = useStore((s) => s.whoami);
   const myNamespaces = useStore((s) => s.myNamespaces);
@@ -390,6 +392,7 @@ export function Sidebar() {
     >
       <Suspense fallback={null}>
         <SidebarPoll
+          initialDecisions={initialDecisions}
           identity={identity}
           pollsBadges={pollsBadges}
           roleHere={roleHere}
