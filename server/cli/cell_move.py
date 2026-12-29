@@ -108,7 +108,7 @@ class StoreUnopened(Exception):
 class LiftFailed(Exception):
     """`apply` stopped between the drain and the flip and its lift failed: the source's row
     stays under the move, and the same command lifts first (exit 4). The text gives the
-    stop's cause in full."""
+    stop's cause."""
 
 
 @dataclass

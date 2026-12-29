@@ -45,18 +45,19 @@ move kept (exit 3); so does a read of C1's directory row that the router did not
 before the seal. Any other stop from the drain to 9a lifts the same way and exits by its
 cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4, with "run the same command
 again", which Ctrl-C prints too before it ends the command. A lift that fails leaves C1's
-row under the move, so such a stop exits 4 instead, its cause named in full. A stop before
-the drain, which first takes C1's row from `held`, has nothing to lift and exits by its
-cause the same way, an unanswered read of C1's directory row 3. A reader whose row is older
-than its own quiet bound (it stopped reading) lifts the run when the seal's wait (a C1
-reader) or 9c's (a C2 reader, checked in 7 and 9a) would hold it past `--max-window`; one
-that keeps reading is waited for, at the seal until `--max-window`. A refused call at 9a
-lifts too; any other failed call there leaves C1 sealed (exit 4), since the router may still
-commit the flip. From 9a on no failure lifts, and every one, a router's refusal included,
-leaves C1 sealed (exit 4 or 5). A re-run's takeover is ordered after that call: a re-run of
-a crashed apply lifts what it finds before 9a, before any check that may refuse it, and
-starts again from the drain; from 9a on it finishes the flip, once C1's row reads `sealed`
-or `moved`, and runs none of the copy's checks.
+row under the move, so such a stop exits 4 instead, its cause named. A stop before the
+drain, which first takes C1's row from `held`, has nothing to lift and exits by its cause
+the same way: an unanswered read of C1's directory row 3, a lost reply to the read of the
+org's directory row 4. A reader whose row is older than its own quiet bound (it stopped
+reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a C2 reader, checked in 7
+and 9a) would hold it past `--max-window`; one that keeps reading is waited for, at the seal
+until `--max-window`. A refused call at 9a lifts too; any other failed call there leaves C1
+sealed (exit 4), since the router may still commit the flip. From 9a on no failure lifts,
+and every one, a router's refusal included, leaves C1 sealed (exit 4 or 5). A re-run's
+takeover is ordered after that call: a re-run of a crashed apply lifts what it finds before
+9a, before any check that may refuse it, and starts again from the drain; from 9a on it
+finishes the flip, once C1's row reads `sealed` or `moved`, and runs none of the copy's
+checks.
 """
 
 from __future__ import annotations
@@ -573,7 +574,7 @@ async def drain(run: Run) -> float:
         conn, run.org, run.ident.move_id, run.ident.owner, (org_move.HELD,), "draining"
     )
     if seq is None:
-        raise Refused(f"C1's row of {run.org!r} changed under the run; run `apply` again")
+        raise Refused(f"C1's row of {run.org!r} changed under the run")
     await wait_out(run, "the drain's fence")
     for t in run.pg_tables:
         await copy_pg(run, t)
