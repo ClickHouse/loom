@@ -1350,8 +1350,9 @@ For one such site, `code.callers` and `code.callees` can also return
 dispatching file (`import_line`), the `path` and `line` of the function
 definition and the indexed `head` checked for the read. This is a static
 candidate. The check requires one matching indexed module, an include
-edge and two verified source files. It skips files over 16 KiB or 256
-lines and spends at most half the remaining scan time on this lookup.
+edge and complete retained text matching the indexed Git hash of each
+file. It skips files over 16 KiB, 16 chunks or 256 lines and spends at
+most half the remaining scan time on this lookup.
 
 The scan reads up to four current indexed function bodies, starting with
 the requested functions. It shows up to eight sites and counts additional

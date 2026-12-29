@@ -11,6 +11,8 @@ from server.code.app.symbol import boundaries
 from server.code.app.symbol.flow import _Read
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.git_blob import blob_sha
+from server.embedding.embedder import served_model_label
+from server.settings import settings
 from tests.unit.test_code_edit_flow import SHA, graph
 
 __all__ = ["graph"]
@@ -55,7 +57,7 @@ def modules(graph: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
                 indexed_commit=SHA,
                 blob_sha=blob_sha(texts[path].encode()),
                 loc=texts[path].count("\n") + 1,
-                chunk_count=1,
+                chunk_count=2,
                 index_error="",
                 lang="python",
             )
@@ -65,14 +67,33 @@ def modules(graph: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 
     graph.file_rows_for_paths = metadata
 
-    async def source(git_dir: str, commit: str, path: str, *, max_bytes: int) -> bytes:
-        assert git_dir == "mirror" and commit == SHA and max_bytes <= 32768
-        return texts[path].encode()
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
 
-    monkeypatch.setattr("server.code.app.index.gitrepo.show_file", source)
-    monkeypatch.setattr(
-        "server.code.app.index.mirrors.present_dir", AsyncMock(return_value="mirror")
-    )
+    async def chunks(
+        org: str, ns: str, path: str, start: int, end: int, model: str, *, with_revision: bool
+    ) -> list[dict[str, Any]]:
+        text = texts[path]
+        assert (org, ns, start, end) == ("o", "n", 1, text.count("\n") + 1)
+        assert with_revision and model == served_model_label(settings.embedding_model)
+        lines = text.splitlines(keepends=True)
+        split = 9 if path == _OWNER else 2
+        return [
+            dict(
+                kind=kind,
+                content="".join(lines[a:b]),
+                start_line=a + 1,
+                end_line=b,
+                indexed_commit=SHA,
+            )
+            for a, b, kind in (
+                (0, min(split, len(lines)), "file_header"),
+                (split, len(lines), "function"),
+            )
+            if b > a
+        ]
+
+    graph.source_chunks_for_span = chunks
+    graph.edges_for_symbols.return_value[0]["confidence"] = 1.0
     return texts
 
 
@@ -142,7 +163,6 @@ async def test_only_an_unambiguous_direct_import_can_supply_a_candidate(
         "denied",
         "overdue",
         "failing",
-        "drift",
     ],
 )
 async def test_unavailable_import_proof_leaves_the_selection_only(
@@ -169,10 +189,6 @@ async def test_unavailable_import_proof_leaves_the_selection_only(
         graph.edges_for_symbols.side_effect = TimeoutError
     elif change == "failing":
         graph.edges_for_symbols.side_effect = RuntimeError("busy")
-    elif change == "drift":
-        monkeypatch.setattr(
-            "server.code.app.index.gitrepo.show_file", AsyncMock(return_value=b"changed")
-        )
     assert not await _site(graph)
 
 
@@ -192,6 +208,38 @@ async def test_exact_verdicts_do_not_pay_for_a_location(
 
 
 async def test_module_ending_without_a_newline(graph: Any, modules: dict[str, str]) -> None:
-    modules[_OWNER] = _OWNER_TEXT.rstrip("\\n")
-    modules[_ITEM] = _ITEM_TEXT.rstrip("\\n")
+    modules[_OWNER] = _OWNER_TEXT.rstrip("\n")
+    modules[_ITEM] = _ITEM_TEXT.rstrip("\n")
     assert await _site(graph) == dict(path=_ITEM, line=3, import_line=2, head=SHA)
+
+
+@pytest.mark.parametrize(
+    "change", ["old", "missing", "gap", "mismatch", "repeat", "overlap", "no_model"]
+)
+async def test_candidate_requires_complete_current_text(
+    graph: Any, modules: dict[str, str], monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    original = graph.source_chunks_for_span
+
+    async def changed(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = await original(*args, **kwargs)
+        if args[2] != _ITEM:
+            return rows
+        if change == "old":
+            rows[0]["indexed_commit"] = "c" * 40
+        elif change == "missing":
+            return []
+        elif change == "gap":
+            rows.pop(0)
+        elif change == "mismatch":
+            rows[0]["content"] = "# changed\n\n"
+        elif change == "repeat":
+            return rows * 12
+        elif change == "overlap":
+            rows.append(dict(rows[0], content="# changed\n\n"))
+        return rows
+
+    if change == "no_model":
+        monkeypatch.setattr(settings, "embedding_model", "")
+    graph.source_chunks_for_span = changed
+    assert not await _site(graph)
