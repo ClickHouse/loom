@@ -472,6 +472,35 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.queryByText("No decisions wait for review.")).toBeNull();
   });
 
+  it.each([
+    ["Show older", 0, { older_total: 2 }, "2 older decisions wait."],
+    ["Show all", 2, {}, "12 others wait."],
+  ] as const)("keeps %s when a separate owner check fails", async (label, mine, page, line) => {
+    vi.mocked(listDecisionEntries).mockRejectedValueOnce(new Error("offline"));
+    answered(page);
+    show({ total: mine ? 14 : 0, participant_items: mine });
+    await screen.findByRole("button", { name: "Retry checks" }, WAIT);
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(screen.queryByText(/None from the last|Nothing you took part in|No decisions wait/)).toBeNull();
+    answered({ rows: [row()] });
+    await userEvent.click(screen.getByRole("button", { name: label }));
+    await screen.findByText("Roll out payments in Rusk at 18%", {}, WAIT);
+    if (mine) expect(sent().participantMine).toBe(false);
+    else expect(sent().windowDays).toBe(0);
+  });
+
+  it("keeps the next page and retry option together if the role check fails", async () => {
+    answered({ degraded: ["decision_trust: roles_unread"], next_cursor: "more" });
+    show();
+    await screen.findByText(NONE_IN_PART, {}, WAIT);
+    expect(screen.getByRole("button", { name: "Retry checks" })).toBeInTheDocument();
+    expect(screen.queryByText(ACTIONS_UNREAD)).toBeNull();
+    answered({ rows: [row()] });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("Roll out payments in Rusk at 18%", {}, WAIT);
+    expect(sent().cursor).toBe("more");
+  });
+
   it("keeps the readable owners and decisions when another check fails", async () => {
     answered({ rows: [row()] });
     vi.mocked(listDecisionEntries).mockResolvedValueOnce({
@@ -1055,21 +1084,24 @@ describe("DiscussionReviewTab", () => {
     expect(sent().markedWrong).toBe(true);
   });
 
-  it("keeps Waiting open and retries the count when the reviewer check was incomplete", async () => {
-    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
-    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
-    vi.mocked(listReviewQueue)
-      .mockResolvedValueOnce({ ...PAGE, degraded: ["decision_trust: reviewers_unread"] })
-      .mockResolvedValue(PAGE);
-    render(<DiscussionReviewTab marked />);
-    const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
-    expect(sent().markedWrong).toBeFalsy();
-    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
-    await userEvent.click(retry);
-    await screen.findByText("No decisions wait for review.", {}, WAIT);
-    expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit === 1)).toHaveLength(2);
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
+  it.each(["decision_trust: reviewers_unread", "decision_trust: roles_unread (TimeoutError)"])(
+    "keeps Waiting open and retries an incomplete count for %s",
+    async (reason) => {
+      window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+      vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+      vi.mocked(listReviewQueue)
+        .mockResolvedValueOnce({ ...PAGE, degraded: [reason] })
+        .mockResolvedValue(PAGE);
+      render(<DiscussionReviewTab marked />);
+      const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
+      expect(sent().markedWrong).toBeFalsy();
+      expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+      await userEvent.click(retry);
+      await screen.findByText("No decisions wait for review.", {}, WAIT);
+      expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit === 1)).toHaveLength(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("reads the count first and opens on the caller's conversations when any wait", async () => {
     answered({ total: 3, participant_items: 2 });

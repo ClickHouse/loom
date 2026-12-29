@@ -258,9 +258,41 @@ test("the Decisions tab lists a waiting decision with its marks, and Confirm tak
   await expect(page.getByText("Nothing you took part in, own or confirmed.")).toBeVisible();
 });
 
+test("Browse lets you open older decisions when roles are unread", async ({ page }) => {
+  await installApi(page);
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: { kinds: (posted(r).kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })) },
+    }),
+  );
+  await page.route("**/v1/decision.review_queue", (r) => {
+    const read = posted(r);
+    const older = read.window_days === 0;
+    return r.fulfill({
+      json: {
+        ...queuePage(older ? [queueRow("decision-rollout")] : []),
+        degraded: older ? [] : ["decision_trust: roles_unread (TimeoutError)"],
+        older_total: read.limit === 1 || older ? 0 : 2,
+      },
+    });
+  });
+  await page.goto("/admin/review_queue");
+  await page
+    .getByRole("navigation", { name: "Browse the review queue" })
+    .getByRole("button", { name: "Decisions", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: "Waiting", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Retry checks" })).toBeVisible();
+  await expect(page.getByText("2 older decisions wait.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No decisions wait for review.")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show older" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" })).toBeVisible();
+});
+
 test("retrying an incomplete owner check keeps the decision list open", async ({ page }) => {
   await installApi(page);
   let checked = false;
+  let pages = 0;
   await page.route("**/v1/namespace.worklist", (r) => {
     const read = posted(r);
     if (read.fresh && !read.count_only) checked = true;
@@ -271,14 +303,21 @@ test("retrying an incomplete owner check keeps the decision list open", async ({
       },
     });
   });
-  await page.route("**/v1/decision.review_queue", (r) => r.fulfill({ json: queuePage([]) }));
+  await page.route("**/v1/decision.review_queue", (r) => {
+    if (posted(r).limit !== 1) pages++;
+    return r.fulfill({ json: queuePage([]) });
+  });
   await page.goto("/admin/review_queue?tab=meetings_chat");
   const retry = page.getByRole("button", { name: "Retry checks" });
   await expect(retry).toBeVisible();
   const empty = page.getByText("No decisions wait for review.", { exact: true });
   await expect(empty).toHaveCount(0);
+  const unknown = page.getByText(/Counts unavailable for .*Decisions/);
+  await expect(unknown).toBeVisible();
   await retry.click();
   await expect(empty).toBeVisible();
+  await expect(unknown).toHaveCount(0);
+  expect(pages).toBe(1);
   await expect(retry).toHaveCount(0);
   expect(checked).toBe(true);
 });

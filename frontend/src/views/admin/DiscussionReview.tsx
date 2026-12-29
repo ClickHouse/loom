@@ -131,7 +131,13 @@ export const SHOW_UNADMITTED = "Show decisions whose owner lost access";
 export const NO_REVIEWER_LABEL = "No eligible reviewer";
 export const ACTIONS_UNREAD =
   "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
-const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
+const ROLES_UNREAD = "decision_trust: roles_unread";
+const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", ROLES_UNREAD];
+
+// A failed role lookup also withholds the admin count and writer-only rows.
+function incompleteQueue(notes: string[] | undefined) {
+  return decisionCheckFailed(notes) || !!notes?.some((note) => note.startsWith(ROLES_UNREAD));
+}
 const OLDER_CHIP = `Include older than ${WINDOW_DAYS} days`;
 const NO_ENTRIES: DecisionEntries = { entries: [], more: 0 };
 
@@ -249,7 +255,7 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
             total: p.total,
             participant_items: p.participant_items,
             empty: !(p.total || p.older_total || p.next_cursor || p.no_reviewer_count),
-            incomplete: decisionCheckFailed(p.degraded),
+            incomplete: incompleteQueue(p.degraded),
           });
         })
         .catch((e) => {
@@ -424,7 +430,7 @@ export function DiscussionReviewPanel({
   // The collection's one orphaned entry and its one entry of private decisions whose owner
   // can no longer read them, apart from the people who left.
   const checks = entries ?? NO_ENTRIES;
-  const queueIncomplete = (!marked && probe.incomplete) || decisionCheckFailed(listed?.degraded);
+  const queueIncomplete = (!marked && probe.incomplete) || incompleteQueue(listed?.degraded);
   const checksUnavailable = queueIncomplete || (entriesShow && checks.unavailable);
   const orphaned = checks.entries.find((e) => e.kind === ORPHANED_KIND);
   const unadmitted = checks.entries.find((e) => e.kind === UNADMITTED_KIND);
@@ -445,6 +451,20 @@ export function DiscussionReviewPanel({
         ? null
         : words.none;
   const others = probe.total - probe.participant_items;
+  // A failed check leaves the positive counts and their links usable.
+  const mineOnly = mine && !pinned;
+  const earlier = listed && listed.olderTotal > 0 && !older && !kind;
+  const emptyText = checksUnavailable
+    ? null
+    : marked
+      ? words.noneMarked
+      : mineOnly
+        ? words.noneMine
+        : kind
+          ? KIND_FILTERS[kind].none
+          : earlier
+            ? `None from the last ${WINDOW_DAYS} days.`
+            : none;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -493,7 +513,11 @@ export function DiscussionReviewPanel({
           <Button
             type="secondary"
             htmlType="button"
-            onClick={queueIncomplete ? reviewed : () => setReviews((n) => n + 1)}
+            onClick={() => {
+              if (queueIncomplete) setReload((n) => n + 1);
+              setReviews((n) => n + 1);
+              onReviewed?.();
+            }}
           >
             Retry checks
           </Button>
@@ -544,45 +568,36 @@ export function DiscussionReviewPanel({
       {error === null && listed === null && <TableSkeleton label="Loading decisions" />}
       {error === null && listed !== null && (
         <>
-          {listed.degraded.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note))) && (
-            <p className="m-0 text-sm text-text-muted">{ACTIONS_UNREAD}</p>
-          )}
+          {listed.rows.length > 0 &&
+            listed.degraded.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note))) && (
+              <p className="m-0 text-sm text-text-muted">{ACTIONS_UNREAD}</p>
+            )}
           {listed.noReviewer > 0 && (
             <p className="m-0 text-sm text-text-muted">{noReviewerLine(listed.noReviewer, listed.noReviewerCapped)}</p>
           )}
           {listed.rows.length === 0 ? (
-            !checksUnavailable && (
-              <EmptyLine
-                text={
-                  listed.cursor
-                    ? NONE_IN_PART
-                    : marked
-                      ? words.noneMarked
-                      : mine && !pinned
-                        ? words.noneMine
-                        : kind
-                          ? KIND_FILTERS[kind].none
-                          : listed.olderTotal > 0 && !older
-                            ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
-                            : none
-                }
-                action={
-                  marked || listed.cursor
-                    ? null
-                    : mine && !pinned
-                      ? others > 0
-                        ? {
-                            label: "Show all",
-                            lead: `${others} other${others === 1 ? "" : "s"} wait.`,
-                            run: () => setMine(false),
-                          }
-                        : null
-                      : listed.olderTotal > 0 && !older && !kind
-                        ? { label: "Show older", run: () => setOlder(true) }
-                        : null
-                }
-              />
-            )
+            <EmptyLine
+              text={listed.cursor ? NONE_IN_PART : emptyText}
+              action={
+                marked || listed.cursor
+                  ? null
+                  : mineOnly
+                    ? others > 0
+                      ? {
+                          label: "Show all",
+                          lead: `${others} other${others === 1 ? "" : "s"} wait.`,
+                          run: () => setMine(false),
+                        }
+                      : null
+                    : earlier
+                      ? {
+                          label: "Show older",
+                          lead: `${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`,
+                          run: () => setOlder(true),
+                        }
+                      : null
+              }
+            />
           ) : (
             <ul className="m-0 list-none space-y-3 p-0">
               {listed.rows.map((row) => (
@@ -679,12 +694,12 @@ function EmptyLine({
   action,
 }: {
   text: string | null;
-  action: { label: string; lead?: string; run: () => void } | null;
+  action: { label: string; lead: string; run: () => void } | null;
 }) {
-  if (!text) return null;
+  if (!text && !action) return null;
   return (
     <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-text-muted">
-      <span>{action?.lead ? `${text} ${action.lead}` : text}</span>
+      <span>{[text, action?.lead].filter(Boolean).join(" ")}</span>
       {action && (
         <Button type="secondary" htmlType="button" onClick={action.run}>
           {action.label}

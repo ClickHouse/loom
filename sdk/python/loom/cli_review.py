@@ -318,7 +318,11 @@ ACTIONS_UNREAD = (
 )
 # The `degraded` notes of a queue page whose rows were served without their actions.
 _ACTIONS_UNREAD_NOTES = ("decision_trust: item_facts_unread", "decision_trust: roles_unread")
-_ACCESS_UNREAD_NOTES = ("decision_people: owners_unjudged", "decision_trust: reviewers_unread")
+_ACCESS_UNREAD_NOTES = (
+    "decision_people: owners_unjudged",
+    "decision_trust: reviewers_unread",
+    "decision_trust: roles_unread",
+)
 _ACCESS_UNREAD = "Some ownership and access checks are unavailable. Run the command again."
 # A queue row's first line: fields separated by two spaces, so no field holds two.
 _SEPARATOR = "  "
@@ -637,13 +641,14 @@ def render_list(
         out.append("    " + _outcome_text(row, args, namespace))
         if not args.marked_wrong:
             out.extend("    " + t for t in waiting_lines(row))
-    if not rows and not checks_unavailable:
+    if not rows:
         empty = _empty_line(
             answer,
             args,
             namespace=namespace,
             others=others,
             checks=bool(owners),
+            incomplete=checks_unavailable,
         )
         if empty:
             out.append(empty)
@@ -653,7 +658,7 @@ def render_list(
     if (unreviewed := int(answer.get("no_reviewer_count") or 0)) > 0:
         lines = NO_REVIEWER_CAPPED if answer.get("no_reviewer_capped") else NO_REVIEWER_LINES
         out.append(lines[unreviewed > 1].format(n=unreviewed))
-    if any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
+    if rows and any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
         out.append(ACTIONS_UNREAD)
     if cursor := answer.get("next_cursor"):
         out.append(f"Next page: {list_command(args, namespace, cursor=str(cursor))}")
@@ -717,7 +722,12 @@ def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: s
 
 def _correction_refusal(answer: Mapping[str, Any]) -> str:
     messages = answer.get("review_refusal_text")
-    return str(messages.get("correct") or "") if isinstance(messages, Mapping) else ""
+    if isinstance(messages, Mapping) and messages.get("correct"):
+        return str(messages["correct"])
+    confirmation = answer.get("confirmation")
+    if isinstance(confirmation, Mapping) and confirmation.get("marked_wrong"):
+        return "This decision was marked wrong. Reopen it before correcting it."
+    return ""
 
 
 def waiting_lines(row: Mapping[str, Any]) -> list[str]:
@@ -928,24 +938,29 @@ def _empty_line(
     namespace: str,
     others: int | None,
     checks: bool,
+    incomplete: bool,
 ) -> str:
+    """Keep links to results we can count when another check failed."""
     if answer.get("next_cursor"):
         return EMPTY_PART
     if args.marked_wrong:
-        return NONE_MARKED
+        return "" if incomplete else NONE_MARKED
     origin = args.origin or ""
     older = int(answer.get("older_total") or 0)
     if args.mine:
-        text = EMPTY_MINE.get(origin, EMPTY_MINE[""])
+        text = "" if incomplete else EMPTY_MINE.get(origin, EMPTY_MINE[""])
         if others:
             mine = list_command(args, namespace, mine=False)
-            text += f" {others} other{'s' if others != 1 else ''} wait: {mine}"
+            text = f"{text} {others} other{'s' if others != 1 else ''} wait: {mine}".lstrip()
         return text
     if older and not args.cursor:
         days = args.window_days
         wide = list_command(args, namespace, all_dates=True)
         noun = "older decision waits" if older == 1 else "older decisions wait"
-        return f"None from the last {days} days. {older} {noun}: {wide}"
+        lead = "" if incomplete else f"None from the last {days} days. "
+        return f"{lead}{older} {noun}: {wide}"
+    if incomplete:
+        return ""
     explained = checks or bool(answer.get("no_reviewer_count"))
     narrowed = (
         args.key

@@ -710,6 +710,32 @@ def test_a_correction_without_the_current_text_stops_before_the_prompt(
     assert "Send correct" not in err and not server.reviews
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_correction_of_a_decision_marked_wrong_explains_how_to_reopen_it(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    explicit: bool,
+) -> None:
+    mark = MarkedWrong(
+        actor="human:cy@acme.com", at=datetime.fromisoformat("2026-03-01T12:00:00+00:00")
+    )
+    reason = "Only the person who made this mark may withdraw it."
+    server.answer = _decision(
+        confirmation=Confirmation(marked_wrong=mark),
+        review_actions=["withdraw"],
+        review_refusal_text={"correct": reason} if explicit else {},
+    )
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--owner", "Dana") == 1
+    captured = capsys.readouterr()
+    expected = (
+        reason if explicit else "This decision was marked wrong. Reopen it before correcting it."
+    )
+    assert expected in captured.err and "check your access" not in captured.err
+    assert "Send correct" not in captured.err + captured.out and not server.reviews
+
+
 def test_a_correction_shows_why_an_admitted_reader_cannot_review(
     server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1240,7 +1266,7 @@ def test_a_reader_can_see_why_a_decision_by_key_has_no_reviewer(
     assert reason in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("source", ["worklist", "queue", "filter", "others"])
+@pytest.mark.parametrize("source", ["worklist", "queue", "filter", "others", "roles"])
 def test_a_failed_access_check_does_not_mean_no_decisions_wait(
     server: _Server, capsys: pytest.CaptureFixture[str], source: str
 ) -> None:
@@ -1250,6 +1276,8 @@ def test_a_failed_access_check_does_not_mean_no_decisions_wait(
         server.worklist_degraded = [missed]
     elif source == "filter":
         args = ("--kind", "owner_unadmitted")
+    elif source == "roles":
+        missed = "decision_trust: roles_unread (TimeoutError)"
     else:
         missed = "decision_trust: reviewers_unread"
         if source == "others":
@@ -1260,6 +1288,30 @@ def test_a_failed_access_check_does_not_mean_no_decisions_wait(
     result = capsys.readouterr()
     assert not result.out.strip()
     assert missed in result.err and "Run the command again." in result.err
+
+
+@pytest.mark.parametrize("mode", ["all", "mine", "page"])
+def test_an_incomplete_check_keeps_the_way_to_more_decisions(
+    server: _Server, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    server.not_listed = [{"kind": "decision_owner_inactive", "cause": "unavailable"}]
+    if mode == "mine":
+        server.queue.append(_page())
+        server.queue.append({**_page(), "total": 14, "participant_items": 2})
+        assert _list_cmd("--mine") == 0
+    else:
+        server.queue.append(_page(next_cursor="more") if mode == "page" else _page(older_total=2))
+        assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert "Run the command again." in result.err
+    assert "Nothing you" not in result.out and "None from" not in result.out
+    if mode == "mine":
+        assert "12 others wait" in result.out and "loom review list" in result.out
+        assert "--mine" not in result.out
+    elif mode == "all":
+        assert "2 older decisions wait" in result.out and "--all-dates" in result.out
+    else:
+        assert cli_review.EMPTY_PART in result.out and "--cursor more" in result.out
 
 
 def test_a_worklist_warning_keeps_the_other_owners_and_the_rows(
