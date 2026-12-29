@@ -372,17 +372,15 @@ A repeated subject alone cannot identify the action. When the strongest
 passages are in different files or are too close to call, this check
 leaves the question open.
 
-For Python, give both spellings when asking what a rule accepts and
-what happens to the input. For example, “Our input uses client.id
-instead of client_id. Which rule accepts the dotted spelling, and how
-is it normalized to the same name?” The client checks a literal rule
-and a caller that replaces the separator. It can also find a rule that
-rejects a trailing separator and a caller that keeps the accepted input
-unchanged. A character class can fit many inputs, so the caller must
-also rank first for the report. This check uses linked declarations in
-a verified snapshot of up to 1 MiB. It reads a limited set of literal
-alternatives and character classes without running patterns from the
-checkout.
+For a Python validator, give both the accepted and rejected spellings.
+For example, “Our validator accepts Red_Box but rejects Red_Box_.
+Which rule forbids the trailing underscore, and why does the accepted
+label keep its case?” The client checks a literal character pattern
+and a caller that discards the validator’s result and returns its
+original argument. The caller must also rank first for the report.
+This check uses linked declarations in a verified snapshot of up to
+1 MiB. It reads a limited set of string operations without running
+code or patterns from the checkout.
 
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags

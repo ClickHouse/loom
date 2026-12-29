@@ -1,4 +1,4 @@
-"""A spelling needs a rule and the use of the accepted text."""
+"""A checked spelling needs a full-match validator and a caller retaining the input."""
 
 from __future__ import annotations
 
@@ -13,37 +13,6 @@ _RULE = "lib/syntax.py"
 _USER = "lib/fields.py"
 _OTHER = "lib/extra.py"
 _PACKAGE = "lib/__init__.py"
-_OPTIONS = """\
-import re
-
-TOKENS = {
-    "WORD": re.compile(r"\\b(client[._]id|team[._](name|key)|units?)\\b"),
-    "EMPTY": re.compile(r"\\bnone\\b"),
-}
-
-class Scanner:
-    def __init__(self, raw, *, tokens):
-        self.raw = raw
-        self.tokens = tokens
-
-    def read_word(self, pattern):
-        return pattern.match(self.raw)
-"""
-_CONVERT = """\
-from .syntax import Scanner, TOKENS
-
-def parse(raw):
-    return read_label(Scanner(raw, tokens=TOKENS))
-
-def read_label(scan: Scanner):
-    found = scan.read_word(scan.tokens["WORD"])
-    if found is not None:
-        return as_label(found[0])
-    raise ValueError()
-
-def as_label(text):
-    return text.replace(".", "_")
-"""
 _FIELDS = """\
 import re
 
@@ -62,148 +31,167 @@ class Parcel:
         syntax.normalize(raw, strict=True)
         return raw
 """
-_ALIAS = {_RULE: _OPTIONS, _USER: _CONVERT, _PACKAGE: ""}
 _KEPT = {_RULE: _FIELDS, _USER: _ORIGINAL, _PACKAGE: ""}
-_SPELL = (
-    "Our input uses client.id instead of client_id. "
-    "Which rule accepts the dotted spelling, and how is it normalized to the same name?"
-)
 _CHECK = (
     "Our validator accepts Red_Box as written but rejects Red_Box_. "
     "Which rule forbids the trailing underscore, and why does the accepted label keep its case?"
 )
+_FOLDED = """
+    cleaned = value.strip().casefold()
+    result = cleaned.replace("-", ".")
+    while ".." in result:
+        result = result.replace("..", ".")
+    return cast("Reference", result)
+"""
+_FOLD = "from typing import cast\n" + _FIELDS.partition("    return value")[0] + _FOLDED
 
 
-@pytest.mark.parametrize(
-    "files,query",
-    [
-        (_ALIAS, _SPELL),
-        (_ALIAS, _SPELL.replace("client.id", "team.key").replace("client_id", "team_key")),
-        (_KEPT, _CHECK),
-        (_KEPT, _CHECK.replace("Red_Box", "Other_Tag")),
-    ],
-)
-def test_a_rule_and_use_of_the_same_spelling(files: dict[str, str], query: str) -> None:
-    _check(files, query, (_RULE, _USER), links=())
+def test_a_validator_and_its_caller_with_or_without_an_indexed_call() -> None:
+    _check(_KEPT, _CHECK, (_RULE, _USER), links=())
+    _check(_KEPT, _CHECK, (_RULE, _USER), links=((1, 1, 0, 0),))
+    _check(_KEPT, _CHECK.replace("Red_Box", "Other_Tag"), (_RULE, _USER), links=())
 
 
-def test_the_report_can_ask_about_the_result_first() -> None:
+def test_the_caller_can_come_first() -> None:
     query = (
-        "Our input uses team.name instead of team_name. "
-        "How is it normalized to the same name, and which rule accepts the dotted spelling?"
+        "Our form keeps North-West but rejects North-West-. "
+        "Why does the label retain its spelling, and which pattern disallows the last hyphen?"
     )
-    _check(_ALIAS, query, (_USER, _RULE), links=())
-
-
-@pytest.mark.parametrize("files,query,target", [(_ALIAS, _SPELL, 2), (_KEPT, _CHECK, 0)])
-def test_the_same_evidence_can_confirm_an_indexed_call(
-    files: dict[str, str], query: str, target: int
-) -> None:
-    _check(files, query, (_RULE, _USER), links=((1, 1, 0, target),))
-
-
-@pytest.mark.parametrize("argument", ["cursor", "another"])
-def test_an_intermediate_reader_must_forward_the_typed_receiver(argument: str) -> None:
-    source = _CONVERT.replace("return read_label(Scanner", "return forwarded(Scanner")
-    source += f"\ndef forwarded(cursor: Scanner): return read_label({argument})\n"
-    rules = _OPTIONS.replace('units?)\\b")', 'units?)\\b", re.VERBOSE)').replace(
-        "client[._]id", "client [._] id"
-    )
-    _check(
-        _ALIAS | {_RULE: rules, _USER: source},
-        _SPELL,
-        (_RULE, _USER) if argument == "cursor" else (),
-        links=(),
-    )
+    _check(_KEPT, query, (_USER, _RULE), links=())
 
 
 @pytest.mark.parametrize(
-    "files,query,path,old,new",
+    "source",
     [
-        (_ALIAS, _SPELL, _RULE, "[._]id", "[.-]id"),
-        (_ALIAS, _SPELL, _RULE, "client[._]id", "client|client[._]id"),
-        (_ALIAS, _SPELL, _RULE, "client[._]id", "client.+id"),
-        (_ALIAS, _SPELL, _RULE, "self.tokens = tokens", "self.tokens = {}"),
-        (_ALIAS, _SPELL, _RULE, "class Scanner:", "class Scanner(Redirect):"),
-        (
-            _ALIAS,
-            _SPELL,
-            _RULE,
-            "self.tokens = tokens",
-            "self.tokens = tokens\n        self.tokens.clear()",
+        _FOLD,
+        _FOLD.replace("from typing import cast", "import typing").replace(
+            "return cast(", "return typing.cast("
         ),
-        (_ALIAS, _SPELL, _RULE, "return pattern.match(self.raw)", "return None"),
-        (_ALIAS, _SPELL, _RULE, "pattern.match(self.raw)", "pattern.match(self.other)"),
-        (_ALIAS, _SPELL, _RULE, "return pattern", "assert False\n        return pattern"),
-        (_ALIAS, _SPELL, _RULE, "import re", "import custom as re"),
-        (_ALIAS, _SPELL, _USER, "tokens=TOKENS", "tokens=OTHER"),
-        (_ALIAS, _SPELL, _USER, "return read_label", "return other"),
-        (_ALIAS, _SPELL, _USER, "def parse(raw):", "def parse(raw, TOKENS=None):"),
-        (_ALIAS, _SPELL, _USER, '["WORD"]', '["EMPTY"]'),
-        (_ALIAS, _SPELL, _USER, "scan: Scanner", "scan: Alternate"),
-        (_ALIAS, _SPELL, _USER, "return as_label(found[0])", "return as_label(other)"),
-        (_ALIAS, _SPELL, _USER, "return text.replace", "return other.replace"),
-        (_ALIAS, _SPELL, _USER, 'replace(".", "_")', 'replace("_", ".")'),
-        (_ALIAS, _SPELL, _USER, "from .syntax", "from .wrong"),
-        (_KEPT, _CHECK, _RULE, "VALID.fullmatch", "VALID.match"),
-        (_KEPT, _CHECK, _RULE, "not VALID", "VALID"),
-        (_KEPT, _CHECK, _RULE, "0-9]", "0-9_]"),
-        (_KEPT, _CHECK, _RULE, "re.ASCII | re.IGNORECASE", "re.ASCII"),
-        (_KEPT, _CHECK, _RULE, "raise ValueError(value)", "return value"),
-        (_KEPT, _CHECK, _USER, "strict=True", "strict=False"),
-        (_KEPT, _CHECK, _USER, "syntax.normalize", "raw = syntax.normalize"),
-        (_KEPT, _CHECK, _USER, "return raw", "return raw.lower()"),
-        (_KEPT, _CHECK, _USER, "from . import syntax", "from other import syntax"),
-        (_KEPT, _CHECK, _USER, "class Parcel:", "syntax.normalize = str\nclass Parcel:"),
+        _FOLD.replace("from typing import cast", "from typing import cast as typed").replace(
+            "return cast(", "return typed("
+        ),
+        _FOLD.replace('cast("Reference", result)', "result.upper()"),
+        _FIELDS.replace("return value.lower()", "other = value.lower()\n    return other"),
     ],
 )
-def test_disconnected_spelling_evidence_cannot_choose_a_pair(
-    files: dict[str, str], query: str, path: str, old: str, new: str
-) -> None:
-    assert old in files[path]
-    _check(files | {path: files[path].replace(old, new)}, query, (), links=())
+def test_transformation_of_a_local_string_does_not_replace_the_input(source: str) -> None:
+    _check(_KEPT | {_RULE: source}, _CHECK, (_RULE, _USER), links=())
 
 
-@pytest.mark.parametrize("files,query", [(_ALIAS, _SPELL), (_KEPT, _CHECK)])
-def test_another_consumer_makes_the_spelling_ambiguous(files: dict[str, str], query: str) -> None:
-    other = files[_USER].replace("Parcel", "Package").replace("read_label", "read_other")
-    _check(files | {_OTHER: other}, query, (), links=())
+def test_a_type_annotation_cannot_substitute_for_the_leading_consumer() -> None:
+    files = _KEPT | {_RULE: _FOLD.replace('"Reference"', '"Label"')}
+    _check(files, _CHECK, (), links=())
+
+
+def test_a_long_transformation_is_not_partially_checked() -> None:
+    source = _FIELDS.replace(
+        "    return value", "    value = value.strip()\n" * 8 + "    return value"
+    )
+    _check(_KEPT | {_RULE: source}, _CHECK, (), links=())
 
 
 @pytest.mark.parametrize(
-    "query",
+    "old,new",
     [
-        _SPELL.replace("client.id", "client.name"),
-        _SPELL.replace("dotted", "hyphenated"),
-        _SPELL.replace("client.id", "nope.id").replace("client_id", "nope_id"),
-        _SPELL.replace("same name", "uppercase name"),
-        _SPELL.replace("same name", "different canonical name"),
-        _SPELL.replace("input uses", "input rejects"),
-        _SPELL.replace("input uses", "input cannot use"),
-        _SPELL.replace("normalized", "encoded as UTF-8 and normalized"),
-        _CHECK.replace("keep its case", "strip its prefix and keep its case"),
-        _CHECK.replace("trailing underscore", "first trailing underscore and final digits"),
-        _CHECK.replace("trailing", "leading"),
-        _CHECK.replace("trailing", "leading and trailing"),
-        _CHECK.replace("trailing underscore", "trailing underscores and hyphens"),
-        _CHECK.replace("its case", "its case and remove the prefix"),
-        _CHECK.replace("keep its case", "keep its length"),
-        _CHECK.replace("validator accepts", "validator rejects"),
-        _CHECK.replace("Red_Box_", "Red_Box2"),
-        _CHECK.replace("rejects", "accepts"),
+        ('while ".." in result:', 'while "." in result:'),
+        ('while ".." in result:', 'while ".." in cleaned:'),
+        ('while ".." in result:', 'while ".." not in result:'),
+        ('result.replace("..", ".")', 'result.replace("..", "--")'),
+        ('result.replace("..", ".")', 'result.replace("..", "...")'),
+        ('result.replace("..", ".")', 'cleaned.replace("..", ".")'),
+        ("result = result.replace", "cleaned = result.replace"),
+        ("result = result.replace", "verify(result)\n        result = result.replace"),
+        ("value.strip()", "value.decode()"),
+        ("cleaned.replace", "unknown.replace"),
+        ("cleaned.replace", 'setattr(value, "text", "") or cleaned.replace'),
+        ("from typing import cast", "from other import cast"),
+        ("from typing import cast", "from .typing import cast"),
+        ("from typing import cast", "from typing import cast as other"),
+        ("from typing import cast", "from typing import cast\ncast = other"),
+        ("from typing import cast", "def cast(kind, value): return value"),
+        ("return cast(", "cast = result\n    return cast("),
+        ("return cast(", "assert value.islower()\n    return cast("),
+        ('"Reference", result', "factory(), result"),
+        ('"Reference", result', '"Reference", verify(result)'),
     ],
 )
-def test_a_nearby_rule_cannot_explain_different_observations(query: str) -> None:
-    _check(_KEPT if "validator" in query else _ALIAS, query, (), links=())
+def test_unsupported_string_operations_do_not_prove_acceptance(old: str, new: str) -> None:
+    assert old in _FOLD
+    _check(_KEPT | {_RULE: _FOLD.replace(old, new)}, _CHECK, (), links=())
+
+
+@pytest.mark.parametrize(
+    "path,change",
+    [
+        ("typing.py", "def cast(a,b): return b"),
+        ("src/typing/__init__.py", ""),
+        ("re.py", ""),
+        (_OTHER, "import typing\ntyping.cast = other"),
+        (_USER, "syntax.cast = other"),
+    ],
+)
+def test_shadowed_standard_library_dependencies(path: str, change: str) -> None:
+    files = _KEPT | {_RULE: _FOLD}
+    files[path] = files.get(path, "") + "\n" + change + "\n"
+    _check(files, _CHECK, (), links=())
+
+
+@pytest.mark.parametrize(
+    "path,old,new",
+    [
+        (_RULE, "import re", "import custom as re"),
+        (_RULE, "VALID.fullmatch", "VALID.match"),
+        (_RULE, "[a-z0-9._-]*", "(.+)+"),
+        (_RULE, "re.ASCII | re.IGNORECASE", "re.IGNORECASE | re.VERBOSE"),
+        (_RULE, "not VALID", "VALID"),
+        (_RULE, "0-9]", "0-9_]"),
+        (_RULE, "re.ASCII | re.IGNORECASE", "re.ASCII"),
+        (_RULE, "raise ValueError(value)", "return value"),
+        (_RULE, "return value.lower()", "return verify(value)"),
+        (_RULE, "return value.lower()", "return value.encode()"),
+        (_RULE, "return value.lower()", "return (yield value.lower())"),
+        (_RULE, "return value.lower()", "assert value.islower()\n    return value.lower()"),
+        (_USER, "strict=True", "strict=False"),
+        (_USER, "syntax.normalize", "raw = syntax.normalize"),
+        (_USER, "return raw", "return raw.lower()"),
+        (_USER, "from . import syntax", "from other import syntax"),
+        (_USER, "class Parcel:", "syntax.normalize = str\nclass Parcel:"),
+    ],
+)
+def test_the_rule_and_caller_must_agree(path: str, old: str, new: str) -> None:
+    assert old in _KEPT[path]
+    _check(_KEPT | {path: _KEPT[path].replace(old, new)}, _CHECK, (), links=())
+
+
+def test_another_consumer_makes_the_spelling_ambiguous() -> None:
+    _check(_KEPT | {_OTHER: _ORIGINAL.replace("Parcel", "Package")}, _CHECK, (), links=())
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("keep its case", "strip its prefix and keep its case"),
+        ("trailing underscore", "first trailing underscore and final digits"),
+        ("trailing", "leading"),
+        ("trailing", "leading and trailing"),
+        ("trailing underscore", "trailing underscores and hyphens"),
+        ("its case", "its case and remove the prefix"),
+        ("keep its case", "keep its length"),
+        ("validator accepts", "validator rejects"),
+        ("Red_Box_", "Red_Box2"),
+        ("Red_Box_", "red_box_"),
+        ("rejects", "accepts"),
+    ],
+)
+def test_a_nearby_rule_cannot_explain_different_observations(old: str, new: str) -> None:
+    _check(_KEPT, _CHECK.replace(old, new), (), links=())
 
 
 def test_a_spelling_does_not_relax_the_passage_reader_gate() -> None:
-    catalog = _catalog(_ALIAS, links=())
-    read = Mock(return_value=_ALIAS)
+    catalog = _catalog(_KEPT, links=())
+    read = Mock(return_value=_KEPT)
     deferred = catalog.defer_sources(read, expected_commit=_REV)
-    assert deferred and not deferred.shortlist(
-        "client.id instead of client_id", expected_commit=_REV
-    )
+    assert deferred and not deferred.shortlist("Red_Box or Red_Box_", expected_commit=_REV)
     read.assert_not_called()
 
 
@@ -215,69 +203,36 @@ def test_a_catalog_without_a_corresponding_call_does_not_walk_source() -> None:
 
 
 @pytest.mark.parametrize(
-    "files,query,path,addition",
+    "path,addition",
     [
-        (_ALIAS, _SPELL, _RULE, 'TOKENS["WORD"] = TOKENS["EMPTY"]'),
-        (_ALIAS, _SPELL, _USER, "TOKENS.clear()"),
-        (_ALIAS, _SPELL, _USER, 'TOKENS.update({"WORD": None})'),
-        (_ALIAS, _SPELL, _USER, "other = TOKENS\nother.clear()"),
-        (_ALIAS, _SPELL, _USER, "def leak(scan):\n    tmp = scan.tokens\n    tmp.clear()"),
-        (_ALIAS, _SPELL, _USER, "def leak(scan):\n    mutate(scan.tokens)"),
-        (_ALIAS, _SPELL, _RULE, "Scanner.read_word = other"),
-        (_ALIAS, _SPELL, _PACKAGE, "syntax = other"),
-        (_ALIAS, _SPELL, _RULE, "re.compile = other"),
-        (_ALIAS, _SPELL, _OTHER, "from .syntax import TOKENS as table\ntable.clear()"),
-        (_ALIAS, _SPELL, _OTHER, "from .syntax import Scanner\nScanner.read_word = other"),
-        (_KEPT, _CHECK, _USER, "Parcel.label = lambda self, raw: raw"),
-        (_KEPT, _CHECK, _RULE, "VALID = another_pattern"),
-        (_KEPT, _CHECK, _PACKAGE, "def __getattr__(name): return other"),
-        (_KEPT, _CHECK, _USER, "setattr(syntax, key, other)"),
-        (_KEPT, _CHECK, _OTHER, "from . import syntax\nsyntax.normalize = other"),
-        (_KEPT, _CHECK, _OTHER, "from . import syntax as s\nsetattr(s, key, other)"),
+        (_USER, "Parcel.label = lambda self, raw: raw"),
+        (_RULE, "VALID = another_pattern"),
+        (_PACKAGE, "def __getattr__(name): return other"),
+        (_PACKAGE, "syntax = other"),
+        (_RULE, "re.compile = other"),
+        (_USER, "setattr(syntax, key, other)"),
+        (_USER, "syntax.VALID = syntax.re.compile('.*')"),
+        (_USER, 'setattr(syntax, "VALID", other)'),
+        (_USER, "syntax.re.compile = another"),
+        (_USER, "syntax.re.IGNORECASE = 0"),
+        (_RULE, "from . import fields\nfields.Parcel = another"),
+        (_OTHER, "from . import syntax\nsyntax.normalize = other"),
+        (_OTHER, "from . import syntax as s\nsetattr(s, key, other)"),
     ],
 )
-def test_a_replaced_binding_cannot_supply_spelling_evidence(
-    files: dict[str, str], query: str, path: str, addition: str
-) -> None:
-    changed = files | {path: files.get(path, "") + "\n" + addition + "\n"}
-    _check(changed, query, (), links=())
+def test_a_replaced_binding_cannot_supply_spelling_evidence(path: str, addition: str) -> None:
+    changed = _KEPT | {path: _KEPT.get(path, "") + "\n" + addition + "\n"}
+    _check(changed, _CHECK, (), links=())
 
 
-def test_a_sibling_writing_its_own_instance_does_not_patch_the_validator() -> None:
-    extra = """\
-from . import syntax
-class Other:
-    def store(self, key, value):
-        setattr(self, key, value)
-"""
-    _check(_KEPT | {_OTHER: extra}, _CHECK, (_RULE, _USER), links=())
-
-
-@pytest.mark.parametrize("result", ["text", "None", "(text, None)[1]"])
-def test_a_wrapper_needs_to_use_the_replaced_spelling(result: str) -> None:
-    wrapped = _CONVERT.replace(
-        'return text.replace(".", "_")', 'return pack(text.replace(".", "_"))'
+def test_a_call_needs_the_exact_declaration_span() -> None:
+    catalog = _catalog(_KEPT, links=())
+    (row,) = catalog._owners["normalize"]
+    stale = replace(
+        catalog, _owners={**catalog._owners, "normalize": (replace(row, end=row.end + 1),)}
     )
-    wrapped += f"\ndef pack(text): return {result}\n"
-    _check(_ALIAS | {_USER: wrapped}, _SPELL, (_RULE, _USER) if result == "text" else (), links=())
-
-
-def test_a_generator_does_not_validate_on_call() -> None:
-    changed = _FIELDS.replace("return value.lower()", "return (yield value.lower())")
-    _check(_KEPT | {_RULE: changed}, _CHECK, (), links=())
-
-
-@pytest.mark.parametrize(
-    "files,query,member", [(_ALIAS, _SPELL, "read_word"), (_KEPT, _CHECK, "normalize")]
-)
-def test_a_call_needs_the_exact_declaration_span(
-    files: dict[str, str], query: str, member: str
-) -> None:
-    catalog = _catalog(files, links=())
-    (row,) = catalog._owners[member]
-    stale = replace(catalog, _owners={**catalog._owners, member: (replace(row, end=row.end + 1),)})
-    local = stale.with_sources(files, expected_commit=_REV)
-    assert local and not local.shortlist(query, expected_commit=_REV)
+    local = stale.with_sources(_KEPT, expected_commit=_REV)
+    assert local and not local.shortlist(_CHECK, expected_commit=_REV)
 
 
 def test_a_returning_check_can_reject_by_raising() -> None:
@@ -318,26 +273,9 @@ class Property:
     )
 
 
-def test_a_large_pattern_cannot_expand_the_spelling_budget() -> None:
-    text = _OPTIONS.replace("units?", "|".join(f"field{i}" for i in range(100)))
-    _check(_ALIAS | {_RULE: text}, _SPELL, (), links=())
-
-
 def test_a_large_checkout_cannot_supply_spelling_evidence() -> None:
     files = _KEPT | {f"lib/notes{i}.py": "#" + "α" * 110_000 + "\n" for i in range(5)}
     _check(files, _CHECK, (), links=())
-
-
-def test_a_different_separator_can_be_the_normal_form() -> None:
-    query = (
-        "The agent uses task_port in place of task.port. "
-        "Which pattern allows the underscore, and how do we map it to the canonical key?"
-    )
-    files = _ALIAS | {
-        _RULE: _OPTIONS.replace("client[._]id", "task[_.]port"),
-        _USER: _CONVERT.replace('".", "_"', '"_", "."'),
-    }
-    _check(files, query, (_RULE, _USER), links=())
 
 
 @pytest.mark.parametrize("competing", [False, True])
@@ -369,16 +307,11 @@ def read_invoice(identifier):
     _check(files, query, () if competing else (_RULE, _USER), links=())
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "if False: return read_label(scan)\n    return None",
-        "return None\n    return read_label(scan)",
-        "def ghost(): return read_label(scan)\n    return other(scan)",
-        "return True or read_label(scan)",
-    ],
-)
-def test_an_unreachable_helper_does_not_forward_a_typed_receiver(body: str) -> None:
-    source = _CONVERT.replace("return read_label(Scanner", "return forwarded(Scanner")
-    source += f"\ndef forwarded(scan: Scanner):\n    {body}\n"
-    _check(_ALIAS | {_USER: source}, _SPELL, (), links=())
+def test_a_sibling_writing_its_own_instance_does_not_patch_the_validator() -> None:
+    extra = """\
+from . import syntax
+class Other:
+    def store(self, key, value):
+        setattr(self, key, value)
+"""
+    _check(_KEPT | {_OTHER: extra}, _CHECK, (_RULE, _USER), links=())

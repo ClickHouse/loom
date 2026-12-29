@@ -2592,7 +2592,7 @@ class SourceCatalog:
         whole = ranked(*actions)
         if (
             self._spellings
-            and (spelling := file_spelling_pairs.select(actions, self._spellings, whole, _digest))
+            and (spelling := file_spelling_pairs.select(actions, self._spellings, whole))
             is not None
         ):
             return spelling
