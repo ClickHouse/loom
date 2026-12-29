@@ -27016,7 +27016,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_label_shadow_reads.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1069. **A mail source is read per thread by its mailbox's delegates or members, and keeps
+1070. **A mail source is read per thread by its mailbox's delegates or members, and keeps
       what its provider's terms allow** (`521_mail_terms_gate.sql`, no statement;
       `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
       `server_features` only once `instances.fleet_at_cached` says every live process runs
