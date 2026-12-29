@@ -1119,8 +1119,9 @@ async def test_a_failed_shared_read_answers_every_source_unavailable(named, monk
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def idle_clock(monkeypatch):
-    """Loop time and the leg's clock move only while every task waits, so a deadline
-    passes exactly when a source never answers, whatever the host's load."""
+    """Loop time and `time.monotonic` move only while every task waits, so a deadline
+    passes exactly when a source never answers, whatever the host's load. A name bound to
+    the host's `monotonic` at import keeps the host's clock."""
     from tests.unit.clock_fake import ManualClock, idle_time
 
     loop = asyncio.get_running_loop()

@@ -10,8 +10,8 @@ with what it is:
 
 - `orgs`, `patch`, `skip`: a mirror read under that scope (`server.core.pg_mirrors`), with
   what its caller answers when the barrier gives up (503 MIRROR_BEHIND) and, after a `;`,
-  why it reads the mirror and not the head: `beside` the ClickHouse tables its statement
-  reads, or the reason `OWN_REASON` gives it; a `skip` scan never waits, and an org owing a
+  why it reads the mirror and not the head: `beside` the `loom` tables its statement reads,
+  or the reason `OWN_REASON` gives it; a `skip` scan never waits, and an org owing a
   delivery waits for a later pass;
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
   user erasure's change of the frozen source a copy left;
@@ -981,7 +981,7 @@ def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
             assert reason == OWN_REASON[site], site
             # A reason that names a ClickHouse system table is held to the site's statements.
             for table in re.findall(r"\bsystem\.\w+", reason):
-                assert table in _read_text(site), (
+                assert re.search(rf"\b{re.escape(table)}(?!\w)", _read_text(site)), (
                     f"{site} says its statement reads {table}, but no statement of it names it"
                 )
         elif reason:

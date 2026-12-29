@@ -557,8 +557,8 @@ def test_the_legend_explains_the_unconfirmed_label_of_every_discussion_origin(
 def test_the_discussion_origins_are_a_meeting_and_the_three_written_threads() -> None:
     """Fails when an origin joins or leaves `DISCUSSION_ORIGINS`. The two cases above take
     their origins from the tuple, and `served_label.label` prints any word after
-    `unconfirmed`, so they pass whatever the tuple holds, while a decision of an origin
-    that left it prints no lead."""
+    `unconfirmed`, so they pass when an origin leaves the tuple, while a decision of that
+    origin prints no lead."""
     assert DISCUSSION_ORIGINS == ("meeting", "chat", "email", "issue")
 
 

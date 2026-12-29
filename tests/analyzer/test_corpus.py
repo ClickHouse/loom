@@ -416,12 +416,11 @@ async def test_an_erasure_step_called_with_a_moved_signature_fails_its_case(
 async def test_every_combination_starts_from_an_empty_grant_cache() -> None:
     """The grant cache keeps an org's value for seconds, so a read an earlier combination
     filled would send its statement only in a render slow enough for the value to lapse,
-    and the shape set would follow the render's speed. Fails when `run_case` drops the
-    read caches anywhere but before each combination: a value the first one read then
-    answers the second, which sends no statement for it."""
+    and the shape set would follow the render's speed. Fails when a value one combination
+    read answers the next, which then sends no statement for it."""
     from server.core import grant_cache
 
-    # A kind whose change moves the org's policy and one that governs reads only.
+    # Two kinds: each combination sends a statement for both.
     kinds = (grant_cache.COLLECTIONS, grant_cache.PUBLICATION_REQUESTS)
 
     def statement(kind: str) -> str:
