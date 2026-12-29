@@ -17,7 +17,11 @@ with their Loom password and approves. Nothing here needs configuring. See
 
 A password sign-in reads the accounts of one org: the org host's
 (`<org>.<LOOM_ORG_HOST_SUFFIX>`), else the org the sign-in page or
-`/v1/auth/login` names in `org`, else `LOOM_SELF_SIGNUP_ORG`.
+`/v1/auth/login` names in `org`, else `LOOM_SELF_SIGNUP_ORG`. The dashboard's
+password sign-in starts a sign-in session as single sign-on does, with an
+hour-long token that the dashboard refreshes, so it can connect accounts and
+make a person's own coding agent token
+([sessions](../architecture/security.md#identity-modes)).
 
 ## Okta setup
 
@@ -765,7 +769,7 @@ Before rolling back to an older build, disable the admin bots and revoke every
 standalone CLI-minted admin subject or token before that build starts serving.
 
 SSO does not affect bots or minted tokens. A token a person creates from a `loom
-login` or dashboard SSO session (`/v1/me/service_accounts`) lasts as long as
+login` or dashboard sign-in session (`/v1/me/service_accounts`) lasts as long as
 they chose and belongs to them: revoking the person ends it. One a third-party
 MCP client's session creates ends with that session. Long-running bots use one
 of the above, so they do not stop with someone's offboarding.
@@ -975,12 +979,12 @@ client" and shows its URL as text, never fetched.
 - If a spent refresh token comes back, someone else may hold a copy (or a
   client lost the answer to a refresh): Loom ends that session and the
   person signs in again. Service accounts and MCP tokens minted from a
-  `loom login` or dashboard SSO session are not touched; after a suspected
+  `loom login` or dashboard sign-in session are not touched; after a suspected
   theft, review them (`loom call /v1/me/service_accounts`) and revoke what you
   don't recognise. Those a third-party MCP client's session minted end with it.
 - Okta refusing the user at a refresh ends that session.
 - Service accounts and MCP tokens a person creates from a `loom login` or
-  dashboard SSO session outlive it, including `loom logout`, for as long as
+  dashboard sign-in session outlive it, including `loom logout`, for as long as
   they chose (blank is 90 days, 0 never expires). Every one is saved to their
   token list, so nothing a person cannot see outlives the session. A
   third-party MCP client's session mints none that outlive it. Disabling
@@ -996,7 +1000,7 @@ client" and shows its URL as text, never fetched.
   every org admits.
 - Every sign-in, device approval and denial, MCP consent, JIT account and
   ended session writes an `auth.*` row to the audit log:
-  `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
+  `auth.sso_signin`, `auth.password_signin`, `auth.signin_denied`, `auth.device_approved`,
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
   `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.org_owner_grant_unconfirmed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,

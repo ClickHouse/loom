@@ -1,13 +1,19 @@
-"""Password-based sign-in: verify email-or-namespace + password, mint a JWT
-with the user's namespace set.
+"""Password-based sign-in: verify email-or-namespace + password, and start the
+dashboard's sign-in session for the user's namespace set (`oauth.password_session`).
+
+The session is the one an identity provider's sign-in to the dashboard starts: its access
+token lives `oauth_access_token_ttl_seconds`, names the session (`sid`), is first-party
+and carries the dashboard's mark, and the dashboard refreshes it with the session's refresh
+token as `loom login` does. Signing out, or a revocation of the subject, ends it. A person's
+connected accounts and their own coding agent's token hang off such a session
+(`sessions.is_primary_session`), never off a token that outlives its sign-in.
 
 The namespace set is the namespaces the person owns (by contact email). It names no
 grant: a sign-in reaches a standard namespace through the person's grant, and the
 restricted gate counts the person's own sign-in as naming each restricted namespace of
 its org (`AuthorizationClaims.own_sign_in`, `authz._check_restricted`), so the live
 grant decides on every call. A grant made after the sign-in reaches from it once the grant
-cache hears it, and a revoked one ends access, with no name on a 365-day token to outlive
-either."""
+cache hears it, and a revoked one ends access."""
 
 from __future__ import annotations
 
@@ -18,24 +24,24 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import attempts, org_host, sign_in_client, tenancy
+from server.auth import attempts, org_host, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
-from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
 from server.core import pg, pg_registry, write_deadline
 from server.core.ch import get_client, own_write_reads
 from server.core.principals import subject_refusal
 
+if TYPE_CHECKING:
+    from server.auth.oauth import OAuthError
+
 log = logging.getLogger(__name__)
 router = APIRouter()
-
-_JWT_TTL_SECONDS = 365 * 86400
 
 
 # Credentials are `repr=False`: a model that reaches a log line or a
@@ -50,10 +56,14 @@ class LoginInput(BaseModel):
 
 
 class LoginOutput(BaseModel):
+    # The session's access token, and the refresh token that replaces it at
+    # `/oauth/token` (client `loom-dashboard`) and ends the session at `/oauth/revoke`.
     token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
     subject: str
     org: str
     namespaces: list[str]
+    # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime
 
 
@@ -447,9 +457,9 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         raise HTTPException(
             status_code=404, detail={"code": "PASSWORD_LOGIN_SSO", "message": refusal}
         )
-    # Before the role read in `resolve_user_credentials`: a removal of the org admin row
-    # that read misses postdates the token, so its cutoff ends it.
-    issued_at = int(time.time())
+    # Before the password is checked: a revocation of the subject after it is read by the
+    # session's issue (`oauth.issue_tokens`), which reads the org admin row again too.
+    since = int(time.time())
     try:
         resolved = await resolve_user_credentials(
             input.identifier, input.password, address=client_address(request), org=org
@@ -465,32 +475,43 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         ) from e
     if resolved is None:
         raise HTTPException(status_code=401, detail=_BAD_CREDS)
-    subject, org, namespaces, roles = resolved
+    subject, org, namespaces, _roles = resolved
     if refused := handle_refusal(subject):
         raise HTTPException(
             status_code=403,
             detail={"code": "AUTH_INSUFFICIENT", "message": refused, "reason": "public_reserved"},
         )
     await refuse_unadmitted_org(org)
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=namespaces,
-        roles=roles,
-        ttl_seconds=_JWT_TTL_SECONDS,
-        is_service_account=False,
-        issued_at=issued_at,
-        sign_in_client=sign_in_client.DASHBOARD,
-        credential_kind="person",
-    )
-    expires_at = datetime.fromtimestamp(issued_at + _JWT_TTL_SECONDS, UTC).replace(tzinfo=None)
+    from server.auth import oauth  # oauth imports this module through scim
+
+    try:
+        session = await oauth.password_session(resolved, since)
+    except oauth.OAuthError as e:
+        raise _session_refused(e) from None
+    expires_at = datetime.fromtimestamp(time.time() + session["expires_in"], UTC)
     return LoginOutput(
-        token=token,
+        token=session["access_token"],
+        refresh_token=session["refresh_token"],
         subject=subject,
         org=org,
         namespaces=namespaces,
-        expires_at=expires_at,
+        expires_at=expires_at.replace(tzinfo=None),
     )
+
+
+def _session_refused(e: OAuthError) -> HTTPException:
+    """The sign-in's answer when its session was not issued (`oauth.password_session`):
+    503 `AUTH_UNAVAILABLE` to retry when it could not be, else 401 `AUTH_INVALID` saying
+    why the account signs in to nothing now (its tokens revoked, the provisioning policy,
+    an org the registry stopped admitting)."""
+    if e.status_code == 503:
+        return HTTPException(
+            status_code=503,
+            detail={"code": "AUTH_UNAVAILABLE", "message": "the sign-in did not finish; try again"},
+            headers={"Retry-After": e.headers.get("Retry-After", "5")},
+        )
+    said = e.description or "this account cannot sign in"
+    return HTTPException(status_code=401, detail={"code": "AUTH_INVALID", "message": said})
 
 
 def handle_refusal(subject: str) -> str:

@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from server.auth.jwt import AuthInfo, mint_token
+from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.auth.oauth_store import ClickHouseStore, token_id
 from server.clients import connected_oauth as provider_wire
 from server.core import cell, ch
@@ -618,9 +618,13 @@ async def test_non_primary_identity_cannot_start_provider_consent(
 ):
     with pytest.raises(AuthInsufficientError) as refused:
         await accounts.start(_auth(**changed), "gdrive")
-    # The refusal names the sign-in it needs, not a role, so the dashboard words it so.
+    # The refusal names the sign-in it needs, not a role, so the dashboard words it so; a
+    # password sign-in gives that session as single sign-on does.
     assert refused.value.to_detail()["reason"] == "sign_in_session_required"
-    assert "single sign-on session" in refused.value.message
+    assert refused.value.message.startswith(
+        "connecting an account needs your own sign-in session, from signing in to the dashboard"
+    )
+    assert "single sign-on" not in refused.value.message
     assert world.rows == world.keeper == {}
     assert world.requests == [] and world.directory_reads == 0
 
@@ -628,25 +632,51 @@ async def test_non_primary_identity_cannot_start_provider_consent(
 @pytest.mark.parametrize(
     "changed",
     [
-        # A password sign-in to the dashboard: a year-long token with no session.
+        # A minted token opened in the dashboard: no session to end.
         {"session_id": "", "first_party": False},
         {"is_service_account": True},
         {"creator": "person", "parents": ("delegating-token",)},
     ],
-    ids=["password_sign_in", "service_token", "acting_for"],
+    ids=["no_session", "service_token", "acting_for"],
 )
 @pytest.mark.asyncio
-async def test_a_caller_without_its_own_session_is_told_to_sign_in_with_single_sign_on(
+async def test_a_caller_without_its_own_session_is_told_to_sign_in(
     world: _World, changed: dict[str, Any]
 ) -> None:
     with pytest.raises(AuthInsufficientError) as refused:
         await accounts.own_subject(_auth(**changed))
     assert refused.value.to_detail()["reason"] == "sign_in_session_required"
     assert refused.value.message.startswith(
-        "connected accounts need your own sign-in session, from single sign-on in the"
-        " dashboard or from `loom login`"
+        "connected accounts need your own sign-in session, from signing in to the dashboard"
+        " or from `loom login`"
     )
+    assert "single sign-on" not in refused.value.message
     assert world.directory_reads == 0
+
+
+@pytest.mark.parametrize("kind", ["gdrive", "linear"])
+@pytest.mark.asyncio
+async def test_a_password_sign_ins_session_starts_the_consent(world: _World, kind: str) -> None:
+    """Fails when the token a password sign-in to the dashboard holds is refused where an
+    identity provider's sign-in is admitted, for any provider: both are the person's own
+    first-party session (`oauth.session_access_token` for the dashboard's client)."""
+    from server.auth import oauth, sign_in_client
+
+    token = oauth.session_access_token(
+        "person",
+        "team",
+        ["shared-space"],
+        ["writer"],
+        family="password-session",
+        issued_at=int(time.time()) - 10,
+        client_id=sign_in_client.CLIENT_ID,
+    )
+    auth = verify_token(token)
+    assert (auth.first_party, auth.sign_in_client) == (True, "dashboard")
+    _url, state, _binding = await accounts.start(auth, kind)
+    pending = await accounts.pending_store.pending("connect:" + token_id(state))
+    assert pending is not None and pending["subject"] == "person"
+    assert pending["session_id"] == "password-session"
 
 
 @pytest.mark.asyncio

@@ -782,12 +782,13 @@ again after reconnecting. A connection that is stored but cannot be used now sho
 usable and offers Disconnect, and Reconnect where the provider is configured, since
 connecting again replaces it the same way. Connections belong to your signed-in account
 in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+The deployment must have that provider's OAuth application configured. Connecting an
+account needs your own sign-in session, since a connection holds a credential to another
+service: signing in to the dashboard starts one, with a password or with [single
+sign-on](../operations/sso.md), and so does `loom login`. A minted token, a token opened
+from a link and a sign-in a proxy supplies hold none; with one of those, the page says to
+sign out and sign in again. An org that signs in through its identity provider refuses a
+password sign-in, so its people connect from their single sign-on session.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the

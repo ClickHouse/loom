@@ -27016,6 +27016,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_label_shadow_reads.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1070. **A password sign-in to the dashboard starts a sign-in session** (no migration,
+      setting or stored column; `POST /v1/auth/login` adds `refresh_token` to its answer).
+      N's sign-in mints the access token the identity provider's dashboard sign-in mints
+      (`oauth.session_access_token`: `sid`, `fps`, the dashboard's `cl`, the access-token
+      lifetime) and saves a `session_refresh` grant of the client `loom-dashboard`, a
+      record N-1 reads; N-1's sign-in mints a 365-day token with no session and answers no
+      `refresh_token`. N-1 refreshes such a grant as any client's, rotating it and ending
+      the session on a replay as N does, but mints `fps` for the device client alone and
+      `cl` for none: until the next refresh on N, at most one access-token lifetime, the
+      session's token reads as before, while what needs a first-party or dashboard session
+      (connecting an account, a personal agent token, `platform_admin` wielded as the
+      person's own, the per-item facts and disclosures a person's dashboard session is
+      shown) refuses it or counts it lower, which fails closed. N-1 ends such a session at `/oauth/revoke` as N does. N's dashboard
+      stores an answer with no `refresh_token` as a token with no session, which it never
+      refreshes; it keeps a refresh token with the session id it refreshes and refreshes
+      only the stored token of that session, so a token an N-1 dashboard stored over it is
+      never refreshed into it. N-1's dashboard keeps only the access token of N's answer:
+      that session ends with its access token, and its sign-out revokes the access token,
+      which ends the session on either build. A token N-1 or an earlier build minted at a
+      password sign-in verifies on N until it expires and does what it did, holding no
+      session: connecting an account and a personal agent token are refused with the words
+      to sign out and sign in again, and its sign-out only forgets it in the browser, as
+      before. A rollback needs no step: N-1 refreshes and ends N's sessions as above, and
+      each lapses 30 days after its last refresh.
+      `tests/unit/test_password_sign_in_session.py`,
+      `tests/unit/test_org_admin_issue_time.py`, `tests/unit/test_sign_in_client.py` and
+      `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -14,9 +14,12 @@ export interface SelfSignupResponse {
   expires_at: string | null;
 }
 
-// Password sign-in: classic email-or-namespace + password → JWT.
+// Password sign-in: email-or-namespace + password → a sign-in session: its access token, and
+// the refresh token that replaces it (`setSession`).
 export interface LoginResponse {
   token: string;
+  /** Absent from an older server while an upgrade rolls, whose token has no session. */
+  refresh_token?: string;
   subject: string;
   org: string;
   namespaces: string[];

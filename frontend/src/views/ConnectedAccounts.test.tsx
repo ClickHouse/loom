@@ -381,8 +381,9 @@ describe("Connected accounts", () => {
     expect(await screen.findByText("reader@example.com")).toBeInTheDocument();
   });
 
-  // Fails if a person signed in with a password reads the refusal as a role they lack.
-  it("tells a person signed in with a password to sign in with single sign-on, not that a role is missing", async () => {
+  // Fails if a page holding a token with no sign-in session reads the refusal as a role it
+  // lacks, or is sent to single sign-on where a password sign-in gives a session too.
+  it("tells a page whose token is no sign-in session to sign in again, not that a role is missing", async () => {
     vi.mocked(api.listConnections).mockRejectedValue(
       new ApiError({
         status: 403,
@@ -397,9 +398,9 @@ describe("Connected accounts", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Couldn't load connected accounts");
       expect(alert).toHaveTextContent(
-        "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+        "Connected accounts need your own sign-in session, which this page's token is not. Sign out, then sign in again.",
       );
-      expect(alert).not.toHaveTextContent(/role/i);
+      expect(alert).not.toHaveTextContent(/role|single sign-on/i);
       expect(await axeViolations(container)).toEqual([]);
     } finally {
       delete window.__LOOM_SSO;

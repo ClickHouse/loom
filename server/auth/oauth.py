@@ -1861,6 +1861,42 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     )
 
 
+def session_access_token(
+    subject: str,
+    org: str,
+    namespaces: list[str],
+    roles: list[str],
+    *,
+    family: str,
+    issued_at: int,
+    client_id: str,
+) -> str:
+    """The access token of sign-in session `family`, minted at its sign-in and at each
+    refresh: the person's own, for `oauth_access_token_ttl_seconds`, naming the session
+    (`sid`) so that ending the session ends it. A session of Loom's own sign-in (the
+    dashboard's, `loom login`'s) is first-party: what it mints is bounded like the person,
+    not by this token's lifetime (`delegation._child_ttl`), and an act only the person may
+    take accepts it (`sessions.is_primary_session`). A third-party MCP client's session is
+    not, and mints nothing that outlives it. The dashboard's carries its sign-in mark
+    (`sign_in_client`)."""
+    from server.auth.device import DEVICE_CLIENT_ID
+
+    dashboard = client_id == sign_in_client.CLIENT_ID
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=namespaces,
+        roles=roles,
+        ttl_seconds=settings.oauth_access_token_ttl_seconds,
+        is_service_account=False,
+        session_id=family or None,
+        first_party=dashboard or client_id == DEVICE_CLIENT_ID,
+        issued_at=issued_at,
+        sign_in_client=sign_in_client.DASHBOARD if dashboard else None,
+        credential_kind="person",
+    )
+
+
 async def _dashboard_signed_in(
     identity: Identity, pending: dict[str, Any], *, verified_email: str = "", upstream: str = ""
 ) -> Response:
@@ -1887,20 +1923,14 @@ async def _dashboard_signed_in(
         await signin_denied(subject, "revoked")
         return denied_page("this account's tokens are revoked")
     family = new_jti()
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=namespaces,
-        roles=roles,
-        ttl_seconds=settings.oauth_access_token_ttl_seconds,
-        is_service_account=False,
-        # A sign-in session like the CLI's: revocable as one, and what it mints
-        # is bounded like the person, not by its access-token lifetime.
-        session_id=family,
-        first_party=True,
+    token = session_access_token(
+        subject,
+        org,
+        namespaces,
+        roles,
+        family=family,
         issued_at=issued_at,
-        sign_in_client=sign_in_client.DASHBOARD,
-        credential_kind="person",
+        client_id=sign_in_client.CLIENT_ID,
     )
     await audit.emit(
         "auth.sso_signin",
@@ -1972,7 +2002,6 @@ async def issue_tokens(
     registry does not admit gets nothing (`_refuse_unadmitted_grant`): these grants mint with
     no call the gate checks. A subject no token carries (`login.handle_refusal`) gets
     nothing either, from a grant an older build saved for it too."""
-    from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import handle_refusal, roles_at_issue
     from server.auth.revocation import subjects_revoked
 
@@ -1996,18 +2025,14 @@ async def issue_tokens(
     )
     if await subjects_revoked([grant["subject"]], issued_at=since, org=grant["org"]):
         raise _invalid_grant("this account's tokens are revoked")
-    access = mint_token(
-        subject=grant["subject"],
-        org=grant["org"],
-        namespaces=list(grant["namespaces"]),
-        roles=roles,
-        ttl_seconds=settings.oauth_access_token_ttl_seconds,
-        is_service_account=False,
-        session_id=grant["family"] or None,
-        # A third-party MCP client's session mints nothing that outlives it.
-        first_party=client_id == DEVICE_CLIENT_ID,
+    access = session_access_token(
+        grant["subject"],
+        grant["org"],
+        list(grant["namespaces"]),
+        roles,
+        family=grant["family"],
         issued_at=issued_at,
-        credential_kind="person",
+        client_id=client_id,
     )
     body = {
         "access_token": access,
@@ -2040,6 +2065,48 @@ async def issue_tokens(
         },
     )
     body["refresh_token"] = refresh
+    return body
+
+
+async def password_session(identity: Identity, since: int) -> dict[str, Any]:
+    """The first tokens of the dashboard session a password sign-in starts (`login.login`,
+    after the password, the login handle and the org were checked): a new session family
+    for the dashboard's client (`sign_in_client.CLIENT_ID`), its access and refresh tokens
+    issued as every session's are (`issue_tokens`: the provisioning policy, the org admin
+    row and the revocations of the subject since `since`, read before the mint). The
+    dashboard refreshes the access token at `/oauth/token` and ends the session at
+    `/oauth/revoke`, as `loom login` does. Audited as `auth.password_signin`. Raises
+    OAuthError: a refusal, or 503 `temporarily_unavailable` when the session could not be
+    issued in time, which the person retries; a password spends nothing to put back."""
+    subject, org, namespaces, roles = identity
+    family = new_jti()
+    grant: Grant = {
+        "client_id": sign_in_client.CLIENT_ID,
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": subject,
+        "org": org,
+        "namespaces": namespaces,
+        "roles": roles,
+        "exp": since + _REFRESH_TTL,
+        "family": family,
+        "upstream_refresh": "",
+    }
+    try:
+        async with asyncio.timeout(_REFRESH_DEADLINE_S):
+            body = await issue_tokens(grant, sign_in_client.CLIENT_ID, since=since)
+    except OAuthError:
+        raise  # a refusal stands
+    except Exception as e:  # Loom's own failure, or past the deadline: the person retries
+        log.warning("password sign-in: issuing session %s failed: %r", family, e)
+        raise _unavailable() from e
+    await audit.emit(
+        "auth.password_signin",
+        org=org,
+        namespace="-",
+        actor=subject,
+        subject={"client": "dashboard", "family": family, "namespaces": namespaces, "roles": roles},
+    )
     return body
 
 

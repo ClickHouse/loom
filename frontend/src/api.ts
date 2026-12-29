@@ -4,8 +4,9 @@
 
 import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
-import { claimsFromToken } from "./lib/boot";
+import { claimsFromToken, tokenPayload } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
+import { isRecord } from "./lib/guards";
 import { DECLARATION, observe } from "./lib/sessionProtection";
 import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
@@ -19,7 +20,13 @@ import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
 const KEY_TOKEN = "loom_token_v1";
+// A password sign-in's session keeps its refresh token beside its access token, with the id of
+// the session it refreshes (`refreshFor`): it replaces the access token before that ends
+// (`refreshSession`), and a sign-out ends the session with it.
+const KEY_REFRESH = "loom_refresh_v1";
 const KEY_NAMESPACE = "loom_namespace_v1";
+// The OAuth client the dashboard's session refreshes and signs out as.
+const DASHBOARD_CLIENT = "loom-dashboard";
 
 export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
@@ -111,7 +118,36 @@ export function setToken(jwt: string): void {
   // internal newlines/spaces that make the Authorization header invalid.
   const cleaned = jwt.replace(/\s+/g, "");
   localStorage.removeItem(KEY_SIGNED_OUT);
+  // A token stored on its own (a sign-in link's, a pasted one) refreshes with no other
+  // session's refresh token.
+  localStorage.removeItem(KEY_REFRESH);
   localStorage.setItem(KEY_TOKEN, cleaned);
+}
+
+/** Store a password sign-in's session: its access token, and the refresh token that
+ *  replaces it (an older server answers none while an upgrade rolls). */
+export function setSession(access: string, refresh: string | null | undefined): void {
+  setToken(access);
+  const stored = token();
+  if (refresh && stored) holdRefresh(stored, refresh);
+}
+
+/** Keep `refresh` as the refresh token of `access`'s session; a token naming no session
+ *  holds none. */
+function holdRefresh(access: string, refresh: string): void {
+  const sid = claimsFromToken(access)?.session;
+  // Neither a session id nor a refresh token holds a space.
+  if (sid) localStorage.setItem(KEY_REFRESH, `${sid} ${refresh}`);
+  else localStorage.removeItem(KEY_REFRESH);
+}
+
+/** The refresh token held for `t`'s session, or null. It is kept with the id of its session,
+ *  so one another sign-in left in this browser (an older dashboard's, which stores none of its
+ *  own and leaves this one in place) never refreshes `t` into that other session. */
+function refreshFor(t: string | null): string | null {
+  const sid = claimsFromToken(t)?.session;
+  const [heldFor, refresh] = (localStorage.getItem(KEY_REFRESH) ?? "").split(" ");
+  return sid && heldFor === sid && refresh ? refresh : null;
 }
 
 // Set by a sign-out in this browser and cleared by the next sign-in: until then, a tab that
@@ -125,7 +161,86 @@ export function signedOut(): boolean {
 }
 
 export function clearToken(): void {
+  localStorage.removeItem(KEY_REFRESH);
   localStorage.removeItem(KEY_TOKEN);
+}
+
+// The server's clock less this browser's, in ms, as the last refreshed token's `iat` showed
+// it, so a token's end is judged on the server's time.
+let clockSkewMs = 0;
+// The refresh this tab has in flight: every call that needs one waits for it.
+let refreshing: Promise<boolean> | null = null;
+
+/** Whether `t` has less than a quarter of its lifetime left, or none. */
+function nearItsEnd(t: string): boolean {
+  const { iat, exp } = tokenPayload(t) ?? {};
+  return (
+    typeof iat === "number" && typeof exp === "number" && exp - (Date.now() + clockSkewMs) / 1000 < (exp - iat) / 4
+  );
+}
+
+/** The stored access token when a refresh token is held beside it and the token nears its
+ *  end; null when it needs no refresh. */
+function dueForRefresh(): string | null {
+  const t = token();
+  return t && refreshFor(t) && nearItsEnd(t) ? t : null;
+}
+
+/** Refresh the stored access token first when it is due (`dueForRefresh`), so no call goes
+ *  with a token about to be refused. */
+export async function keepFresh(): Promise<void> {
+  const due = dueForRefresh();
+  if (due) await refreshSession(due);
+}
+
+/** Replace `stale`, the stored access token of a password sign-in's session, with the next
+ *  one its refresh token gets: one refresh at a time in this tab, and in this browser under
+ *  a lock, since a refresh token spent twice ends its session. True when a fresh token is
+ *  stored, by this call or by another tab meanwhile. A refusal drops the refresh token (the
+ *  session ended); a server that cannot be reached keeps it for the next call. */
+export function refreshSession(stale: string): Promise<boolean> {
+  const locks: LockManager | undefined = globalThis.navigator?.locks;
+  const run = () => refreshOnce(stale);
+  // `request` settles with the callback's promise settled, which its typing leaves nested.
+  refreshing ??= (locks ? locks.request(KEY_REFRESH, run).then((fresh) => fresh) : run()).finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function refreshOnce(stale: string): Promise<boolean> {
+  // Another tab refreshed while this one waited for the lock: its token is the session's.
+  if (token() !== stale) return !!token();
+  const held = localStorage.getItem(KEY_REFRESH);
+  const refresh = refreshFor(stale);
+  if (!refresh) return false;
+  let r: Response;
+  try {
+    r = await fetch("/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: DASHBOARD_CLIENT }),
+      signal: boundedSignal(),
+    });
+  } catch {
+    return false;
+  }
+  if (!r.ok) {
+    // Refused: the session ended (a sign-out, a revocation, its token spent elsewhere). A 503
+    // keeps the token for the next call.
+    if (r.status < 500 && localStorage.getItem(KEY_REFRESH) === held) localStorage.removeItem(KEY_REFRESH);
+    return false;
+  }
+  const body: unknown = await r.json().catch(() => null);
+  if (!isRecord(body) || typeof body.access_token !== "string") return false;
+  // A sign-out or another sign-in here while the refresh ran: that change stands.
+  if (token() !== stale) return false;
+  const iat = tokenPayload(body.access_token)?.iat;
+  if (typeof iat === "number") clockSkewMs = iat * 1000 - Date.now();
+  localStorage.setItem(KEY_TOKEN, body.access_token);
+  if (typeof body.refresh_token === "string") holdRefresh(body.access_token, body.refresh_token);
+  else localStorage.removeItem(KEY_REFRESH);
+  return true;
 }
 
 /** Call `fn` with each token another tab of this origin stores (a sign-in there), or null
@@ -174,7 +289,9 @@ export function forgetToken(): void {
 }
 
 /** Sign out: forget the stored token here at once, and end its session on the server
- *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
+ *  when it belongs to one (the dashboard's sign-in, or a `loom login` token pasted in): a
+ *  password sign-in's through its refresh token, which still ends the session after the
+ *  access token ran out, any other through its access token.
  *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
  *  page reload that follows, and it gives up after a few seconds. A token with no
  *  sign-in session (a minted one, maybe a CI job's too) is only forgotten here. Returns
@@ -183,12 +300,14 @@ export function forgetToken(): void {
 export function signOut(): boolean {
   const t = token();
   if (!ownsToken(t)) return false;
+  const refresh = refreshFor(t);
   forgetToken();
-  if (!t || !claimsFromToken(t)?.session) return true;
+  const ending = refresh ?? (t && claimsFromToken(t)?.session ? t : null);
+  if (!ending) return true;
   fetch("/oauth/revoke", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: t, client_id: "loom-dashboard" }),
+    body: new URLSearchParams({ token: ending, client_id: DASHBOARD_CLIENT }),
     keepalive: true,
     signal: AbortSignal.timeout(5000),
   }).catch(() => {
@@ -726,6 +845,9 @@ async function send(
   headers: Record<string, string>,
   keepalive = false,
 ): Promise<Response> {
+  // Awaited only when due: any other call reaches fetch with no await before it.
+  const due = dueForRefresh();
+  if (due) await refreshSession(due);
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
   // of it (and reloads): this page's call never carries it.
@@ -760,8 +882,12 @@ async function send(
         },
   );
   if (r.status === 401 && sent) {
-    // The first refusal of the stored token ends the session, before any await, so
-    // concurrent ones end it once.
+    // A password session's token refused before its end (this browser's clock behind the
+    // server's): its refresh token is asked once, and the call goes with the next token.
+    if (!retried && refreshFor(sent) && (await refreshSession(sent)))
+      return send(method, path, body, signal, true, headers, keepalive);
+    // The first refusal of the stored token ends the session, with no await between the
+    // check and the end, so concurrent ones end it once.
     const ending = sent === token();
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a

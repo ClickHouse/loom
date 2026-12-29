@@ -623,8 +623,8 @@ other. A namespace of another org than the row's is blank for every caller, and 
 field that names that org (`source_org`, `from_org`)
 ([snapshots](../memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore),
 [procedures](../memory/procedures-and-learnings.md#limits)). The row of a sign-in, an
-account link, a password link or a token mint (`auth.sso_signin`, `auth.sso_linked`,
-`auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+account link, a password link or a token mint (`auth.sso_signin`, `auth.password_signin`,
+`auth.sso_linked`, `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
 `token.minted`) lists in `namespaces` the namespaces the account or the token holds. A
 caller is answered the ones its read of the org shows, which are the namespaces whose rows
 an `audit.list` that names no namespace answers it, and the namespace the row is filed

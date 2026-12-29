@@ -14,6 +14,7 @@ import {
   hasToken,
   clearToken,
   forgetToken,
+  keepFresh,
   onSignInRejected,
   onTokenStored,
   setPageOwner,
@@ -394,6 +395,9 @@ export default function App() {
           return;
         }
 
+        // A password session whose access token ran out while the browser was away refreshes
+        // first, so the reads below and whoami ask about the token they will carry.
+        await keepFresh();
         // The membership read, keyed by the token's own org claim, starts before whoami
         // answers; whoami still decides the gate below, and on a token the server rejects
         // that read fails quietly.
