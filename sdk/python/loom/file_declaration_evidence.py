@@ -110,6 +110,37 @@ def _definitions(
             yield name, _body_site(row, node, keys, targets.get(name, set()))
 
 
+def _section_start(row: _Declaration, first: int) -> int:
+    return max(row.start, min(first, row.end - file_passages.SECTION_LINES + 1))
+
+
+def _check_reads(tree: ast.Module, keys: set[bytes], sites: dict[str, Site]) -> None:
+    # A use in an unindexed or nested scope may be the one that made
+    # the link. Check both the indexed section and the one we can show.
+    if not keys:
+        return
+    counts: Counter[tuple[bytes, int]] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id.isupper():
+            name = _digest(node.id)
+            if name in keys:
+                counts[name, node.lineno] += 1
+    size = file_passages.SECTION_LINES
+    ambiguous: set[bytes] = set()
+    for site in sites.values():
+        for name, line in site.loads:
+            first = (line - 1) // size * size + 1
+            start = _section_start(site.declaration, first)
+            span = range(min(first, start), max(first, start) + size)
+            if sum(counts[name, i] for i in span) != 1:
+                ambiguous.add(name)
+    # Discard the entire association. Removing just one conflicting
+    # load could make a second site appear unique.
+    if ambiguous:
+        for key, site in sites.items():
+            sites[key] = site._replace(loads=tuple(x for x in site.loads if x[0] not in ambiguous))
+
+
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], links: Links
 ) -> dict[str, Site]:
@@ -167,7 +198,9 @@ def sites(
         for path in sorted(paths):
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
             tree = source_tree(path, sources, trees)
-            verified.update(_definitions(path, tree, module, rows, keys[path], targets))
+            sites_by_name = dict(_definitions(path, tree, module, rows, keys[path], targets))
+            _check_reads(tree, keys[path], sites_by_name)
+            verified.update(sites_by_name)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}
     return verified
@@ -338,22 +371,26 @@ def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvide
     loads = sources._declaration_sites[owner.qualified].loads
     if sum(symbol == edge.symbol for symbol, _ in loads) != 1:
         return ()
-    result = []
+    result: list[DeclarationEvidence] = []
     # A one-line site's exclusive upper window bound identifies its section.
     for _, end in reads:
         first, last = (end - 1) * size + 1, end * size
+        # Anchor on the checked load. The section can start in the
+        # previous method or extend beyond the end of the file.
         readers = [
-            row
-            for group in sources.catalog._owners.values()
-            for row in group
-            if row.path == related
-            and row.kind in ("function", "method")
-            and row.start <= first <= last <= row.end
+            site.declaration
+            for site in sources._declaration_sites.values()
+            if site.declaration.path == related
+            for symbol, line in site.loads
+            if symbol == edge.symbol and first <= line <= last
         ]
-        if len(readers) != 1 or not _supported(sources, readers[0]):
+        if len(readers) != 1:
             return ()
-        loads = sources._declaration_sites[readers[0].qualified].loads
-        if sum(symbol == edge.symbol and first <= line <= last for symbol, line in loads) != 1:
+        row = readers[0]
+        # Keep a full section of context, even at a method boundary.
+        first = _section_start(row, first)
+        last = first + size - 1
+        if last > row.end or (result and result[-1].related.end_line >= first):
             return ()
         result.append(
             DeclarationEvidence(

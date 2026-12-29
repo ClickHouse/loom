@@ -392,7 +392,10 @@ Each item has a `kind` and two inclusive ranges, `origin` and `related`.
 For `indexed_class_call` and `indexed_member_call`, the ranges cover
 the caller and target declarations. For `matching_key_spelling`, they
 cover the named declaration and a short section in another file that
-uses the same spelling. Two sections can match. Inspect the source to
+uses the same spelling. Each section needs eight lines of context inside
+the function or method that reads the key. Two separate sections can
+match. Overlapping sections and repeated reads within one section make
+the association ambiguous. Inspect the source to
 check binding and runtime behavior. The lookup runs locally and leaves
 the shortlist unchanged.
 
