@@ -24,8 +24,7 @@ from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, Evidence, LabelSet, compute, principal_of
 from server.observability import run_context
-from tests.integration._resources import unique_org
-from tests.integration._versions import granted_to_everyone
+from tests.integration._resources import granted_to_everyone, unique_org
 
 pytestmark = pytest.mark.asyncio
 

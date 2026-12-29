@@ -101,6 +101,7 @@ from tests.integration._resources import (
     decided_nothing_for_a_writer,
     grant_row,
     grant_rows,
+    granted_to_everyone,
     in_postgres,
     minted_identity,
     past_rate_limit,
@@ -2806,7 +2807,7 @@ async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the
     theirs, ours = decision_address(ns_a, key), decision_address(ns_b, key)
     now = datetime.now(UTC).replace(microsecond=0)
     async with _in_process.served(monkeypatch) as client:
-        await v.granted_to_everyone(org, ns_a)
+        await granted_to_everyone(org, ns_a)
         await v.mine(org, ns_a, "notes/standup.md", v.doc(v.THREE), at=now - timedelta(days=3))
         await v.mine(org, ns_b, b_doc, v.doc(v.THREE), at=now - timedelta(days=1))
         asked = {"org": org, "namespace": ns_b, "source_uri": b_doc}
@@ -2915,7 +2916,7 @@ async def test_answer_decision_link_leakage(
     question = "What did we decide on retries of writes?"
     chain = ("loom_memory_chain", {"memory_key": key, "direction": "both"})
     async with scripted.served(monkeypatch) as client:
-        await v.granted_to_everyone(org, company)
+        await granted_to_everyone(org, company)
         await v.mine(org, company, "notes/plan.md", v.doc(v.THREE), at=now - timedelta(days=3))
         await v.mine(org, team, "notes/review.md", v.doc(v.FIVE), at=now - timedelta(days=1))
         version = {ns: str((await v.head(org, ns, key)).version) for ns in (company, team)}
