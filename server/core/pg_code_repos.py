@@ -72,12 +72,12 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("indexer", "LowCardinality(String)"),
     ("name_stem", "LowCardinality(String)"),
     ("inherits_trunk_access", "UInt8"),
-    ("content_store", "LowCardinality(String)"),
-    ("pinned", "UInt8"),
     ("org_readable", "UInt8"),
     ("git_extra_branches", "String"),
     ("git_fetch_pr_heads", "UInt8"),
     ("trunk", "UInt8"),
+    ("content_store", "LowCardinality(String)"),
+    ("pinned", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)

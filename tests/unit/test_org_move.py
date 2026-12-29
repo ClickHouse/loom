@@ -392,6 +392,7 @@ _RAW_MUTATIONS = {
     "server/memory/store/graph_projections.py": _KEEPER,
     "server/memory/store/webhooks.py": _CLEARED,
     "server/code/store/index/answers.py": _INVENTORY,
+    "server/code/store/index/content_store.py": _HELPER,
     "server/code/store/index/base.py": _INVENTORY,
     "server/code/store/index/paths_staging.py": _INVENTORY,
     "server/code/store/index/prefix_twin.py": _INVENTORY,

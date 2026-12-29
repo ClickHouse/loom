@@ -53,7 +53,7 @@ from server.code.store.index.base import _fenced
 from server.code.store.index.content_store import store_tables
 from server.core import ch as ch_core
 from server.core import governance_journal, org_registry
-from server.core.ch import sequential_reads
+from server.core.ch import mutate_org, sequential_reads
 from server.core.naming import store_name_sql
 
 logger = logging.getLogger("loom.code_index.store_sweep")
@@ -237,10 +237,12 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     # Then their member rows, before any row the store is found by: they no longer count, and a
     # freeing cut short after the last chunk row would leave them for good.
     if names:
-        await ch.execute(
+        await mutate_org(
+            [org],
             "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
             " AND namespace IN {held:Array(String)}",
             {"org": org, "held": names},
+            client=ch,
         )
     # The lexical leg's rows go before the chunk rows they are made from: a freeing cut short
     # leaves the chunk rows, by which the store is listed and freed again (`held_stores`).
@@ -250,12 +252,12 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     for table, unnamed in ((_DOC_STATS, _UNNAMED), (_TERM_FREQ, _UNUSED_TERM)):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {unnamed}", params)
         if row and int(row["n"]):
-            await ch.execute(f"DELETE FROM {table} WHERE {unnamed}", params)
+            await mutate_org([org], f"DELETE FROM {table} WHERE {unnamed}", params, client=ch)
     freed = 0
     for table in await store_tables(ch):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
         if n := int(row["n"]) if row else 0:
-            await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
+            await mutate_org([org], f"DELETE FROM {table} WHERE {_UNNAMED}", params, client=ch)
             freed += n
     return freed
 

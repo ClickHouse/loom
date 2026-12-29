@@ -90,7 +90,7 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
                 org,
                 [ns],
                 index_domain.RESET_SET,
-                actor=current_caller()[0] or "process:code-repo-pin",
+                actor=current_caller()[0] or "-",
                 ch=ch,
             )
             await _publish(cfg, ch, repo, store)

@@ -26,6 +26,7 @@ from typing import Any
 
 from server.code.domain.index import content_stores, repos
 from server.code.store.index.rows import build_row
+from server.core.ch import mutate_org
 from server.core.ch_names import split_table
 from server.core.listed_names import quoted_name
 from server.core.naming import store_name_sql
@@ -346,9 +347,11 @@ async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
     from server.code.store.index.base import _fenced
 
     with _fenced():
-        await repo._ch.execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
             {"org": org, "ns": ns},
+            client=repo._ch,
         )
 
 

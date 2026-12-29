@@ -674,6 +674,7 @@ class _Entry:
     namespace: str
     git_branch: str
     repo: str = tl.REPO
+    git_remote: str = ""
 
 
 @dataclasses.dataclass
