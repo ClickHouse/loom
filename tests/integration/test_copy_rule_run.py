@@ -899,3 +899,128 @@ def test_a_snapshot_of_the_destination_withholds_source_counts_from_a_non_reader
     for token, expected in ((pair.alice, stored), (pair.bob, _withheld(stored))):
         tail = ok(control_plane_url, token, "namespace.snapshot", pair.scope)["audit_tail"]
         assert _run_subjects(tail, "subject_json") == [expected]
+
+
+@pytest.mark.parametrize("contributors", [1, 2])
+def test_team_publication_requires_two_passes_and_member_opt_in(
+    control_plane_url: str, ch_client: Any, contributors: int
+) -> None:
+    from server.settings import settings
+
+    pair = _Run(control_plane_url, ch_client)
+    registration = {**pair.scope, "owner_email": "bob", "curator_mode": "findings"}
+    ok(pair.base, pair.bob, "namespace.register", registration)
+    initial = ok(pair.base, pair.bob, "namespace.get", pair.scope)
+    assert initial["proposal_policy"]["promotion"] is None
+    rule = {
+        "topic": "runbook",
+        "key_prefix": "tips/",
+        "min_contributors": contributors,
+        "min_passes": 2,
+    }
+
+    request = {**registration, "proposal_policy": {"promotion": rule}}
+    if not settings.auth_actually_required():
+        assert post(pair.base, pair.bob, "namespace.register", request).status_code == 403
+        return
+    ok(pair.base, pair.bob, "namespace.register", request)
+    tags = ["share-with-team", "runbook", "auto-publish"]
+    members = ["alice", "carol"][:contributors]
+    for owner in members:
+        pair.source = "personal-" + owner
+        pair.alice = person(pair.org, [pair.source, pair.team], owner, "admin")
+        pair.write(
+            "tips/" + owner,
+            "Check the replica queue before a rollout.",
+            tags=tags,
+            memory_type="semantic",
+        )
+        pair.write("tips/notes", "A private note stays at the source.", tags=tags[:2])
+        pair.write(
+            "tips/preference", "I prefer brief reports.", tags=tags, memory_type="preference"
+        )
+        pair.enable(rule_id=owner, tags_all=tags)
+        answer = pair.real(rule_id=owner)
+        assert answer["applied"] == 1 and answer["reasons"]["private_lesson"] == 1
+    key = "tips/alice"
+    before = pair.copies()
+    assert list(before) == ["tips/" + owner for owner in members]
+    assert all(row["status"] == "proposed" for row in before.values())
+    for i in (1, 2):
+        run = ok(
+            pair.base,
+            pair.bob,
+            "run.begin",
+            {**pair.scope, "agent": "grader", "goal": f"review {i}", "session_id": f"grade-{i}"},
+        )
+        identity = {**pair.scope, "run_id": run["run_id"]}
+        ok(
+            pair.base,
+            pair.bob,
+            "run.complete",
+            {**identity, "status": "completed", "memories_used": [key]},
+        )
+        grade = ok(
+            pair.base, pair.bob, "run.grade", {**identity, "grade": "pass", "source": "maintainer"}
+        )
+        if i == 1:
+            assert not grade["proposals_decided"] and pair.copies() == before
+    assert grade["proposals_decided"] == [
+        {"memory_key": key, "passes": 2, "fails": 0, "decision": "accept"}
+    ]
+    copies = pair.copies()
+    assert sum(row["status"] == "active" for row in copies.values()) == 1
+    after = copies[key]
+    assert after["version"] > before[key]["version"]
+    assert after == {
+        **before[key],
+        "status": "active",
+        "requires_review": 0,
+        "version": after["version"],
+    }
+    assert not after["verified_by"]
+
+
+async def test_team_maintenance_previews_applies_and_recovers_a_demotion(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from datetime import UTC, datetime
+
+    from loom.agent import Agent
+    from loom.curator_rules import Rules
+    from loom.curator_run import run
+
+    from server.settings import settings
+
+    pair = _Run(control_plane_url, ch_client)
+    ok(pair.base, pair.bob, "namespace.register", {**pair.scope, "owner_email": "bob"})
+    ok(
+        pair.base,
+        pair.bob,
+        "memory.set",
+        {
+            **pair.scope,
+            "agent": "service",
+            "memory_key": "tips/check",
+            "memory_type": "episodic",
+            "value": "Checked the log size.",
+        },
+    )
+    rules = Rules.read(json.dumps({**pair.scope, "key_prefix": "tips/", "actions": ["episodic"]}))
+    async with Agent(
+        **pair.scope, agent="service", api_key=pair.bob, base_url=pair.base, auto_run=False
+    ) as agent:
+        if not settings.auth_actually_required():
+            # Without sign-in every namespace is the single user's own.
+            assert ok(pair.base, pair.bob, "namespace.get", pair.scope)["own"]
+            with pytest.raises(ValueError, match="active shared memory"):
+                await run(agent, now=datetime.now(UTC), rules=rules, apply=True)
+            return
+        preview = await run(agent, now=datetime.now(UTC), rules=rules)
+        assert preview["selected"] == 1 and preview["mode"] == "preview"
+        receipt = await run(agent, now=datetime.now(UTC), rules=rules, apply=True)
+        assert [(i["action"], i["result"]) for i in receipt["items"]] == [("expire", "applied")]
+        recovered = await run(agent, now=datetime.now(UTC), plan=receipt, recover=True, apply=True)
+        assert [(i["action"], i["result"]) for i in recovered["items"]] == [
+            ("clear_expiry", "applied")
+        ]

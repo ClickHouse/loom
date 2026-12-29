@@ -92,6 +92,7 @@ from server.core import (
     org_admins,
     per_item_scope,
     pg,
+    public_grants,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -204,6 +205,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
@@ -289,9 +291,11 @@ from server.memory.app import (
     decision_lineage_write,
     decision_mirror,
     decision_moves,
+    decision_narrowing,
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_review_rights,
     decision_sample,
     decision_versions_read,
     declassify,
@@ -306,6 +310,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
 from server.memory.store import (
     Identity,
@@ -2521,7 +2526,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     # A decision a person stands behind, its item's copy read in the mirror and where the
     # switch sends it.
     edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
-    pinned = {"k": m._Judged(head, [edge], "pinned")}
+    pinned = {"k": m._Judged(head, [edge], "pinned", [edge])}
     assert await m._carried("acme", docs, pinned, sent_to="team") == ({}, set())
     assert await m._strays("acme", {"k": str(head.memory_id)}, **stores) == set()
     assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
@@ -2574,6 +2579,39 @@ async def _orphaned_decisions(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 6, client.sent
 
 
+async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
+    """What decides whether a narrowing waits for a source's decisions and what a split
+    copies or leaves: whether a decision holds an edge from the source's documents, a
+    writer's own edit, read from the key's memory versions and its records in any state,
+    and the mirror's decision a part is copied into, by its served head and its edges."""
+    n = decision_narrowing
+    assert not await n._supported("acme", "team", "notes")
+    change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
+    plan = SplitPlan((), (Part("page-1", ("r1",), ()),), keeper=None)
+    read = n._Read("k", _HEAD, [], [], frozenset(), plan)
+    # No record states the head's text: it reads as an edit.
+    assert await n._edits(change, read) == (True, False)
+    assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None
+
+    async def recorded(org: str, key: str, scope: Any) -> tuple[str, None]:
+        return key, None
+
+    async def served(org: str, key: Any) -> MemoryRow:
+        return _HEAD
+
+    async def no_records(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    with pytest.MonkeyPatch.context() as patch:
+        # The mirror's head served, so its edges are read; its key and its records are
+        # read by the write path's own reads.
+        patch.setattr(n, "recorded_key", recorded)
+        patch.setattr(n, "_served_head", served)
+        patch.setattr(n, "_records", no_records)
+        target = await n._target(change, read, plan.parts[0], [])
+    assert (target.head, target.edges) == (_HEAD, {})
+
+
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
@@ -2590,6 +2628,29 @@ async def _decision_sample_rows(client: _SettingsRecorder) -> None:
         served = await decision_sample.served_decisions("acme", "policies", [("decision:k", mid)])
     assert served == set()
     assert len(client.sent) == 2, client.sent
+
+
+async def _per_item_review_reads(client: _SettingsRecorder) -> None:
+    """Who reviews a per-item decision: the active records that name the item each
+    decision governs from, and that item's recorded participants, read for a caller who
+    does not write the collection."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        records = await decision_review_rights.records_by_id(
+            "acme", "acl-mirror", {"m-1": ("decision:k", "worker:extractor")}
+        )
+        reviewing, _ = await decision_review_rights.reviewers(
+            "acme",
+            "acl-mirror",
+            {"m-1": "chat://general/1"},
+            writes=False,
+            spellings=("ada@example.com",),
+            keys=(),
+            judge=False,
+        )
+    assert (records, reviewing) == ({}, frozenset())
+    # The records, then the participants.
+    assert len(client.sent) == 2 and "record_json" in client.sent[0][0], client.sent
 
 
 async def _decision_sample_admitted_documents(client: _SettingsRecorder) -> None:
@@ -3235,9 +3296,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
+    "decision narrowing reads": _decision_narrowing_reads,
     "orphaned decisions": _orphaned_decisions,
     "decision sample rows": _decision_sample_rows,
     "decision sample admitted documents": _decision_sample_admitted_documents,
+    "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
@@ -4472,6 +4535,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # replaces, and whether a configuration change is audited already.
     "repository audience grants": lambda c: code_repo_audience.load_org("acme"),
     "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
+    # Whether the org's grants to `public` serve: every public grant's reach, a grant to it
+    # and the switch's own answer read it.
+    "public grants switch": lambda c: public_grants.row("acme"),
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
@@ -4943,6 +5009,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
     ),
     "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
+    # The active source a copy's address or name names, whose window decides the copy: a
+    # removal's blanked card is never missed on a lagging replica.
+    "copies' writers": _sequential(
+        lambda c: source_windows.resolve_rolling(
+            "acme",
+            {
+                "copy": ("docs", assigned_uri("00000000-0000-4000-8000-000000000001", "c1"), {}),
+                "drive": ("docs", "gdrive://f1", {"source_kind": "gdrive", "source_name": "notes"}),
+            },
+        )
+    ),
     # The governance pass's active sources, read once for its legs: a source it misses is
     # neither governed nor swept in the pass, and the rolling leg does not count it overdue.
     "governance pass's active sources": _sequential(lambda c: PassReads().active_sources()),

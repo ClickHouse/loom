@@ -196,6 +196,7 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     pending_review: "Awaiting review in the source",
     not_served: "Not current in the source",
     sensitive: "Marked highly sensitive",
+    private_lesson: "Only durable, non-sensitive shared facts can use share-with-team",
     redacted: "Redacted",
     type_not_copied: "Profiles and definitions are not copied",
     is_a_copy: "Already a copy from another namespace",
@@ -339,7 +340,7 @@ export const whoReads = (namespace: string) =>
   `Everyone who can read ${namespace} can read a proposal before it is decided.`;
 
 export const whoDecides = (namespace: string) =>
-  `An administrator of ${namespace} accepts or rejects each one in the review queue: one other than the rule's owner where ${namespace} requires independent review.`;
+  `An administrator of ${namespace} accepts or rejects each one in the review queue: one other than the rule's owner where ${namespace} requires independent review. A team publication rule can accept eligible copies automatically.`;
 
 /** What a run answered by a server that only previews says. */
 export const ONLY_PREVIEWS = "Nothing was proposed: this server only previews. Try again in a moment.";

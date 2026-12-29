@@ -21,12 +21,17 @@ WORKER: Final = "decision_rederive"
 OPERATION: Final = f"worker.{WORKER}"
 
 # A row's states: waiting for its re-derivation, written again from its remaining sources,
-# or purged on a failure, at its deadline, by the removal's cap or for want of a notice.
+# or purged on a failure, at its deadline, by the removal's cap or for want of a notice;
+# `moved` ends a narrowing's row as `purged` ends a removal's, the version's copy being in
+# the mirror already.
 PENDING: Final = "pending"
 DONE: Final = "done"
 PURGED: Final = "purged"
-# What a version not written again by its deadline becomes.
+MOVED: Final = "moved"
+# What a version not written again by its deadline becomes: purged, or for a narrowing,
+# whose copy the mirror holds, purged from the collection and its row `moved`.
 ON_FAIL_PURGE: Final = "purge"
+ON_FAIL_MOVE: Final = "move"
 
 # Why a try failed or waited, and why a version was purged: the provider failed or its
 # reply did not read; the namespace's daily cost cap or an org hold stopped the call; the
@@ -77,8 +82,14 @@ def within_cap(queued: int, cap: int) -> int:
 
 def was_queued(state: str, reason: str) -> bool:
     """Whether a row in `state` for `reason` is of a version the removal queued, which its
-    cap counts: pending, done, or purged after it was queued."""
-    return state != PURGED or reason not in NEVER_QUEUED
+    cap counts: pending, done, or purged or moved after it was queued."""
+    return state not in (PURGED, MOVED) or reason not in NEVER_QUEUED
+
+
+def ended_state(on_fail: str) -> str:
+    """The state a row that ends without its version written again takes: `moved` for a
+    narrowing's, whose copy the mirror holds, else `purged`."""
+    return MOVED if on_fail == ON_FAIL_MOVE else PURGED
 
 
 def stripped(record: Mapping[str, Any], cleared: Collection[str]) -> dict[str, Any]:
@@ -123,8 +134,10 @@ __all__ = [
     "DECISION_REDERIVE_MIGRATION",
     "DELETED",
     "DONE",
+    "MOVED",
     "NEVER_QUEUED",
     "NOTICE",
+    "ON_FAIL_MOVE",
     "ON_FAIL_PURGE",
     "OPERATION",
     "PENDING",
@@ -140,6 +153,7 @@ __all__ = [
     "WRITE",
     "address_of",
     "due_at",
+    "ended_state",
     "ref_of",
     "retry_after",
     "sources_text",

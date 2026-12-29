@@ -66,6 +66,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     pinMemory: vi.fn(),
     memoryHistory: vi.fn(async () => ({ rows: HISTORY })),
@@ -82,7 +83,7 @@ vi.mock("../api/upstream", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/upstream")>()),
   countDependents: vi.fn(async () => 12),
 }));
-import { getMemory, memoryHistory, pinMemory, setMemory } from "../api";
+import { getMemory, getMemoryById, memoryHistory, pinMemory, setMemory } from "../api";
 import { toast, toastWithId } from "./Toast";
 
 const identity = { org: "dev", namespace: "team", agent: "*" };
@@ -876,6 +877,173 @@ describe("MemoryInspector history at another time", () => {
   };
 
   afterEach(() => window.history.replaceState({}, "", "/"));
+
+  it.each([
+    "earlier namesake",
+    "unresolved ID",
+    "pending ID",
+    "no namespace on value",
+    "different coverage",
+    "absence elsewhere",
+    "blank user and session",
+    "blank current owner",
+    "unnamed owner became named",
+    "blank user on named record",
+    "blank session on named record",
+    "valid",
+    "blank key",
+    "restored elsewhere",
+    "changed writer",
+    "another user",
+    "another session",
+    "reused key",
+    "different key",
+    "no coverage",
+    "high",
+  ])("binds the answer for a past date to the linked memory (%s)", async (scenario) => {
+    const key = scenario === "blank key" ? "" : "k";
+    const unowned = ["blank user and session", "blank current owner", "unnamed owner became named"].includes(scenario);
+    const filedUnder = { ...identity, agent: "a", user_id: unowned ? "-" : "u", session_id: unowned ? "-" : "s" };
+    window.history.replaceState({}, "", "/memories?known_as_of=2026-09-01T00%3A00%3A00Z&as_of=2026-08-31");
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of
+        ? { ...THEN, agent: "other", memory_id: "wrong", value: "Different writer at that time" }
+        : {
+            ...LIVE,
+            ...filedUnder,
+            memory_id: "linked",
+            ...(scenario === "blank current owner" ? { user_id: "", session_id: "" } : {}),
+          },
+    );
+    const absent = {
+      found: false,
+      value: null,
+      verdict: "no_recorded_assertion",
+      namespace: "",
+      memory_id: "",
+      coverage: { ...COVERAGE, namespace: "" },
+    };
+    const mismatch = {
+      "unresolved ID": absent,
+      "pending ID": { ...absent, verdict: "pending" },
+      "no namespace on value": { coverage: absent.coverage },
+      "different coverage": { coverage: { ...COVERAGE, namespace: "other" } },
+      "absence elsewhere": { ...absent, coverage: { ...COVERAGE, namespace: "other" } },
+      "blank user and session": { user_id: "", session_id: "" },
+      "unnamed owner became named": { user_id: "u" },
+      "blank user on named record": { user_id: "" },
+      "blank session on named record": { session_id: "" },
+      "restored elsewhere": { namespace: "other" },
+      "changed writer": { agent: "other" },
+      "another user": { user_id: "other" },
+      "another session": { session_id: "other" },
+      "reused key": { memory_id: "other" },
+      "different key": { memory_key: "other" },
+      "no coverage": { coverage: undefined },
+      high: { sensitivity: "high" },
+    } as Record<string, object>;
+    const historical = {
+      ...THEN,
+      ...filedUnder,
+      memory_id: "linked",
+      memory_key: key,
+      ...mismatch[scenario],
+      ...(scenario === "earlier namesake" ? { found: false, value: null, verdict: "no_recorded_assertion" } : {}),
+    };
+    vi.mocked(getMemoryById).mockResolvedValue(historical);
+    useStore.setState({ identity: filedUnder, inspectedMemoryKey: key });
+    render(
+      <MemoryInspector
+        identity={filedUnder}
+        memoryKey={key}
+        expectedId="linked"
+        verifyWriter
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    await waitFor(
+      () =>
+        expect(getMemoryById).toHaveBeenCalledWith(
+          "dev",
+          "linked",
+          expect.objectContaining({
+            known_as_of: "2026-09-01T00:00:00Z",
+            as_of: "2026-08-31",
+            omit_high_value: true,
+          }),
+        ),
+      { timeout: 550 },
+    );
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    if (["valid", "blank key", "blank user and session", "blank current owner"].includes(scenario))
+      expect(await screen.findByText("text of then")).toBeVisible();
+    else {
+      if (scenario === "earlier namesake" || scenario === "unresolved ID")
+        expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeVisible();
+      else if (scenario === "pending ID") expect(await screen.findByText(/too recent to be settled/)).toBeVisible();
+      else if (scenario === "no coverage") await screen.findByText(/did not answer for the time asked/);
+      else if (scenario === "high") await screen.findByText(/sensitive version/i);
+      else await screen.findByText(/couldn.t match the historical record/i);
+      expect(screen.queryByText("text of then")).toBeNull();
+    }
+    expect(screen.queryByText("Different writer at that time")).toBeNull();
+  });
+
+  it.each(["verified", "missing", "by key"])("checks a writer's history with the current ID %s", async (scenario) => {
+    const graph = scenario !== "by key";
+    const filedUnder = { ...identity, agent: "a", user_id: "u", session_id: "s" };
+    window.history.replaceState({}, "", `/${graph ? "graph" : "memories"}?known_as_of=2026-09-01T00%3A00%3A00Z`);
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of
+        ? { ...THEN, ...filedUnder, agent: graph ? "other" : "a", memory_id: "prior" }
+        : { ...LIVE, ...filedUnder, memory_id: scenario === "missing" ? "" : "current" },
+    );
+    vi.mocked(getMemoryById).mockResolvedValue({
+      ...THEN,
+      ...filedUnder,
+      found: false,
+      value: null,
+      memory_id: "current",
+      memory_key: "k",
+      verdict: "no_recorded_assertion",
+    });
+    render(
+      <MemoryInspector
+        identity={filedUnder}
+        memoryKey="k"
+        verifyWriter
+        onInspectMemory={graph ? vi.fn() : undefined}
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    if (!graph) {
+      expect(await screen.findByText("text of then")).toBeVisible();
+      expect(getMemoryById).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === "missing") {
+      expect(await screen.findByText(/couldn.t verify the memory ID/i)).toBeVisible();
+      expect(getMemoryById).not.toHaveBeenCalled();
+    } else {
+      expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeVisible();
+      expect(getMemoryById).toHaveBeenCalledWith(
+        "dev",
+        "current",
+        expect.objectContaining({
+          known_as_of: "2026-09-01T00:00:00Z",
+          omit_high_value: true,
+        }),
+      );
+    }
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("text of then")).toBeNull();
+  });
 
   it("shows the value as recorded then, its since badge and what the answer covers", async () => {
     await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN);

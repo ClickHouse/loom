@@ -257,11 +257,19 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
+export interface TeamPromotion {
+  key_prefix: string;
+  topic: string;
+  min_passes: number;
+  min_contributors: number;
+}
+
 /** A namespace's rule for proposals. In either mode the two thresholds mark a proposal
  *  ready to accept and `reject_after_fails` failed graded runs mark it ready to reject,
  *  which is checked first (0 never marks one). Under `auto` that count also rejects the
- *  proposal. No mode accepts one. */
+ *  proposal. Publication needs a separate opt-in. */
 export interface ProposalPolicy {
+  promotion?: TeamPromotion | null;
   mode: "manual" | "auto";
   min_passes: number;
   max_fails: number;

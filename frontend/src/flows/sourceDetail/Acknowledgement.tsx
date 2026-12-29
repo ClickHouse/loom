@@ -17,8 +17,9 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * acknowledgement at today's count. A worker source that has not declared its upstream's
  * rights says so, and where: its assigner's Edit assignment, which then asks for the
  * acknowledgement the declaration needs, or the update command a person with the admin
- * role runs; one that has shows its declaration, who made it and when. A source running a
- * mapped spec declares nothing: Renew acknowledges it. A due source names its deadline in
+ * role runs, its dry run first wherever the declaration needs the acknowledgement, whose
+ * hash it then takes; one that has shows its declaration, who made it and when. A source
+ * running a mapped spec declares nothing: Renew acknowledges it. A due source names its deadline in
  * a banner every reader sees, and one past it is withheld: the banner says it serves
  * nothing until a person with the admin role acts. One that declares `none` and whose rule
  * says it needs no acknowledgement now (`acknowledgement_needed`: its card no longer names
@@ -57,11 +58,12 @@ export function Acknowledgement({
   // A withheld worker source with no declaration waits for that first, which Renew cannot give.
   const undeclared = state === "declaration_due" || (state === "withheld" && declares && !rule.upstream_rights);
   const update = `loom knowledge source update --namespace ${namespace} --name ${name} --upstream-rights`;
-  const declare = undeclared ? `${update} <none|per_item>` : "";
+  const declare = undeclared ? declareSteps(update, rule.acknowledgement_needed) : "";
   // Its card (mail, ignored access columns) no longer says it needs the acknowledgement: the
   // stamp it holds takes none, and only a person's declaration of `none` again ends it, never
-  // an assignment a bot or a service account sends again. A rule that does not say (an older
-  // server) names no declaration, which such a server would take whatever the card says.
+  // an assignment a bot or a service account sends again. A rule that does not say names no
+  // declaration: an older server would take it whatever the card says, and on this one it
+  // ends nothing where the card it could not read names mail or ignored access columns.
   const redeclare =
     declares && rule.upstream_rights === "none" && rule.acknowledgement_needed === false ? `${update} none` : "";
   const renew = async () => {
@@ -110,13 +112,14 @@ export function Acknowledgement({
 
 /** The banner of a source with a deadline: by when it must be acknowledged or declared,
  *  or, past it, since when it is withheld; and what keeps it serving: for a source with no
- *  declaration, `declare`, the command that declares it; for one whose stamp nothing needs
- *  now, `redeclare`, the command that declares `none` again; else Renew. */
+ *  declaration, `declare`, how a person runs the command that declares it (`declareSteps`);
+ *  for one whose stamp nothing needs now, `redeclare`, the command that declares `none`
+ *  again; else Renew. */
 function bannerWords(rule: AccessRule, withheld: boolean, declare: string, redeclare: string): string {
   const due = rule.acknowledgement_due_at ? listTimeTitle(rule.acknowledgement_due_at) : "";
   const undeclared = !!declare;
   const act = undeclared
-    ? `its assigner declares its upstream rights in Edit assignment, or a person with the admin role runs \`${declare}\``
+    ? `its assigner declares its upstream rights in Edit assignment, or a person with the admin role ${declare}`
     : redeclare
       ? `a person with the admin role declares its upstream rights again with \`${redeclare}\``
       : "a person with the admin role renews its acknowledgement";
@@ -136,11 +139,25 @@ function declarationWords(rule: AccessRule): string {
 }
 
 /** A worker source with no declaration, due `by` a deadline ("" for none): its assigner
- *  declares it in Edit assignment, or a person with the admin role with `declare`, the
- *  update command. */
-export function declarationDueWords(declare: string, by = ""): string {
+ *  declares it in Edit assignment, or a person with the admin role as `declare` says
+ *  (`declareSteps`). */
+function declarationDueWords(declare: string, by = ""): string {
   const due = by ? ` · due${by}` : "";
-  return `Upstream rights not declared${due}: its assigner declares them in Edit assignment, or a person with the admin role runs \`${declare}\``;
+  return `Upstream rights not declared${due}: its assigner declares them in Edit assignment, or a person with the admin role ${declare}`;
+}
+
+/** How a person runs `update`, the update command that declares the upstream rights. A
+ *  declaration that needs the acknowledgement is refused sent alone: its dry run comes
+ *  first, then the same command with the hash it printed. `per_item` always needs it, and
+ *  `none` when the source needs it as it stands (`needed`, the rule's
+ *  `acknowledgement_needed`); a `none` that needs none is sent alone, as its dry run has
+ *  nothing to preview. A rule that does not say (an older server, a card that could not be
+ *  read) names the dry run for both, and sending neither where it finds nothing. */
+function declareSteps(update: string, needed: boolean | null | undefined): string {
+  const confirm = "then the same command with `--collection-wide-ack <hash>` in place of `--dry-run`";
+  if (needed === false) return `runs \`${update} none\`, or \`${update} per_item --dry-run\` and ${confirm}`;
+  const steps = `runs \`${update} <none|per_item> --dry-run\`, ${confirm}`;
+  return needed ? steps : `${steps} (or with neither, where the dry run finds nothing to acknowledge)`;
 }
 
 /** What Renew says when its dry run finds nothing to preview for a source whose stamp
@@ -156,7 +173,7 @@ function nothingToPreview(e: unknown): boolean {
 
 /** The row's words: the Library column's for a held acknowledgement, saying when a grant
  *  since makes it due, and by when a due source must be acknowledged or declared, with
- *  `declare`, the command that declares a source with no declaration. */
+ *  `declare`, how a person declares a source with no declaration (`declareSteps`). */
 function acknowledgementWords(
   rule: AccessRule,
   state: NonNullable<AccessRule["acknowledgement"]>,

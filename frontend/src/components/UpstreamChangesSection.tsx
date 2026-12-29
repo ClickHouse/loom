@@ -3,7 +3,8 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Title } from "@clickhouse/click-ui/Title";
 import { Link } from "@clickhouse/click-ui/Link";
-import { getMemoryById, type MemoryDetail } from "../api";
+import type { MemoryDetail } from "../api";
+import { matchesMemoryId, useMemoryById } from "../lib/useMemoryById";
 import { restoreRow, setAside, type KindState } from "../api/kinds";
 import { linkEdge, type LinkResult, type RowRef, type UpstreamChange } from "../api/upstream";
 import { errorLine } from "../lib/errorWords";
@@ -24,11 +25,8 @@ import { Unavailable } from "./ui";
 import { UpstreamCompare } from "./UpstreamCompare";
 
 type Scope = { org: string; namespace: string };
-/** A row the drawer opens: its key and writer, with the versions History opens ticked. */
-export type OpenRow = (
-  r: Pick<RowRef, "key" | "agent" | "user_id" | "session_id">,
-  versions?: [string, string],
-) => void;
+/** Each linked row opens under its own ID and writer. */
+export type OpenRow = (r: RowRef, versions?: [string, string]) => void;
 
 /** The row's open upstream changes: what memory.get served, less what a settle here cleared. */
 export function useUpstreamNow(detail: MemoryDetail | null): UpstreamChange[] {
@@ -232,7 +230,7 @@ export function UpstreamChangesSection({
   // A re-point that left other rows replacing the upstream: kept after the line it settled
   // leaves, so each can be rested on too.
   const [notice, setNotice] = useState<Notice | null>(null);
-  const excerpts = useExcerpts(scope.org, changes);
+  const excerpts = useExcerpts(scope.org, scope.namespace, changes);
   if (!unknown && changes.length === 0 && !notice) return null;
   // Not on a refuted or set-aside row: it would replace a set-aside's reason, and start no
   // state run on a refuted one.
@@ -319,7 +317,7 @@ export function UpstreamChangesSection({
                 <li key={id} aria-busy={excerptPending(c, excerpts) || undefined} className="space-y-2">
                   {/* Rests on… focuses the line of a flagged key it already rests on. */}
                   <p tabIndex={-1} data-upstream-line={c.key} className="m-0 text-sm break-all">
-                    {c.key}
+                    {U.memoryLabel(c.key, c.memory_id)}
                     {U.changePhrase(c)}
                     {c.successor && c.change !== "revised" && (
                       <>
@@ -330,18 +328,18 @@ export function UpstreamChangesSection({
                           size="sm"
                           onClick={() => c.successor && onOpen(c.successor)}
                         >
-                          {c.successor.key}
+                          {U.memoryLabel(c.successor.key, c.successor.memory_id)}
                         </Link>
                       </>
                     )}
                   </p>
-                  {excerpts.has(c.memory_id) && <NoteLine change={c} excerpt={excerpts.get(c.memory_id) ?? null} />}
+                  {excerpts.has(c) && <NoteLine change={c} excerpt={excerpts.get(c) ?? null} />}
                   {c.change === "expired" && <p className="m-0 text-sm">{U.expiredLine(c)}</p>}
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="secondary"
                       htmlType="button"
-                      aria-label={U.lineNames.openUpstream(c.key)}
+                      aria-label={U.lineNames.openUpstream(U.memoryLabel(c.key, c.memory_id))}
                       onClick={() =>
                         onOpen(
                           c,
@@ -358,7 +356,7 @@ export function UpstreamChangesSection({
                         type="secondary"
                         htmlType="button"
                         aria-expanded={comparing === id}
-                        aria-label={U.lineNames.compare(c.key)}
+                        aria-label={U.lineNames.compare(U.memoryLabel(c.key, c.memory_id))}
                         onClick={() => setComparing((v) => (v === id ? null : id))}
                       >
                         {U.COMPARE}
@@ -427,43 +425,31 @@ export function UpstreamChangesSection({
  *  another; `fallback` until that row is read, or when it cannot be. */
 export function SupersededBy({
   org,
+  namespace,
   memoryId,
   fallback,
   onOpen,
 }: {
   org: string;
+  namespace: string;
   memoryId: string;
   fallback: string;
   onOpen: OpenRow;
 }) {
-  const [row, setRow] = useState<RowRef | null>(null);
-  useEffect(() => {
-    let live = true;
-    setRow(null);
-    getMemoryById(org, memoryId, { omit_high_value: true })
-      .then((r) => {
-        if (live && r.found)
-          setRow({
-            key: r.memory_key,
-            memory_id: memoryId,
-            agent: r.agent ?? "",
-            user_id: r.user_id ?? "-",
-            session_id: r.session_id ?? "-",
-          });
-      })
-      .catch(() => {
-        /* the status keeps its words without the link */
-      });
-    return () => {
-      live = false;
-    };
-  }, [org, memoryId]);
-  if (!row) return <>{fallback}</>;
+  const { row: target } = useMemoryById(org, memoryId);
+  if (!target || !matchesMemoryId(target, namespace, memoryId)) return <>{fallback}</>;
+  const row: RowRef = {
+    key: target.memory_key,
+    memory_id: memoryId,
+    agent: target.agent,
+    user_id: target.user_id ?? "-",
+    session_id: target.session_id ?? "-",
+  };
   return (
     <span className="[overflow-wrap:anywhere]">
       {U.SUPERSEDED_BY}
       <Link component="button" type="button" size="sm" onClick={() => onOpen(row)}>
-        {row.key}
+        {U.memoryLabel(row.key, row.memory_id)}
       </Link>
     </span>
   );

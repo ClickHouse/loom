@@ -53,13 +53,17 @@ def ch() -> LocalCH:
         *(_grant(namespace, *row[:3]) for namespace, row in _GRANTS.items()),
         # Another organization's person on the same name reads nothing here.
         _grant("col-service", "user:dana", "active", False).replace(f"'{ORG}'", "'globex'"),
+        # The public reads only while the org's public grants are on.
+        _grant("col-public", "public", "active", False),
+        _grant("col-public-and-dana", "Public", "active", False),
+        _grant("col-public-and-dana", "user:dana", "active", False),
     )
 
 
 @pytest.mark.asyncio
 async def test_no_reader_agrees_with_member_count(ch: LocalCH) -> None:
     names = [*_GRANTS, "col-no-grant"]
-    counts = await grants.reader_counts(ORG, names, ch=ch)
+    counts = await grants.reader_counts(ORG, names, public=True, ch=ch)
     for namespace in names:
         read = _GRANTS.get(namespace, ("", "", False, False))[3]
         assert bool(counts.get(namespace)) is read, namespace
@@ -74,7 +78,7 @@ async def test_a_lineage_is_read_when_any_of_its_names_is(ch: LocalCH) -> None:
         (["col-service", "col-pending", "col-revoked"], False),
         (["col-service", "col-group"], True),
     ):
-        counts = await grants.reader_counts(ORG, lineage, ch=ch)
+        counts = await grants.reader_counts(ORG, lineage, public=True, ch=ch)
         assert (sum(counts.values()) > 0) is read, lineage
         assert (await grants.member_count(ORG, lineage, held={}, ch=ch) == (0, 0)) is not read, (
             lineage
@@ -96,7 +100,7 @@ async def test_no_name_makes_no_read() -> None:
         async def query_all(self, *_: Any, **__: Any) -> Any:
             raise AssertionError("no statement is needed for no name")
 
-    assert await grants.reader_counts(ORG, [], ch=_Refuses()) == {}  # type: ignore[arg-type]
+    assert await grants.reader_counts(ORG, [], public=True, ch=_Refuses()) == {}  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -112,7 +116,19 @@ async def test_more_names_than_one_parameter_carries_are_read_in_lists_that_fit(
             asked.append(params["names"])
             return [{"namespace": params["names"][-1], "readers": len(asked)}]
 
-    counts = await grants.reader_counts(ORG, names, ch=_Records())  # type: ignore[arg-type]
+    counts = await grants.reader_counts(ORG, names, public=True, ch=_Records())  # type: ignore[arg-type]
     assert len(asked) > 1
     assert [name for some in asked for name in some] == names
     assert counts == {some[-1]: at for at, some in enumerate(asked, start=1)}
+
+
+@pytest.mark.asyncio
+async def test_the_public_counts_only_while_asked_for(ch: LocalCH) -> None:
+    """Fails when a grant to the public counts as a reader while the org's public grants
+    are off (`public=False`), in any case, or a person beside it stops counting."""
+    names = ["col-public", "col-public-and-dana"]
+    assert await grants.reader_counts(ORG, names, public=True, ch=ch) == {
+        "col-public": 1,
+        "col-public-and-dana": 2,
+    }
+    assert await grants.reader_counts(ORG, names, public=False, ch=ch) == {"col-public-and-dana": 1}

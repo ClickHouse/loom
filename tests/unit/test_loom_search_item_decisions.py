@@ -214,11 +214,12 @@ def test_a_refused_near_duplicate_does_not_keep_the_admitted_decision_from_answe
     assert not out.abstain and "top_similarity=0.80, margin=0.80" in out.calibration_explanation
 
 
-def test_only_the_admitted_decisions_merged_are_recorded_as_exposed(
+def test_no_decision_merged_from_the_mirror_is_recorded_as_exposed(
     mirror: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a decision a reader is served from the mirror is missing from the exposure
-    ledger, is filed under the mirror, or a refused one (P) is recorded."""
+    """Fails when a decision the section serves from the mirror (Q) is recorded in the
+    exposure ledger, under the namespace, whose admins read the ledger's counts and whom
+    Q's item list may leave out, or under the mirror, or a refused one (P) is recorded."""
     from server.memory.app import exposure_ledger
 
     exposed: list[tuple[str, list[str]]] = []
@@ -227,8 +228,8 @@ def test_only_the_admitted_decisions_merged_are_recorded_as_exposed(
         "record_exposure",
         lambda **row: exposed.append((row["namespace"], row["keys"])),
     )
-    _fold(_output([_hit("decision:a", 0.85, "eng")]))
-    assert exposed == [("eng", [Q])]
+    out = _fold(_output([_hit("decision:a", 0.85, "eng")]))
+    assert Q in [h.memory_key for h in out.results] and exposed == []
 
 
 def test_each_admitted_decision_is_noted_as_a_read_of_its_item(mirror: dict[str, Any]) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 
 import pytest
@@ -101,6 +102,119 @@ def test_a_comment_or_docstring_cannot_supply_the_only_match() -> None:
     }
     local = _catalog(text, links=[[0, 1, 0, "calls"]]).with_sources(text, expected_commit=_COMMIT)
     assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+_SIGNATURES = """{
+    applyLoyaltyCredit: (wallet: number) => number;
+    getAccountBalance: () => number;
+    checkWalletCredit: () => boolean;
+};
+"""
+
+
+@pytest.mark.parametrize(
+    ("ext", "declaration", "extra"),
+    [
+        ("ts", "export type Wallet =", ""),
+        ("ts", "type Wallet =", "export { type Wallet };"),
+        ("ts", "interface Wallet", "export { type Wallet as Account, /* note */ type Wallet };"),
+        ("ts", "interface Wallet", "export {};"),
+        ("mts", "export interface Wallet", ""),
+        ("cts", "export type Wallet =", 'import type { Credit } from "./ledger";'),
+        ("ts", "export interface Wallet", 'export type { Credit } from "./ledger";'),
+        ("ts", "export type Wallet =", "export declare const defaults: Wallet;"),
+        ("ts", "export interface Wallet", "// The implementation lives elsewhere."),
+    ],
+)
+def test_type_signatures_cannot_implement_an_action(ext: str, declaration: str, extra: str) -> None:
+    _wallet_report(ext, declaration, extra, runtime=False)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "export const apply = (wallet: Wallet, n: number) => wallet.applyLoyaltyCredit(n);",
+        "export function apply(wallet: Wallet, n: number) { wallet.applyLoyaltyCredit(n); }",
+        "export class Ledger { apply(w: Wallet, n: number) { w.applyLoyaltyCredit(n); } }",
+    ],
+)
+def test_a_module_can_declare_a_type_and_implement_an_action(extra: str) -> None:
+    _wallet_report("ts", "export type Wallet =", extra, runtime=True)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        'import { type Credit } from "./ledger";',
+        'export { type Credit } from "./ledger";',
+        'import "./ledger";',
+        'export {} from "./ledger";',
+        "declare const value: Wallet; export { type Wallet, value };",
+    ],
+)
+def test_an_export_or_import_with_possible_runtime_effects_keeps_the_ranking(extra: str) -> None:
+    _wallet_report("ts", "interface Wallet", extra, runtime=True)
+
+
+@pytest.mark.parametrize("failure", [None, ValueError, OverflowError])
+def test_runtime_actions_remain_available_when_parsing_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, failure: type[Exception] | None
+) -> None:
+    from unittest.mock import Mock
+
+    if failure is None:
+        monkeypatch.setitem(sys.modules, "tree_sitter_typescript", None)
+    else:
+        parser = Mock()
+        parser.parse.side_effect = failure
+        monkeypatch.setattr(file_passage_terms, "_parser", lambda _: parser)
+    _wallet_report(
+        "ts",
+        "export interface Wallet",
+        "export const apply = (w: Wallet, n: number) => w.applyLoyaltyCredit(n);",
+        runtime=True,
+    )
+
+
+def _wallet_report(ext: str, declaration: str, extra: str, *, runtime: bool) -> None:
+    shape, payment = f"src/shape.{ext}", f"src/payments.{ext}"
+    text = {
+        shape: declaration + " " + _SIGNATURES + extra,
+        payment: (
+            "function process(checkout, order, coupon) {\n"
+            "    if (!checkout.validate(coupon.expiration)) throw new Error('expired coupon');\n"
+            "    return order.deposit(coupon.credit);\n}\n"
+        ),
+        f"src/ledger.{ext}": (
+            "function deposit(order, amount) {\n"
+            "    order.wallet.accountBalance += amount;\n    return order.wallet.accountBalance;\n}\n"
+            "export type Credit = number;\n"
+        ),
+        f"src/audit.{ext}": "function audit(order) { return order.id; }\n",
+    }
+    wallet = dict(
+        name="Wallet",
+        qualified_name="src.shape::Wallet",
+        kind="interface" if "interface" in declaration else "type",
+        tier="treesitter",
+        start_line=1,
+        end_line=len(_SIGNATURES.splitlines()),
+    )
+    catalog = _catalog(text, declarations=[wallet])
+    eager = catalog.with_sources(text, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: text, expected_commit=_COMMIT)
+    for local in eager, deferred:
+        assert local
+        assert local.shortlist("Where is Wallet defined?", expected_commit=_COMMIT) == (shape,)
+        expected = (shape, payment) if runtime else ()
+        assert local.shortlist(_REPORT, expected_commit=_COMMIT) == expected
+        if not runtime:
+            single = "Where does the wallet apply the loyalty credit to the account balance?"
+            for prefix in (
+                "",
+                "An expired coupon on my online order still earns a loyalty credit. ",
+            ):
+                assert not local.shortlist(prefix + single, expected_commit=_COMMIT)
 
 
 def test_terms_include_numeric_values_and_do_not_join_across_clauses() -> None:

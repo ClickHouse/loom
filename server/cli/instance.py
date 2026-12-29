@@ -38,6 +38,12 @@ def register_instance_cli(sub: Any) -> None:
         "(repeat; default: every memory namespace of the orgs)",
     )
     e.add_argument("--out", required=True, type=Path, help="A new or empty directory")
+    e.add_argument(
+        "--with-memory-history",
+        action="store_true",
+        help="Include eligible revisions of live memories for import into fresh namespaces "
+        "on ClickHouse alone",
+    )
     e.set_defaults(func=_cmd_export)
     i = isub.add_parser(
         "import",
@@ -71,7 +77,13 @@ def _cmd_export(args: argparse.Namespace) -> int:
         await check_mode_steps()
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
         return await cancel_on_sigterm(
-            export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+            export(
+                ch,
+                orgs=args.orgs,
+                namespaces=args.namespaces,
+                out=args.out,
+                with_memory_history=args.with_memory_history,
+            )
         )
 
     try:

@@ -46,7 +46,6 @@ from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import (
-    decision_mirror,
     key_holders,
     private_echo,
     private_notes,
@@ -56,6 +55,7 @@ from server.memory.app import (
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
 from server.memory.domain import labels
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
 from server.memory.domain.trust import subject_of
@@ -507,12 +507,12 @@ async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] |
 
 async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
     """Drop from the recalled keys each of `runs` stores every per-item decision's key
-    (`decision_mirror.is_item_key`) at which the namespace holds no row the caller reads:
+    (`decision_schema.is_item_key`) at which the namespace holds no row the caller reads:
     such a decision is in the namespace's mirror, served only to the people its item's list
     admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
     holds to the same rule whatever a row holds. No such key, no read."""
     stored = [_key_list(run.metadata, RECALLED) for run in runs]
-    items = {k for keys in stored for k in keys if decision_mirror.is_item_key(k)}
+    items = {k for keys in stored for k in keys if is_item_key(k)}
     if not items:
         return
     hidden = items - await key_holders.keys_held(org, namespace, list(items))
@@ -1913,8 +1913,9 @@ async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
 
 
 async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
-    """Write a verdict onto closed runs, then let the namespace owner's proposal policy
-    (auto mode only) act on the proposals those runs used.
+    """Grade closed runs and apply the namespace's rules to proposals those runs used.
+    Automatic rejection needs auto mode. A separate publication rule can accept
+    eligible team copies in either mode.
 
     The grade is a new version of each run row carrying every column, so a
     regrade replaces the verdict and the per-memory counts (derived from the
@@ -1963,8 +1964,7 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     if to_write:
         await runs_store.insert_runs(ch, to_write)
     decided: list[Any] = []
-    # Every grade call re-applies the policy: an owner who turned `auto` on
-    # after the runs were graded gets the decision on the next grade.
+    # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
     if counted:
         try:
             decided = await _proposals.apply_policy(

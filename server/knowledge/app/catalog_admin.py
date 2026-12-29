@@ -123,8 +123,8 @@ class CardUpdate:
 
 @dataclass(frozen=True, slots=True)
 class Cards:
-    """The cards `cards_of` read, by source name; both maps {} when they could not be
-    read."""
+    """The cards `cards_of` read, by source name; every map empty and `read` false when
+    they could not be read."""
 
     # Each card as an answer shows it.
     summaries: dict[str, SourceCardSummary] = dataclasses.field(default_factory=dict)
@@ -135,6 +135,13 @@ class Cards:
     # access columns, which a worker source's acknowledgement counts
     # (`exposure.card_needs_ack`, `collection_wide_ack.state`).
     needing_ack: set[str] = dataclasses.field(default_factory=set)
+    # False when the cards could not be read: what a card says is then not known.
+    read: bool = True
+
+    def says_needs_ack(self, name: str) -> bool | None:
+        """Whether the card of source `name` says it needs the acknowledgement
+        (`needing_ack`); None when the cards could not be read."""
+        return name in self.needing_ack if self.read else None
 
 
 def _fields(row: Mapping[str, Any] | None) -> CardFields:
@@ -633,7 +640,8 @@ async def cards_of(
     they are shown (`items`): to an admin, or to every caller with `item_maps_for_all`, as
     the catalogue shows an item's text to whoever sees the item. A list reads no map, and
     its `card_lint`, an admin's alone, names the description's findings alone. A source
-    with no card answers the blank card. No card when the cards could not be read."""
+    with no card answers the blank card. No card, and `read` false, when the cards could
+    not be read."""
     if not srcs:
         return Cards()
     shown = await admin()
@@ -644,7 +652,7 @@ async def cards_of(
         )
     except Exception as e:  # noqa: BLE001 — the cards must not fail the sources' answer
         degradations.partial(op, "cards_unread", e)
-        return Cards()
+        return Cards(read=False)
     own = {s.name: rows.get((s.name, s.source_id)) for s in srcs}
     pending = await _tags_pending(srcs, own, op=op)
     reach = reach_of(srcs[0].org)

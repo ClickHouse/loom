@@ -4324,14 +4324,7 @@ fn memory_proposals() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.proposals:next_cursor"
     );
-    assert_eq!(
-        encoded["policy"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0}"
-        )
-        .unwrap(),
-        "memory.proposals:policy"
-    );
+    assert_eq!(encoded["policy"], serde_json::from_str::<serde_json::Value>("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"promotion\":null}").unwrap(), "memory.proposals:policy");
     assert_eq!(
         encoded["expiring_3d"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
@@ -13386,6 +13379,11 @@ fn decision_review() {
         "decision.review:as_admin"
     );
     assert_eq!(
+        encoded["review_rule"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review:review_rule"
+    );
+    assert_eq!(
         encoded["stored_people"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "decision.review:stored_people"
@@ -13410,6 +13408,16 @@ fn decision_review_queue() {
         encoded["older_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.review_queue:older_total"
+    );
+    assert_eq!(
+        encoded["no_reviewer_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.review_queue:no_reviewer_count"
+    );
+    assert_eq!(
+        encoded["no_reviewer_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review_queue:no_reviewer_capped"
     );
     assert_eq!(
         encoded["next_cursor"],
@@ -16685,6 +16693,88 @@ fn org_model_calls() {
         encoded["locked_by"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "org.model_calls:locked_by"
+    );
+}
+#[test]
+fn org_set_public_grants() {
+    let value: clickhouse_loom::OrgSetPublicGrantsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgPublicGrantsOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:audience"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.set_public_grants:reason"
+    );
+    assert_eq!(
+        encoded["updated_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.set_public_grants:updated_by"
+    );
+    assert_eq!(
+        encoded["updated_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:updated_at"
+    );
+    assert_eq!(
+        encoded["collections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:collections"
+    );
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_public_grants:repositories"
+    );
+}
+#[test]
+fn org_public_grants() {
+    let value: clickhouse_loom::OrgPublicGrantsInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgPublicGrantsOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:audience"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.public_grants:reason"
+    );
+    assert_eq!(
+        encoded["updated_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.public_grants:updated_by"
+    );
+    assert_eq!(
+        encoded["updated_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:updated_at"
+    );
+    assert_eq!(
+        encoded["collections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:collections"
+    );
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.public_grants:repositories"
     );
 }
 #[test]
@@ -27986,6 +28076,11 @@ fn knowledge_suites_decision_sample() {
         encoded["reported_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.suites.decision_sample:reported_at"
+    );
+    assert_eq!(
+        encoded["per_item_counted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.decision_sample:per_item_counted"
     );
     assert_eq!(
         encoded["public_default_origins"],
