@@ -29,6 +29,9 @@ import { knownUpstreamEdges, shared } from "./sharedReads";
 /** A key as a button prints it; the whole key is the button's accessible name and tooltip. */
 export const buttonKey = (key: string) => truncate(key, 40);
 
+/** A blank key still names a memory. Keep the original key for reads and writes. */
+export const memoryLabel = (key: string, id: string) => (key.trim() ? key : id);
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "3 Dec", or "12 Dec 14:05 UTC" with the time, in UTC as the server's labels print it; ""

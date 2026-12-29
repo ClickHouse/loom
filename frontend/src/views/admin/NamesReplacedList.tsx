@@ -165,7 +165,7 @@ export function NamesReplacedList({
               size="sm"
               onClick={() =>
                 inspect(g.decision.memory_key, {
-                  namespace,
+                  namespace: g.decision.namespace,
                   exact: true,
                   memoryId: g.decision.memory_id,
                   agent: g.decision.agent,
@@ -174,14 +174,14 @@ export function NamesReplacedList({
                 })
               }
             >
-              {g.decision.memory_key || g.decision.memory_id}
+              {U.memoryLabel(g.decision.memory_key, g.decision.memory_id)}
             </Link>
             {U.nameIt(g.entries.length, page.cut)}
           </h2>
           <ul className="m-0 list-none space-y-2 p-0">
             {g.entries.map((e, rowAt) => (
               <li key={e.ref} className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="font-mono [overflow-wrap:anywhere]">{e.target_key || e.ref}</span>
+                <span className="font-mono [overflow-wrap:anywhere]">{U.memoryLabel(e.target_key, e.ref)}</span>
                 <span className="text-text-muted">{U.rowWriter(e.agent, e.user_id)}</span>
                 <span className="[overflow-wrap:anywhere]">
                   Mentions <code className="font-mono">{e.replaced.name}</code>. The {U.aboutChanged(e.replaced)}.
@@ -189,7 +189,7 @@ export function NamesReplacedList({
                 <Button
                   type="secondary"
                   htmlType="button"
-                  aria-label={U.rowNames.open(e.target_key || e.ref)}
+                  aria-label={U.rowNames.open(U.memoryLabel(e.target_key, e.ref))}
                   data-focus-target={openTarget(e)}
                   onClick={() => {
                     opened.current = { row: openTarget(e), group: groupTarget(g), groupAt, rowAt };

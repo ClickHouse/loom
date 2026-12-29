@@ -378,12 +378,14 @@ function memoryLine(key: string, agent: string | undefined, identity: Identity):
 export interface RedirectTarget {
   identity: Identity;
   memoryId: string;
+  versions?: [string, string];
 }
 
 interface InspectorProps {
   identity: Identity;
   verifyWriter?: boolean;
   expectedId?: string;
+  compareVersions?: [string, string];
   memoryKey: string;
   onClose: () => void;
   onChanged: () => void;
@@ -491,6 +493,7 @@ export function MemoryInspector({
   identity,
   verifyWriter,
   expectedId,
+  compareVersions,
   memoryKey,
   onClose,
   onChanged,
@@ -655,10 +658,13 @@ export function MemoryInspector({
   // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
   const openDefinition =
     onInspectMemory ?? ((key: string) => inspect(key, { agent: "-", namespace: identity.namespace }));
-  // A redirect may point to a different writer in the same namespace.
+  // A link can point to a different writer even when the key stays the same.
   const openTarget = (key: string, target: RedirectTarget) => {
-    if (onInspectMemory) return onInspectMemory(key, target);
     const writer = target.identity;
+    if (onInspectMemory) {
+      if (writer.namespace === identity.namespace) return onInspectMemory(key, target);
+      onClose();
+    }
     inspect(key, {
       namespace: writer.namespace,
       agent: writer.agent,
@@ -666,6 +672,7 @@ export function MemoryInspector({
       sessionId: writer.session_id,
       memoryId: target.memoryId,
       exact: true,
+      ...(target.versions ? { versions: target.versions } : {}),
     });
   };
   // A memory of another namespace opens in the app's drawer, whichever drawer this one is.
@@ -805,7 +812,7 @@ export function MemoryInspector({
     setDiffVersion(null);
     // A change list opens its key with the change's two versions ticked, and History open.
     const opened = useStore.getState().inspectedCompare;
-    const compare = opened?.key === memoryKey ? opened.versions : null;
+    const compare = onInspectMemory ? compareVersions : opened?.key === memoryKey ? opened.versions : null;
     setTicked(compare ?? []);
     if (compare) setSections((cur) => (cur.history ? cur : { ...cur, history: true }));
     setRelated(null);
@@ -850,7 +857,7 @@ export function MemoryInspector({
       inspection.current += 1;
       shown.current = null;
     };
-  }, [identity, memoryKey, readMemory]);
+  }, [identity, memoryKey, readMemory, compareVersions]);
 
   const loadHistory = (key: string, limit: number = HISTORY_PAGE) => memoryHistory(identity, key, limit);
   const showBacklinks = (r: Awaited<ReturnType<typeof memoryBacklinks>>) => {
@@ -1086,11 +1093,9 @@ export function MemoryInspector({
   // How many memories rest on this key, said before an edit, a delete or a restore.
   const resting = useRestingOn(identity, detail?.found ? [memoryKey] : []);
   const openRow: OpenRow = (r, versions) =>
-    inspect(r.key, {
-      agent: r.agent,
-      userId: r.user_id,
-      sessionId: r.session_id,
-      namespace: identity.namespace,
+    openTarget(r.key, {
+      identity: { ...identity, agent: r.agent, user_id: r.user_id, session_id: r.session_id },
+      memoryId: r.memory_id,
       ...(versions ? { versions } : {}),
     });
   // The row as a search hit names it, for the settle memory.
@@ -2341,11 +2346,15 @@ export function MemoryInspector({
                   namespace={identity.namespace}
                   settledBy={confirmOffered ? "Confirm" : stillTrueButton && "Still true"}
                   onOpen={(m) =>
-                    inspect(m.memory_key, {
-                      agent: m.agent,
-                      userId: m.user_id,
-                      sessionId: m.session_id,
-                      namespace: m.namespace,
+                    openTarget(m.memory_key, {
+                      identity: {
+                        org: identity.org,
+                        namespace: m.namespace,
+                        agent: m.agent,
+                        user_id: m.user_id,
+                        session_id: m.session_id,
+                      },
+                      memoryId: m.memory_id,
                     })
                   }
                 >
@@ -2543,6 +2552,7 @@ export function MemoryInspector({
                           {detail.superseded_by ? (
                             <SupersededBy
                               org={identity.org}
+                              namespace={identity.namespace}
                               memoryId={detail.superseded_by}
                               fallback={statusLabel(detail.status)}
                               onOpen={openRow}

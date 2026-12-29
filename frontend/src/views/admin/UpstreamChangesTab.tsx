@@ -372,14 +372,14 @@ export function UpstreamChangesPanel() {
               data-focus-target={`group:${g.key}`}
               className="m-0 text-sm font-medium break-all"
             >
-              {g.key}
+              {U.memoryLabel(g.key, c.memory_id)}
               {U.changePhrase(c)}
               {U.restsOnIt(n, capped)}
               {c.successor && c.change !== "revised" && (
                 <>
                   {U.REPLACED_BY}
                   <Link component="button" type="button" size="sm" onClick={() => c.successor && open(c.successor)}>
-                    {c.successor.key}
+                    {U.memoryLabel(c.successor.key, c.successor.memory_id)}
                   </Link>
                 </>
               )}
@@ -417,7 +417,7 @@ export function UpstreamChangesPanel() {
                   const id = U.entryId(e);
                   return (
                     <li key={id} className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="font-mono [overflow-wrap:anywhere]">{e.target_key || e.ref}</span>
+                      <span className="font-mono [overflow-wrap:anywhere]">{U.memoryLabel(e.target_key, e.ref)}</span>
                       <span className="text-text-muted">{U.rowWriter(e.agent, e.user_id)}</span>
                       {e.upstream.also_settles_other_writers > 0 && (
                         <span className="text-text-muted">{U.otherRows(e.upstream.also_settles_other_writers)}</span>
@@ -427,7 +427,7 @@ export function UpstreamChangesPanel() {
                         <Button
                           type="secondary"
                           htmlType="button"
-                          aria-label={U.rowNames.edit(e.target_key || e.ref)}
+                          aria-label={U.rowNames.edit(U.memoryLabel(e.target_key, e.ref))}
                           onClick={() => openRow(e, true)}
                         >
                           {U.EDIT}
@@ -436,7 +436,7 @@ export function UpstreamChangesPanel() {
                       <Button
                         type="secondary"
                         htmlType="button"
-                        aria-label={U.rowNames.open(e.target_key || e.ref)}
+                        aria-label={U.rowNames.open(U.memoryLabel(e.target_key, e.ref))}
                         data-focus-target={`open:${id}`}
                         onClick={() => openRow(e)}
                       >
@@ -508,7 +508,7 @@ function Step({
             type="secondary"
             htmlType="button"
             aria-expanded={comparing}
-            aria-label={U.lineNames.compare(c.key)}
+            aria-label={U.lineNames.compare(U.memoryLabel(c.key, c.memory_id))}
             onClick={() => setComparing((v) => !v)}
           >
             {U.COMPARE}
@@ -517,7 +517,7 @@ function Step({
         <Button
           type="secondary"
           htmlType="button"
-          aria-label={U.lineNames.openUpstream(c.key)}
+          aria-label={U.lineNames.openUpstream(U.memoryLabel(c.key, c.memory_id))}
           onClick={() => onOpenUpstream(c)}
         >
           {U.OPEN_UPSTREAM}

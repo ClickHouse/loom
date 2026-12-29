@@ -1115,6 +1115,7 @@ export function Explorer() {
           identity={inspection.target?.identity ?? inspectIdentity}
           memoryKey={inspection.key}
           expectedId={inspection.target?.memoryId}
+          compareVersions={inspection.target?.versions}
           verifyWriter={!!inspection.target}
           onClose={() => setInspection(null)}
           onChanged={() => {

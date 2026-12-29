@@ -1048,7 +1048,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedOwner: owner,
       inspectedScope: scope,
       inspectedCompare:
-        inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
+        inspectedMemoryKey !== null && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
       inspectedFrom: opts?.from,
     });
     // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
