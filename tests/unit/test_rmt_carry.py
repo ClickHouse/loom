@@ -817,8 +817,8 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
 async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slow reading replaces the last one only when it gives a later clock, and is then
-    measured again in seconds. A quick one always does, after a server clock that stepped
+    """A slow reading replaces the last one only when it gives a later clock, and the next
+    comes in seconds either way. A quick one always does, after a server clock that stepped
     back as well."""
     clock = ManualClock(t=100.0)
     monkeypatch.setattr(rmt_carry.time, "monotonic", clock.monotonic)
@@ -845,10 +845,11 @@ async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
     # far behind the clock is then.
     for wait, stall, due, left in (
         (1.0, 0.0, False, 60.0),
-        (5.0, 8.0, True, 8.0),
+        (5.0, 61.0, True, 60.0),
+        (6.0, 8.0, True, 8.0),
         (6.0, 60.0, True, 8.0),
-        (6.0, 0.0, False, 8.0),
-        (61.0, 0.0, True, 0.0),
+        (6.0, 0.0, True, 0.0),
+        (6.0, 0.0, False, 0.0),
         (61.0, 60.0, True, 0.0),
     ):
         clock.advance(wait)

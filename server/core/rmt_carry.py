@@ -146,7 +146,7 @@ _server_anchor: tuple[float, float] | None = None
 _skew_at = -math.inf
 _SKEW_REFRESH_S = 60.0
 # A clock reading slower than this is measured again this much later (`_measure_skew`).
-# not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send
+# not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send.
 _SLOW_SAMPLE_S = 5.0
 # The client the watcher runs on; the settle uses it too.
 _watch_ch: Any = None
@@ -392,7 +392,7 @@ async def _measure_skew(ch: Any) -> None:
     """A server-clock lower bound: its sampled stamp precedes receipt of the reply, by as
     long as a stalled event loop took to read it. With a bound more than `_TRANSIT_S` behind
     the server refuses every carried send, so of a slow reading and the last one the later
-    clock stays, and where that is the slow one the next comes `_SLOW_SAMPLE_S` later."""
+    clock stays, and the next one comes `_SLOW_SAMPLE_S` later."""
     global _server_anchor, _skew_at
     sent = time.monotonic()
     row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
@@ -401,12 +401,9 @@ async def _measure_skew(ch: Any) -> None:
         raise BackendUnavailableError("rmt carry: the server's clock cannot be read; retry")
     server_s, known = int(row["ms"]) / 1000, server_now()
     slow = back - sent > _SLOW_SAMPLE_S
-    _skew_at = back
-    if slow and known is not None and server_s <= known:
-        return
-    _server_anchor = (server_s, back)
-    if slow:
-        _skew_at -= _SKEW_REFRESH_S - _SLOW_SAMPLE_S
+    if not slow or known is None or server_s > known:
+        _server_anchor = (server_s, back)
+    _skew_at = back - _SKEW_REFRESH_S + _SLOW_SAMPLE_S if slow else back
 
 
 def server_now() -> float | None:
