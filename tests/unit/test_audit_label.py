@@ -453,8 +453,9 @@ async def test_a_count_leaves_out_a_row_with_an_item_entry_though_its_reader_is_
     """`served` judges an item entry by the decision the row's own key names, which the
     label `LABELS_SQL` reads does not carry, so a count leaves out the read of a per-item
     decision even for a reader `served` admits to it. Fails when `served_labels` counts
-    the label of such a row: it would judge the entry with no decision behind it."""
-    _scope(monkeypatch, NO_SHADOW)
+    the label of such a row: it would judge the entry with no decision behind it. Judging
+    a label of an item entry alone loads no label scope."""
+    asked = _scope(monkeypatch, NO_SHADOW)
     _decisions(monkeypatch, {DECISION_KEY: ITEM})
     assert json.loads(PER_ITEM_READ)["memory_key"] == DECISION_KEY
     ch = LocalCH(
@@ -469,6 +470,7 @@ async def test_a_count_leaves_out_a_row_with_an_item_entry_though_its_reader_is_
     assert json.loads(rows[0]["labels"]) == [_entry(ITEM)]
     assert await audit_label.served(ORG, [PER_ITEM_READ]) == [True]
     assert await audit_label.served_labels(ORG, [rows[0]["labels"]]) == {""}
+    assert asked == []
 
 
 def test_no_reader_is_served_the_labels() -> None:
