@@ -25,7 +25,7 @@ from pydantic import BaseModel
 
 from server.core.hashing import valid_unicode
 from server.core.invisible_chars import json_literal
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, shown_name
+from server.core.listed_names import LISTED_BYTES, NAME_NOT_SHOWN, quoted_name, shown_name
 from server.core.ratelimit import CallerCharge, CheckResult
 from server.observability import invocation
 from server.operations import registry
@@ -571,7 +571,8 @@ def test_loom_op_help_neither_matches_nor_repeats_a_query_that_cannot_be_listed(
         refusal = result["structuredContent"]
         assert result["isError"] is True and refusal["code"] == "VALIDATION_FAILED"
         assert refusal["error"] == mcp_op.HELP_QUERY_ERROR
-        assert "'query'" in refusal["error"] and "2,046 bytes" in refusal["error"]
+        assert "'query'" in refusal["error"]
+        assert f"{LISTED_BYTES:,} bytes" in refusal["error"]
         assert refusal["hint"] == 'call {"op": "help", "query": "<words>"}'
         assert "ops" not in refusal and "matched" not in refusal
         assert frames[1:] == [_PONG][: len(frames) - 1]

@@ -550,6 +550,106 @@ async def test_an_entry_whose_label_quotes_no_owner_names_no_class(
     assert [(e.label, e.source_class) for e in entries] == [(app.UNNAMED, None)] * 2
 
 
+async def test_the_lister_adds_the_mirror_decisions_the_caller_reviews_to_each_person(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a person's per-item decisions in the collection's live mirror are not
+    added to their count in the collection under the oldest decision, when a viewer is not
+    listed the mirror's decisions they review, or when the caller's spellings are read for
+    a collection with no live mirror."""
+    from server.memory.app import decision_review_rights, decision_trust
+
+    mirror = "acl-" + "ab" * 12
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    live = {"n": mirror}
+    asked: list[tuple[str, str, bool]] = []
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return live.get(collection, "")
+
+    async def caller_ids(org: str, actor: Any) -> decision_trust.CallerIds:
+        return decision_trust.CallerIds(("ann@example.com",), frozenset())
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        return [store.OwnerCount("n", 1, 2, NOW, "decision:ship", "m-1", BOT, "asserted")]
+
+    async def inactive_owned(
+        org: str, collection: str, ns: str, owners: Any, *, writes: bool, **kw: Any
+    ) -> tuple[list[store.OwnerCount], bool]:
+        asked.append((collection, ns, writes))
+        earlier = NOW - timedelta(days=1)
+        return [
+            store.OwnerCount(ns, 1, 3, earlier, "decision:hire", "m-7", BOT, "derived"),
+            store.OwnerCount(ns, 2, 1, NOW, "decision:pay", "m-8", BOT, "derived"),
+        ], writes
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        kept = {"decision:ship": "Ann Lee", "decision:hire": "Ann L.", "decision:pay": "Bo"}
+        return [_record(k, kept[k]) for k in keys]
+
+    monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_trust, "caller_ids", caller_ids)
+    monkeypatch.setattr(decision_review_rights, "inactive_owned", inactive_owned)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    total, capped, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert asked == [("n", mirror, True)]
+    assert total == 2 and capped  # the mirror's read stopped at its bound: counts are floors
+    assert [(e.label, e.open_count, e.ref) for e in entries] == [
+        ("Ann L.", 5, "m-7"),
+        ("Bo", 1, "m-8"),
+    ]
+    _, capped, entries = await app.owners_inactive("o", "n", 5, Caller("viewer", "ann"))
+    assert asked[-1] == ("n", mirror, False) and not capped
+    assert [(e.label, e.open_count) for e in entries] == [("Ann L.", 3), ("Bo", 1)]
+
+    async def unread(org: str, actor: Any) -> decision_trust.CallerIds:
+        raise AssertionError("no spellings for a collection with no live mirror")
+
+    live.clear()
+    monkeypatch.setattr(decision_trust, "caller_ids", unread)
+    total, _, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert (total, [e.open_count for e in entries]) == (1, [2])
+
+
+async def test_a_capped_mirror_read_that_counts_none_for_the_caller_is_no_floor(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a mirror read that stopped at its bound and counted no decision the
+    caller reviews marks the kind `capped`: a viewer whose item lists refuse every row it
+    read would learn that more than the bound of departed owners' decisions are open, and
+    a writer's exact count of the collection's own decisions would read as a floor."""
+    from server.memory.app import decision_review_rights, decision_trust
+
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN}
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return "acl-" + "ab" * 12
+
+    async def caller_ids(org: str, actor: Any) -> decision_trust.CallerIds:
+        return decision_trust.CallerIds(("cy@example.com",), frozenset())
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        return [store.OwnerCount("n", 1, 2, NOW, "decision:ship", "m-1", BOT, "asserted")]
+
+    async def inactive_owned(*args: Any, **kw: Any) -> tuple[list[store.OwnerCount], bool]:
+        return [], True  # the read stopped at its bound and the caller reviews none of it
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        return [_record(k, "Ann Lee") for k in keys]
+
+    monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_trust, "caller_ids", caller_ids)
+    monkeypatch.setattr(decision_review_rights, "inactive_owned", inactive_owned)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    assert await app.owners_inactive("o", "n", 5, Caller("viewer", "cy")) == (0, False, [])
+    total, capped, (entry,) = await app.owners_inactive("o", "n", 5, Caller("writer", "cy"))
+    assert (total, capped, entry.open_count) == (1, False, 2)
+
+
 def _directory_orgs(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:
     """The namespace directory holds `orgs`."""
 

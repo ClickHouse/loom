@@ -343,15 +343,17 @@ def candidate_sql(
     after: Candidate | None = None,
     synonyms: Synonyms | None = None,
     room: int = 0,
+    org_lists: Sequence[int] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
-    leg is lost), its best `keep` code rows past `after` when given; the lexical leg's
-    `reads`, its best `lexical` chunk versions and, with the glossary leg's `synonyms`, its
-    best `room` the names alone found (no reads, or `after` given: none); each namespace's
-    `placement` row; and the bitmaps' counts of each namespace's rows and of the caller's
-    readable ones. A follow-up below a shard's bound (`after`) reads the vector leg alone.
-    Its text, its values and the settings it runs with beside the candidate settings
+    leg is lost), its best `keep` code rows past `after` when given, from the org's lists of
+    `org_lists` when given (`vector_codes.leg_parts`); the lexical leg's `reads`, its best
+    `lexical` chunk versions and, with the glossary leg's `synonyms`, its best `room` the
+    names alone found (no reads, or `after` given: none); each namespace's `placement` row;
+    and the bitmaps' counts of each namespace's rows and of the caller's readable ones. A
+    follow-up below a shard's bound (`after`) reads the vector leg alone. Its text, its
+    values and the settings it runs with beside the candidate settings
     (`vector_codes.LegParts.settings`)."""
     params: dict[str, Any] = {"org_id": org_id}
     items = vector_codes.readable_sql(params, scope, ns_ids, shown=shown)
@@ -359,7 +361,14 @@ def candidate_sql(
     run_with: dict[str, Any] = {}
     if slices:
         parts = vector_codes.leg_parts(
-            org_id, slices, queries, readable=ns_ids, keep=keep, coarse=coarse, after=after
+            org_id,
+            slices,
+            queries,
+            readable=ns_ids,
+            keep=keep,
+            coarse=coarse,
+            after=after,
+            org_lists=org_lists,
         )
         params.update(parts.params)
         items += parts.items

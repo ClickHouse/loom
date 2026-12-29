@@ -1381,6 +1381,9 @@ async def _saga_user_id(
             await _step(name, _beside_holds_by_user, fn, org, user_id)
         else:
             await _step(name, fn, org, user_id)
+    # The deletes write no mark: one after the last of them, so a stored answer retrieved
+    # before this point is not served without a fresh retrieval.
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
 
     # External backends fail closed: they raise ErasureBackendError on a
     # transient failure and return 0 only for "nothing to erase". `_do_step`
@@ -1467,6 +1470,11 @@ async def _saga_namespace(
 
         return run
 
+    # The deletes write no mark: the org is marked as moved before the first step, so a
+    # stored answer retrieved before this point is not served without a fresh retrieval.
+    from server.core import namespace_write_marks as _marks
+
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
     # Before the sources retire: what each table and push source's owner is told.
     await _step(
         owner_notices.CAPTURE_STEP,
@@ -1481,6 +1489,8 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
+    # And after the last delete, for a stored answer retrieved while the steps ran.
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
     # Once Loom's own deletes are done, the outbox's among them: each owner told, and what
     # was sent checkpointed even when the call's deadline stops the step. The external
     # backends below hold no source copies.

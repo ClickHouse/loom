@@ -149,7 +149,9 @@ class _Marks:
                     "updated_at": op.clock,
                 }
             )
-            return WrittenDecision("rec-2", op.world.heads[MID].model_dump(), marks.pending)
+            return WrittenDecision(
+                "rec-2", op.world.heads[MID].model_dump(), payload, marks.pending
+            )
 
         monkeypatch.setattr(dr, "row_reach", row_reach)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges_of_decisions)

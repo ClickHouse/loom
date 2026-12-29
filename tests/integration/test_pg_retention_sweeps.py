@@ -6,7 +6,7 @@ on a table with no deleted head; a rescan the statement timeout cuts there is a 
 failure, not a failed pass; two copies of a pass at once delete no live row, and a row
 one skipped goes at the next rescan; the horizon and statistics reads see what vacuum
 sees, without a grant; the swept tables carry their vacuum settings, one migration file
-each.
+each; a session counts a day of a bound as 24 hours whatever zone its database names.
 Each test runs in a database of its own (`_pg_database`); needs only LOOM_PG_DSN."""
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -622,3 +622,50 @@ async def test_a_migrate_behind_a_vacuums_lock_fails_at_that_file_and_resumes(
         assert (await pg_migrate.migrate(connect=_connect))[0] == "026_idempotency_vacuum.sql"
     finally:
         await drop_database(admin_dsn, name)
+
+
+# Noon UTC of a day on which the clocks of Europe/Berlin went forward: one day back from
+# it on that zone's calendar is 23 hours.
+_NOON = datetime(2026, 3, 29, 12, tzinfo=UTC)
+
+
+async def _a_day_before_noon(conn: Any) -> list[datetime]:
+    """`_NOON` less one day, in each form a statement writes a bound of days."""
+    return [
+        await conn.fetchval("SELECT $1::timestamptz - make_interval(days => 1)", _NOON),
+        await conn.fetchval("SELECT $1::timestamptz - interval '1 day'", _NOON),
+        await conn.fetchval("SELECT $1::timestamptz - $2::interval", _NOON, timedelta(days=1)),
+    ]
+
+
+async def test_a_session_counts_a_day_of_a_bound_as_24_hours_whatever_zone_its_database_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a session Loom opens takes its time zone from the database: a pooled
+    connection, a dedicated session, the migration session and the listen session each
+    start in UTC, where a day of an interval is 24 hours and a time renders with offset
+    `+00`, and a dedicated session stays there after RESET ALL."""
+    import asyncpg
+
+    async with _authority(monkeypatch) as (dsn, admin):
+        await admin.execute(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET TimeZone = %L', "
+            "current_database(), 'Europe/Berlin'); END $$"
+        )
+        # The premise, on a session that names no zone: it takes the database's, and a
+        # day there is a calendar day of that zone.
+        plain = await asyncpg.connect(dsn)
+        try:
+            assert await plain.fetchval("SHOW TimeZone") == "Europe/Berlin"
+            assert await _a_day_before_noon(plain) == [datetime(2026, 3, 28, 13, tzinfo=UTC)] * 3
+        finally:
+            await plain.close()
+        for opened in (pg.connection, pg.dedicated, pg.migration_session, pg.listen_session):
+            async with opened() as conn:
+                assert await conn.fetchval("SHOW TimeZone") == "UTC", opened.__name__
+                assert await _a_day_before_noon(conn) == [datetime(2026, 3, 28, 12, tzinfo=UTC)] * 3
+                shown = await conn.fetchval("SELECT $1::timestamptz::text", _NOON)
+                assert shown == "2026-03-29 12:00:00+00", opened.__name__
+                if opened is pg.dedicated:
+                    await conn.execute("RESET ALL")
+                    assert await conn.fetchval("SHOW TimeZone") == "UTC"

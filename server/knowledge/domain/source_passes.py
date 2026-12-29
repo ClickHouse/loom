@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 from server.knowledge.domain import recording_scope, slack
 from server.knowledge.domain.assigned_source import (
+    MAPPED_READERS,
     PUSH_READER,
     TABLE_READER,
     AssignedSourceRefused,
@@ -50,8 +51,6 @@ Trigger = Literal["schedule", "request", "hint", "qualify", "full"]
 Status = Literal["ok", "partial", "failed", "held"]
 Scope = Literal["all", "admitted"]
 
-# The worker readers that read an upstream through an approved mapping.
-MAPPED_READERS = frozenset({"mcp_mapped", "http_mapped"})
 # The sync state's keys: the current listing's progress, and of the worker turn whose
 # commits wrote the state's `counts`, that turn (none once a claim folded in the counts
 # of one that lapsed), when it was claimed and the estimate its listing sent. A turn bound

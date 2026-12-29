@@ -1599,6 +1599,8 @@ def test_an_assignment_that_ends_a_withhold_asks_for_a_full_turn(
     assert collection_wide_ack.withheld(registry.rows["notes"])
     _assign()
     assert asked == []
+    # The declaration of `none` is a person's act, which alone ends a withhold.
+    monkeypatch.setattr(assigned.document_rules, "person_over_http", lambda **_: True)
     _assign(upstream_rights="none")
     [(src, written)] = asked
     assert not src.ack_due_at and not collection_wide_ack.withheld(src)

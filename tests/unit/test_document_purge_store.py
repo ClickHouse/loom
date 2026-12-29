@@ -32,7 +32,7 @@ from server.memory.app import labels
 from server.workers.pass_context import PassStopped
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
 ORG, NS = "acme", "team"
 # A statement on a table derived from an item.
@@ -55,6 +55,8 @@ class _World:
         self.written_since: set[str] = set()
         self.log: list[str] = []
         self.versions: list[list[tuple[str, int]]] = []
+        # whether each read of the chunk versions ran at sequential consistency
+        self.versions_read: list[bool] = []
         self.windows: list[dict[str, Any]] = []
         self.needed: set[str] = set()
         self.deleted_shas: list[list[str]] = []
@@ -81,10 +83,13 @@ def _client(
     blobs: bool = True,
     links: Path | None = None,
     retracted: Any = None,
+    chunk_tables: Path | None = None,
 ) -> RecordingCH:
     """Step 0 and its reads answered from `world`; with `links`, the clickhouse-local
     database of the tables derived from an item, whose reads and deletes run there.
-    `retracted` answers the reads of retracted keys in place of that database."""
+    `retracted` answers the reads of retracted keys in place of that database. With
+    `chunk_tables`, the read of the chunk versions runs on that clickhouse-local
+    database."""
 
     def per_uri(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """One row per address with a head: its revisions up to the head's, version
@@ -105,7 +110,10 @@ def _client(
     def written(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"source_uri": u} for u in params["full"] if u in world.written_since]
 
-    def chunk_versions(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def chunk_versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        world.versions_read.append(sequential_reads_active())
+        if chunk_tables is not None:
+            return clickhouse_local.run([], sql, params, path=chunk_tables)
         return [
             {"source_uri": u, "doc_version": v} for u in params["uris"] for v in range(versions)
         ]
@@ -225,6 +233,103 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
     assert "item_namespace = {ns:String}" in strata.sql and strata.params["revs"] == [4, 3]
     assert ch.statements("DELETE FROM loom.chunk_supersessions")  # literal keys
     assert ch.statements("DELETE FROM loom.dataset_rows")[0].params["vers"] == [104, 103]
+
+
+async def test_a_pass_reads_the_versions_it_deletes_from_the_chunks_their_copies_and_their_supersessions(
+    world: _World,
+) -> None:
+    """One read a slice names the versions a pass deletes, at sequential consistency: a
+    leg per table a chunk version leaves by its (source, version) pair, each scoped to the
+    slice's addresses and below each address's version floor. Every pair read goes to the
+    chunk delete and to the supersessions' delete."""
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    ch = _client(world, versions=2)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    (read,) = ch.statements("SELECT DISTINCT source_uri, doc_version")
+    assert read.sql.split(" UNION DISTINCT ") == [
+        f"SELECT DISTINCT source_uri, doc_version FROM {table}"
+        f" WHERE {document_purge._SCOPE} AND {document_purge.VER}"
+        for table in document_purge._VERSIONED
+    ]
+    assert (read.params["org"], read.params["ns"]) == (ORG, NS)
+    assert read.params["uris"] == ["a.md"] and read.params["vers"] == [104]
+    assert world.versions_read == [True]
+    # the tables whose rows carry a chunk version: those the residue counts below the
+    # version floor, less the datasets' rows, which step 7 deletes by that floor
+    assert document_purge._VERSIONED == tuple(
+        table
+        for table, floor, _below in document_purge._FLOORED
+        if floor == "vers" and table != "loom.dataset_rows"
+    )
+    assert world.versions == [[("a.md", 0), ("a.md", 1)]]
+    (retired,) = ch.statements("DELETE FROM loom.chunk_supersessions")
+    assert retired.params["rows"] == [("a.md", 0), ("a.md", 1)]
+
+
+def _version(uri: str, version: int, *, ns: str = NS, org: str = ORG) -> dict[str, Any]:
+    """The key of one chunk version of an address, as each of its three tables holds it."""
+    return {
+        "org": org,
+        "namespace": ns,
+        "embedding_model": "m",
+        "source_uri": uri,
+        "doc_version": version,
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_pass_deletes_a_version_only_its_vector_copies_hold_on_clickhouse(
+    world: _World, tmp_path: Path
+) -> None:
+    """The read of the chunk versions runs on clickhouse-local over the production tables.
+    A version of the slice's address below its version floor is named once, whichever of
+    the three tables holds a row of it, the coded copies alone too; a copy at the floor,
+    of another address, of another namespace or of another org names no version."""
+    kept = KeptCH(
+        tmp_path,
+        ddl("chunks"),
+        ddl_less_vector_codec("chunk_ivf"),  # no row here carries a vector
+        ddl("chunk_supersessions"),
+    )
+    await kept.insert(
+        "loom.chunk_ivf",
+        [
+            # no chunk row and no retirement of this version
+            {**_version("a.md", 101), "chunk_idx": 0},
+            {**_version("a.md", 101), "chunk_idx": 1},
+            {**_version("a.md", 102), "chunk_idx": 0},
+            {**_version("a.md", 104), "chunk_idx": 0},  # at the floor
+            {**_version("b.md", 101), "chunk_idx": 0},  # outside the slice
+            {**_version("a.md", 100, ns="other"), "chunk_idx": 0},
+            # another org's, at a version no row of the purged org holds
+            {**_version("a.md", 98, org="org-b"), "chunk_idx": 0},
+        ],
+    )
+    await kept.insert(
+        "loom.chunks",
+        [
+            {**_version("a.md", 102), "chunk_idx": 0, "content": "text"},
+            # no coded copy and no retirement of this version
+            {**_version("a.md", 103), "chunk_idx": 0, "content": "text"},
+        ],
+    )
+    await kept.insert(
+        "loom.chunk_supersessions",
+        [
+            {**_version("a.md", 102), "superseded_at": REMOVED},
+            # no chunk row and no coded copy of this version
+            {**_version("a.md", 99), "superseded_at": REMOVED},
+        ],
+    )
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    ch = _client(world, chunk_tables=tmp_path)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert ch.statements("SELECT DISTINCT source_uri, doc_version")[0].params["vers"] == [104]
+    assert world.versions == [[("a.md", 99), ("a.md", 101), ("a.md", 102), ("a.md", 103)]]
 
 
 async def test_vectors_has_no_default_and_now_asks_for_the_rebuild(world: _World) -> None:

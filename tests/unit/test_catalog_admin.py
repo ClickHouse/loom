@@ -473,7 +473,9 @@ async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.Mo
         catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     shown = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
-    assert shown == catalog_admin.Cards()
+    # Read as unread, so what a card says of the acknowledgement is not known.
+    assert shown == catalog_admin.Cards(read=False)
+    assert shown.says_needs_ack(src().name) is None
     assert noted == [("knowledge.source.list", "cards_unread")]
 
 

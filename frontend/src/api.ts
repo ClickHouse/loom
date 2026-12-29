@@ -1116,8 +1116,8 @@ export interface DecisionTrustFields extends DecisionPeople {
   /** The action of the caller's standing review: "confirm", "correct" or "" for none. */
   caller_review?: string;
   /** On a read of one decision: what it waits for in the Review queue (`proposed_revision`,
-   *  `unconfirmed`, `people_lead`, `owner_inactive`), the first the one its row names; []
-   *  when nothing. Absent from a server a release behind. */
+   *  `unconfirmed`, `people_lead`, `owner_inactive`, `owner_unadmitted`), the first the one
+   *  its row names; [] when nothing. Absent from a server a release behind. */
   review_kinds?: string[];
   /** On a read of one decision: its pending proposed revision, which accept takes beside
    *  the read's `content_sha256`; absent when it holds none. */
