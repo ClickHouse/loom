@@ -46,7 +46,12 @@ export function QueryHistorySources({ org, namespace, toggleHost }: Scope & { to
       key={`${org}/${namespace}`}
       org={org}
       namespace={namespace}
-      focusDisclosure={() => disclosure.current?.focus()}
+      focusDisclosure={() => {
+        // On a phone the form can stay open after Tools hides its toggle.
+        const trigger = disclosure.current;
+        if (trigger && !trigger.closest("[hidden]")) trigger.focus();
+        else document.getElementById(headingId)?.focus();
+      }}
     />
   );
   if (inline) {
