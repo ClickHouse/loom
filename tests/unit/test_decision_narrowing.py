@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import functools
 import json
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -531,13 +532,25 @@ async def test_a_whole_purge_reads_the_decision_again_under_its_lease(
     assert leased["wrote"] == [f"purge {[KEY]}"]
 
 
+def _skipped(addresses: list[tuple[str, str]]) -> str:
+    """The log line naming the documents a purge not confirmed left unasked."""
+    return (
+        f"decision {COLLECTION}/{KEY}: purge not confirmed, documents not asked to mine "
+        f"again: {addresses}"
+    )
+
+
 @pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "unconfirmed"])
 async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once_confirmed(
-    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch, confirmed: bool
+    leased: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    confirmed: bool,
 ) -> None:
     """The purge takes another source's edge with the decision: that document, never one
     of the source's, is asked to be mined again once the purge is confirmed, and not
-    beside a purge still running."""
+    beside a purge still running, which names it in the log instead, since no later run
+    holds its edge to ask it."""
     asked: list[Any] = []
 
     async def purge_moved(_org: str, _ns: str, heads: dict[str, Any]) -> set[str]:
@@ -553,8 +566,11 @@ async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once
     head = SimpleNamespace(memory_id="m-1", version=3, tags=())
     read = dn._Read(KEY, head, [], [own, wide], frozenset({own.address}), MOVING)  # type: ignore[arg-type]
     leased["fresh"] = read
-    assert await dn._purge_whole(CHANGE, read, (3, 1)) == ("" if confirmed else "purging")
+    with caplog.at_level(logging.WARNING, logger=dn.__name__):
+        assert await dn._purge_whole(CHANGE, read, (3, 1)) == ("" if confirmed else "purging")
     assert asked == ([(COLLECTION, KEY, [wide])] if confirmed else [])
+    skipped = [r.getMessage() for r in caplog.records if "not asked" in r.getMessage()]
+    assert skipped == ([] if confirmed else [_skipped([WIDE])])
 
 
 async def test_a_whole_purge_asks_before_the_rows_of_the_change_end(
@@ -704,14 +720,19 @@ def _moves(monkeypatch: pytest.MonkeyPatch, outcome: str = "", *, busy: bool = F
     ids=["moved", "stopped at its copy", "purge unconfirmed"],
 )
 async def test_the_keeper_moves_with_only_its_own_edges_and_proposals(
-    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch, outcome: str, asked: bool
+    leased: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+    asked: bool,
 ) -> None:
     """Every edge and proposal of a document outside the keeper's part is taken off
     inside the move, under the review lease its copy holds, as that lease reads them:
     another part's, another source's in any state, and one of the source's documents that
     supports no version, whose proposal, stated since the split was read, would otherwise
     show its text to the keeper's readers. The other source's documents are then asked to
-    be mined again, whatever the copy did, but not beside a purge still running."""
+    be mined again, whatever the copy did, but not beside a purge still running: the log
+    names each document with a live edge left unasked, since no later run holds it."""
     own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
     other = SimpleNamespace(address=(COLLECTION, "drive/b"), state="live")
     proposing = SimpleNamespace(address=(COLLECTION, "drive/c"), state="live")
@@ -745,7 +766,10 @@ async def test_the_keeper_moves_with_only_its_own_edges_and_proposals(
     steps = _moves(monkeypatch, outcome)
     leased["fresh"] = read(versions, [own, other, proposing, wide, refused, gone])
     stale = read(versions[:2], [own, other, wide, refused, gone])
-    assert await dn._move_keeper(CHANGE, stale, "a", (3, 1)) == outcome
+    with caplog.at_level(logging.WARNING, logger=dn.__name__):
+        assert await dn._move_keeper(CHANGE, stale, "a", (3, 1)) == outcome
+    skipped = [r.getMessage() for r in caplog.records if "not asked" in r.getMessage()]
+    assert skipped == ([] if asked else [_skipped([WIDE])])
     assert steps == [
         (
             "move",

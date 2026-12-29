@@ -21,9 +21,10 @@ import pytest
 from server.core import diagnostics
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
-from server.knowledge.app import source_push, source_sync, sources
+from server.knowledge.app import source_narrowing, source_push, source_sync, sources
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain.assigned_source import assigned_prefix, default_bound_s
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided
@@ -885,12 +886,16 @@ def test_a_narrowings_entry_retires_its_copies_once_the_split_leaves_no_decision
     in the namespace while the split of the namespace's kept decisions leaves one, raises,
     or read nothing before every live server reads a scoped decision key (`waiting`), or
     when each pass does not run that split again for the source, with its id, which names
-    its copies in the mirror, under the switch's change."""
+    its copies in the mirror, under the switch's change; or when such a pass does not mark
+    the split owed under the switch's entry at once, so a build whose retirement runs no
+    split could take the entry next and retire the copies with no scan to split them."""
     item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
     _put_assigned(work, item, "source-doc:a")
     work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
         item.source(), active=True, access=MIRRORED_ACCESS
     )
+    states: dict[str, dict[str, Any]] = {}
+    _sync_states(monkeypatch, states)
     runs: list[tuple[str, str, str, str]] = []
     left = {"decision:kept": "busy"}
 
@@ -909,6 +914,7 @@ def test_a_narrowings_entry_retires_its_copies_once_the_split_leaves_no_decision
     asyncio.run(cleanup.run_once())
     assert runs == [run]
     assert work.pages == [] and work.pending == {item.source_id} and work.failures == []
+    assert states[item.source_id] == {SPLIT_OWED: item.queued_at}
     left.clear()
     asyncio.run(cleanup.run_once())
     assert runs == [run] * 2
@@ -970,7 +976,7 @@ def test_a_narrowings_entry_past_its_wait_retires_its_copies_unless_a_split_runs
         assert states[item.source_id] == {"status": "ok"}
     else:
         assert work.pages == [["source-doc:a"]] and work.failures == []
-        assert states[item.source_id] == {"status": "ok", cleanup.SPLIT_OWED: item.queued_at}
+        assert states[item.source_id] == {"status": "ok", SPLIT_OWED: item.queued_at}
 
 
 def _owing(
@@ -983,7 +989,7 @@ def _owing(
     row = store.AssignedRow(
         src.org, src.namespace, src.name, src.source_id, datetime.now(UTC), "c", False, access
     )
-    states: dict[str, dict[str, Any]] = {src.source_id: {cleanup.SPLIT_OWED: "T", "n": 1}}
+    states: dict[str, dict[str, Any]] = {src.source_id: {SPLIT_OWED: "T", "n": 1}}
     runs: list[str] = []
 
     async def get_source(org: str, ns: str, name: str) -> Any:
@@ -1027,7 +1033,7 @@ def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_none_a_rerun_may_s
     budget = cleanup.PassBudget(time.monotonic(), time.monotonic() + 60)
     asyncio.run(cleanup._split_owed(row, dict(states[row.source_id]), budget))
     assert runs == ["T"]
-    assert (cleanup.SPLIT_OWED in states[row.source_id]) is owed
+    assert (SPLIT_OWED in states[row.source_id]) is owed
     assert states[row.source_id]["n"] == 1
 
 
@@ -1057,12 +1063,15 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     """Fails when a young narrowing entry holds its copies, and with them every document
     of the source, for decisions the split left only for reasons no rerun changes (a
     writer's own edit it would lose, a copy's key the mirror holds otherwise), or retires
-    them while one left may still be split by the next pass."""
+    them while one left may still be split by the next pass; or when it marks the split
+    owed for decisions only a person may change, or not for one a rerun may split."""
     item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
     _put_assigned(work, item, "source-doc:a")
     work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
         item.source(), active=True, access=MIRRORED_ACCESS
     )
+    states: dict[str, dict[str, Any]] = {}
+    _sync_states(monkeypatch, states)
 
     async def split(*_: Any) -> decision_narrowing.Narrowed:
         return decision_narrowing.Narrowed(left=dict(left))
@@ -1071,8 +1080,36 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     asyncio.run(cleanup.run_once())
     if retired:
         assert work.pages == [["source-doc:a"]] and work.failures == []
+        assert states == {}
     else:
         assert work.pages == [] and work.pending == {item.source_id}
+        assert states[item.source_id] == {SPLIT_OWED: item.queued_at}
+
+
+def test_a_split_is_marked_owed_once_for_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when marking a narrowing's split owed keeps an earlier switch's mark, drops
+    the rest of the source's sync state, or writes that state again while it holds the
+    mark of the same switch: each pass of a waiting entry marks it."""
+    src = dataclasses.replace(_assigned(age=0).source(), active=True, access=MIRRORED_ACCESS)
+    states: dict[str, dict[str, Any]] = {src.source_id: {SPLIT_OWED: "T0", "n": 1}}
+    _sync_states(monkeypatch, states)
+    written: list[dict[str, Any]] = []
+    update = sources._update_state
+
+    async def update_state(src: Any, state: dict[str, str], changes: dict[str, Any]) -> None:
+        written.append(changes)
+        await update(src, state, changes)
+
+    @contextlib.asynccontextmanager
+    async def sources_lease(*_a: Any, **_k: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(sources, "_update_state", update_state)
+    monkeypatch.setattr(sources, "sources_lease", sources_lease)
+    for _ in range(2):
+        asyncio.run(source_narrowing.owe_split(src, "T1"))
+    assert states[src.source_id] == {SPLIT_OWED: "T1", "n": 1}
+    assert written == [{SPLIT_OWED: "T1"}]
 
 
 def test_a_widenings_or_removals_entry_runs_no_split(

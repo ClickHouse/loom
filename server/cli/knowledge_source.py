@@ -4587,6 +4587,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         # The preview writes nothing, so any admin sends it the person's fields.
         if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
             return refused
+        # Every such run previews, a resend to a source already mirrored included: only the
+        # preview, which writes nothing, tells a narrowing that changes kept decisions from
+        # a resend, and reading the held source's access first would add a call to every
+        # first narrowing. A host that re-applies its state each run passes
+        # --move-decisions, which applying a narrowing needs anyway, and sends no preview.
         if args.access == "mirrored" and not args.move_decisions:
             previewed = _ask(args, "knowledge.source.worker_assign_preview", body)
             if isinstance(previewed, int):

@@ -1389,7 +1389,8 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
     time to, is logged and named `decisions_left` in `degraded`, and so is every one while
     not every live server reads a scoped decision key (`waiting`): the switch stands, and the
     retirement of the copies the switch left runs the split again before it retires them,
-    until none is left. The note names each decision left that waits for a person rather
+    until none is left. Such a run, or one that raised, also marks the split owed
+    (`_owe_split`). The note names each decision left that waits for a person rather
     than a rerun (`_for_a_person`), which stays readable to the whole namespace once the
     copies retire. A split another run holds is left to it (`running`)."""
     deadline = time.monotonic() + decision_moves.SWITCH_BUDGET_S
@@ -1400,7 +1401,10 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
     except Exception as e:  # noqa: BLE001 — the switch is stored; the retirement splits them
         log.warning("source %s: decisions not split: %s", row.name, e)
         degradations.partial("knowledge.source.worker_assign", "decisions_left", e)
+        await _owe_split(row, queued_at)
         return
+    if out.rerun_may_split:
+        await _owe_split(row, queued_at)
     if out.running:
         log.info("source %s: another run is splitting its decisions", row.name)
     elif out.waiting:
@@ -1413,6 +1417,17 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
         degradations.partial(
             "knowledge.source.worker_assign", "decisions_left", _for_a_person(out.left)
         )
+
+
+async def _owe_split(row: KnowledgeSource, queued_at: str) -> None:
+    """Mark the split of the narrowing to `row` owed (`source_narrowing.owe_split`), so the
+    copy age scan runs it again whichever build retires the copies: one whose retirement
+    runs no split retires them at once. A mark not written is logged: this build's
+    retirement still splits before it retires them, and marks it then."""
+    try:
+        await source_narrowing.owe_split(row, queued_at)
+    except Exception as e:  # noqa: BLE001 — the switch is stored; the retirement marks it
+        log.warning("source %s: split not marked owed: %s", row.name, e)
 
 
 def _for_a_person(left: Mapping[str, str]) -> str:

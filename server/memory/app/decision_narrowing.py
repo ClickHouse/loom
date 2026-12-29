@@ -189,6 +189,12 @@ class Narrowed:
         (`FINAL_REASONS`)."""
         return bool(self.left) and FINAL_REASONS.issuperset(self.left.values())
 
+    @property
+    def rerun_may_split(self) -> bool:
+        """Whether this run left a decision a later run may split: one left for a reason a
+        rerun changes, or every one while not every live server reads a scoped key."""
+        return self.waiting or (bool(self.left) and not self.final)
+
 
 @dataclass(frozen=True, slots=True)
 class _Change:
@@ -823,8 +829,8 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
     meanwhile goes with it. The other sources' documents among them, whose edges are
     gone, are then asked to be mined again (`decision_moves.mine_again`), whether the move
     is done or stopped at its copy, but not while its purge is unconfirmed, which would
-    run beside what that mining places. '' or why it stopped (`busy`, `changed`, or the
-    move's reason)."""
+    run beside what that mining places: those are logged (`_asks_skipped`). '' or why it
+    stopped (`busy`, `changed`, or the move's reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -841,9 +847,27 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
         set_keys={"scope": copy_address, "origin_item": copy_address},
         before_copy=before_copy,
     )
-    if moved.left != "purging":
+    if moved.left == "purging":
+        _asks_skipped(change, read.memory_key, theirs)
+    else:
         await decision_moves.mine_again(change.org, change.collection, read.memory_key, theirs)
     return moved.left
+
+
+def _asks_skipped(change: _Change, memory_key: str, edges: Sequence[LineageEdge]) -> None:
+    """Log the documents of the live edges of `edges`, the other sources' that a narrowing
+    took off the decision `memory_key`, left unasked to be mined again since its purge is
+    not confirmed: a mining beside that purge could write over the row it deletes, and a
+    later run may hold their edges no more (the keeper's move dropped them, or the purge
+    landed since and took them), so the decision may come back only at each one's next
+    change, as for an ask not sent (`decision_moves.mine_again`)."""
+    if docs := sorted({e.address for e in edges if e.state == "live"}):
+        log.warning(
+            "decision %s/%s: purge not confirmed, documents not asked to mine again: %s",
+            change.collection,
+            memory_key,
+            docs,
+        )
 
 
 async def _strip_others(
@@ -907,8 +931,9 @@ async def _purge_whole(change: _Change, read: _Read, seen: _Seen) -> str:
     read again there unchanged (`_unchanged`) with still no version to stay, and the
     documents of the other sources whose edges the purge took asked to be mined again
     (`decision_moves.mine_again`) as soon as it is confirmed, before the rows the change
-    queued end, so no later raise skips the ask. '' or why it was left (`busy`,
-    `changed`, or `purging` for a purge that was not confirmed)."""
+    queued end, so no later raise skips the ask; logged instead for a purge not confirmed
+    (`_asks_skipped`). '' or why it was left (`busy`, `changed`, or `purging` for a purge
+    that was not confirmed)."""
     org, key = change.org, extractor_key(change.collection, read.memory_key)
     try:
         async with decision_review.review_lease(org, str(read.head.memory_id)):
@@ -921,14 +946,11 @@ async def _purge_whole(change: _Change, read: _Read, seen: _Seen) -> str:
             confirmed = await decision_moves.purge_moved(
                 org, change.collection, {read.memory_key: read.head}
             )
+            theirs = [e for e in fresh.edges if e.address not in fresh.items]
             if read.memory_key not in confirmed:
+                _asks_skipped(change, read.memory_key, theirs)
                 return "purging"
-            await decision_moves.mine_again(
-                org,
-                change.collection,
-                read.memory_key,
-                [e for e in fresh.edges if e.address not in fresh.items],
-            )
+            await decision_moves.mine_again(org, change.collection, read.memory_key, theirs)
             if q is not None:
                 await decision_rederive.purged_whole(org, key, q, CAUSE)
     except OverloadedError:
@@ -1047,6 +1069,7 @@ def _latest(by_id: Mapping[str, VersionRead], ids: Collection[str]) -> str | Non
 
 __all__ = [
     "CAUSE",
+    "FINAL_REASONS",
     "LEASE_TTL_S",
     "Affected",
     "Narrowed",

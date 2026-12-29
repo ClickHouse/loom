@@ -30,6 +30,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
@@ -622,36 +623,48 @@ def test_a_narrowing_preview_lists_at_most_its_wire_bound_and_counts_them_all(
 
 
 @pytest.mark.parametrize(
-    ("narrowed", "degraded"),
+    ("narrowed", "degraded", "owed"),
     [
-        (decision_narrowing.Narrowed(), False),
-        (decision_narrowing.Narrowed(left={"decision:storage": "busy"}), True),
-        (decision_narrowing.Narrowed(waiting=True), True),
-        (decision_narrowing.Narrowed(running=True), False),
+        (decision_narrowing.Narrowed(), False, False),
+        (decision_narrowing.Narrowed(left={"decision:storage": "busy"}), True, True),
+        (decision_narrowing.Narrowed(left={"decision:storage": "edited"}), True, False),
+        (decision_narrowing.Narrowed(waiting=True), True, True),
+        (decision_narrowing.Narrowed(running=True), False, False),
+        (None, True, True),
     ],
+    ids=["none left", "busy", "edited", "waiting", "running", "raised"],
 )
 def test_a_narrowing_names_decisions_left_unless_another_run_splits_them(
     registry: _Registry,
     monkeypatch: pytest.MonkeyPatch,
-    narrowed: decision_narrowing.Narrowed,
+    narrowed: decision_narrowing.Narrowed | None,
     degraded: bool,
+    owed: bool,
 ) -> None:
-    """Fails when a stored narrowing whose split left a decision, or read none before every
-    live server reads a scoped decision key, answers no `decisions_left`, or names one
-    while another run of the source's split, which the retirement of its copies waits
-    for, holds them."""
+    """Fails when a stored narrowing whose split left a decision, raised, or read none
+    before every live server reads a scoped decision key, answers no `decisions_left`, or
+    names one while another run of the source's split, which the retirement of its copies
+    waits for, holds them; or when a split that leaves a decision a rerun may split, or
+    raises, does not mark the split owed under its switch's entry, so a build whose
+    retirement runs no split retires the copies with no scan to split them again, or one
+    that leaves none such marks it."""
     _assign()
+    queued_at = "2026-03-01T09:00:00+00:00"
 
     async def split(
         row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
     ) -> decision_narrowing.Narrowed:
         assert not spent()
+        if narrowed is None:
+            raise RuntimeError("the store refused")
         return narrowed
 
     monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
     with degradations.scoped() as noted:
-        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], queued_at))
     assert any("decisions_left" in str(n) for n in noted) is degraded
+    detail = json.loads(registry.states["notes"]["detail"])
+    assert (detail.get(SPLIT_OWED) == queued_at) is owed
 
 
 def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
@@ -690,7 +703,8 @@ def test_a_stored_narrowing_splits_the_kept_decisions_under_its_switchs_change(
     namespace's copies, with the source's id, which names its copies in the mirror and so
     the item each moved decision is read through, under a change named by the source and
     the time its retirement entry was queued, which each retirement pass reads alike, or
-    when a decision left refuses the switch."""
+    when a decision left refuses the switch or leaves the split unmarked as owed in the
+    source's sync state under that entry's time."""
     _assign()
     held = registry.rows["notes"]
     world.left = left
@@ -700,3 +714,5 @@ def test_a_stored_narrowing_splits_the_kept_decisions_under_its_switchs_change(
     change = f"narrowed:{held.source_id}:{entry.queued_at}"
     assert world.narrowed == [(HOME, "notes", held.source_id, change)]
     assert registry.rows["notes"].access == domain.MIRRORED_ACCESS
+    detail = json.loads(registry.states["notes"]["detail"])
+    assert detail.get(SPLIT_OWED) == (entry.queued_at if left else None)

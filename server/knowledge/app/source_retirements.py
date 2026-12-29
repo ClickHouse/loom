@@ -6,9 +6,10 @@ The entry a switch of an assigned source to per-item reads queued for the copies
 in the namespace first runs the split of the namespace's kept decisions again
 (`source_narrowing`), and retires the copies only once the split leaves no decision a
 rerun may split: one left keeps the source's edges, so the next pass finds it again. Past
-SPLIT_WAIT_SECONDS the copies retire with such a decision left, and the split stays owed
-in the source's sync state (`SPLIT_OWED`): the copy age scan runs it again each pass
-until it leaves none.
+SPLIT_WAIT_SECONDS the copies retire with such a decision left. Each run that leaves one,
+the switch's included, marks the split owed in the source's sync state
+(`source_narrowing.SPLIT_OWED`) before the copies retire, whichever build retires them:
+the copy age scan runs it again each pass until it leaves none.
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -127,13 +128,9 @@ CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync 
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
 # not a setting: how long the entry of a narrowing waits for its source's kept decisions
 # to be split before it retires the copies with some left that a rerun may split; past
-# it, the split stays owed (`SPLIT_OWED`) rather than holding every document of the source
+# it, the split stays owed (`source_narrowing.SPLIT_OWED`) rather than holding every
+# document of the source
 SPLIT_WAIT_SECONDS = 86_400.0
-# The key of a source's sync state under which the split of its narrowing stays owed once
-# its copies retired with a decision left that a rerun may split: the `queued_at` of the
-# switch's entry, which names the change its re-derivations are queued under
-# (`source_narrowing.change_id`).
-SPLIT_OWED = "decisions_split_owed"
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -561,12 +558,13 @@ async def _decisions_split(
     had no time to start for the next pass; or each decision it left was left for a reason
     no rerun changes (`Narrowed.final`: a writer's own edit the split would lose, a copy's
     key the mirror holds otherwise), which stays in the namespace with its versions, named
-    in the log; or the entry waited SPLIT_WAIT_SECONDS, and the split of a decision a
-    rerun may split is recorded as still owed (`_owe_split`) rather than holding every
-    document of the source. Until then the entry waits, so a decision left while the
-    namespace's mutations were behind, or every one while not every live server reads a
-    scoped decision key (`waiting`), is split before the copies go; it waits for a split
-    another run holds whatever its age."""
+    in the log; or the entry waited SPLIT_WAIT_SECONDS. A run that leaves a decision a
+    rerun may split, or raises, first marks the split owed (`source_narrowing.owe_split`),
+    so the copy age scan runs it again however the copies retire: by this entry past its
+    wait, or at once by a build whose retirement runs no split. Until then the entry
+    waits, so a decision left while the namespace's mutations were behind, or every one
+    while not every live server reads a scoped decision key (`waiting`), is split before
+    the copies go; it waits for a split another run holds whatever its age."""
     try:
         out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
     except Exception as e:  # noqa: BLE001 — the entry waits for the next pass's split
@@ -575,7 +573,7 @@ async def _decisions_split(
     else:
         if out.running:
             return False
-        if not _rerun_may_split(out):
+        if not out.rerun_may_split:
             if out.left:
                 log.warning(
                     "source %s: copies retire with decisions left for a person: %s",
@@ -584,17 +582,17 @@ async def _decisions_split(
                 )
             return True
         left = _left_of(out)
+    await source_narrowing.owe_split(src, item.queued_at)
     if not _split_waited(item):
         log.info("source %s: decisions left in the namespace: %s", item.source_id, left)
         return False
-    await _owe_split(src, item.queued_at, left)
+    log.warning(
+        "source %s: copies retire with decisions left in the namespace, split again by each"
+        " pass: %s",
+        item.source_id,
+        left,
+    )
     return True
-
-
-def _rerun_may_split(out: Narrowed) -> bool:
-    """Whether a split left a decision a later run may split: one left for a reason a rerun
-    changes, or every one while not every live server reads a scoped decision key."""
-    return out.waiting or (bool(out.left) and not out.final)
 
 
 def _left_of(out: Narrowed) -> str:
@@ -604,29 +602,13 @@ def _left_of(out: Narrowed) -> str:
     return ", ".join(f"{key}: {why}" for key, why in sorted(out.left.items()))
 
 
-async def _owe_split(src: KnowledgeSource, queued_at: str, left: str) -> None:
-    """Record in `src`'s sync state that the split of its narrowing queued at `queued_at`
-    is still owed (`SPLIT_OWED`), which the copy age scan runs again each pass
-    (`_split_owed`), so the copies may retire; `left` names the decisions it left, for
-    the log."""
-    async with source_ops.sources_lease(src.org, src.namespace):
-        stored = await source_ops._read_state(src)
-        await source_ops._update_state(src, stored, {SPLIT_OWED: queued_at})
-    log.warning(
-        "source %s: copies retire with decisions left in the namespace, split again by each"
-        " pass: %s",
-        src.source_id,
-        left,
-    )
-
-
 async def _split_owed(row: store.AssignedRow, detail: dict[str, Any], budget: PassBudget) -> None:
     """Run again, within the scan's time, the split of the kept decisions a narrowing of
-    `row`'s source still owes (`SPLIT_OWED` in its sync state detail `detail`), and clear
-    the mark once the split leaves none a rerun may split, or once the source is read by
-    the whole namespace again, whose widening moves the mirror's decisions back. One
-    source's failure is noted and the scan goes on."""
-    queued_at = str(detail.get(SPLIT_OWED) or "")
+    `row`'s source still owes (`source_narrowing.SPLIT_OWED` in its sync state detail
+    `detail`), and clear the mark once the split leaves none a rerun may split, or once
+    the source is read by the whole namespace again, whose widening moves the mirror's
+    decisions back. One source's failure is noted and the scan goes on."""
+    queued_at = str(detail.get(source_narrowing.SPLIT_OWED) or "")
     if not queued_at or budget.exhausted():
         return
     try:
@@ -640,12 +622,13 @@ async def _split_owed(row: store.AssignedRow, detail: dict[str, Any], budget: Pa
             ):
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
-            if out.running or _rerun_may_split(out):
+            if out.running or out.rerun_may_split:
                 return
         async with source_ops.sources_lease(src.org, src.namespace):
             state = await source_ops._read_state(src)
-            if json_object(state.get("detail", "")).get(SPLIT_OWED) == queued_at:
-                await source_ops._update_state(src, state, {}, dropped=[SPLIT_OWED])
+            owed = source_narrowing.SPLIT_OWED
+            if json_object(state.get("detail", "")).get(owed) == queued_at:
+                await source_ops._update_state(src, state, {}, dropped=[owed])
     except Exception:  # noqa: BLE001 — one source's owed split must not stop the scan
         _failure()
 
