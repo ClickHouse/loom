@@ -74,7 +74,7 @@ from server.auth import fail_closed, machines, namespace_labels
 from server.auth.context import current_auth
 from server.core import audit_label, ch_params, label_scope, leases
 from server.core.background import bounded_gather
-from server.core.ch import decision_reads, get_client
+from server.core.ch import current_query_tag, decision_reads, get_client, query_tag
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_ms,
@@ -82,6 +82,7 @@ from server.core.datetimes import (
     to_naive_utc,
 )
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
@@ -196,7 +197,8 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     """Draw a new task by `input.rule` and answer it as `get` does. 409 `task_open` while
     a task is open, 503 `draw_busy` while another draw of the namespace holds its claim,
     and 503 `mirror_unread` while the lists that decide which per-item decisions the
-    caller reads cannot be read (`_require_decided`)."""
+    caller reads cannot be read (`_require_decided`). The answer's reads of the drawn
+    items run before the insert, so one that fails stores nothing."""
     await require_fleet()
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
@@ -235,8 +237,12 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
         ]
         mirrors = await mirrors_of(org, [namespace], live_only=True)
         rows = await _drawn_rows(org, namespace, rule, mining, mirrors)
+        # What the answer reads of the drawn items, read before the insert: a check of the
+        # lists that fails answers 503 with nothing written, as `mirror_unread` does, not
+        # once the task is stored, when a resend would answer `task_open`.
+        read = await _read_of(org, namespace, [r for r in rows if r["row_kind"] == "item"])
         await store.insert_rows(rows)
-    return await get(input, rows[0])
+    return await get(input, rows[0], read=read)
 
 
 def drawn_from(src: KnowledgeSource, window: rolling.Rolling | None, mining_json: str) -> bool:
@@ -356,15 +362,15 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     the people fields its mined version states. The decisions its live mirror stores,
     mined from its per-item items, are candidates beside its own while the caller may be
     admitted to one (`_draw_admission`). A decision stored in the mirror that the current
-    list of the item it governs from does not admit the caller to (`Admission.admit`), or
-    a decision whose active record the caller's read does not return, is left out, and
-    its origin reads short: a draw records what a record states only for a record its
-    caller reads. The namespace that stores a decision decides, not its first item's: one
-    moved from the mirror into the namespace is the namespace's, though its first item is
-    a mirror's, and one held in both while it moves is drawn once, as the namespace's. Its
-    reply reads the sampled row by id where it is stored (`admitted`). A draw of no
-    precision share, or with no source to draw from, reads nothing here, so its lists are
-    never asked."""
+    list of the item it governs from does not admit the caller to (`Admission.admit`,
+    checked as private work), or a decision whose active record the caller's read does
+    not return, is left out, and its origin reads short: a draw records what a record
+    states only for a record its caller reads. The namespace that stores a decision
+    decides, not its first item's: one moved from the mirror into the namespace is the
+    namespace's, though its first item is a mirror's, and one held in both while it moves
+    is drawn once, as the namespace's. Its reply reads the sampled row by id where it is
+    stored (`admitted`). A draw of no precision share, or with no source to draw from,
+    reads nothing here, so its lists are never asked."""
     rule = out.rule
     if not rule.origins or not mining or rule.precision_per_origin <= 0:
         return
@@ -384,9 +390,13 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         exclude=out.exclude,
     )
     if admission is not None:
-        admitted = await admission.admit(
-            [r["memory_key"] for r in found if r["namespace"] == mirror]
-        )
+        # Private work, its tag kept to itself: what a caller's draw counts, and the tag
+        # its later statements carry, are the same whether or not its lists refuse a
+        # candidate the mirror stores.
+        with private_work(), query_tag(current_query_tag()):
+            admitted = await admission.admit(
+                [r["memory_key"] for r in found if r["namespace"] == mirror]
+            )
         await _require_decided(admission)
         found = [r for r in found if r["namespace"] != mirror or r["memory_key"] in admitted]
     stated = await decision_sample.people_stated(
@@ -758,7 +768,8 @@ class _Read:
     item addresses that hold a live document, the sampled decisions' reviews as the
     caller reads them (`caller_reviews`) and the task's latest report row (`body` and
     `ts`; None before the first), or the figures a report answers its caller with. A
-    report has read or written them all, so the `get` it answers with reads none again."""
+    draw or a report has read or written them all, so the `get` it answers with reads
+    none again."""
 
     rows: Sequence[Mapping[str, Any]]
     live: Collection[ds.Address]
@@ -767,13 +778,25 @@ class _Read:
 
 
 async def _read(org: str, namespace: str, task_id: str) -> _Read:
-    """The task's rows and its stored latest report, read together, then the live heads
-    of its items of the namespace, which `left` counts (`_progress`), and the reviews of
-    its sampled decisions as the caller reads them (`caller_reviews`), read together. No
-    head of a per-item item is read."""
+    """The task's rows and its stored latest report, read together, then what `_read_of`
+    reads of them."""
     rows, report = await asyncio.gather(
         store.progress(org, namespace, task_id), store.stored_report(org, namespace, task_id)
     )
+    return await _read_of(org, namespace, rows, report)
+
+
+async def _read_of(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    report: Mapping[str, Any] | None = None,
+) -> _Read:
+    """What `get` answers from for a task's rows `rows` and its latest report `report`:
+    the live heads of its items of the namespace, which `left` counts (`_progress`), and
+    the reviews of its sampled decisions as the caller reads them (`caller_reviews`), read
+    together. No head of a per-item item is read. Raises BackendUnavailableError when the
+    lists that decide those reviews could not be read."""
     items = [r for r in rows if r["row_kind"] == "item"]
     live, reviews = await asyncio.gather(
         item_heads(org, (r for r in items if not r["per_item"])),

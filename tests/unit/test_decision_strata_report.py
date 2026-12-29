@@ -1642,16 +1642,22 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
     assert seen.checked == [seen.plans[0], seen.plans[0]]
 
 
+@pytest.mark.parametrize("action", ["report", "get"])
 @pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])
 async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
-    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str, action: str
 ) -> None:
-    """Fails when a report whose check of the per-item copies or decisions could not read
-    the access lists, when its plan was prepared or during a check, answers, or stores a
-    report, as if the lists had refused the caller: a count it did not take."""
+    """Fails when a report or a get whose check of the per-item copies or decisions could
+    not read the access lists, when its plan was prepared or during a check, answers, or a
+    report stores one, as if the lists had refused the caller: a count it did not take,
+    of the figures or of the reviews `precision_reviewed` counts."""
     from server.core.errors import BackendUnavailableError
 
     _per_item_task(world)
+    # A precision item first said in the same copy: a get checks it alone.
+    world.add(
+        _precision(0, "document", "calls", item_namespace=MIRROR, source_uri=COPY, per_item=1)
+    )
     _real_checks(
         monkeypatch,
         governing=COPY,
@@ -1660,8 +1666,8 @@ async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
         fails={"copy check": 1, "decision check": 2}.get(where, 0),
     )
 
-    with pytest.raises(BackendUnavailableError):
-        await app.handle_decision_sample(_input("report"))
+    with pytest.raises(BackendUnavailableError, match="access check"):
+        await app.handle_decision_sample(_input(action, task_id=TASK))
     assert world.inserted == []
 
 

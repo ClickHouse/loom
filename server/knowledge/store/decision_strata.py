@@ -286,8 +286,8 @@ async def items_page(
 
 async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
     """The task's item, claim, label and adjudication rows without their bodies, each with
-    the columns of `PROGRESS_COLUMNS`. A draw answers by it right after its insert, so it
-    reads with sequential consistency."""
+    the columns of `PROGRESS_COLUMNS`. A caller reads it right after its own draw or
+    label, so it reads with sequential consistency."""
     with ch.own_write_reads():
         return await ch.get_client().query_all(
             _PROGRESS,

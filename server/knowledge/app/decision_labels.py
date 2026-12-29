@@ -597,11 +597,10 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
 
 
 async def _unreviewed(call: _Call, scan: _Scan, sets: Sequence[str]) -> list[str]:
-    """Of `sets`, precision sets whose every item the caller's read admits (`admitted`),
-    those no person's review of whose decision stands (`listed_reviews`). The reviews are
-    read only once the read admits the items, so a claim reads nothing of a decision the
-    mirror stores that the caller's list refuses, and reads the same sets whether or not
-    a review of one stands."""
+    """The sets of `sets` in which no item's decision has a standing review by a person
+    (`listed_reviews`). `sets` are precision sets whose every item the caller's read
+    admits (`admitted`): no review is read before that admission, so a claim reads no
+    review of a decision the mirror stores that the caller's list refuses."""
     if not sets:
         return []
     reviews = await listed_reviews(

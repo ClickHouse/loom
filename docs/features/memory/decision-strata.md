@@ -134,8 +134,9 @@ the caller reads them (`precision_reviewed`): a review of a decision the namespa
 counts while the caller's label admits its row, and one of a decision its mirror stores
 only while the lists that admit the decision admit the caller, so an admin those lists
 refuse reads the count as with no review, as an admin whose label leaves a decision out
-does. A check of the lists that cannot read them answers 503 rather than count. Progress
-also reads the documents drawn, the linked documents joined to sets,
+does. A check of the lists that cannot read them answers 503 rather than count, and a
+draw, which reads its answer's progress before it stores the task, then stores nothing.
+Progress also reads the documents drawn, the linked documents joined to sets,
 `short`, and `left`: the items of the namespace whose address holds no live document the
 caller's own read serves now, so a document the caller's label leaves out, or a copy the
 reads withhold, counts as left. A per-item item never counts as left, for any caller:

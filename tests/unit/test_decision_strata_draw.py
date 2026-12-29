@@ -61,6 +61,8 @@ SINCE = datetime(2027, 1, 1, tzinfo=UTC)
 UNTIL = datetime(2027, 3, 31, tzinfo=UTC)
 # The answer a report gives, which the `drawn` fixture replaces for the draw's own answer.
 STRATA_GET = app.get
+# The real review read, which the `drawn` fixture replaces for the draw's own answer.
+REVIEWS = decision_sample.reviews
 
 
 def _rule(**changes: Any) -> ds.SampleRule:
@@ -611,6 +613,7 @@ def drawn(
         "withheld": Withheld(),
         "withheld_of": [],
         "aliases": {},
+        "reviews_read": [],
     }
 
     async def withheld(org: str, namespaces: list[str], **_: Any) -> Withheld:
@@ -716,8 +719,12 @@ def drawn(
         assert all(r.keys() == rows[0].keys() for r in rows)
         seen["rows"].extend(rows)
 
-    async def get(input: DecisionSampleInput, row: dict[str, Any]) -> Any:
-        return SimpleNamespace(task_id=row["task_id"], row=row)
+    async def reviews(org: str, refs: Sequence[tuple[str, str]]) -> dict[Any, Review]:
+        seen["reviews_read"].append(list(refs))
+        return {ref: decision_sample.PENDING for ref in refs}
+
+    async def get(input: DecisionSampleInput, row: dict[str, Any], *, read: Any = None) -> Any:
+        return SimpleNamespace(task_id=row["task_id"], row=row, read=read)
 
     monkeypatch.setattr(app.copy_freshness, "withheld", withheld)
     monkeypatch.setattr(app.store, "latest_task", latest_task)
@@ -731,6 +738,7 @@ def drawn(
     monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
     monkeypatch.setattr(app.store, "documents_at", documents_at)
     monkeypatch.setattr(app.store, "insert_rows", insert_rows)
+    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     monkeypatch.setattr(app, "get", get)
     return seen
 
@@ -944,8 +952,12 @@ async def test_a_per_item_decision_in_the_live_mirror_is_drawn_through_its_admis
     assert [(r["memory_key"], r["memory_id"], r["item_namespace"]) for r in per_item] == [
         ("decision:drop", "m2", MIRROR)
     ]
-    assert item_lists["prepared"] == [["policies"]]
-    assert item_lists["records"] == [(MIRROR, ["decision:drop"])]
+    # The draw's admission, then the answer's count of the drawn items, each with its plan.
+    assert item_lists["prepared"] == [["policies"], ["policies"]]
+    assert item_lists["records"] == [
+        (MIRROR, ["decision:drop"]),
+        (MIRROR, ["decision:adopt", "decision:drop"]),
+    ]
 
 
 @pytest.mark.parametrize("refused", ["list", "unscoped", "copies"])
@@ -964,10 +976,12 @@ async def test_a_per_item_decision_the_caller_is_not_admitted_to_is_never_drawn(
         item_lists["serves"] = False
     await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
     assert [r["memory_key"] for r in _items(drawn["rows"], "precision")] == ["decision:adopt"]
-    # Refused by its list once asked; with no admission to ask, the mirror is not read.
+    # Refused by its list once asked; with no admission to ask, the mirror is not read for
+    # the candidate. The answer's count of the drawn items prepares its own plan.
     assert drawn["mined"][1]["item_mirror"] == (MIRROR if refused == "list" else "")
-    assert bool(item_lists["records"]) is (refused == "list")
-    assert item_lists["prepared"] == ([] if refused == "copies" else [["policies"]])
+    asked = [key for _, keys in item_lists["records"] for key in keys]
+    assert ("decision:drop" in asked) is (refused == "list")
+    assert item_lists["prepared"] == ([] if refused == "copies" else [["policies"]] * 2)
 
 
 @pytest.mark.parametrize("failed", ["prepared", "checked"])
@@ -992,6 +1006,102 @@ async def test_a_draw_whose_lists_cannot_be_read_is_refused_and_writes_nothing(
     assert drawn["rows"] == []
     # Unread when prepared: refused before the candidates are read.
     assert ("mined" in drawn) is (failed == "checked")
+
+
+@pytest.mark.parametrize("failed", ["plan", "check"])
+async def test_a_draw_whose_answer_cannot_count_its_items_is_refused_and_writes_nothing(
+    drawn: dict[str, Any],
+    item_lists: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failed: str,
+) -> None:
+    """A request whose per-item scope serves no copy draws no decision the mirror stores,
+    yet the answer reads the drawn decisions' reviews under a counting plan of its own
+    (`caller_reviews`), which checks whether a narrowing moved one into the mirror. Fails
+    when that plan went unread, or its check failed, and the task is stored anyway: the
+    503 would come after the insert, and a resend would answer `task_open`."""
+    item_lists["marked"] = False  # the draw's own admission opens no mirror
+    if failed == "plan":
+        item_lists["unread"] = True
+    else:
+        item_lists["governs"]["decision:adopt"] = "doc://p1#src"  # narrowed into the mirror
+        item_lists["check_fails"] = True
+
+    async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
+        return [r for r in drawn["rows"] if r["row_kind"] == "item"]
+
+    async def stored_report(org: str, namespace: str, task_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(app.store, "progress", progress)
+    monkeypatch.setattr(app.store, "stored_report", stored_report)
+    monkeypatch.setattr(app, "get", STRATA_GET)
+    with pytest.raises(BackendUnavailableError, match="access check"):
+        await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+    assert drawn["rows"] == []
+
+
+async def test_a_drawer_its_list_refuses_reads_as_one_with_no_candidate_in_the_mirror(
+    drawn: dict[str, Any], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a candidate the mirror stores that the caller's list
+    refuses counts in the draw's statements (`Server-Timing`), or leaves the tag it sets
+    for its own statements on the draw's statements after it: either would tell a list's
+    refusal from a mirror that holds no candidate of that origin."""
+    from server.core.ch import current_query_tag, query_tag, set_query_tag
+    from server.core.diagnostics import codes_only
+
+    item_lists["open"] = set()  # the list of `decision:drop`'s item refuses the caller
+    statements: list[tuple[str, bool, str]] = []
+
+    def noted(owner: Any, name: str) -> None:
+        inner = getattr(owner, name)
+
+        async def call(*args: Any, **kw: Any) -> Any:
+            statements.append((name, codes_only(), current_query_tag()))
+            return await inner(*args, **kw)
+
+        monkeypatch.setattr(owner, name, call)
+
+    for owner, name in (
+        (decision_mirror, "active_decision_records"),
+        (app.decision_sample, "mined_candidates"),
+        (app.decision_sample, "people_stated"),
+        (app.decision_sample, "reviews"),
+        (app.store, "insert_rows"),
+    ):
+        noted(owner, name)
+    check = decision_mirror.source_documents.admitted_copies
+    checks: list[str] = []
+
+    async def admitted_copies(*args: Any) -> Any:
+        checks.append(current_query_tag())
+        set_query_tag("knowledge.mirror.document_admission")  # as the real check tags its own
+        return await check(*args)
+
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+
+    async def drawn_statements() -> list[tuple[str, str]]:
+        statements.clear()
+        with query_tag("knowledge.suites.decision_sample r1"):
+            await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+        return [(name, tag) for name, private, tag in statements if not private]
+
+    refused = await drawn_statements()
+    # The candidate's record was read and its item's list asked, both as private work.
+    assert ("active_decision_records", True, "knowledge.suites.decision_sample r1") in statements
+    assert checks == ["knowledge.suites.decision_sample r1"]
+    assert [r["memory_key"] for r in _items(drawn["rows"], "precision")] == ["decision:adopt"]
+    mined = app.decision_sample.mined_candidates
+
+    async def no_mirror_candidate(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [r for r in await mined(*args, **kw) if r["namespace"] != MIRROR]
+
+    monkeypatch.setattr(app.decision_sample, "mined_candidates", no_mirror_candidate)
+    none_there = await drawn_statements()
+    assert checks == ["knowledge.suites.decision_sample r1"], "no list asked"
+    assert [name for name, _ in refused] == [name for name, _ in none_there]
+    assert refused == none_there
 
 
 async def test_a_draw_with_no_precision_share_never_asks_the_lists(
@@ -1156,6 +1266,7 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
     monkeypatch.setattr(app.store, "task_sets", task_sets)
     monkeypatch.setattr(app.decision_sample, "heads_by_ids", heads_by_ids)
     monkeypatch.setattr(app.decision_sample, "mined_on_items", no_mined_on)
+    monkeypatch.setattr(app.decision_sample, "reviews", REVIEWS)
     monkeypatch.setattr(app, "get", STRATA_GET)
 
     admitted = await app.report(_input("report"), task)
