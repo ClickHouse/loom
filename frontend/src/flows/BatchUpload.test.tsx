@@ -1930,6 +1930,53 @@ describe("BatchUpload", () => {
       expect(sent.get("notes.md")?.own_mail).toBeUndefined();
     });
 
+    it("holds a mailbox pick for a mail file a folder takes to its collection, and sends it as the uploader's own", async () => {
+      vi.mocked(listKnowledgeSources).mockResolvedValue({
+        sources: [{ name: "help-mail", mailboxes: [{ address: "help@example.com" }] }],
+        enabled: true,
+      } as never);
+      vi.mocked(createCollection).mockResolvedValue({
+        namespace: "col-archive",
+        parent: "col-team",
+        created: true,
+        title: "Archive",
+      });
+      const team = { namespace: "col-team", parent: "", personal: false, role: "admin", title: "Team" } as const;
+      render(
+        <BatchUpload
+          formatsRead
+          forMailbox
+          identity={{ org: "o", namespace: "col-team" }}
+          place="Team"
+          entries={[{ file: new File(["From a@example.com"], "help.mbox"), path: "Archive/help.mbox" }]}
+          formats={MAIL_FORMATS}
+          onAdded={() => {}}
+          onClose={() => {}}
+          tree={{ rows: [team], shown: team }}
+        />,
+      );
+      // The mailbox is this namespace's; the folder's collection has no such source.
+      expect(
+        await screen.findByText(
+          "The mailbox applies only to mail files added to Team, and the mail files in folders go to the folders' collections. Pick Your own thread, or upload those files without their folders.",
+        ),
+      ).toBeInTheDocument();
+      const upload = screen.getByRole("button", { name: "Upload 1 file to Team" });
+      expect(upload).toHaveAccessibleDescription("Pick who the mail threads are for: see above.");
+      const user = userEvent.setup();
+      await user.click(upload);
+      expect(createCollection).not.toHaveBeenCalled();
+      expect(ingestKnowledge).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("radio", { name: "Your own thread" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(upload);
+      await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(1));
+      const [where, sent] = vi.mocked(ingestKnowledge).mock.calls[0];
+      expect(where.namespace).toBe("col-archive");
+      expect(sent).toMatchObject({ own_mail: true, allow_partial: false });
+      expect(sent.mailbox).toBeUndefined();
+    });
+
     it("offers an admin with no mail source only their own thread and how to add one", async () => {
       vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [{ name: "notes" }], enabled: true } as never);
       // With auth off the operator is admin everywhere.

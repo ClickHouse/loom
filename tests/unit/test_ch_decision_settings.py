@@ -4801,14 +4801,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The copies mail uploads wrote for a mailbox whose list a turn's end renews, those off
-    # its list first, read after the turn's own writes.
-    "uploaded threads of a mailbox, those off its list first": _sequential(
+    # its entries first, then the oldest, read after the turn's own writes.
+    "uploaded threads of a mailbox, those off its entries first, then the oldest": _sequential(
         lambda c: source_store.uploaded_threads(
             "acme",
             "docs",
             "s1",
             "a" * 64,
             "{}",
+            0,
             500,
             ch=c,  # type: ignore[arg-type]
         )

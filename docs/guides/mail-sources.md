@@ -423,8 +423,9 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
   is not read. Once the card stops naming a mailbox, its uploaded copies keep the list
   they hold, so past the bound a read leaves them out (`acl_stale`) and the source's
   `access_stale` counts them. While the source is withheld for an acknowledgement it
-  lacks ([the acknowledgement](#attestations-and-the-acknowledgement)), the job waits and
-  writes nothing. A mailbox the guard no longer admits fails it `mailbox_refused`. A
+  lacks ([the acknowledgement](#attestations-and-the-acknowledgement)), including once its
+  deadline passes while the job runs, the job waits and writes nothing more. A mailbox
+  the guard no longer admits fails it `mailbox_refused`. A
   thread the source's exclusion list names is not written (`excluded` in the job's
   coverage), nor one its retention or first-run window keeps out (`retention`), and one a
   write refuses is named by the refusal's code, such as `source_address_taken` for a
@@ -444,7 +445,9 @@ In the dashboard, **Add document** shows **Who the threads are for** when the fi
 file of a folder or batch, is mail: **For mailbox**, with a mailbox of the namespace's
 mail sources, or **Your own thread**. Only a namespace admin uploads for a mailbox and
 is offered the mailboxes, so every other writer uploads their own threads and is told
-so; an admin with no mail source is told to add one first. A mail file asks for no
+so; an admin with no mail source is told to add one first. A mailbox applies only to the
+mail files added to the namespace itself: when picked folders become collections and hold
+mail files, the upload waits until **Your own thread** is picked. A mail file asks for no
 title, description or partial box: each thread takes its subject. In **Add a source**,
 **Mailbox or list archive** offers **Upload .eml or .mbox files**, which opens
 **Add document** on the namespace's first mailbox. The job's coverage counts the threads

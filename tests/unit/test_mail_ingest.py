@@ -1236,17 +1236,18 @@ def test_a_mail_source_withheld_for_its_acknowledgement_leaves_the_job_waiting(
     assert copy.title == "Launch plan" and answers == []
 
 
-def test_a_threads_html_is_read_only_once_the_job_composes_it(
+def _html(n: int, sender: str, subject: str) -> str:
+    """A message to the desk sent only as HTML, its body naming `n`."""
+    body = f"<p>Message {n}</p>"
+    return _eml(n, sender, HELP, subject, body).replace("text/plain", "text/html")
+
+
+def test_a_threads_html_is_read_only_once_the_source_keeps_it_in(
     box: _Box, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a thread's bodies sent only as HTML are read before the job reaches the
-    thread: one the source's retention keeps out is read by nothing, and a cancel read
-    before the next thread saves its reads."""
-
-    def html(n: int, sender: str, subject: str) -> str:
-        body = f"<p>Message {n}</p>"
-        return _eml(n, sender, HELP, subject, body).replace("text/plain", "text/html")
-
+    """Fails when a thread's bodies sent only as HTML are read before its retention check:
+    one the source's retention keeps out is read by nothing, and a cancel stops the reads
+    past the threads read ahead of the one being written."""
     read: list[bytes] = []
 
     async def read_source_file(data: bytes, **_: Any) -> Any:
@@ -1255,16 +1256,44 @@ def test_a_threads_html_is_read_only_once_the_job_composes_it(
         return extractors.SourceReading(None, data.decode(), marks)  # type: ignore[arg-type]
 
     monkeypatch.setattr(extractors, "read_source_file", read_source_file)
-    file = _mbox(html(1, ANA, "Launch plan"), html(2, CY, "Invoice"), html(3, BEN, "Lunch"))
+    subjects = ("Launch plan", "Invoice", "Lunch", "Offsite")
+    file = _mbox(*(_html(n, ANA, s) for n, s in enumerate(subjects, 1)))
     box.kept_out = {"2026-02-03T09:02:00+00:00"}  # the invoice thread's last message
     counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), file, box.cancelled))
     assert [(f.unit, f.reason) for f in counts.refused] == [("thread 2", "retention")]
-    assert read == [b"<p>Message 1</p>\n", b"<p>Message 3</p>\n"]
+    assert sorted(read) == [f"<p>Message {n}</p>\n".encode() for n in (1, 3, 4)]
+    # One thread read ahead: the last is never reached once the first is written.
+    monkeypatch.setattr(mail_ingest, "HTML_READS", 1)
     read.clear()
-    box.written, box.cancel_after = [], 1
-    with pytest.raises(rules.Cancelled):
+    box.written, box.kept_out, box.cancel_after = [], set(), 1
+    with pytest.raises(rules.Cancelled) as failed:
         asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), file, box.cancelled))
-    assert read == [b"<p>Message 1</p>\n"]
+    assert failed.value.counts.kept == 1 and len(box.written) == 1
+    assert b"<p>Message 1</p>\n" in read and b"<p>Message 4</p>\n" not in read
+
+
+def test_the_threads_ahead_are_read_while_one_is_written_four_reads_at_once(
+    box: _Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archive of messages sent only as HTML is read one extractor call after
+    another: the threads past the one being written are read meanwhile, at most
+    `HTML_READS` reads at once across them, and the threads are written in file order."""
+    running, peak = 0, 0
+
+    async def read_source_file(data: bytes, **_: Any) -> Any:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        marks = hidden_text.HiddenMarks((), True)
+        return extractors.SourceReading(None, data.decode(), marks)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(extractors, "read_source_file", read_source_file)
+    file = _mbox(*(_html(n, ANA, f"Note {n}") for n in range(1, 9)))
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), file, box.cancelled))
+    assert counts.kept == 8 and peak == mail_ingest.HTML_READS
+    assert [w[1].title for w in box.written] == [f"Note {n}" for n in range(1, 9)]
 
 
 def test_a_mail_source_over_its_cap_leaves_the_job_waiting(box: _Box) -> None:
@@ -1382,14 +1411,15 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> _Kept:
     return k
 
 
-def _keep(k: _Kept, *, left: float = 60) -> int:
+def _keep(k: _Kept, *, left: float = 60, relisted: bool = True) -> int:
     """A turn's end of the mirrored source, its lease lapsing `left` seconds past the room
-    an audit's moves keep, after the clock moved five minutes and the worker sent the
-    mailbox's threads again with the list read a minute before."""
+    an audit's moves keep, after the clock moved five minutes and, when `relisted`, the
+    worker sent the mailbox's threads again with the list read a minute before."""
     k.now += timedelta(minutes=5)
-    k.current = dataclasses.replace(
-        k.current, checked_at=(k.now - timedelta(minutes=1)).isoformat()
-    )
+    if relisted:
+        k.current = dataclasses.replace(
+            k.current, checked_at=(k.now - timedelta(minutes=1)).isoformat()
+        )
     turn = turns.Turn(
         src=_source(access=MIRRORED_ACCESS),
         config=None,  # type: ignore[arg-type]
@@ -1470,6 +1500,17 @@ def test_a_turns_end_renews_the_copies_off_the_mailboxs_members_first(
     assert kept.state[rules.UPLOADED_MAILBOXES_KEY][HELP]["members"] == (
         mail_access.members_sha256((ANA,))
     )
+
+
+def test_a_turns_end_that_renews_nothing_leaves_the_sync_state_unwritten(kept: _Kept) -> None:
+    """Fails when a turn's end writes the sync state again with the record it holds: the
+    mailbox's list was read past half the bound, so its copies are read, and each already
+    holds that list, so none is renewed and the record stays as it was."""
+    _uploaded(kept, 1, timedelta(hours=1))
+    kept.current = kept.copies["u0"]
+    before = kept.state
+    assert _keep(kept, relisted=False) == 0 and len(kept.reads) == 1
+    assert kept.state is before
 
 
 def test_a_turns_end_drops_a_mailbox_the_card_no_longer_names_or_with_no_copy_left(

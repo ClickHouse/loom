@@ -44,7 +44,7 @@ import {
   placeFolders,
 } from "../lib/folderUpload";
 import { FailedJob } from "./FailedJob";
-import { AllowPartial, MAIL_FORMAT, MailTargetPicker, mailFields, useMailPick } from "./FileIngest";
+import { AllowPartial, MAIL_FORMAT, MAIL_UPLOAD_WORDS, MailTargetPicker, mailFields, useMailPick } from "./FileIngest";
 import { useFolderPlan } from "./useFolderPlan";
 
 /** Collections read only in part, in words. */
@@ -672,6 +672,9 @@ export function BatchUpload({
   const madePlans = useMemo(() => collectionsMade(plans), [plans]);
   const making = madePlans.filter((p) => !p.existing).length;
   const refused = deep.length > 0 || making > MAX_FOLDERS || badNames.length > 0;
+  // A mailbox is picked from this namespace's mail sources: a mail file that a folder takes
+  // to its collection, where that source is not, waits for another pick.
+  const mailAway = !!mail.choice && asCollections && rows.some((r) => r.folder && r.state !== "skipped" && isMail(r));
   // Where the button says the files go: the place shown, or, for folders that become new
   // top-level collections, those collections.
   const destination =
@@ -818,6 +821,13 @@ export function BatchUpload({
           {mailShown && (
             <MailTargetPicker targets={mail.targets} role={mail.role} value={mail.choice} onChange={mail.pick} />
           )}
+          {mailAway && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={`The mailbox applies only to mail files added to ${place}, and the mail files in folders go to the folders' collections. Pick ${MAIL_UPLOAD_WORDS.own}, or upload those files without their folders.`}
+            />
+          )}
           <AllowPartial checked={allowPartial} onChange={setAllowPartial} />
         </>
       )}
@@ -879,7 +889,9 @@ export function BatchUpload({
                       ? "No file to send: every one is left out or skipped."
                       : refused
                         ? "These folders can't be uploaded as they are: see above."
-                        : null
+                        : mailAway
+                          ? "Pick who the mail threads are for: see above."
+                          : null
             }
           >
             {upload}
