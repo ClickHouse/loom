@@ -56,13 +56,13 @@ SECRET_ROUTE = ("secrets.extra.LOOM_STORAGE_AUTHORITY=postgres",)
 EXTRA_ENV_ROUTE = ("extraEnv[0].name=LOOM_STORAGE_AUTHORITY", "extraEnv[0].value=postgres")
 FILE_ROUTE = ("settingsFile.storage_authority=postgres",)
 AUTHORITY = (ENV_ROUTE, SECRET_ROUTE, EXTRA_ENV_ROUTE, FILE_ROUTE)
-_NEEDS_PG = (
+NEEDS_PG_PREFIX = (
     "contentEmbedder needs the Postgres authority, which content namespaces embed under: set"
     " postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in "
 )
-NEEDS_PG = _NEEDS_PG + "env, extraEnv, secrets.extra or settingsFile"
+NEEDS_PG = NEEDS_PG_PREFIX + "env, extraEnv, secrets.extra or settingsFile"
 # With existingSecret no release Secret renders, so secrets.extra is no route.
-NEEDS_PG_EXISTING_SECRET = _NEEDS_PG + (
+NEEDS_PG_EXISTING_SECRET = NEEDS_PG_PREFIX + (
     "env, extraEnv or settingsFile (the render cannot read secrets.existingSecret, and"
     " secrets.extra reaches no pod beside it)"
 )
