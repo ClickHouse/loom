@@ -465,16 +465,15 @@ class _Doc(NamedTuple):
 
 
 class _Candidate(NamedTuple):
-    """A document grep's narrowing found: its namespace's id, its posting key and its
-    shard."""
+    """A document grep's narrowing found: its namespace's id and its posting key."""
 
     ns_id: int
     key8: int
-    shard: int
 
-    @property
-    def key(self) -> tuple[int, int]:
-        return (self.ns_id, self.key8)
+
+def _posting_shard(e: Entry, key8: int) -> int:
+    """The shard of `e` holding the documents whose posting key is `key8`."""
+    return e.shard_of(content_postings.full_keys(key8)[0])
 
 
 # A page of a grep: its passing documents in key order, and the key the page after it starts
@@ -524,9 +523,9 @@ async def _narrow(
         # A window is full by every row its LIMIT counted, a namespace's not read among them.
         keys = sorted({(int(r["ns_id"]), int(r["doc_key8"])) for r in answered})
         kept = {(int(r["ns_id"]), int(r["doc_key8"])) for r in read.rows(shard)}
-        found = [_Candidate(ns, key8, shard) for ns, key8 in keys if (ns, key8) in kept]
+        found = [_Candidate(ns, key8) for ns, key8 in keys if (ns, key8) in kept]
         windows.append(Window(found, keys[-1] if keys else None, len(answered) >= limit))
-    return domain.merged(windows, lambda c: c.key)
+    return domain.merged(windows, lambda c: c)
 
 
 def _row_key(row: Mapping[str, Any]) -> _Key:
@@ -534,12 +533,10 @@ def _row_key(row: Mapping[str, Any]) -> _Key:
 
 
 class _Sized(NamedTuple):
-    """A passing document a page's sizes statement found: its key, its text's size and the
-    shard that found it."""
+    """A passing document a page's sizes statement found: its key and its text's size."""
 
     key: _Key
     size: int
-    shard: int
 
 
 async def _sizes(
@@ -551,18 +548,23 @@ async def _sizes(
     window, and that cut (None: each shard's were read)."""
     window = settings.knowledge_content_grep_page_documents
     seconds = g.seconds()
-    wanted: dict[int, list[tuple[int, int]]] = {}
+    # Routed by the entry the read passes: a retry after a move reads the new shards.
+    wanted: dict[int, list[int]] = {}
     for c in candidates:
-        wanted.setdefault(c.shard, []).append(c.key)
+        wanted.setdefault(c.ns_id, []).append(c.key8)
 
     async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
-        ns_ids = [e.ns_id for e in held]
         sql, params = store.grep_sizes_sql(
             held[0].org_id,
-            ns_ids,
+            [e.ns_id for e in held],
             g.scope,
             g.check,
-            docs=[k for k in wanted.get(shard, ()) if k[0] in ns_ids],
+            docs=[
+                (e.ns_id, k)
+                for e in held
+                for k in wanted.get(e.ns_id, ())
+                if _posting_shard(e, k) == shard
+            ],
             start=start,
             inclusive=inclusive,
             window=window,
@@ -576,7 +578,7 @@ async def _sizes(
         )
 
     def shards(e: Entry) -> set[int]:
-        return {s for s, keys in wanted.items() if any(k[0] == e.ns_id for k in keys)}
+        return {_posting_shard(e, k) for k in wanted.get(e.ns_id, ())}
 
     read = await store.read_shards(
         g.org, g.resolution, statement, shards=shards if candidates else None
@@ -587,27 +589,29 @@ async def _sizes(
         # The window's end is the statement's, a namespace's not read among its rows.
         last = next((r for r in answered if r["last"]), None)
         full = not candidates and last is not None and int(last["read"]) >= window
-        found = [
-            _Sized(_row_key(r), int(r["size"]), shard) for r in read.rows(shard) if r["passed"]
-        ]
+        found = [_Sized(_row_key(r), int(r["size"])) for r in read.rows(shard) if r["passed"]]
         windows.append(Window(found, None if last is None else _row_key(last), full))
     return domain.merged(windows, lambda d: d.key)
 
 
-async def _texts(g: _Grep, kept: Sequence[_Sized]) -> list[_Doc]:
-    """One text statement a shard whose sizes statement found a document of `kept`: the
-    passing ones in key order, each with its rows."""
+async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
+    """One text statement a shard holding a document of `kept`: the passing ones in key
+    order, each with its rows."""
     if not kept:
         return []
     seconds = g.seconds()
-    by_shard: dict[int, list[_Key]] = {}
-    for d in kept:
-        by_shard.setdefault(d.shard, []).append(d.key)
+    # Routed by the entry the read passes: a retry after a move reads the new shards.
+    by_ns: dict[int, list[bytes]] = {}
+    for ns, doc_key in kept:
+        by_ns.setdefault(ns, []).append(doc_key)
 
     async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
-        ns_ids = [e.ns_id for e in held]
-        keys = [k for k in by_shard.get(shard, ()) if k[0] in ns_ids]
-        sql, params = store.grep_sql(held[0].org_id, ns_ids, g.scope, g.check, keys)
+        keys = [
+            (e.ns_id, k) for e in held for k in by_ns.get(e.ns_id, ()) if e.shard_of(k) == shard
+        ]
+        sql, params = store.grep_sql(
+            held[0].org_id, [e.ns_id for e in held], g.scope, g.check, keys
+        )
         return await hedged(
             shard,
             GREP_KIND,
@@ -615,7 +619,7 @@ async def _texts(g: _Grep, kept: Sequence[_Sized]) -> list[_Doc]:
         )
 
     def shards(e: Entry) -> set[int]:
-        return {s for s, keys in by_shard.items() if any(k[0] == e.ns_id for k in keys)}
+        return {e.shard_of(k) for k in by_ns.get(e.ns_id, ())}
 
     read = await store.read_shards(g.org, g.resolution, statement, shards=shards)
     g.left_out |= set(read.left_out)
@@ -639,7 +643,7 @@ async def _page(
     kept = domain.fitted(sized, lambda d: d.size, settings.knowledge_content_grep_page_chars)
     if len(kept) < len(sized):
         cut = kept[-1].key
-    return await _texts(g, kept), cut
+    return await _texts(g, [d.key for d in kept]), cut
 
 
 async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
@@ -723,7 +727,7 @@ async def _narrowed(
                 # The batch's text did not fit the page: the candidates from the posting key
                 # of the page's last document on.
                 last = (cut[0], content_postings.doc_key8(cut[1]))
-                candidates = [c for c in candidates if c.key >= last]
+                candidates = [c for c in candidates if c >= last]
             done = not candidates and narrowed is None
             yield docs, None if done else cut
             if done:

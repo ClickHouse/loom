@@ -209,7 +209,8 @@ async def test_a_grep_page_holds_the_documents_whose_text_fits(
 ) -> None:
     """Documents longer than a page's text are read one a page, narrowed or not: every
     match once, in key order, across calls that each resume where the last stopped. Their
-    heading lines sit past their last window, which sizes no text."""
+    heading lines sit past their last window, so a page sized by the last window's end
+    would hold several of them."""
     entry = await _namespace(shards, "sr-grep-fit")
     tail = "# Filler heading\n" * 80
     writes = [_chunked(entry, f"plain text {i}\n{tail}", _uri(i)) for i in range(6)]

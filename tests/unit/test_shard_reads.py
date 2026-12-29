@@ -733,6 +733,7 @@ class _Reads:
         self.resolved: list[int] = []
         self.sent: list[tuple[int, str, dict[str, Any], dict[str, Any]]] = []
         self.placed: dict[int, tuple[int, str]] = {}
+        self.on: dict[tuple[int, int], tuple[int, str]] = {}
         self.rows: dict[int, list[dict[str, Any]]] = {}
         self.answer: Answer | None = None
         self.keys = 0
@@ -747,7 +748,7 @@ class _Reads:
             shard = int(client)
             self.sent.append((shard, sql, dict(params), dict(settings)))
             placed = {
-                ns: Placed(ORG, ns, *self.placed.get(ns, (1, "active")), 0, "acme", "")
+                ns: Placed(ORG, ns, *self.placement(shard, ns), 0, "acme", "")
                 for ns in params["ns"]
             }
             if self.answer is not None:
@@ -774,6 +775,11 @@ class _Reads:
         monkeypatch.setattr(content_directory, "search_client", search_client)
         monkeypatch.setattr(app, "_source_keys", source_keys)
         monkeypatch.setattr(app, "_opened", opened)
+
+    def placement(self, shard: int, ns: int) -> tuple[int, str]:
+        """A namespace's generation and state on `shard`: `on`'s for that shard, else
+        `placed`'s, else generation 1, active."""
+        return self.on.get((shard, ns), self.placed.get(ns, (1, "active")))
 
     def statements(self, marker: str) -> list[int]:
         return [shard for shard, sql, _, _ in self.sent if sql.startswith(marker)]
@@ -1129,6 +1135,38 @@ async def test_statements_past_their_time_end_the_call_where_it_can_resume(
     fakes.answer = broken
     with pytest.raises(RuntimeError):
         await app.grep("acme", ["docs"], frozenset({ANA}), "x", limit=10)
+
+
+@pytest.mark.parametrize(
+    ("marker", "later"),
+    [(store.GREP_TERMS, [store.GREP_SIZES, store.GREP]), (store.GREP_SIZES, [store.GREP])],
+)
+async def test_a_namespace_moved_inside_a_grep_page_is_read_on_its_new_shard(
+    monkeypatch: pytest.MonkeyPatch, marker: str, later: list[str]
+) -> None:
+    """The namespace moves from shard 1 to shard 2 once the narrowing, or the sizes
+    statement, has read shard 1: each later statement of the page finds it moved on shard
+    1, resolves it again and reads shard 2."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    docs = {1: [_wide(NS, n, f"a needle in {n}\n") for n in (1, 2)]}
+    statements = _grep_statements(docs)
+
+    def answer(shard: int, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = statements(shard, sql, params)
+        if sql.startswith(marker) and not fakes.on:
+            fakes.entries[0] = _entry("docs", NS, 2, generation=2)
+            fakes.on = {(1, NS): (1, "draining"), (2, NS): (2, "active")}
+            docs[2] = docs.pop(1)
+        return rows
+
+    fakes.answer = answer
+    found = await app.grep("acme", ["docs"], frozenset({ANA}), " needle ", limit=10)
+    assert [f.source_uri for f in found.lines] == ["doc://1", "doc://2"]
+    assert found.after is None and found.coverage == []
+    # Each later statement goes to shard 1, finds the namespace moved, and goes to shard 2.
+    sent = [(_marker(sql), shard) for shard, sql, _, _ in fakes.sent]
+    assert sent[sent.index((marker, 1)) + 1 :] == [(m, s) for m in later for s in (1, 2)]
+    assert len(fakes.resolved) == 1 + len(later)
 
 
 async def test_a_page_keeps_the_documents_whose_text_fits_all_shards_together(
