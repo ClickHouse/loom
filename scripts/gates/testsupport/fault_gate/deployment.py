@@ -51,9 +51,9 @@ from typing import Any, TypeVar
 
 import httpx
 
-from scripts.gates.deployment_moves import S3_ENV, S3_IMAGE
 from scripts.gates.testsupport.fault_gate import cold_reads, schedule
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
+from scripts.gates.testsupport.fault_gate.object_store import S3_ENV, S3_IMAGE
 from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
 from tests.integration._fault_proxy import FaultProxy

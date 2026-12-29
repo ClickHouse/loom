@@ -75,6 +75,10 @@ from scripts.gates.mixed_version import (  # noqa: E402
     clickhouse_options,
     container,
 )
+from scripts.gates.testsupport.fault_gate.object_store import (  # noqa: E402
+    S3_ENV,
+    S3_IMAGE,
+)
 from server.core.moved_away import lite_release  # noqa: E402
 
 JWT_SECRET = "deployment-moves-gate-secret-" + "0" * 32
@@ -100,14 +104,6 @@ VOLUME = {"users": 20, "memories": 1000, "documents": 24}
 # functions of names its own (`--code-files`).
 CODE = {"files": 120}
 CODE_NS = "code"
-# The S3-compatible store the consolidation stages keep originals in, as CI's object-store
-# tests run it.
-S3_IMAGE = "motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde"
-S3_ENV = {
-    "AWS_ACCESS_KEY_ID": "test",
-    "AWS_SECRET_ACCESS_KEY": "test",
-    "AWS_DEFAULT_REGION": "us-east-1",
-}
 
 
 class GateFailed(RuntimeError):
