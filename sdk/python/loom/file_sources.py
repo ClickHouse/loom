@@ -2673,17 +2673,13 @@ class SourceCatalog:
             (first, second),
             self._passage_links,
             recipient_action=recipient_action,
-            evidence=file_passage_pairs.Evidence(self._passage_docs, first | second | observed),
+            evidence=file_passage_pairs.Evidence(
+                self._passage_docs, first | second | observed, observed
+            ),
         )
+        if len(selected) < 2:
+            return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]
-        # Without a link the observation cannot also supply both answers.
-        if len(selected) == 1 and not any(
-            d.layout.code[i] == 1
-            for d in docs
-            for word in (first ^ second) - observed
-            for i in d.positions.get(word, ())
-        ):
-            return ()
         # A repeated subject may be the only reason both questions score.
         for distinct in (first - second, second - first):
             if not any(
