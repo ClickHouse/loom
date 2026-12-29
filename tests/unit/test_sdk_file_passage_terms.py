@@ -156,9 +156,32 @@ def test_an_unsupported_competitor_blocks_the_comparison() -> None:
     assert not docs and not links
 
 
+_LIMITS = [
+    "Exclude the checkout layer.",
+    "Please exclude the worker.",
+    "Please, exclude the worker.",
+    "Leave the checkout out.",
+    "Please leave the checkout layer out.",
+    "Keep the checkout out of the search.",
+    "Never open the second module.",
+    "I do not want the checkout layer.",
+    "Without the checkout layer.",
+    "Ignore the first operation.",
+    "I don't want the second module.",
+    "Exclude the job queue from this.",
+    "The second module should be excluded.",
+    "The second module is off limits.",
+    "No results from the worker.",
+    "You must skip the second module.",
+    "I want the first module and nothing else.",
+    "I am only interested in the second module.",
+]
+
+
 @pytest.mark.parametrize(
     "directive",
-    [
+    _LIMITS
+    + [
         "Answer without opening the ledger.",
         "Work without reading the ledger.",
         "Reply without mentioning the wallet.",
@@ -262,7 +285,8 @@ def test_an_unusable_action_index_does_not_charge_a_reader(ext: str, mixed: bool
 
 @pytest.mark.parametrize(
     "limit",
-    [
+    _LIMITS
+    + [
         "Only the jobs module is in scope.",
         "Leave out the checkout layer.",
         "I only want the first module.",

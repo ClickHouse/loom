@@ -78,7 +78,7 @@ def question(query: str) -> str:
 
 
 _SCOPE = re.compile(
-    r"\b(?:except|exclud(?:e|ing)|ignore|avoid|not|never|omit|skip|compare|versus|"
+    r"\b(?:except|exclud(?:e[ds]?|ing)|ignore|avoid|not|never|omit|skip|compare|versus|"
     r"instead|unless|without|rather than|other than|no|only (?:use|read))\b|n['’]t\b",
     re.I,
 )
@@ -100,22 +100,27 @@ _DIRECTIVE = re.compile(
 
 
 _LIMITED = re.compile(
-    r"(?:^|[.?!;] )(?:please )?(?:only|just|limit|restrict|focus|confine|narrow|"
-    r"stick|stay|leave out|rule out|disregard|skip|omit|ignore|avoid)\b|"
-    r"\b(?:scope|leave out|restrict (?:the )?search|"
-    r"(?:only|just) (?:want|need|request|interested)|"
-    r"only (?:in|on|the|my|our|this|that)|"
+    r"(?:^|[,.?!;] |\bthen )(?:(?:please|can you|could you|you must) )?"
+    r"(?:only|just|limit|restrict|focus|confine|narrow|stick|stay|rule out|disregard|"
+    r"skip|omit|ignore|avoid|never|without)\b|"
+    r"\b(?:scope|exclud(?:e[ds]?|ing)|except (?:for|the)|"
+    r"(?:and|also) (?:skip|omit|ignore|avoid)|(?:do|must|should)(?: not|n['’]t) read|"
+    r"(?:leave|keep|rule)(?: [\w-]+){0,8} out|restrict (?:the )?search|off[ -]limits|"
+    r"nothing else|(?:must|should) be (?:omitted|skipped|ignored)|"
+    r"(?:only|just) (?:want|need|request|interested)|only (?:in|on|the|my|our|this|that)|"
     r"(?:search|inspect|cover|use|read|check|include|want|need|request) (?:just|only)|"
-    r"(?:only|alone)(?=[.?!;,]|$)|"
+    r"(?:only|alone)(?=[.?!;,]|$)|no (?:results|files|matches|code|suggestions)|"
     r"without (?:opening|using|mentioning|checking|searching|reading|inspecting)"
     r" (?:the|this|that|your|my|our|their|an?)|"
-    r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b",
+    r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b|"
+    r"(?:\b(?:not|never)|n['’]t) (?:open|search|check|include|want|need|show|list|"
+    r"look|mention|consider|access|inspect|touch|use)\b",
     re.I,
 )
 
 
 def restricted_report(query: str) -> bool:
-    """The live pair lookup must also respect an explicit limit on the report."""
+    """A live preview must honor the same explicit limits as local ranking."""
     asks = list(_ASK.finditer(query))
     return len(asks) == 2 and bool(_LIMITED.search(query[: asks[0].start(1)].strip()))
 
@@ -130,7 +135,8 @@ def _observed(context: str) -> bool:
     text = re.sub(r"\bused to (?:omit|skip|ignore)\b", "", context, flags=re.I)
     if re.search(r"\b(?:we|i|my|our)\b", text, re.I):
         text = re.sub(
-            r"(?<=\w) without (?=(?:[a-z]+ing (?:it|them)\b|calling (?:my|our)\b|an? [a-z]+\b))",
+            r"(?<=\w) without (?=(?:[a-z]+ing (?:it|them|even)\b|"
+            r"calling (?:my|our)\b|an? [a-z]+\b))",
             " ",
             text,
             flags=re.I,
