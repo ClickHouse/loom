@@ -27704,6 +27704,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
       mixed-version gate does not check this rule.
 
+1088. **`curator.status` says when it did not count the proposal decisions** (no
+      migration, no stored form; one wire field added, `proposals.decided_unavailable`):
+      when the decisions of the last 30 days carry more than 1,000 labels, N counts none
+      of them and answers `decided_unavailable: "too_large"` with `decided_7d`,
+      `accepted_7d`, `rejected_7d`, `accepted_30d` and `rejected_30d` at 0, and the rest
+      of the section as always. N-1 sends no such field. N's dashboard and
+      `loom curator status` read a missing field as counts that were computed, so they
+      show what an N-1 replica answers; N-1's dashboard and SDKs ignore the field, so a
+      tab on N-1's bundle shows the zeros an N replica answers past the bound as counts.
+      Nothing is stored, so a rollback leaves nothing behind.
+      `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py` and
+      `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
