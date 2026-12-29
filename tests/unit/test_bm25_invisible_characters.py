@@ -19,3 +19,9 @@ def test_joined_words_ignore_invisible_characters(char: str) -> None:
     joined = bm25.joined_words(text, min_len=3)
     assert "clickhouse" in joined
     assert set(joined) <= set(bm25.query_tokens(text, min_len=3))
+
+
+def test_zero_width_space_marks_a_thai_word_boundary() -> None:
+    text = "ตา\u200bกลม"
+    assert bm25.query_tokens(text, min_len=3) == ["ตา", "กลม"]
+    assert bm25.joined_words(text, min_len=3) == ["ตา", "กลม"]

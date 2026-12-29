@@ -91,9 +91,16 @@ _WORD_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl"})
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u2060\ufeff"))
 
 
+# A zero-width space can explicitly mark a word boundary in scripts such as Thai.
+_WORD_BREAK = re.compile(rf"(?<={_UNSPACED.pattern})\u200b+(?={_UNSPACED.pattern})")
+
+
 def query_text(text: str) -> str:
     """Remove invisible formatting inside a pasted search term before splitting or stemming."""
-    return (text or "").translate(_INVISIBLE)
+    text = text or ""
+    if "\u200b" in text:
+        text = _WORD_BREAK.sub(" ", text)
+    return text.translate(_INVISIBLE)
 
 
 def is_separator(ch: str) -> bool:
