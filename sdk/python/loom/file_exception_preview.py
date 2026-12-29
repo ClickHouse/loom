@@ -202,6 +202,22 @@ def _writes(handler: ast.ExceptHandler, trace: _Trace) -> bool:
     return False
 
 
+def _member_guard(predicate: ast.Call, field: str) -> bool:
+    if not isinstance(predicate.func, ast.Name) or predicate.keywords:
+        return False
+    args = predicate.args
+    if not (
+        len(args) == 1
+        or (len(args) == 2 and predicate.func.id == "isinstance" and isinstance(args[1], ast.Name))
+    ):
+        return False
+    return (
+        isinstance(args[0], ast.Attribute)
+        and isinstance(args[0].value, ast.Name)
+        and args[0].value.id == field
+    )
+
+
 def _ready(fn: ast.FunctionDef, stop: ast.With, receiver: str, field: str) -> bool:
     """Require a bound receiver and a path that can still pass a value."""
     ready = any(arg.arg == receiver for arg in fn.args.args[1:])
@@ -209,16 +225,28 @@ def _ready(fn: ast.FunctionDef, stop: ast.With, receiver: str, field: str) -> bo
         if step is stop:
             return ready
         match step:
-            case ast.Assign(targets=[ast.Name(id=name)]):
-                ready |= name == receiver
-            case ast.If(test=test, body=[ast.Raise()], orelse=[]):
-                # A guard on an attribute can reject a bad value. A direct test
-                # of the parameter can leave only None for the handler.
-                receivers = {n.value for n in ast.walk(test) if isinstance(n, ast.Attribute)}
-                if any(
-                    isinstance(n, ast.Name) and n.id == field and n not in receivers
-                    for n in ast.walk(test)
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call() as call):
+                # A local may hold the receiver, but never an alias or a
+                # condition derived from the argument being passed.
+                if (
+                    any(
+                        not isinstance(arg, ast.Attribute)
+                        or not isinstance(arg.value, ast.Name)
+                        or arg.value.id != field
+                        for arg in call.args
+                    )
+                    or call.keywords
                 ):
+                    return False
+                ready |= name == receiver
+            case ast.If(
+                test=ast.UnaryOp(op=ast.Not(), operand=ast.Call() as predicate),
+                body=[ast.Raise()],
+                orelse=[],
+            ):
+                # A predicate may reject a bad member of the argument.
+                # An arbitrary early exit may leave only None for the handler.
+                if not _member_guard(predicate, field):
                     return False
             case _:
                 return False

@@ -731,8 +731,8 @@ For a Python exception, the preview may show where an optional argument
 defaults to `None`. When the report names that field on the caught error,
 `inspect_preview` can connect the operation a context manager wraps to the
 handler that fills the field and raises the same exception. It checks the
-indexed call, the import and both source bodies. A second matching caller
-leaves the choice open. This suggestion requires the source texts.
+indexed call, the import and both source bodies. A second matching
+indexed caller leaves the choice open. This check needs the source texts.
 
 Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root

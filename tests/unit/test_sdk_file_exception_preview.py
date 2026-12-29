@@ -218,3 +218,23 @@ async def test_a_guard_on_a_member_can_precede_the_wrapped_call() -> None:
     assert choice.inspect_preview(
         _QUESTION, sources=_source(files), texts=files, expected_commit=_REV
     )[0] == LinkedPair(_WORK, _ERROR, "indexed_call")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "ready = parcel is not None\nif ready:",
+        "item = parcel\nif item is not None:",
+        "if True:",
+        "if not valid(parcel):",
+        "if not valid(parcel.tag, parcel is None):",
+        "if not valid(parcel.tag) or parcel is not None:",
+    ],
+)
+async def test_unknown_guards_may_exclude_every_nonempty_argument(prefix: str) -> None:
+    before = prefix.replace("\n", "\n        ") + "\n            raise ValueError()\n        "
+    files = {**_FILES, _WORK: _TRY.replace("with mark_failure", before + "with mark_failure")}
+    choice = await _preview()
+    assert not choice.inspect_preview(
+        _QUESTION, sources=_source(files), texts=files, expected_commit=_REV
+    )[0]
