@@ -23,11 +23,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import audit_label, label_scope, request_work
+from server.core import audit_label, diagnostics, label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.insights.store.audit import AuditRow
 from server.observability.audit import audit_row
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ORG, TARGET, SHADOW, OTHER = "acme", "c", "c~derived", "d"
 READ_SET, OTHER_SET = 7, 8
@@ -57,6 +58,7 @@ REMOVED = {
     "reach_removed": [REMOVAL],
 }
 PLAIN = {"namespace": TARGET, "memory_key": "plain", "label_set_id": 0, "reach_removed": []}
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 # Scopes of the target: one that reads the set the labelled row carries, one that holds no
 # shadow set, one that leaves out the rows that carry the removal.
@@ -379,6 +381,96 @@ async def test_a_scope_that_cannot_be_loaded_fails_the_read(
     monkeypatch.setattr(label_scope, "_loader", unread)
     with pytest.raises(RuntimeError):
         await audit_label.served(ORG, [_subject(row_labels=[LABEL])])
+
+
+@needs_clickhouse
+async def test_a_count_judges_each_audit_row_as_its_readers_serve_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A statement that counts audit rows reads each row's labels with `LABELS_SQL`, and
+    `served_labels` judges them. Fails when a count would count a row `served` does not
+    serve the reader, or leave out one it does, for any stored subject without an item
+    entry: one with no label, one that only mentions the word, labelled ones, and ones
+    whose labels cannot be read."""
+    subjects = [
+        _subject(k="plain"),
+        _subject(note="row_labels"),
+        _subject(k="plan", row_labels=[LABEL]),
+        _subject(k="old", row_labels=[REMOVED]),
+        _subject(k="two", row_labels=[LABEL, REMOVED]),
+        _subject(k="x", row_labels=[{**LABEL, "label_set_id": OTHER_SET}]),
+        _subject(k="none", row_labels=[]),
+        '{"row_labels": [',
+        json.dumps(["row_labels"]),
+        _subject(row_labels="c~derived"),
+        _subject(row_labels=[{"label_set_id": READ_SET}]),
+        _subject(row_labels=[None]),
+    ]
+    ch = LocalCH(
+        ddl("audit_log"),
+        *(
+            "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+            f" VALUES ('memory.set', '{ORG}', '{TARGET}', 'a', '{subject}', 'r')"
+            for subject in subjects
+        ),
+    )
+    rows = await ch.query_all(
+        f"SELECT subject, {audit_label.LABELS_SQL} AS labels FROM loom.audit_log"
+    )
+    assert sorted(r["subject"] for r in rows) == sorted(subjects)
+    for scope in (READS_SET, NO_SHADOW, HIDES_REMOVAL):
+        _scope(monkeypatch, scope)
+        shown = await audit_label.served_labels(ORG, [r["labels"] for r in rows])
+        served = await audit_label.served(ORG, [r["subject"] for r in rows])
+        assert [r["labels"] in shown for r in rows] == served, scope
+
+
+async def test_a_count_judges_each_label_once_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label is judged once a row, when rows with no label load a scope, or
+    when the judging is public work, which would add the reads of the label scope to the
+    answer's `Server-Timing` only when the count met a labelled row."""
+    private: list[bool] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        private.append(diagnostics.codes_only())
+        return NO_SHADOW
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await audit_label.served_labels(ORG, ["", ""]) == {""}
+    assert private == []
+    label, removed = json.dumps([LABEL]), json.dumps([REMOVED])
+    shown = await audit_label.served_labels(ORG, ["", label, removed, label, "null", '"c"'])
+    assert shown == {"", removed}
+    assert private == [True]
+
+
+@needs_clickhouse
+async def test_a_count_leaves_out_a_row_with_an_item_entry_though_its_reader_is_served_it(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """`served` judges an item entry by the decision the row's own key names, which the
+    label `LABELS_SQL` reads does not carry, so a count leaves out the read of a per-item
+    decision even for a reader `served` admits to it. Fails when `served_labels` counts
+    the label of such a row: it would judge the entry with no decision behind it. Judging
+    a label of an item entry alone loads no label scope."""
+    asked = _scope(monkeypatch, NO_SHADOW)
+    _decisions(monkeypatch, {DECISION_KEY: ITEM})
+    assert json.loads(PER_ITEM_READ)["memory_key"] == DECISION_KEY
+    ch = LocalCH(
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+        f" VALUES ('memory.sensitive_read', '{ORG}', '{COLLECTION}', 'a', '{PER_ITEM_READ}', 'r')",
+    )
+    rows = await ch.query_all(
+        f"SELECT subject, {audit_label.LABELS_SQL} AS labels FROM loom.audit_log"
+    )
+    assert [r["subject"] for r in rows] == [PER_ITEM_READ]
+    assert json.loads(rows[0]["labels"]) == [_entry(ITEM)]
+    assert await audit_label.served(ORG, [PER_ITEM_READ]) == [True]
+    assert await audit_label.served_labels(ORG, [rows[0]["labels"]]) == {""}
+    assert asked == []
 
 
 def test_no_reader_is_served_the_labels() -> None:

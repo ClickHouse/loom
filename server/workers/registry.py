@@ -1699,7 +1699,7 @@ def _first_sentence(text: str | None) -> str:
     head = sentence[: limit - 1]
     if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
         head = head.rsplit(" ", 1)[0]
-    drop = ",;:—-/ "
+    drop = ".,;:—-/ "
     if head.count("`") % 2 and not sentence.count("`") % 2:
         # The cut falls inside a code span: end before it and the bracket around it.
         head, drop = head[: head.rfind("`")], drop + "(["
