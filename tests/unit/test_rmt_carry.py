@@ -815,38 +815,50 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
     assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
-async def test_a_clock_reading_a_stalled_loop_took_late_leaves_the_last_one(
+async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The event loop stood still for a minute between the server's answer and its receipt.
-    The reading would put the server's clock a minute behind, and every carried send's
-    deadline in the past, so the last reading stays and the next refresh measures again. With
-    no earlier reading the late one is used, and is measured again as soon."""
+    """A reading is late by as long as the event loop stood still before it read the answer.
+    One that is a minute late moves an earlier reading nowhere, since every carried send's
+    deadline would then be past. A late first reading is used, and an 8-second one after it,
+    slow as well, replaces it. A slow reading is measured again in seconds, not at once."""
     clock = ManualClock(t=100.0)
     monkeypatch.setattr(rmt_carry.time, "monotonic", clock.monotonic)
-    server, stall = 1_000_000.0, 60.0
+    server, stall, asked = 1_000_000.0, 60.0, 0
 
     class _Clock:
         async def query_one(self, _sql: str) -> dict[str, int]:
+            nonlocal asked
+            asked += 1
             at = server + clock.t
             clock.advance(stall)
             return {"ms": round(at * 1000)}
 
+    def behind() -> float:
+        now = rmt_carry.server_now()
+        assert now is not None
+        return server + clock.t - now
+
     monkeypatch.setattr(rmt_carry, "_server_anchor", None)
     monkeypatch.setattr(rmt_carry, "_skew_at", -math.inf)
     await rmt_carry.measure_server_clock(_Clock())
-    assert rmt_carry.server_now() == server + clock.t - stall
-    stall = 0.0
+    assert (behind(), asked) == (60.0, 1)
+    for stall, left in ((8.0, 8.0), (60.0, 8.0), (0.0, 0.0), (60.0, 0.0)):
+        clock.advance(rmt_carry._SKEW_REFRESH_S + 1)
+        await rmt_carry.measure_server_clock(_Clock())
+        assert behind() == left, stall
+    assert asked == 5
+    # After the slow one the next comes in seconds; a server clock that stepped back is
+    # taken from the first quick reading.
+    stall, server = 0.0, server - 30.0
     await rmt_carry.measure_server_clock(_Clock())
-    assert rmt_carry.server_now() == server + clock.t
-
-    clock.advance(rmt_carry._SKEW_REFRESH_S + 1)
-    stall = 60.0
-    assert await rmt_carry.measured_send_deadline(_Clock()) > server + clock.t
-    assert rmt_carry.server_now() == server + clock.t
-    stall, server = 0.0, server + 1.0
+    assert asked == 5
+    clock.advance(rmt_carry._SLOW_SAMPLE_S + 1)
     await rmt_carry.measure_server_clock(_Clock())
-    assert rmt_carry.server_now() == server + clock.t
+    assert (behind(), asked) == (0.0, 6)
+    clock.advance(rmt_carry._SLOW_SAMPLE_S + 1)
+    await rmt_carry.measure_server_clock(_Clock())
+    assert asked == 6
 
 
 def test_a_host_clock_step_does_not_move_the_servers_clock(
