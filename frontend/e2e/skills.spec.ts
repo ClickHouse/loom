@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, isRecord, mineAs, NAMESPACE, type InstallOptions } from "./fixtures";
+import { installApi, isRecord, mineAs, NAMESPACE, posted, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
 // author returns to, reopens with its text, and is deleted; a draft is saved with a note
@@ -300,13 +300,135 @@ for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
   );
 }
 
+test("the mixed skill count leaves room for the search and filters in a long namespace", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 850 });
+  const namespace = "engineering-production-operations-support";
+  await installApi(page, {
+    claims: [namespace],
+    savedNamespace: namespace,
+    mine: [{ ...mineAs("writer")[0], namespace }],
+  });
+  await installSkills(page);
+  const saved = Array.from({ length: 100 }, (_, i) => ({
+    kind: "team",
+    namespace,
+    name: "note-" + i,
+    description: "Share a note.",
+    state: "published",
+    published_revision: 1,
+    latest_revision: 1,
+    updated_at: DECIDED_AT,
+  }));
+  const built = ["loom", "loom-memory", "loom-code"].map((name) => ({
+    kind: "builtin",
+    namespace: "",
+    name,
+    description: "Read the guide.",
+  }));
+  const all = [...saved, ...built];
+  await page.route("**/v1/skill.list", (route) => {
+    const request = posted(route);
+    if (request.open_draft_only || request.count_only) return route.fallback();
+    const first = Number(request.cursor || 0);
+    const end = first + 50;
+    return route.fulfill({
+      json: {
+        skills: all.slice(first, end),
+        total: all.length,
+        next_cursor: end < all.length ? String(end) : "",
+        coverage: SEARCHED,
+      },
+    });
+  });
+  await page.goto("/skills", { waitUntil: "domcontentloaded" });
+  const toolbar = page.getByRole("search", { name: "Search and filters" });
+  const load = page.getByRole("button", { name: "Load more" });
+  for (const shown of [50, 100]) {
+    await expect(toolbar).toContainText(shown + " of 103 skills");
+    await load.click();
+  }
+  await expect(page.getByRole("button", { name: "Namespace", exact: true })).toContainText(namespace);
+  await expect(toolbar).toContainText("100 saved skills");
+  await expect(toolbar).toContainText("3 built-in skills");
+  await expect(load).toHaveCount(0);
+  for (const width of [375, 340, 320, 730, 768, 782, 846, 940, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(toolbar.locator("input")).toHaveAttribute(
+      "placeholder",
+      width < 680 ? "Search skills" : "Search skills by name or description",
+    );
+    const filters = page.getByRole("group", { name: "Skill filters" });
+    await expect(filters).toBeVisible();
+    await expect.poll(() => filters.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect
+      .poll(
+        async () =>
+          toolbar.evaluate((el) => {
+            const count = el.querySelector('[aria-live="polite"]')?.getBoundingClientRect();
+            const controls = el.firstElementChild;
+            const input = el.querySelector("input");
+            const ctx = document.createElement("canvas").getContext("2d");
+            if (!count || !controls || !input || !ctx) return false;
+            const style = getComputedStyle(input);
+            ctx.font = style.fontSize + " " + style.fontFamily;
+            const pixels = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            if (ctx.measureText(input.placeholder).width > pixels + 1) return false;
+            const bar = el.getBoundingClientRect();
+            const bounds = controls.getBoundingClientRect();
+            if (bounds.top < bar.top - 1 || bounds.bottom > bar.bottom + 1) return false;
+            return (
+              count.bottom <= el.getBoundingClientRect().bottom + 1 &&
+              count.right <= window.innerWidth &&
+              controls.getBoundingClientRect().left + controls.scrollWidth + 8 <= count.left &&
+              document.documentElement.scrollWidth <= window.innerWidth
+            );
+          }),
+        { message: "Count has its own space at " + width + "px" },
+      )
+      .toBe(true);
+  }
+});
+
+test("a partial skill search keeps keyboard focus on its filter when the results change", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await installApi(page);
+  await installSkills(page);
+  await page.route("**/v1/skill.list", (route) => {
+    const body = posted(route);
+    if (body.namespace_scope !== "all_mine" || body.count_only) return route.fallback();
+    const namespaces_more = body.open_draft_only ? 2 : 1;
+    return route.fulfill({
+      json: {
+        skills: [],
+        total: 0,
+        next_cursor: "",
+        coverage: {
+          legs: [{ leg: "skills", state: "partial", reason: "fanout_limit", namespaces_more }],
+          summary: "Searched skills partly.",
+        },
+      },
+    });
+  });
+  await page.goto("/skills");
+  await page.getByRole("button", { name: "Namespace", exact: true }).click();
+  await page.locator('[cui-select-item][data-value="all_mine"]').click();
+  await expect(page.getByText("1 of your namespaces is not shown")).toBeVisible();
+  const filter = page.getByRole("checkbox", { name: "Has draft" });
+  await filter.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByText("2 of your namespaces are not shown")).toBeVisible();
+  await expect(filter).toBeChecked();
+  await expect(filter).toBeFocused();
+});
+
 test("a new skill is saved as a draft, reopened and deleted", async ({ page }) => {
   await installApi(page);
   const calls = await installSkills(page);
   await page.goto("/skills", { waitUntil: "domcontentloaded" });
 
-  // No namespace holds a skill yet: the empty state offers the one New skill.
-  await expect(page.getByText("No skills yet")).toBeVisible();
+  // The server includes one built-in skill and this namespace has none of its own.
+  await expect(page.getByText("1 built-in skill", { exact: true })).toBeVisible();
+  await expect(page.getByText("No skills saved in this namespace")).toBeVisible();
   await page.getByRole("button", { name: "New skill" }).click();
   const editor = page.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
@@ -360,7 +482,7 @@ test("a new skill is saved as a draft, reopened and deleted", async ({ page }) =
   await confirm.getByRole("button", { name: "Done" }).click();
 
   // Back on the list, which no longer holds it.
-  await expect(page.getByText("No skills yet")).toBeVisible();
+  await expect(page.getByText("No skills saved in this namespace")).toBeVisible();
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toHaveCount(0);
 });
 

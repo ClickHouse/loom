@@ -4100,8 +4100,9 @@ class KnowledgeSettings(BaseModel):
     # the candidate statement's wall time is measured by thread count.
     content_candidate_threads: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
     # Candidates past the page a content search's head check reads in the same round, which
-    # replace in order the page's candidates it refuses
-    # (docs/architecture/content-shards.md#a-content-search).
+    # replace in order the page's candidates it refuses; also the glossary-only candidates
+    # past the page's quarter that completion and fusion keep, to replace those the page
+    # drops (docs/architecture/content-shards.md#a-content-search).
     content_page_margin: Annotated[int, LIVE] = Field(default=20, ge=0, le=1000)
     # Candidates of the fused list a refill round's head check reads, once the margin's
     # passing candidates run out.
@@ -4129,6 +4130,16 @@ class KnowledgeSettings(BaseModel):
     # search started may be for a search to join it; an older one may have stalled, so the
     # search sends its own (docs/architecture/content-shards.md#a-content-search).
     content_shared_read_budgets: Annotated[float, LIVE] = Field(default=4.0, ge=1, le=100)
+    # Whether a content search runs the glossary leg when its request sends no `glossary`
+    # (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched
+    # governed definition's other names as its term's words in its lexical leg; off, only a
+    # request that sends `glossary: true` does. On: on a measured corpus the leg raised alias
+    # recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82).
+    content_search_glossary: Annotated[bool, LIVE] = True
+    # The most of a matched definition's other names a content search's lexical leg looks
+    # for, the first in the definition's order: each reads its words' postings ranges on
+    # every shard in scope.
+    content_glossary_names_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=64)
     # Share of content searches a process samples for the recall check, chosen by request id
     # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
     # searches a shard a day at the design's search rate, about 2x10^5 shard statements a
@@ -4330,6 +4341,24 @@ class KnowledgeSettings(BaseModel):
     # How many of each leg's best a content search fuses by reciprocal rank, whatever the
     # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
     knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Heads one `knowledge.list` statement reads on a content shard, in key order from its
+    # cursor, before it answers: a page whose heads the caller cannot read answers short,
+    # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_list_scan_heads: Annotated[int, LIVE] = Field(default=5000, ge=1, le=100_000)
+    # Documents grep's narrowing statement finds on one content shard before the pages read
+    # their text; a grep that reads past them narrows again from the last
+    # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_candidates: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Documents one page of a content grep sizes on each shard, or candidates of its
+    # narrowing, before it reads the text of those that fit the page
+    # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_documents: Annotated[int, LIVE] = Field(default=64, ge=1, le=1000)
+    # Characters of text one page of a content grep holds, all shards together: a page keeps
+    # its documents in key order while their text, sized before any is read, fits, and at
+    # least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_chars: Annotated[int, LIVE] = Field(
+        default=16 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024
+    )
     # The share of a search scope a caller can read below which the lexical leg reads more
     # postings a term: this share over the caller's times as many, at most
     # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
@@ -12221,6 +12250,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "content": a document of a content namespace read from its shard: one keyed statement
+    # for its head check and its served version's segments, and one Postgres statement for
+    # its source key (docs/architecture/content-shards.md#get-list-and-grep). The warm p99
+    # target with its segments cached, not measured.
     # "discussion": a meeting or chat document read without `include_turns`. Once its row
     # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
     # sequential consistency, so on a replicated store a second Keeper round trip (about
@@ -12285,6 +12318,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # paged read, and a read of an item no link can name, walk nothing and are priced as
     # the links read they are. Not measured.
     "knowledge.get": {
+        "content": 80,
         "discussion": 50,
         "turns": 60,
         "persons": 700,

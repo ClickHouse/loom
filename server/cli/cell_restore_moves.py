@@ -35,7 +35,7 @@ from server.cli import cell_move_fence as fence
 from server.cli import cell_move_remove as remove
 from server.cli.cell_restore_pg import NotRestored
 from server.core import cell_triggers, ch_names
-from server.router.moves import BACKUP_AFTER_FLIP_S, RESTORE, SETTLED_MAX
+from server.router.moves import BACKUP_AFTER_FLIP_S, RESTORE, SETTLED_MAX, recover_command
 from server.settings import settings
 
 # The rows a finished move may leave other than `held`, or a move's columns on any row.
@@ -53,8 +53,8 @@ _ROWS = (
 def recover_hint(move: dict[str, Any]) -> str:
     org = move["org"]
     return (
-        f"a move of org {org!r} names this cell: its row here is sealed until `loom cell "
-        f"move recover --org {org} --to {move['to_cell']}` ends the move"
+        f"a move of org {org!r} names this cell: its row here is sealed until "
+        f"`{recover_command(org, move['to_cell'])}` ends the move"
     )
 
 
