@@ -2528,7 +2528,7 @@ async def test_a_resolve_that_fails_after_publication_is_retried_by_the_next_acc
     org = unique_org("corrf")
     cid, sha, report = await _reported_in_process(monkeypatch, org)
     _as(monkeypatch, org, "bob", Role.ADMIN)
-    update = corrections_tests.reports_app.handle_knowledge_reports_update
+    update = corrections_tests.reports_app.updated_report
     failed: list[str] = []
 
     async def fails_once(input: KnowledgeReportsUpdateInput) -> Any:
@@ -2537,9 +2537,7 @@ async def test_a_resolve_that_fails_after_publication_is_retried_by_the_next_acc
             raise ConnectionError("the store did not answer")
         return await update(input)
 
-    monkeypatch.setattr(
-        corrections_tests.reports_app, "handle_knowledge_reports_update", fails_once
-    )
+    monkeypatch.setattr(corrections_tests.reports_app, "updated_report", fails_once)
     first = await _apply(org, cid, sha)
     assert failed == [report]
     (outcome,) = first.outcomes
@@ -2574,14 +2572,14 @@ async def test_an_accept_killed_after_the_resolve_reads_the_report_as_resolved(
     org = unique_org("corrl")
     cid, sha, report = await _reported_in_process(monkeypatch, org)
     _as(monkeypatch, org, "bob", Role.ADMIN)
-    update = corrections_tests.reports_app.handle_knowledge_reports_update
+    update = corrections_tests.reports_app.updated_report
     resolves: list[str] = []
 
     async def counted(input: KnowledgeReportsUpdateInput) -> Any:
         resolves.append(input.report_id)
         return await update(input)
 
-    monkeypatch.setattr(corrections_tests.reports_app, "handle_knowledge_reports_update", counted)
+    monkeypatch.setattr(corrections_tests.reports_app, "updated_report", counted)
     store = corrections_app.write_version
     dropped: list[int] = []
 
