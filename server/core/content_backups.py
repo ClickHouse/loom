@@ -11,6 +11,9 @@ to its full backup. A full backup and the increments on it are deleted once the 
 one is a window old: that one's chain restores any time in the window from then on, so a
 chain is kept up to two windows, 14 days by default. ClickHouse writes a backup's
 `.backup` file last, so a backup without it is still running or failed.
+
+A restore replays the batch logs from an hour before its backup started, so the logs must
+reach back past the oldest backup the window needs (`window_refusal`).
 """
 
 from __future__ import annotations
@@ -29,10 +32,19 @@ _NAME: Final = re.compile(r"^(\d{8}T\d{6})Z-(full|incr)$")
 # optional port and a path of plain segments.
 _URL: Final = re.compile(r"^(https?)://([A-Za-z0-9.-]+(?::\d{1,5})?)((?:/[A-Za-z0-9._~-]+)*)/?$")
 # An AWS host: `<bucket>.s3[.<region>].amazonaws.com` names its bucket, `s3[.<region>]...`
-# leaves it to the path.
+# leaves it to the path, and `s3-<region>` is the older spelling of `s3.<region>`.
 _AWS: Final = re.compile(
-    r"^(?:(?P<bucket>[a-z0-9][a-z0-9.-]*)\.)?s3(?:[.-](?P<region>[a-z0-9-]+))?\.amazonaws\.com$"
+    r"^(?:(?P<bucket>[a-z0-9][a-z0-9.-]*)\.)?s3"
+    r"(?:[.-](?P<region>[a-z]{2}(?:-[a-z]+)+-\d+))?\.amazonaws\.com$"
 )
+# Any other AWS host (dual-stack, FIPS, transfer acceleration, the China regions) is
+# refused: its bucket and endpoint would be read wrong.
+_AWS_DOMAIN: Final = re.compile(r"(?:^|\.)amazonaws\.com(?:\.cn)?$")
+# The days a batch log row is kept at least, the TTL of `loom.content_batch_logs`.
+BATCH_LOG_DAYS: Final = 9  # not a setting: the table's schema holds it
+# What a restore's replay reads past the oldest backup the window needs and its interval:
+# the hour a look can start that backup late by, and the hour before its start.
+_REPLAY_MARGIN: Final = timedelta(hours=2)
 
 
 @dataclass(frozen=True)
@@ -63,7 +75,12 @@ def destination(url: str) -> Destination:
         raise ValueError("a content backup destination is an http(s) URL of a bucket prefix")
     scheme, host, path = m.groups()
     segments = [s for s in path.split("/") if s]
-    aws = _AWS.fullmatch(host)
+    aws = _AWS.fullmatch(host.lower())
+    if aws is None and _AWS_DOMAIN.search(host.partition(":")[0].lower()):
+        raise ValueError(
+            "an AWS destination is https://<bucket>.s3.<region>.amazonaws.com/<prefix> or "
+            "https://s3.<region>.amazonaws.com/<bucket>/<prefix>"
+        )
     endpoint = "" if aws else f"{scheme}://{host}"
     region = (aws["region"] or "") if aws else ""
     if aws and aws["bucket"]:
@@ -158,15 +175,39 @@ def schedule_refusal(
 ) -> str | None:
     """Why a ClickHouse Cloud service's backup configuration cannot hold a window of
     restorable backups, or None: it backs up less often than `every`, or keeps a backup
-    less than `window`."""
+    less than its period and `window` together."""
     if period_hours * 3600 > every.total_seconds():
         return (
             f"backs up every {period_hours:g} h, less often than content_backup_hours "
             f"({every.total_seconds() / 3600:g} h)"
         )
-    if retention_hours * 3600 < window.total_seconds():
+    # Its oldest backup is up to a period younger than its retention, and a backup at or
+    # before the window's start must be kept.
+    needed_hours = period_hours + window.total_seconds() / 3600
+    if retention_hours < needed_hours:
         return (
-            f"keeps its backups {retention_hours:g} h, less than content_backup_window_days "
-            f"({window.days} days)"
+            f"keeps its backups {retention_hours:g} h, less than its period and "
+            f"content_backup_window_days together ({needed_hours:g} h)"
         )
     return None
+
+
+def window_refusal(*, every: timedelta, window: timedelta) -> str | None:
+    """Why the batch logs cannot replay onto the oldest backup the window needs, or None:
+    that backup started up to a window, an interval and the look's hour ago, and the replay
+    reads from an hour before it."""
+    reach = window + every + _REPLAY_MARGIN
+    if reach <= timedelta(days=BATCH_LOG_DAYS):
+        return None
+    hours = reach.total_seconds() / 3600
+    return (
+        f"a restore from the oldest backup the window needs replays batch logs {hours:g} h "
+        f"old, and they are kept {BATCH_LOG_DAYS} days"
+    )
+
+
+def overdue(backups: Sequence[Backup], now: datetime, every: timedelta) -> bool:
+    """Whether a shard's newest complete backup started more than two intervals before
+    `now`, or it has none: its schedule missed a backup, or one failed or ran that long."""
+    done = [b.started_at for b in backups if b.complete]
+    return not done or now - max(done) > 2 * every

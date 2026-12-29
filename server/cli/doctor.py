@@ -2216,8 +2216,9 @@ _CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read,
 
 def _content_backups_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_backups` line: what keeps a content
-    warehouse from a window of restorable backups, as the boot refuses it
-    (`content_backups.findings`); nothing under ClickHouse-only."""
+    warehouse from a window of restorable backups (`content_backups.findings`): what the
+    boot refuses, a Cloud configuration that falls short and a shard with no recent
+    complete backup; nothing under ClickHouse-only."""
     import asyncio
 
     from server.core import pg
@@ -2240,7 +2241,10 @@ def _content_backups_checks() -> list[tuple[str, str, str]]:
         return [("content_backups", WARN, f"not checked: {why}")]
     if not found:
         return [("content_backups", PASS, "every content warehouse holds a backup window")]
-    return [("content_backups", FAIL if grade == "FAIL" else WARN, text) for grade, text in found]
+    return [
+        ("content_backups", FAIL if grade == content_backups.FAIL else WARN, text)
+        for grade, text in found
+    ]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

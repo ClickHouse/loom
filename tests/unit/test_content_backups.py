@@ -14,9 +14,11 @@ import base64
 import contextlib
 import logging
 import re
+import threading
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -26,12 +28,12 @@ from server import boot
 from server.cli import doctor
 from server.clients import clickhouse_cloud
 from server.core import content_backups as backups
-from server.core import content_directory, leases, pg
+from server.core import content_directory, leases, object_store, pg
 from server.core.content_backups import Backup, Destination
 from server.core.content_directory import Shard, Warehouse
 from server.knowledge.app import content_backups as app
-from server.knowledge.app import model_switch
 from server.knowledge.store import content_backups as store
+from server.knowledge.workers import content_backups as worker
 from server.settings import settings
 from server.settings.catalog import KnowledgeSettings
 from server.workers import pass_context
@@ -68,6 +70,7 @@ def _plan(found: list[Backup], running: tuple[str, ...] = (), now: datetime = NO
             "loom/backups",
         ),
         ("https://bkt.s3-us-west-2.amazonaws.com/p", "", "us-west-2", "bkt", "p"),
+        ("https://bkt.s3.us-gov-west-1.amazonaws.com/p", "", "us-gov-west-1", "bkt", "p"),
         ("https://bkt.s3.amazonaws.com/", "", "", "bkt", ""),
         ("https://s3.us-east-2.amazonaws.com/bkt/pre/fix", "", "us-east-2", "bkt", "pre/fix"),
         ("http://store.internal:9000/bkt/a/b/", "http://store.internal:9000", "", "bkt", "a/b"),
@@ -99,6 +102,13 @@ def test_a_destination_names_its_bucket_prefix_and_endpoint(
         "https://store.internal/bkt/it's",
         "https://store.internal/bkt//p",
         "https://user@store.internal/bkt",
+        # AWS hosts whose bucket and endpoint the destination would read wrong.
+        "https://bkt.s3.dualstack.us-east-1.amazonaws.com/p",
+        "https://bkt.s3-fips.us-east-1.amazonaws.com/p",
+        "https://bkt.s3-accelerate.amazonaws.com/p",
+        "https://bkt.s3.cn-north-1.amazonaws.com.cn/p",
+        "https://s3.dualstack.us-east-1.amazonaws.com/bkt/p",
+        "https://bkt.s3.amazonaws.com:8443/p",
     ],
 )
 def test_a_destination_that_is_no_bucket_url_is_refused(url: str) -> None:
@@ -140,6 +150,32 @@ def test_the_settings_take_a_destination_and_a_key() -> None:
     )
     assert taken.content_backup_destination == "https://bkt.s3.amazonaws.com/p"
     assert KnowledgeSettings().content_backup_destination == ""
+
+
+def test_the_settings_refuse_a_window_the_batch_logs_cannot_replay() -> None:
+    """The oldest backup the window needs started up to a window, an interval and the
+    look's hour ago, and the replay reads from an hour before it: all within the 9 days
+    the batch logs are kept."""
+    assert backups.window_refusal(every=EVERY, window=WINDOW) is None
+    assert backups.window_refusal(every=HOUR, window=8 * DAY) is None
+    assert backups.window_refusal(every=EVERY, window=8 * DAY) == (
+        "a restore from the oldest backup the window needs replays batch logs 218 h old, "
+        "and they are kept 9 days"
+    )
+    with pytest.raises(ValueError, match="LOOM_CONTENT_BACKUP_WINDOW_DAYS: a restore"):
+        KnowledgeSettings(content_backup_window_days=8)
+    assert KnowledgeSettings(content_backup_window_days=8, content_backup_hours=22)
+    with pytest.raises(ValueError):
+        KnowledgeSettings(content_backup_window_days=9, content_backup_hours=1)
+
+
+def test_the_batch_logs_are_kept_as_long_as_the_window_check_counts() -> None:
+    """The TTL the schema gives `loom.content_batch_logs` is the one `window_refusal`
+    counts with."""
+    schema = (Path(__file__).parents[2] / "schemas" / "schema.sql").read_text()
+    table = schema[schema.index("CREATE TABLE IF NOT EXISTS loom.content_batch_logs") :]
+    ttl = re.search(r"\nTTL toDateTime\(written_at\) \+ toIntervalDay\((\d+)\)", table)
+    assert ttl is not None and int(ttl[1]) == backups.BATCH_LOG_DAYS
 
 
 # -- names and start times ---------------------------------------------------------------
@@ -240,7 +276,8 @@ def test_hourly_looks_keep_every_time_in_the_window_restorable(
 ) -> None:
     """Hourly looks over five windows, each backup complete within the hour: every kept
     increment's chain runs back to a full backup, a backup started at or before the
-    window's start is kept, and no backup is kept past two windows and an interval."""
+    window's start is kept, no older than a window, an interval and the look's hour, and no
+    backup is kept past two windows and an interval."""
     every, window = timedelta(hours=every_hours), timedelta(days=window_days)
     start = datetime(2026, 1, 1, tzinfo=UTC)
     kept: dict[str, Backup] = {}
@@ -262,6 +299,9 @@ def test_hourly_looks_keep_every_time_in_the_window_restorable(
         oldest = min(b.started_at for b in kept.values())
         if now - start >= window:
             assert oldest <= now - window
+            # The backup a restore at the window's start replays from.
+            needed = max(b.started_at for b in kept.values() if b.started_at <= now - window)
+            assert now - needed <= window + every + HOUR
         assert now - oldest <= 2 * window + every
         now += HOUR
 
@@ -270,12 +310,40 @@ def test_a_cloud_schedule_holds_the_window_or_is_refused() -> None:
     def refusal(period: float, retention: float) -> str | None:
         return backups.schedule_refusal(period, retention, every=EVERY, window=WINDOW)
 
-    assert refusal(24, 168) is None
+    assert refusal(24, 192) is None
     assert refusal(12, 336) is None
     assert refusal(48, 336) == ("backs up every 48 h, less often than content_backup_hours (24 h)")
-    assert refusal(24, 72) == (
-        "keeps its backups 72 h, less than content_backup_window_days (7 days)"
+    assert refusal(24, 191) == (
+        "keeps its backups 191 h, less than its period and content_backup_window_days "
+        "together (192 h)"
     )
+
+
+@pytest.mark.parametrize("period_hours", [1, 12, 24])
+def test_a_cloud_retention_the_check_takes_keeps_a_backup_at_the_windows_start(
+    period_hours: int,
+) -> None:
+    """A service that backs up every period and keeps each backup for its retention holds a
+    backup at or before the window's start at every hour exactly when the check takes it."""
+    period = timedelta(hours=period_hours)
+
+    def always_holds(retention: timedelta) -> bool:
+        epoch = datetime(2026, 1, 1, tzinfo=UTC)
+        now = epoch + retention + WINDOW
+        taken = [epoch + k * period for k in range(int((now - epoch) / period) + 3)]
+        # Hourly over two periods: the backups' ages repeat with the period.
+        for _ in range(2 * period_hours + 1):
+            kept = [t for t in taken if t <= now and now - t < retention]
+            if not any(t <= now - WINDOW for t in kept):
+                return False
+            now += HOUR
+        return True
+
+    hours = (period + WINDOW).total_seconds() / 3600
+    assert backups.schedule_refusal(period_hours, hours, every=EVERY, window=WINDOW) is None
+    assert always_holds(period + WINDOW)
+    assert backups.schedule_refusal(period_hours, hours - 1, every=EVERY, window=WINDOW)
+    assert not always_holds(period + WINDOW - HOUR)
 
 
 # -- the destination's listing and deletion ----------------------------------------------
@@ -318,6 +386,7 @@ class _Bucket:
         return answer
 
     def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        self.calls.append(("head", Key))
         if self.unreadable:
             raise PermissionError("denied")
         if Key not in self.objects:
@@ -360,6 +429,8 @@ def bucket(monkeypatch: pytest.MonkeyPatch) -> _Bucket:
 
     def client_at(endpoint: str, region: str) -> _Bucket:
         assert (endpoint, region) == ("", "eu-west-1")
+        # Its first build imports boto3 and walks the credential chain: never on the loop.
+        assert threading.current_thread() is not threading.main_thread()
         return found
 
     monkeypatch.setattr(store.object_store, "client_at", client_at)
@@ -382,6 +453,11 @@ async def test_the_listing_gives_the_shards_backups_alone_with_their_start(
         ("list", "2"),
         ("list", "3"),
     ]
+    # Only a backup's completeness is read, never a directory of another name's.
+    assert [c[1] for c in bucket.calls if c[0] == "head"] == [
+        f"loom/backups/0/5/{name}/.backup"
+        for name in ("20260520T000000Z-full", "20260521T000000Z-incr", "20260522T000000Z-incr")
+    ]
     assert await store.listed(DEST, backups.shard_path(0, 6)) == []
 
 
@@ -394,9 +470,9 @@ async def test_a_completeness_read_that_fails_fails_the_listing(bucket: _Bucket)
 async def test_a_deletion_takes_the_backup_file_first(
     bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(store, "_PAGE", 1)
+    monkeypatch.setattr(object_store, "DELETE_BATCH", 1)
     path = f"{backups.shard_path(0, 5)}/20260520T000000Z-full"
-    assert await store.delete(DEST, path) == 1
+    await store.delete(DEST, path)
     prefix = f"loom/backups/{path}/"
     assert [c for c in bucket.calls if c[0] == "delete"] == [
         ("delete", prefix + ".backup"),
@@ -424,32 +500,55 @@ async def test_an_object_the_store_keeps_fails_the_deletion(bucket: _Bucket) -> 
 @dataclass
 class _ShardClient:
     names: list[str] = field(default_factory=list)
+    newest: dict[str, str] | None = None
     sent: list[tuple[str, Any]] = field(default_factory=list)
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.sent.append((sql, params))
         return [{"name": n} for n in self.names]
 
-    async def query_one(self, sql: str) -> dict[str, Any]:
-        self.sent.append((sql, None))
-        return {"now": NOW.replace(tzinfo=None)}
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        self.sent.append((sql, params))
+        return self.newest if "backup_newest" in sql else {"now": NOW.replace(tzinfo=None)}
 
     async def execute(self, sql: str) -> None:
         self.sent.append((sql, None))
 
 
-async def test_the_running_backups_are_named_by_their_directory() -> None:
-    under = f"{DEST.url}/0/5/"
+async def test_the_running_backups_are_named_by_their_path_under_the_destination() -> None:
+    under = f"{DEST.url}/"
     c: Any = _ShardClient(
         names=[
-            f"S3('{under}20260601T110000Z-incr/')",
-            f"S3('{under}20260601T100000Z-full/', '[HIDDEN]', '[HIDDEN]')",
+            f"S3('{under}0/5/20260601T110000Z-incr/')",
+            f"S3('{under}0/7/20260601T100000Z-full/', '[HIDDEN]', '[HIDDEN]')",
         ]
     )
-    assert await store.running(c, under) == {"20260601T110000Z-incr", "20260601T100000Z-full"}
+    assert await store.running(c, under) == {
+        "0/5/20260601T110000Z-incr",
+        "0/7/20260601T100000Z-full",
+    }
     sql, params = c.sent[0]
     assert "status = 'CREATING_BACKUP'" in sql and params == {"under": under}
     assert await store.now(c) == NOW
+
+
+async def test_the_newest_backup_reads_its_status_and_error() -> None:
+    under = f"{DEST.url}/0/5/"
+    c: Any = _ShardClient(
+        newest={
+            "name": f"S3('{under}20260601T110000Z-full/')",
+            "status": "BACKUP_FAILED",
+            "error": "Code: 497. DB::Exception: ACCESS_DENIED",
+        }
+    )
+    assert await store.newest(c, under) == store.Taken(
+        "20260601T110000Z-full", "BACKUP_FAILED", "Code: 497. DB::Exception: ACCESS_DENIED"
+    )
+    sql, params = c.sent[0]
+    # A restore from the destination names its backup the same way: its row is left out.
+    assert "'BACKUP_FAILED'" in sql and "RESTOR" not in sql and params == {"under": under}
+    assert "ORDER BY start_time DESC LIMIT 1" in sql
+    assert await store.newest(_ShardClient(), under) is None  # type: ignore[arg-type]
 
 
 def test_a_backup_statement_names_its_database_target_id_and_base() -> None:
@@ -470,17 +569,19 @@ def test_a_backup_statement_names_its_database_target_id_and_base() -> None:
 
 @dataclass
 class _Look:
-    """The store a pass sees: each shard's listing, the backups running, the deletions and
-    the backups started."""
+    """The store a pass sees: each shard's listing, the backups running on the warehouse's
+    one writer service, each shard's newest backup there, the deletions and the backups
+    started."""
 
     listings: dict[str, list[Backup]] = field(default_factory=dict)
-    running: dict[str, set[str]] = field(default_factory=dict)
+    running: set[str] = field(default_factory=set)
+    newest: dict[str, store.Taken] = field(default_factory=dict)
     started: list[tuple[str, str, str | None, str]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     leases: list[str] = field(default_factory=list)
     busy: set[str] = field(default_factory=set)
     broken: set[str] = field(default_factory=set)
-    failures: list[str] = field(default_factory=list)
+    failures: list[tuple[str, str]] = field(default_factory=list)
     idle: int = 0
 
 
@@ -490,7 +591,7 @@ def _registry(shards: dict[int, str], warehouses: dict[str, str]) -> content_dir
         0.0,
         {n: Shard(n, "pooled", "", w, f"shard_{n}", "active", 1 << 40) for n, w in shards.items()},
         {
-            w: Warehouse(w, "writer:9440", "search:9440", (1, 1), cloud)
+            w: Warehouse(w, f"{w}-writer:9440", f"{w}-search:9440", (1, 1), cloud)
             for w, cloud in warehouses.items()
         },
     )
@@ -505,7 +606,8 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
         return shard_registry
 
     async def writer_client(shard: int) -> str:
-        return f"client-{shard}"
+        # The shards of one warehouse share its writer service.
+        return shard_registry.warehouses[shard_registry.shards[shard].warehouse].writer
 
     @contextlib.asynccontextmanager
     async def cluster_lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
@@ -516,8 +618,11 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
         yield
 
     async def running(c: str, under: str) -> set[str]:
-        assert under == f"{DEST.url}/0/{c.removeprefix('client-')}/"
-        return seen.running.get(c, set())
+        assert (c, under) == ("ours-writer:9440", f"{DEST.url}/")
+        return set(seen.running)
+
+    async def newest(c: str, under: str) -> store.Taken | None:
+        return seen.newest.get(under.removeprefix(f"{DEST.url}/").rstrip("/"))
 
     async def listed(dest: Destination, path: str) -> list[Backup]:
         assert dest == DEST
@@ -530,13 +635,14 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
 
     async def start(c: str, database: str, target: str, base: str | None, backup_id: str) -> None:
         seen.started.append((database, target, base, backup_id))
+        # The service runs it from now on.
+        seen.running.add(target.removeprefix(f"S3('{DEST.url}/").removesuffix("/')"))
 
-    async def delete(dest: Destination, path: str) -> int:
+    async def delete(dest: Destination, path: str) -> None:
         seen.deleted.append(path)
-        return 1
 
     def note_failure(e: BaseException, what: str = "") -> None:
-        seen.failures.append(what)
+        seen.failures.append((what, str(e)))
 
     def mark_idle() -> None:
         seen.idle += 1
@@ -546,6 +652,7 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
     for name, fake in (
         ("running", running),
+        ("newest", newest),
         ("listed", listed),
         ("now", now),
         ("start", start),
@@ -557,6 +664,7 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
     monkeypatch.setattr(settings, "content_backup_destination", DEST.url)
     monkeypatch.setattr(settings, "content_backup_hours", 24)
     monkeypatch.setattr(settings, "content_backup_window_days", 7)
+    monkeypatch.setattr(settings, "content_backup_concurrency", 2)
     monkeypatch.setattr(settings, "cell_number", 0)
     return seen
 
@@ -566,7 +674,7 @@ async def test_a_pass_backs_up_each_shard_loom_backs_up_under_its_lease(look: _L
     failed = _backup(DAY, full=False, complete=False)
     look.listings["0/3"] = [full, failed]
     result = await app.run()
-    assert result.as_dict() == {"shards": 2, "started": 2, "deleted": 1, "busy": 0}
+    assert result == app.Result(shards=2, started=2, deleted=1)
     # Shard 2's warehouse is backed up by its ClickHouse Cloud service.
     assert look.leases == ["content-backup:1", "content-backup:3"]
     take_full = backups.backup_name(NOW, full=True)
@@ -581,14 +689,14 @@ async def test_a_pass_backs_up_each_shard_loom_backs_up_under_its_lease(look: _L
         ),
     ]
     assert look.deleted == [f"0/3/{failed.name}"]
+    assert look.failures == []
 
 
 async def test_a_busy_or_failing_shard_leaves_the_others_backed_up(look: _Look) -> None:
     look.busy.add("content-backup:1")
     look.broken.add("0/3")
-    result = await app.run()
-    assert result.as_dict() == {"shards": 0, "started": 0, "deleted": 0, "busy": 1}
-    assert look.failures == ["content shard 3"]
+    assert await app.run() == app.Result(busy=1)
+    assert look.failures == [("content shard 3", "the store did not answer")]
     look.busy.clear()
     assert (await app.run()).started == 1
 
@@ -596,10 +704,80 @@ async def test_a_busy_or_failing_shard_leaves_the_others_backed_up(look: _Look) 
 async def test_a_running_backup_holds_the_next_back(look: _Look) -> None:
     running = _backup(HOUR, full=True, complete=False)
     look.listings["0/1"] = [running]
-    look.running["client-1"] = {running.name}
+    look.running.add(f"0/1/{running.name}")
     await app.run()
     assert [s[0] for s in look.started] == ["shard_3"]
     assert look.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("concurrency", "started"), [(1, ["shard_1"]), (2, ["shard_1", "shard_3"])]
+)
+async def test_a_service_runs_at_most_the_concurrency_of_backups(
+    look: _Look, monkeypatch: pytest.MonkeyPatch, concurrency: int, started: list[str]
+) -> None:
+    """Shards 1 and 3 share their warehouse's writer service: a look starts a shard's backup
+    only while fewer than `content_backup_concurrency` others run there, and still deletes."""
+    monkeypatch.setattr(settings, "content_backup_concurrency", concurrency)
+    failed = _backup(DAY, full=False, complete=False)
+    look.listings["0/3"] = [failed]
+    result = await app.run()
+    assert [s[0] for s in look.started] == started
+    assert result.waiting == 2 - len(started)
+    assert look.deleted == [f"0/3/{failed.name}"]
+
+
+async def test_a_backup_another_shard_runs_holds_a_shard_back_at_one(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_backup_concurrency", 1)
+    look.running.add("0/9/20260601T110000Z-full")
+    assert await app.run() == app.Result(shards=2, waiting=2)
+    assert look.started == []
+
+
+async def test_a_failed_backup_is_reported_and_taken_again(look: _Look) -> None:
+    """A backup its service refused or that failed late is reported as a failed leg, with
+    the service's error, and taken again; a written or running one is not reported."""
+    failed = _backup(HOUR, full=True, complete=False)
+    look.listings["0/1"] = [failed]
+    error = "Code: 497. DB::Exception: ACCESS_DENIED"
+    look.newest["0/1"] = store.Taken(failed.name, "BACKUP_FAILED", error)
+    look.newest["0/3"] = store.Taken(_backup(DAY, full=True).name, store.CREATED, "")
+    result = await app.run()
+    assert (result.failed, result.started, result.deleted) == (1, 2, 1)
+    assert look.failures == [("content shard 1", f"{failed.name} ended BACKUP_FAILED: {error}")]
+    assert look.deleted == [f"0/1/{failed.name}"]
+    look.failures.clear()
+    look.newest["0/1"] = store.Taken(failed.name, "BACKUP_CANCELLED", "")
+    assert (await app.run()).failed == 1
+
+
+@pytest.mark.parametrize(
+    ("listing", "overdue"),
+    [
+        ([_backup(2 * EVERY + HOUR, full=True)], 1),
+        ([_backup(2 * EVERY - HOUR, full=True)], 0),
+        # No complete backup yet: the first one runs, or its failure is reported.
+        ([_backup(3 * EVERY, full=True, complete=False)], 0),
+        ([], 0),
+    ],
+)
+async def test_a_shard_whose_newest_complete_backup_is_two_intervals_old_is_reported(
+    look: _Look, listing: list[Backup], overdue: int
+) -> None:
+    look.listings["0/3"] = listing
+    result = await app.run()
+    assert result.overdue == overdue
+    noted = [("content shard 3", "no complete backup started in the last 48 h")]
+    assert look.failures == noted * overdue
+    # It is backed up as any other shard is.
+    assert [s[0] for s in look.started] == ["shard_1", "shard_3"]
+
+
+async def test_the_workers_pass_records_the_outcome_once(look: _Look) -> None:
+    outcome = await worker.run_pass()
+    assert outcome == asdict(app.Result(shards=2, started=2))
 
 
 async def test_a_pass_with_no_shard_of_its_own_is_idle_and_reads_no_destination(
@@ -612,7 +790,7 @@ async def test_a_pass_with_no_shard_of_its_own_is_idle_and_reads_no_destination(
 
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(settings, "content_backup_destination", "")
-    assert (await app.run()).as_dict() == {"shards": 0, "started": 0, "deleted": 0, "busy": 0}
+    assert await app.run() == app.Result()
     assert look.idle == 1 and look.leases == []
 
 
@@ -650,6 +828,7 @@ def checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(settings, "content_backup_window_days", 7)
     monkeypatch.setattr(settings, "content_cloud_api_key", "id:secret")
     monkeypatch.setattr(settings, "content_cloud_organization", "org-1")
+    monkeypatch.setattr(settings, "cell_number", 0)
     return asked
 
 
@@ -673,10 +852,29 @@ async def test_a_warehouse_loom_backs_up_with_no_destination_refuses_the_boot(
 async def test_a_destination_with_no_boto3_refuses_the_boot(
     checked: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(app.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(object_store.importlib.util, "find_spec", lambda name: None)
     assert await app.findings() == [
         ("FAIL", "LOOM_CONTENT_BACKUP_DESTINATION needs boto3 (the `aws` extra)"),
     ]
+    with pytest.raises(RuntimeError, match="needs boto3"):
+        await app.check_at_boot()
+
+
+async def test_a_destination_with_an_old_boto3_refuses_the_boot(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client's options need botocore 1.36: an older one would fail every pass."""
+
+    def old_config(connect_s: float, read_s: float) -> Any:
+        raise TypeError("Got unexpected keyword argument 'request_checksum_calculation'")
+
+    monkeypatch.setattr(object_store.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(object_store, "_client_config", old_config)
+    assert await app.findings() == [
+        ("FAIL", "LOOM_CONTENT_BACKUP_DESTINATION needs boto3 1.36 or later"),
+    ]
+    with pytest.raises(RuntimeError, match="needs boto3 1.36 or later"):
+        await app.check_at_boot()
 
 
 async def test_a_cloud_warehouse_with_no_api_key_refuses_the_boot(
@@ -686,32 +884,32 @@ async def test_a_cloud_warehouse_with_no_api_key_refuses_the_boot(
     [(grade, text)] = await app.findings()
     assert grade == "FAIL"
     assert text.startswith("content warehouses cloud-a, cloud-b name their ClickHouse Cloud")
+    with pytest.raises(RuntimeError, match="refusing to start: content warehouses cloud-a"):
+        await app.check_at_boot()
     assert checked == []
 
 
-async def test_a_cloud_schedule_short_of_the_window_refuses_the_boot(
-    checked: list[str], monkeypatch: pytest.MonkeyPatch
+async def test_a_cloud_schedule_short_of_the_window_fails_the_doctor_and_warns_at_boot(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A change in the Cloud console must not stop every replica at its next restart."""
+
     async def configuration(service: str) -> clickhouse_cloud.BackupConfiguration:
         if service == "svc-a":
             return clickhouse_cloud.BackupConfiguration(48, 336)
-        return clickhouse_cloud.BackupConfiguration(24, 72)
+        return clickhouse_cloud.BackupConfiguration(24, 168)
 
     monkeypatch.setattr(clickhouse_cloud, "backup_configuration", configuration)
-    assert await app.findings() == [
-        (
-            "FAIL",
-            "content warehouse cloud-a: its ClickHouse Cloud service backs up every 48 h, "
-            "less often than content_backup_hours (24 h)",
-        ),
-        (
-            "FAIL",
-            "content warehouse cloud-b: its ClickHouse Cloud service keeps its backups 72 h, "
-            "less than content_backup_window_days (7 days)",
-        ),
+    short = [
+        "content warehouse cloud-a: its ClickHouse Cloud service backs up every 48 h, "
+        "less often than content_backup_hours (24 h)",
+        "content warehouse cloud-b: its ClickHouse Cloud service keeps its backups 168 h, "
+        "less than its period and content_backup_window_days together (192 h)",
     ]
-    with pytest.raises(RuntimeError, match="refusing to start: content warehouse cloud-a"):
+    assert await app.findings() == [("FAIL", text) for text in short]
+    with caplog.at_level(logging.WARNING, logger=app.__name__):
         await app.check_at_boot()
+    assert caplog.messages == [f"content backups: {text}" for text in short]
 
 
 async def test_an_unanswered_cloud_read_warns_once_and_starts(
@@ -732,30 +930,62 @@ async def test_an_unanswered_cloud_read_warns_once_and_starts(
     ]
 
 
-async def test_clickhouse_only_reads_no_registry_and_no_setting(
+async def test_the_doctor_fails_on_a_shard_with_no_recent_complete_backup(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shard whose backups its service refuses has none: the doctor names it, as it names
+    one whose newest complete backup started more than two intervals ago."""
+    shards = _registry(
+        {1: "ours", 3: "ours", 4: "ours", 5: "cloud-a"}, {"ours": "", "cloud-a": "svc-a"}
+    )
+    listings = {
+        "0/1": [_backup(EVERY, full=True)],
+        "0/3": [_backup(2 * EVERY + HOUR, full=True), _backup(HOUR, full=False, complete=False)],
+    }
+
+    async def registry() -> content_directory._Registry:
+        return shards
+
+    async def listed(dest: Destination, path: str) -> list[Backup]:
+        assert dest == DEST
+        return listings.get(path, [])
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(store, "listed", listed)
+    monkeypatch.setattr(app.datetimes, "utc_now", lambda: NOW)
+    assert await app.findings() == [
+        ("FAIL", "content shards 3, 4: no complete backup started in the last 48 h"),
+    ]
+    # The boot reads no listing.
+    monkeypatch.setattr(store, "listed", None)
+    await app.check_at_boot()
+
+
+async def test_clickhouse_only_checks_no_backup_and_reads_no_backup_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def registry() -> content_directory._Registry:
+    class _NoSettings:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"ClickHouse-only read {name}")
+
+    async def no_registry() -> content_directory._Registry:
         raise AssertionError("ClickHouse-only has no content registry")
 
-    switched: list[bool] = []
-
-    async def start_at_boot() -> None:
-        switched.append(True)
+    async def no_check() -> None:
+        raise AssertionError("ClickHouse-only checks no content backup")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(content_directory, "registry", registry)
-    monkeypatch.setattr(app, "check_at_boot", registry)
-    monkeypatch.setattr(model_switch, "start_at_boot", start_at_boot)
-    monkeypatch.setattr(settings, "content_backup_destination", "")
-    await boot.start_content_shards()
-    assert switched == [True]
+    monkeypatch.setattr(content_directory, "registry", no_registry)
+    monkeypatch.setattr(app, "check_at_boot", no_check)
+    monkeypatch.setattr(app, "settings", _NoSettings())
+    await boot.require_content_backups()
     assert await app.findings() == []
+    assert doctor._content_backups_checks() == []
 
 
 def test_the_lifespan_checks_the_backups_before_it_enrolls() -> None:
     """A refused boot leaves no participant row behind."""
-    wanted = ["boot.start_postgres", "boot.start_content_shards", "register_process"]
+    wanted = ["boot.start_postgres", "boot.require_content_backups", "register_process"]
     assert [c for c in lifespan_calls() if c in wanted] == wanted
 
 

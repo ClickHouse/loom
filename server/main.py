@@ -212,7 +212,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.core import tls
 
     tls.require_served()
-
     verify_retirement_topology()
     retirement.get_gate().install("server")
     track = retirement.get_gate().track
@@ -247,7 +246,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await boot.require_storage_authority(ch)
     await boot.point_sql_surface(ch)
     await boot.carry_clickhouse_only_rows(ch)
-    await boot.start_content_shards()
+    await boot.require_content_backups()
+    await boot.start_model_switches()
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process
     # serving and before the lease is decided on it.

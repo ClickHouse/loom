@@ -4,7 +4,8 @@ increment on it, each sent as a look sends it, to the test ClickHouse's backup d
 (dev/clickhouse-ci/backups.xml); the increment restores every table of the shard with the
 rows written before it, those written before the full backup among them. A backup to an S3
 target is named in `system.backups` by its directory under the target, which is how a look
-finds the backups its shard's service is taking."""
+finds the backups its shard's service is taking and the shard's newest one, with its status
+and error."""
 
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ import asyncio
 import hashlib
 import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -114,7 +114,7 @@ async def test_an_increment_restores_every_table_of_the_shard(shards: Shards) ->
     assert (await _ended(c, f"it-{run}-full"))["status"] == "BACKUP_CREATED"
 
     assert await cw.submit(entry, [_write(entry, "doc://ann/second", "second notes")]) == [None]
-    increment = backups.backup_name(await store.now(c) + timedelta(seconds=1), full=False)
+    increment = backups.backup_name(await store.now(c), full=False)
     await store.start(c, database, disk(increment), disk(full), f"it-{run}-incr")
     taken = await _ended(c, f"it-{run}-incr")
     assert taken["status"] == "BACKUP_CREATED", taken["error"]
@@ -145,6 +145,10 @@ async def test_a_backup_to_an_s3_target_is_named_by_its_directory(shards: Shards
     assert ended["status"] == "BACKUP_FAILED"
     under = f"{dest.url}/{path}/"
     assert under in ended["name"]
-    assert str(ended["name"]).partition(under)[2].split("/")[0] == name
-    # It runs no more, so a look finds none running.
-    assert await store.running(c, under) == set()
+    # It runs no more, so a look finds none running, and reads it as the shard's newest
+    # backup, failed, with the service's error.
+    assert await store.running(c, f"{dest.url}/") == set()
+    newest = await store.newest(c, under)
+    assert newest is not None
+    assert (newest.path, newest.status) == (name, "BACKUP_FAILED")
+    assert newest.error and newest.error == ended["error"]

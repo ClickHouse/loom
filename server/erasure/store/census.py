@@ -1679,7 +1679,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # both on the cell's service and keyed by the directory's ids. The masking pass deletes
     # a dropped namespace's rows of both by (org_id, ns_id) once its shard rows are gone (no
     # refresh writes a slice that is not `active`, and one that wrote it meanwhile takes its
-    # rows back); every other scope's batch log rows leave with the table's 8-day TTL
+    # rows back); every other scope's batch log rows leave with the table's 9-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
     # (docs/architecture/content-shards.md#term-statistics).

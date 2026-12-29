@@ -4098,17 +4098,27 @@ class KnowledgeSettings(BaseModel):
     # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
     # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
     # http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service
-    # writes there with its own credentials for the URL; Loom lists and deletes the backups
-    # with boto3's (the `aws` extra). A deployment with such a warehouse refuses to start
-    # without it.
+    # writes there with the static keys its `<s3>` configuration holds for the endpoint, or
+    # with its own credentials (environment, instance role) where Loom's ClickHouse user
+    # has `s3_allow_server_credentials_in_user_queries`; without either it refuses every
+    # backup. Loom lists and deletes the backups with boto3's credentials (the `aws`
+    # extra). A deployment with such a warehouse refuses to start without it.
     content_backup_destination: str = ""
     # Hours between a content shard's backups: Loom's of a shard, and the most a
-    # ClickHouse Cloud warehouse's backup period may be.
+    # ClickHouse Cloud warehouse's backup period may be. A shard whose newest complete
+    # backup started more than twice this long ago is reported.
     content_backup_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=168)
     # Days back any of which a content shard's restore can reach: Loom takes a full backup
     # each this many days and increments between, and keeps each chain until the next full
-    # one is this old; the least a ClickHouse Cloud warehouse's backup retention may be.
-    content_backup_window_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=30)
+    # one is this old; a ClickHouse Cloud warehouse's backup retention must cover it and a
+    # backup period. The batch logs a restore replays are kept 9 days, so this window,
+    # content_backup_hours and 2 hours must fit in 9 days.
+    content_backup_window_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=8)
+    # Backups of content shards one service of a warehouse Loom backs up runs at once: a
+    # look starts none for a shard while this many others run there, so a warehouse's
+    # shards do not all back up in the same hour beside its inserts and merges. Read at each
+    # look; the default is an estimate.
+    content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.
     content_cloud_api_url: str = "https://api.clickhouse.cloud"
@@ -5119,13 +5129,21 @@ class KnowledgeSettings(BaseModel):
 
     @model_validator(mode="after")
     def _check_content_backups(self) -> KnowledgeSettings:
-        from server.core.content_backups import destination
+        from datetime import timedelta
+
+        from server.core import content_backups
 
         if self.content_backup_destination:
             try:
-                destination(self.content_backup_destination)
+                content_backups.destination(self.content_backup_destination)
             except ValueError as e:
                 raise ValueError(f"LOOM_CONTENT_BACKUP_DESTINATION: {e}") from None
+        window = content_backups.window_refusal(
+            every=timedelta(hours=self.content_backup_hours),
+            window=timedelta(days=self.content_backup_window_days),
+        )
+        if window is not None:
+            raise ValueError(f"LOOM_CONTENT_BACKUP_WINDOW_DAYS: {window}")
         key_id, _, secret = self.content_cloud_api_key.partition(":")
         if self.content_cloud_api_key and not (key_id and secret):
             raise ValueError("LOOM_CONTENT_CLOUD_API_KEY is <key id>:<key secret>")

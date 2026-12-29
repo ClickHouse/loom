@@ -565,6 +565,7 @@
  "connect_notion_client_id": "",
  "connect_notion_read_content_only": false,
  "consolidation_merge_concurrency": 4,
+ "content_backup_concurrency": 2,
  "content_backup_destination": "",
  "content_backup_hours": 24,
  "content_backup_window_days": 7,

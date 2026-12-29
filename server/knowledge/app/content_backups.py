@@ -8,27 +8,29 @@ backup configuration holds. Every other warehouse's shards are backed up here, b
 `content_backups` worker, to `content_backup_destination` (`server.core.content_backups`):
 each look at a shard, under the shard's lease, reads the backups its service is taking,
 lists the shard's backups at the destination, starts the backup the schedule calls for
-(sent async: the service goes on with it after the statement returns) and deletes those no
-restore in the window needs.
+(sent async: the service goes on with it after the statement returns) unless
+`content_backup_concurrency` others run on that service, and deletes those no restore in
+the window needs. It reports a shard whose newest backup on its service failed, and one
+whose newest complete backup started more than two intervals ago.
 
 `check_at_boot` refuses to start a deployment with such a warehouse and no destination (or
-no boto3 to list and delete with), and one with a Cloud warehouse whose backup
-configuration backs up less often than `content_backup_hours` or keeps backups less than
-`content_backup_window_days`; `loom doctor` reports the same (`findings`).
+no boto3 to list and delete with), or with a Cloud warehouse and no API key to read its
+backup configuration with, and logs a Cloud configuration that falls short of
+`content_backup_hours` or `content_backup_window_days`. `loom doctor` fails on each of
+these and on a shard with no complete backup in two intervals (`findings`).
 """
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
 from server.clients import clickhouse_cloud
-from server.core import ch, content_directory, leases, pg
+from server.core import ch, content_directory, datetimes, leases, object_store, pg
 from server.core import content_backups as backups
-from server.core.content_directory import Shard
+from server.core.content_directory import Shard, Warehouse
 from server.knowledge.store import content_backups as store
 from server.settings import settings
 from server.workers import pass_context
@@ -41,10 +43,18 @@ LEASE_KINDS: Final = ("content-backup",)
 LEASE_TTL_S: Final = 60.0  # not a setting: renewed every sixth of it while held
 NO_DESTINATION: Final = (
     "LOOM_CONTENT_BACKUP_DESTINATION is unset: name the object store prefix Loom backs "
-    "their shards up to"
+    "content shards up to"
 )
 FAIL: Final = "FAIL"
 WARN: Final = "WARN"
+
+
+class BackupFailed(Exception):
+    """A shard's newest backup on its service ended without being written."""
+
+
+class BackupOverdue(Exception):
+    """A shard's newest complete backup started more than two intervals ago."""
 
 
 @dataclass
@@ -54,14 +64,12 @@ class Result:
     deleted: int = 0
     # Shards another process held the lease of.
     busy: int = 0
-
-    def as_dict(self) -> dict[str, int]:
-        return {
-            "shards": self.shards,
-            "started": self.started,
-            "deleted": self.deleted,
-            "busy": self.busy,
-        }
+    # Shards whose due backup waits for the others running on their service.
+    waiting: int = 0
+    # Shards whose newest backup on their service failed.
+    failed: int = 0
+    # Shards whose newest complete backup started more than two intervals ago.
+    overdue: int = 0
 
 
 def _every() -> timedelta:
@@ -72,15 +80,23 @@ def _window() -> timedelta:
     return timedelta(days=settings.content_backup_window_days)
 
 
-async def run() -> Result:
-    """One look at every shard of the warehouses Loom backs up."""
-    result = Result()
+async def _registered() -> tuple[list[Shard], list[Warehouse]]:
+    """The registered warehouses by name, and the shards of those no ClickHouse Cloud
+    service backs up by id."""
     registry = await content_directory.registry()
+    warehouses = [registry.warehouses[name] for name in sorted(registry.warehouses)]
     ours = [
         s
         for _, s in sorted(registry.shards.items())
         if not registry.warehouses[s.warehouse].cloud_service
     ]
+    return ours, warehouses
+
+
+async def run() -> Result:
+    """One look at every shard of the warehouses Loom backs up."""
+    result = Result()
+    ours, _ = await _registered()
     if not ours:
         pass_context.mark_idle()
         return result
@@ -102,17 +118,24 @@ async def run() -> Result:
 
 
 async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> None:
-    """One look at `shard`: start the backup its schedule calls for and delete the ones no
-    restore in the window needs. The backups running are read before the listing, so a
-    backup that ends in between is listed complete, never taken for a failed one."""
+    """One look at `shard`: start the backup its schedule calls for unless
+    `content_backup_concurrency` others run on its service, delete the ones no restore in
+    the window needs, and report a failed or overdue backup. The backups running are read
+    before the listing, so a backup that ends in between is listed complete, never taken
+    for a failed one."""
     ch.set_query_tag("content_backups")
     c = await content_directory.writer_client(shard.shard)
     path = backups.shard_path(settings.cell_number, shard.shard)
-    running = await store.running(c, f"{dest.url}/{path}/")
+    under = f"{dest.url}/"
+    running = await store.running(c, under)
+    newest = await store.newest(c, f"{under}{path}/")
     listed = await store.listed(dest, path)
     now = await store.now(c)
-    todo = backups.plan(listed, running, now, every=_every(), window=_window())
-    if todo.take is not None:
+    own = {p.removeprefix(f"{path}/") for p in running if p.startswith(f"{path}/")}
+    todo = backups.plan(listed, own, now, every=_every(), window=_window())
+    if todo.take is not None and len(running) - len(own) >= settings.content_backup_concurrency:
+        result.waiting += 1
+    elif todo.take is not None:
         base = dest.target(f"{path}/{todo.base}") if todo.base else None
         backup_id = f"loom-content-{settings.cell_number}-{shard.shard}-{todo.take}"
         await store.start(c, shard.database, dest.target(f"{path}/{todo.take}"), base, backup_id)
@@ -121,35 +144,55 @@ async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> No
         pass_context.check_stop()
         await store.delete(dest, f"{path}/{name}")
         result.deleted += 1
+    if newest is not None and newest.status not in (store.RUNNING, store.CREATED):
+        result.failed += 1
+        _report(shard, BackupFailed(f"{newest.path} ended {newest.status}: {newest.error}"))
+    # A shard with no complete backup yet runs its first one, or reports it failed above.
+    if any(b.complete for b in listed) and backups.overdue(listed, now, _every()):
+        result.overdue += 1
+        hours = 2 * settings.content_backup_hours
+        _report(shard, BackupOverdue(f"no complete backup started in the last {hours} h"))
 
 
-async def findings() -> list[tuple[str, str]]:
-    """What keeps the registered warehouses from a window of restorable backups, each as
-    (FAIL or WARN, text): a warehouse Loom backs up with no destination or no boto3, a Cloud
-    warehouse with no API key or whose configuration falls short (FAIL), one whose
-    configuration could not be read (WARN). Empty under ClickHouse-only."""
-    if not pg.enabled():
-        return []
-    registered = (await content_directory.registry()).warehouses
-    warehouses = [registered[name] for name in sorted(registered)]
-    found: list[tuple[str, str]] = []
+def _report(shard: Shard, e: Exception) -> None:
+    log.warning("content backups: shard %d: %s", shard.shard, e)
+    pass_context.note_failure(e, f"content shard {shard.shard}")
+
+
+def _destination_refusal(warehouses: list[Warehouse]) -> str | None:
+    """Why Loom cannot back up the shards of the warehouses it backs up: no destination, or
+    no boto3 to list and delete with."""
     ours = [w.name for w in warehouses if not w.cloud_service]
-    if ours and not settings.content_backup_destination:
-        found.append((FAIL, f"content warehouses {', '.join(ours)}: {NO_DESTINATION}"))
-    elif ours and importlib.util.find_spec("boto3") is None:
-        found.append((FAIL, "LOOM_CONTENT_BACKUP_DESTINATION needs boto3 (the `aws` extra)"))
+    if not ours:
+        return None
+    if not settings.content_backup_destination:
+        return f"content warehouses {', '.join(ours)}: {NO_DESTINATION}"
+    try:
+        object_store.require_boto3("LOOM_CONTENT_BACKUP_DESTINATION")
+    except RuntimeError as e:
+        return str(e)
+    return None
+
+
+def _cloud_refusal(warehouses: list[Warehouse]) -> str | None:
+    """Why no Cloud warehouse's backup configuration can be read: no API key."""
     clouds = [w for w in warehouses if w.cloud_service]
-    if clouds and not (settings.content_cloud_api_key and settings.content_cloud_organization):
-        names = ", ".join(w.name for w in clouds)
-        found.append(
-            (
-                FAIL,
-                f"content warehouses {names} name their ClickHouse Cloud service: set "
-                "LOOM_CONTENT_CLOUD_API_KEY and LOOM_CONTENT_CLOUD_ORGANIZATION to read "
-                "their backup configuration",
-            )
-        )
-        return found
+    if not clouds or (settings.content_cloud_api_key and settings.content_cloud_organization):
+        return None
+    return (
+        f"content warehouses {', '.join(w.name for w in clouds)} name their ClickHouse Cloud "
+        "service: set LOOM_CONTENT_CLOUD_API_KEY and LOOM_CONTENT_CLOUD_ORGANIZATION to read "
+        "their backup configuration"
+    )
+
+
+async def _cloud_findings(warehouses: list[Warehouse]) -> list[tuple[str, str]]:
+    """Each Cloud warehouse whose backup configuration falls short (FAIL), and the ones
+    whose configuration was not read (WARN); none without an API key."""
+    if _cloud_refusal(warehouses) is not None:
+        return []
+    clouds = [w for w in warehouses if w.cloud_service]
+    found: list[tuple[str, str]] = []
     for i, w in enumerate(clouds):
         try:
             configured = await clickhouse_cloud.backup_configuration(w.cloud_service)
@@ -166,12 +209,48 @@ async def findings() -> list[tuple[str, str]]:
     return found
 
 
+async def _overdue(ours: list[Shard]) -> list[tuple[str, str]]:
+    """The shards Loom backs up with no complete backup started in two intervals (FAIL)."""
+    if not ours:
+        return []
+    dest = backups.destination(settings.content_backup_destination)
+    now = datetimes.utc_now()
+    late = []
+    for shard in ours:
+        listed = await store.listed(dest, backups.shard_path(settings.cell_number, shard.shard))
+        if backups.overdue(listed, now, _every()):
+            late.append(str(shard.shard))
+    if not late:
+        return []
+    hours = 2 * settings.content_backup_hours
+    text = f"content shards {', '.join(late)}: no complete backup started in the last {hours} h"
+    return [(FAIL, text)]
+
+
+async def findings() -> list[tuple[str, str]]:
+    """What keeps the registered warehouses from a window of restorable backups, each as
+    (FAIL or WARN, text), for `loom doctor`: what the boot refuses, a Cloud configuration
+    that falls short and a shard Loom backs up with no complete backup started in two
+    intervals (FAIL), a Cloud configuration not read (WARN). Empty under ClickHouse-only."""
+    if not pg.enabled():
+        return []
+    ours, warehouses = await _registered()
+    destination = _destination_refusal(warehouses)
+    cloud = _cloud_refusal(warehouses)
+    found = [(FAIL, text) for text in (destination, cloud) if text]
+    found += await _cloud_findings(warehouses)
+    if destination is None:
+        found += await _overdue(ours)
+    return found
+
+
 async def check_at_boot() -> None:
-    """Refuse to start on a FAIL finding; log a WARN one."""
-    found = await findings()
-    for grade, text in found:
-        if grade == WARN:
-            log.warning("content backups: %s", text)
-    fails = [text for grade, text in found if grade == FAIL]
-    if fails:
-        raise RuntimeError("refusing to start: " + "; ".join(fails))
+    """Refuse to start when a warehouse Loom backs up has no destination or no boto3, or a
+    Cloud warehouse no API key; log a Cloud configuration that falls short or was not read,
+    which a change in the Cloud console can bring about while the deployment runs."""
+    _, warehouses = await _registered()
+    refusals = [t for t in (_destination_refusal(warehouses), _cloud_refusal(warehouses)) if t]
+    if refusals:
+        raise RuntimeError("refusing to start: " + "; ".join(refusals))
+    for _, text in await _cloud_findings(warehouses):
+        log.warning("content backups: %s", text)
