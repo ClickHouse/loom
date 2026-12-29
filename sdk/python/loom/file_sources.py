@@ -2740,7 +2740,9 @@ class SourceCatalog:
                 not self.catalog.extension
                 and all(m.path.endswith(".go") for m in self.catalog._modules)
             ):
-                typed = file_collection_errors.paths(query, pair, self._collection_errors)
+                typed = file_collection_errors.paths(
+                    query, pair, self._collection_errors, self.catalog
+                )
                 if typed is not None:
                     return typed
             return self._action_paths(query, pair)

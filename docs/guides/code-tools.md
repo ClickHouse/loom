@@ -1066,7 +1066,7 @@ With the Python SDK's `scip` extra, the local catalog can suggest the
 reader and the error formatter in another file. It checks that the
 reader fills a temporary slice, publishes it only after the loop and
 returns the failed element and its parse error together. The formatter
-must check that error for `strconv.ErrRange`. This check uses one Go
+must check that error for `strconv.ErrRange`. The catalog declines a competing\nconversion or a collection name that points elsewhere. It checks one Go
 package of up to 64 implementation files and 256 KiB of source.
 
 A Go question such as “Where does the worker catch and report shutdown

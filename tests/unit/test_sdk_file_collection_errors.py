@@ -309,9 +309,10 @@ def test_renamed_or_unresolved_competitor(old: str, new: str) -> None:
     if old == '"strings"':
         other = other.replace("strings.Split", "s.Split")
     if new.endswith("width"):
-        other += "const width = 8\\n"
+        other += "const width = 8\n"
     query = _QUERY.replace("levels", "volumes")
     catalog, texts = _catalog(_READ, _RENDER, extra=other, linked=False)
+    assert file_collection_errors.sites(catalog, texts) == {"uint8": None}
     for local in (
         catalog.with_sources(texts, expected_commit=_REV),
         catalog.defer_sources(lambda *_: texts, expected_commit=_REV),
@@ -337,3 +338,53 @@ def test_optional_reader_parser_failure(
 ) -> None:
     monkeypatch.setattr(file_collection_errors, "go_loader", Mock(side_effect=error))
     _check(_QUERY, ())
+
+
+@pytest.mark.parametrize("style", ["free", "split", "parse", "global"])
+def test_competing_conversions_without_a_direct_split_method(style: str) -> None:
+    other = _READ.replace("Levels", "Volumes")
+    if style == "free":
+        other = other.replace(
+            "func (b *Volumes) Load(input string)", "func LoadVolumes(b *Volumes, input string)"
+        )
+    elif style == "split":
+        other = other.replace('strings.Split(input, ",")', "parts(input)")
+        other += '\nfunc parts(input string) []string { return strings.Split(input, ",") }\n'
+    elif style == "parse":
+        other = other.replace(
+            "number, problem := strconv.ParseUint",
+            "parse := strconv.ParseUint\n        number, problem := parse",
+        )
+    else:
+        other = other.replace("strconv.ParseUint", "parse") + "\nvar parse = strconv.ParseUint\n"
+    catalog, texts = _catalog(_READ, _RENDER, extra=other, linked=False)
+    assert file_collection_errors.sites(catalog, texts) == {"uint8": None}
+    for local in (
+        catalog.with_sources(texts, expected_commit=_REV),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_REV),
+    ):
+        assert local
+        for subject in ("volumes", "samples"):
+            assert not local.shortlist(_QUERY.replace("levels", subject), expected_commit=_REV)
+
+
+def test_collection_name_belongs_to_another_file() -> None:
+    other = "package mixer\ntype VolumeReader struct { data []byte }\n"
+    _check(_QUERY.replace("levels", "volumes"), (), extra=other)
+    _check(_QUERY, _PATHS, extra=other)
+
+
+def test_pure_conversion_does_not_publish_a_list() -> None:
+    other = """package mixer
+import "strconv"
+func Convert(s []string) []byte {
+    result := make([]byte, len(s))
+    for i, part := range s {
+        value, err := strconv.ParseUint(part, 10, 8)
+        if err != nil { return nil }
+        result[i] = byte(value)
+    }
+    return result
+}
+"""
+    _check(_QUERY, _PATHS, extra=other)

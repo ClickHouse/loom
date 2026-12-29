@@ -20,7 +20,7 @@ from loom.file_options import (
     go_loader,
     go_variants,
 )
-from loom.file_selection import _locations
+from loom.file_selection import _locations, _spelling
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -35,7 +35,8 @@ _DECIMAL = r"-?(?:0|[1-9][0-9]{0,19})"
 _OBSERVATION = re.compile(
     rf"(?:(?:my|our|the|an?) )?(?P<prior>unchanged |intact |preserved )?"
     rf"(?:list|slice|collection) of (?P<unsigned>un)?signed (?P<bits>8|16|32|64)[ -]bit"
-    rf"(?: [a-z]+)? (?(prior)received|(?:stays|remains|is) (?:unchanged|intact|preserved)"
+    rf"(?: (?P<subject>[a-z]+))?"
+    rf" (?(prior)received|(?:stays|remains|is) (?:unchanged|intact|preserved)"
     rf" (?:with|after (?:i|we) (?:pass|enter|supply|give|send)))"
     rf" (?P<sample>{_DECIMAL}(?:,{_DECIMAL})+)"
 )
@@ -217,20 +218,40 @@ def _site(decls: Mapping[str, _Decl], method: _Decl) -> tuple[str, str] | None:
     return (scratch[2], path) if path and path != method.row.path else None
 
 
-def _widths(method: Node) -> set[str]:
-    """Also count readers with renamed imports, type aliases or unverified source spans."""
-    text = _text(method)
-    if "Split" not in text or "Parse" not in text:
+def _widths(node: Node) -> set[str]:
+    """Count possible writers before checking source spans or resolving the receiver."""
+    if "Parse" not in _text(node):
         return set()
     result: set[str] = set()
-    for call in _nodes(method, "call_expression"):
-        parser = re.search(r"\bParse(Uint|Int)$", _child(call, "function"))
-        if not parser:
+    # Distinguish collection writers from single-element and read-only converters.
+    writer = any(_nodes(node, "for_statement")) and (
+        _child(node, "result") == "error"
+        or any(
+            _child(write, "left").startswith("*") or "." in _child(write, "left")
+            for write in _nodes(node, "assignment_statement")
+        )
+    )
+    for name in _nodes(node, "field_identifier", "identifier"):
+        parser = _text(name)
+        if parser not in ("ParseInt", "ParseUint"):
+            continue
+        prefix = parser[5:].lower()
+        target = name.parent if name.type == "field_identifier" else name
+        call = target.parent if target else None
+        if (
+            not call
+            or call.type != "call_expression"
+            or call.child_by_field_name("function") != target
+        ):
+            # An indirect parser value can be called with any bit width.
+            result.update(prefix + bits for bits in _WIDTHS)
+            continue
+        if not writer:
             continue
         args = _items(call.child_by_field_name("arguments"))
         width = _text(args[2]) if len(args) == 3 else ""
         for bits in (width,) if width in _WIDTHS else _WIDTHS:
-            result.add(parser[1].lower() + bits)
+            result.add(prefix + bits)
     return result
 
 
@@ -255,7 +276,7 @@ def sites(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[str, tuple[s
             sources,
             variants=go_variants(sources),
             builtins=(*_BUILTINS, "strconv", "strings", "fmt", *_TYPES),
-            visit_method=lambda fn: potential.update(_widths(fn)),
+            visit_declaration=lambda node: potential.update(_widths(node)),
         )()
     except (ValueError, OverflowError):
         return {}
@@ -268,31 +289,48 @@ def sites(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[str, tuple[s
     return result
 
 
-def _sample(report: str) -> str:
+def _sample(report: str) -> tuple[str, str] | None:
     match = _OBSERVATION.fullmatch(report)
     if not match or (match["unsigned"] and "-" in match["sample"]):
-        return ""
+        return None
     unsigned, bits = match["unsigned"], match["bits"]
     high = 1 << (int(bits) - int(not unsigned))
     low = 0 if unsigned else -high
     valid = [low <= int(v) < high for v in match["sample"].split(",")]
-    return ("u" if unsigned else "") + "int" + bits if all(valid[:-1]) and not valid[-1] else ""
+    if not all(valid[:-1]) or valid[-1]:
+        return None
+    return ("u" if unsigned else "") + "int" + bits, match["subject"] or ""
+
+
+def _conflict(catalog: FileCatalog, reader: str, subject: str) -> bool:
+    if not subject:
+        return False
+    terms = set(_spelling(subject, all_words=True))
+    return any(
+        terms.intersection(_spelling(name, all_words=True))
+        and any(row.path != reader for row in rows)
+        for name, rows in catalog._owners.items()
+    )
 
 
 def paths(
-    query: str, actions: tuple[str, str, str], proofs: Mapping[str, tuple[str, str] | None]
+    query: str,
+    actions: tuple[str, str, str],
+    proofs: Mapping[str, tuple[str, str] | None],
+    catalog: FileCatalog,
 ) -> tuple[str, ...] | None:
     """Decline unrelated actions. Once recognized, require a unique verified conversion."""
     report, left, right = actions
     if (
         not query.isascii()
         or re.search(r"\d,(?!-?\d)", query)
-        or not (kind := _sample(report.lower()))
+        or not (sample := _sample(report.lower()))
     ):
         return None
+    kind, subject = sample
     for update, diagnostic, reverse in ((left, right, False), (right, left, True)):
         if _PUBLICATION.fullmatch(update) and _DISTINCTION.fullmatch(diagnostic):
-            if not (pair := proofs.get(kind)):
+            if not (pair := proofs.get(kind)) or _conflict(catalog, pair[0], subject):
                 return ()
             return _locations(query, pair[::-1] if reverse else pair)
     return None
