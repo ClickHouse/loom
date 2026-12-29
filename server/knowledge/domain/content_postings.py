@@ -441,7 +441,7 @@ def plan(
 class Hit(NamedTuple):
     """A row of the lexical leg: a chunk version, named by its posting key (`doc_key8`), its
     content version and its chunk, under one access-group index, with its BM25 score over
-    the terms read."""
+    the terms read, and whether the glossary leg's names alone found it (`named`)."""
 
     ns_id: int
     doc_key8: int
@@ -451,6 +451,7 @@ class Hit(NamedTuple):
     hidden: int
     hidden_passage: int
     score: float
+    named: int = 0
 
 
 # -- the daily recount --------------------------------------------------------------------

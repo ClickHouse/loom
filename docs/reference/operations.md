@@ -493,7 +493,7 @@ Fields for every `collection` op: [operations/collection.md](operations/collecti
 | [`collection.create`](operations/collection.md#collectioncreate) | Create a collection: a namespace read and written only through grants. | viewer | idempotent | no | yes |
 | [`collection.delete`](operations/collection.md#collectiondelete) | Delete a collection with what it holds: a purging erasure of the namespace (documents, chunks, originals, memory leave the disk), then it leaves the directory and the tree, and its name is never used… | admin | idempotent | hidden | yes |
 | [`collection.document_rules_set`](operations/collection.md#collectiondocument_rules_set) | Set a collection's rules for its documents: Agent drafts, protected prefixes, automatic anchors and the repository its documents describe. | admin | idempotent | hidden | yes |
-| [`collection.list`](operations/collection.md#collectionlist) | List the collections the caller can read, by name. | viewer | read | no |  |
+| [`collection.list`](operations/collection.md#collectionlist) | Find document collections and their namespaces for knowledge.list. | viewer | read | no |  |
 | [`collection.move`](operations/collection.md#collectionmove) | Put a collection under another one, or detach it. | admin | idempotent | no | yes |
 | [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), the categories… | admin | idempotent | no | yes |
 
@@ -833,7 +833,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.legal_hold.update`](operations/knowledge.md#knowledgelegal_holdupdate) | Add or remove a hold's targets, or change its matter. | admin | write | hidden | yes |
 | [`knowledge.links.audit`](operations/knowledge.md#knowledgelinksaudit) | Audit one extractor version of a source: read its label counts and Wilson interval (status), draw samples of its live links with their source span and both ends (sample), or label one sample (label). | admin | write | hidden | yes |
 | [`knowledge.links.confirm`](operations/knowledge.md#knowledgelinksconfirm) | Confirm an agent's finding: the link gains the calling admin's decided assertion. | admin | idempotent | hidden | yes |
-| [`knowledge.list`](operations/knowledge.md#knowledgelist) | Paginated listing of the documents of one namespace or several, for curation tools. | viewer | read | yes |  |
+| [`knowledge.list`](operations/knowledge.md#knowledgelist) | Browse stored documents by namespace or collection. | viewer | read | yes |  |
 | [`knowledge.move`](operations/knowledge.md#knowledgemove) | Move documents to another namespace of the org: a collection, `@me` (an end user's own collection), or a namespace. | writer | idempotent | no | yes |
 | [`knowledge.outline`](operations/knowledge.md#knowledgeoutline) | A document's table of contents, as recorded on its chunks at ingest, and optionally one section's assembled text. | viewer | read | no |  |
 | [`knowledge.query`](operations/knowledge.md#knowledgequery) | Use a typed plan to count indexed documents, group items by facet or calculate over ingested datasets. | viewer | read | yes |  |
@@ -860,7 +860,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.source.held`](operations/knowledge.md#knowledgesourceheld) | List the values a source's documents hold aside (`hold` secret policy), or release or purge one. | admin | write | hidden |  |
 | [`knowledge.source.import_archive`](operations/knowledge.md#knowledgesourceimport_archive) | Preview, confirm, cancel or undo a chat source's import of its platform's workspace export. | admin | write | hidden |  |
 | [`knowledge.source.inspect`](operations/knowledge.md#knowledgesourceinspect) | One document source: its items, sync state, documents and who reads its copies. | viewer | read | no |  |
-| [`knowledge.source.list`](operations/knowledge.md#knowledgesourcelist) | A namespace's document sources, each with its sync state and who reads its copies. | viewer | read | no |  |
+| [`knowledge.source.list`](operations/knowledge.md#knowledgesourcelist) | List document connections and sync status in a namespace or collection. | viewer | read | no |  |
 | [`knowledge.source.list_org`](operations/knowledge.md#knowledgesourcelist_org) | Every source of the org, a page at a time, for an org admin. | org_admin | idempotent, no replay | hidden |  |
 | [`knowledge.source.live`](operations/knowledge.md#knowledgesourcelive) | Read one selected resource through the caller's current worker connection. | viewer | read | no |  |
 | [`knowledge.source.locate`](operations/knowledge.md#knowledgesourcelocate) | Where Loom stands on links or stored addresses: every document each names, with its source, state and address, read from stored state alone, with no upstream call. | admin | idempotent, no replay | no |  |

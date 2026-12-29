@@ -2414,7 +2414,9 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
-    """Paginated listing of the documents of one namespace or several, for curation tools."""
+    """Browse stored documents by namespace or collection.
+
+    Use collection.list to find the namespace and knowledge.get to read a row by source_uri."""
 
     org: str
     namespace: str

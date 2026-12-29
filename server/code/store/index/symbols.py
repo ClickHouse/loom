@@ -14,6 +14,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 from server.code.domain.index.compiler_tiers import TIERS
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
+from server.code.domain.python_names import root_qualified_name
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import SYMBOL_KEY, _batched, _hex, like_contains
 from server.code.store.index.symbol_rank import (
@@ -82,6 +83,8 @@ _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
 # type and parameter lists (empty for `def total: Long`), and the compiler tier's a JVM
 # descriptor
 _DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
+# `name_scope.root_python_path` on the first segment of a qualified name.
+_PYTHON_ROOT_RE = r"^/[^./:\\]+\.py::"
 
 
 def _marks_in_force(keys: str) -> str:
@@ -460,7 +463,13 @@ class SymbolsMixin(CodeRepoBase):
         # qualified lookup (IColumn::insert) must not also match unscoped
         # symbols that happen to share the method name (found on the real
         # ClickHouse corpus: example binaries' free insert() functions).
-        bare_clause = "OR qualified_name = {bare:String}" if "::" not in name else ""
+        # A Python import and a native namespace can have the same spelling.
+        # Read both exact keys before the limit, including in the prefix probe.
+        alternate = (
+            "OR qualified_name = {bare:String}"
+            if "::" not in name
+            else "OR qualified_name = {python_root:String}"
+        )
         # A SQL object is stored schema-qualified with a DOT inside its last
         # component (`mod::test.xml_dictionary_table`), so a bare
         # `xml_dictionary_table` matches on `.bare` and the written
@@ -499,6 +508,7 @@ class SymbolsMixin(CodeRepoBase):
             "names": sorted(names),
             "bare": bare,
             "full": name,
+            "python_root": root_qualified_name(name) or name,
             "suffix": "::" + name,
             "sql_suffix": "::" + written,
             "dot_suffix": "." + bare,
@@ -522,7 +532,7 @@ class SymbolsMixin(CodeRepoBase):
                   AND (qualified_name = {{full:String}}
                        OR endsWith(qualified_name, {{suffix:String}})
                        OR endsWith(qualified_name, {{sql_suffix:String}})
-                       {bare_clause} {sql_clause})
+                       {alternate} {sql_clause})
             """
 
         # The name index has no path. A prefix needs path-scoped key discovery
@@ -984,7 +994,12 @@ class SymbolsMixin(CodeRepoBase):
                       HAVING is_live = 1
                       LIMIT {per_name:UInt32} BY name, arrayMap(
                           spelling -> endsWith(
-                              concat('.', replaceAll(qualified_name, '::', '.')),
+                              concat('.', replaceAll(
+                                  if(startsWith(qualified_name, '/')
+                                     AND match(qualified_name, {python_root_re:String}),
+                                     replaceOne(substring(qualified_name, 2), '.py::', '::'),
+                                     qualified_name),
+                                  '::', '.')),
                               concat('.', spelling)
                           ),
                           {qualified:Array(String)}
@@ -993,7 +1008,14 @@ class SymbolsMixin(CodeRepoBase):
               )
               AND tombstoned_at IS NULL
             """,
-            {"org": org, "ns": ns, "names": names, "qualified": qualified, "per_name": per_name},
+            {
+                "org": org,
+                "ns": ns,
+                "names": names,
+                "qualified": qualified,
+                "per_name": per_name,
+                "python_root_re": _PYTHON_ROOT_RE,
+            },
         )
         return rows
 
@@ -1155,6 +1177,11 @@ class SymbolsMixin(CodeRepoBase):
         dotted = mention.replace("::", ".")
         rows = await self._ch.query_all(
             """
+            WITH if(startsWith(qualified_name, '/')
+                    AND match(qualified_name, {python_root_re:String}),
+                    if(startsWith(qualified_name, concat('/', path, '::')),
+                       replaceOne(substring(qualified_name, 2), '.py::', '::'), ''),
+                    qualified_name) AS import_name
             SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
@@ -1163,10 +1190,11 @@ class SymbolsMixin(CodeRepoBase):
                        SELECT qualified_name, symbol_id FROM loom.code_symbol_names
                        WHERE org = {org:String} AND namespace = {ns:String}
                          AND tier = 'treesitter' AND name = {name:String}))
-              AND (endsWith(concat('.', replaceAll(qualified_name, '::', '.')), {suffix:String})
+              AND (replaceAll(qualified_name, '::', '.') = {dotted:String}
+                   OR endsWith(concat('.', replaceAll(import_name, '::', '.')), {suffix:String})
                    OR (endsWith(path, '/__init__.py')
                        AND endsWith(concat('.', replaceAll(
-                           replaceOne(qualified_name, '.__init__::', '::'), '::', '.')),
+                           replaceOne(import_name, '.__init__::', '::'), '::', '.')),
                            {suffix:String})))
               AND ({file:String} = '' OR path = {file:String}
                    OR endsWith(path, concat('/', {file:String}))
@@ -1179,6 +1207,8 @@ class SymbolsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "qn": mention,
+                "dotted": dotted,
+                "python_root_re": _PYTHON_ROOT_RE,
                 "name": dotted.rsplit(".", 1)[-1],
                 "suffix": "." + dotted,
                 "file": file,

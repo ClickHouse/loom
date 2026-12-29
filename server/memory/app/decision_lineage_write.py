@@ -543,14 +543,16 @@ async def place_candidate(
     hits: CandidateHits,
     reads: CandidateReads,
     *,
+    key: str,
     names: Sequence[str] = (),
 ) -> Placed | None:
     """Place the candidate `inp` (its located `quotes`, outcome first, the `people` the
     extractor checked against them and the entity `names` they write) among the
-    extractor's decisions of its scope, those of its `hits`; None when it is new: the
-    caller writes it under its own key, with the label of `reads`. The decisions found that
-    the model is shown (`_shown`) join the candidate's label first (`_joined`), and the
-    candidate is placed only onto one whose row carries every removal it owes (`_owed`):
+    extractor's decisions of its scope, the one at its `key` and those of its `hits`; None
+    when it is new: the caller writes it under `key`, with the label of `reads`. The
+    decisions found that the model is shown (`_shown`) join the candidate's label first
+    (`_joined`), and the candidate is placed only onto one whose row carries every removal
+    it owes (`_owed`):
     a label that cannot be derived or kept yet defers the candidate as a label wait, and
     one a decision cannot carry leaves it compared with none, new. When the model names
     none of them as the target, a second call shows it the farther decisions `_shown` left
@@ -562,7 +564,7 @@ async def place_candidate(
     classify = ctx.classify
     if not ctx.widened or classify is None:
         return None
-    found = await _search(ctx, inp, hits)
+    found = await _search(ctx, key, hits)
     if not found:
         return _counted(None)
     if held := await _rederiving(ctx.org, found):
@@ -619,9 +621,14 @@ async def link_scopes(org: str, scope: Scope) -> list[str] | None:
     namespace, never checked against the writer's reach, so a namespace is a link scope
     only when the admins of both chose each other. Two reads, once a run; None when they
     could not be read, which leaves every comparison to a later mining. They decide where
-    links are written: decision statements."""
+    links are written: decision statements. A per-item decision has none: a link it owned
+    would show a reader of its item a decision of another scope, and one owned by the
+    other decision would name the per-item one to readers its item's list does not
+    admit."""
     from server.identity.app import answer_defaults
 
+    if scope.per_item:
+        return []
     home = scope.store
     try:
         with decision_reads():
@@ -1036,12 +1043,11 @@ def _with_edge(kind: PlacedKind, key: str, *, landed: bool) -> Placed:
     return Placed(kind, key) if landed else Placed("deferred", key, _EDGE_MOVED)
 
 
-async def _search(ctx: PlaceContext, inp: DecisionRecordInput, hits: CandidateHits) -> list[_Found]:
+async def _search(ctx: PlaceContext, own: str, hits: CandidateHits) -> list[_Found]:
     """The extractor's decisions of the candidate's scope that may be it (`_found_in`):
-    the row under the candidate's own key, then the closest by meaning among the
+    the row under the candidate's key `own`, then the closest by meaning among the
     extractor's `hits`, each at its own row's similarity. A key this document holds an
     edge on is left out, and so is a row that lacks one of the source's removals."""
-    own = svc.decision_key(inp.category, inp.scenario)
     similarity = {own: 1.0}
     for h in await hits.extractors(ctx.cited):
         similarity.setdefault(h.memory_key, h.similarity)
