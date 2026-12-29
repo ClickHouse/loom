@@ -1281,21 +1281,128 @@ export function tracebackEvidence({ name, traceback }, reply, repo, token) {
   return { id: unit.unit_id, path: unit.path, name, matches };
 }
 
-// A single call site does not identify all definitions. Check the
-// entire chain before copying any location into the prompt.
-export function definitionPathPointer(lookup, response, token) {
-  const { flow } = response;
+function tracebackLocation(lookup, response, repo, token) {
+  const units = response?.definitions;
+  const targets = response?.edit_targets;
   if (
-    !flow ||
-    flow.status !== "found" ||
-    flow.stop ||
-    response.ambiguous ||
-    response.abstain ||
-    response.partial ||
-    response.epistemic === "partial" ||
-    response.as_of?.stale
+    !Array.isArray(units) ||
+    units.length !== 2 ||
+    !Array.isArray(targets) ||
+    targets.length !== 2 ||
+    response.names_not_read?.length ||
+    response.names_not_listed
   )
-    return "";
+    return null;
+  const names = [lookup.name, lookup.other];
+  const matches = [];
+  const indices = new Set();
+  for (const [i, target] of targets.entries()) {
+    const ids = target?.definition_indices;
+    if (
+      target?.name !== names[i] ||
+      target?.status !== "resolved" ||
+      target?.picked_by ||
+      target?.resolved_by ||
+      target?.ambiguous ||
+      target?.candidates?.length ||
+      target?.truncated ||
+      target?.partial ||
+      !Array.isArray(ids) ||
+      ids.length !== 1 ||
+      ![0, 1].includes(ids[0]) ||
+      indices.has(ids[0])
+    )
+      return null;
+    indices.add(ids[0]);
+    const evidence = tracebackEvidence(
+      { ...lookup, name: names[i] },
+      { ...response, definitions: [units[ids[0]]] },
+      repo,
+      token,
+    );
+    if (!evidence) return null;
+    matches.push(evidence);
+  }
+  const [first, second] = matches;
+  if (first.id === second.id || first.path === second.path || first.matches === second.matches) return null;
+  const hit = first.matches ? first : second;
+  return { name: hit.name, path: hit.path, line: lookup.traceback.line };
+}
+
+export function tracebackText(lookup, response, repo, token) {
+  const location = tracebackLocation(lookup, response, repo, token);
+  if (!location) return "";
+  return (
+    "Loom numbered source. One of two definitions matches this exception at the reported line.\n" +
+    JSON.stringify(location)
+  );
+}
+
+const FLOW_REVISION = /^(?!0{40}$)[a-f0-9]{40}$/u;
+
+function currentFlowEvidence(part, repo) {
+  return (
+    part &&
+    typeof part === "object" &&
+    !Array.isArray(part) &&
+    (part.org === undefined || part.org === repo.org) &&
+    (part.namespace === undefined || part.namespace === repo.namespace) &&
+    (part.repo === undefined || part.repo === repo.repo) &&
+    (part.branch === undefined || part.branch === repo.branch) &&
+    (part.head === undefined || part.head === repo.asOf) &&
+    (part.epistemic === undefined || part.epistemic === "lower_bound") &&
+    !part.ambiguous &&
+    !part.abstain &&
+    !part.partial &&
+    !part.truncated &&
+    !part.degraded &&
+    !part.candidates?.length &&
+    !part.overlay &&
+    !part.overlay_head_sha &&
+    !part.overlay_note &&
+    !part.stale &&
+    !part.stale_reason &&
+    !part.memo_stale &&
+    !part.page_stale &&
+    !part.page_fallback &&
+    (part.lag_commits === undefined || part.lag_commits === 0) &&
+    (part.failing_tiers === undefined || (Array.isArray(part.failing_tiers) && !part.failing_tiers.length))
+  );
+}
+
+// The published head covers the walk. Each file can have an older
+// revision, but all its definitions must come from that same revision.
+function definitionLocations(lookup, response, repo, token) {
+  const flow = response?.flow;
+  const state = response?.as_of;
+  const status = repo?.status;
+  const prefixes = repo?.prefixes ?? [];
+  if (
+    typeof flow?.head !== "string" ||
+    !FLOW_REVISION.test(flow.head) ||
+    flow.head !== repo?.asOf ||
+    !currentFlowEvidence(status, repo) ||
+    status.fetch_overdue ||
+    status.git_head !== flow.head ||
+    !Array.isArray(prefixes) ||
+    !currentFlowEvidence(response, repo) ||
+    !currentFlowEvidence(flow, repo) ||
+    (state != null &&
+      (!currentFlowEvidence(state, repo) ||
+        (state.status !== undefined && state.status !== "fresh") ||
+        (state.commit !== undefined && state.commit !== flow.head))) ||
+    response.at_commit ||
+    response.ignored_args?.length ||
+    response.coverage?.complete === false ||
+    response.set_changed ||
+    response.next_cursor ||
+    response.cut != null ||
+    flow.status !== "found" ||
+    flow.epistemic !== "lower_bound" ||
+    (flow.shortest !== undefined && flow.shortest !== true) ||
+    flow.stop
+  )
+    return null;
   const { symbols, hops } = flow;
   if (
     !Array.isArray(symbols) ||
@@ -1304,26 +1411,31 @@ export function definitionPathPointer(lookup, response, token) {
     symbols.length !== hops.length + 1 ||
     symbols.length > 32
   )
-    return "";
+    return null;
   const locations = [];
   const ids = new Set();
+  const revisions = new Map();
   for (const [i, s] of symbols.entries()) {
     if (
-      typeof s?.id !== "string" ||
+      !currentFlowEvidence(s, repo) ||
+      typeof s.id !== "string" ||
       !s.id ||
       ids.has(s.id) ||
       typeof s.path !== "string" ||
       s.path.length > 480 ||
+      (prefixes.length && !prefixes.some((p) => typeof p === "string" && s.path.startsWith(p))) ||
       !Number.isSafeInteger(s.start_line) ||
       !Number.isSafeInteger(s.end_line) ||
       s.end_line < s.start_line ||
       !LOCATION.test(s.path + ":" + s.start_line) ||
       redactSecrets(s.path, token) !== s.path ||
       typeof s.indexed_commit !== "string" ||
-      !/^[a-f0-9]{40}$/u.test(s.indexed_commit)
+      !FLOW_REVISION.test(s.indexed_commit) ||
+      (revisions.has(s.path) && revisions.get(s.path) !== s.indexed_commit)
     )
-      return "";
+      return null;
     ids.add(s.id);
+    revisions.set(s.path, s.indexed_commit);
     const endpoint = i === 0 ? lookup.name : i === hops.length ? lookup.flowTo : "";
     const names = flowNames(s, token);
     if (
@@ -1331,24 +1443,35 @@ export function definitionPathPointer(lookup, response, token) {
       (endpoint &&
         !names.some((name) => name === endpoint || name.endsWith("." + endpoint) || name.endsWith("::" + endpoint)))
     )
-      return "";
+      return null;
     const label = names[0].split(/::|\./u).at(-1);
     if (i < hops.length) {
       const step = hops[i];
       if (
-        step?.caller !== s.id ||
+        !currentFlowEvidence(step, repo) ||
+        !["treesitter", "scip"].includes(step.tier) ||
+        !Number.isFinite(step.confidence) ||
+        step.confidence > 1 ||
+        step.confidence < (step.tier === "scip" ? 1 : 0.8) ||
+        step.caller !== s.id ||
         step.callee !== symbols[i + 1]?.id ||
         step.path !== s.path ||
         !Number.isSafeInteger(step.line) ||
         step.line < s.start_line ||
         step.line > s.end_line
       )
-        return "";
+        return null;
     }
     const location = { name: label, path: s.path, line: s.start_line };
     if (i < hops.length) location.calls_at = hops[i].line;
     locations.push(location);
   }
+  return locations;
+}
+
+export function definitionPathPointer(lookup, response, repo, token) {
+  const locations = definitionLocations(lookup, response, repo, token);
+  if (!locations) return "";
   // Keep definition lines distinct from call sites. One path never
   // proves that the index found every route between the endpoints.
   const detail = JSON.stringify({ static_call_path: locations, epistemic: "lower_bound" });
@@ -1399,7 +1522,7 @@ function singleDispatch(reply) {
 
 // Never infer a handler path from a selected name or copy a source snippet.
 // Only the server can join the dispatch key to its imported definition.
-export function dispatchPointer(lookup, reply, repo, token) {
+function dispatchLocations(lookup, reply, repo, token) {
   if (
     !reply ||
     !singleDispatch(reply) ||
@@ -1418,7 +1541,7 @@ export function dispatchPointer(lookup, reply, repo, token) {
     repo.status?.fetch_overdue ||
     (repo.status?.git_head && repo.status.git_head !== repo.asOf)
   )
-    return "";
+    return null;
   const [edge] = reply.edges;
   const [site] = reply.boundaries;
   const selection = site?.selection;
@@ -1448,7 +1571,7 @@ export function dispatchPointer(lookup, reply, repo, token) {
     !validName(selection.name, token) ||
     !/^[A-Za-z_]\w{0,127}$/.test(selection.name)
   )
-    return "";
+    return null;
   const sites = [edge, site, target];
   for (const point of sites) {
     const path = point.path;
@@ -1460,12 +1583,12 @@ export function dispatchPointer(lookup, reply, repo, token) {
       !LOCATION.test(path + ":" + point.line) ||
       redactSecrets(path, token) !== path
     )
-      return "";
+      return null;
   }
-  if (new Set(sites.map((s) => s.path)).size !== 3) return "";
+  if (new Set(sites.map((s) => s.path)).size !== 3) return null;
   const caller = dispatchSymbol(edge.from_symbol, edge.path, token);
   const dispatcher = dispatchSymbol(edge.to_symbol, site.path, token, lookup.name);
-  if (!caller || !dispatcher) return "";
+  if (!caller || !dispatcher) return null;
   const files = {
     immediate_caller: { name: caller, path: edge.path, call_line: edge.line },
     dispatcher: {
@@ -1478,8 +1601,88 @@ export function dispatchPointer(lookup, reply, repo, token) {
     },
     selected_handler: { name: selection.name, path: target.path, definition_line: target.line },
   };
+  return files;
+}
+
+export function dispatchPointer(lookup, reply, repo, token) {
+  const files = dispatchLocations(lookup, reply, repo, token);
+  if (!files) return "";
   const floor = reply.epistemic === "lower_bound" ? " Other callers may exist." : "";
   return "Loom indexed files in call order. Static candidates only." + floor + "\n" + JSON.stringify(files);
+}
+
+// An explicit location request can use the same evidence as a pointer
+// without asking another reader to parse the displayed text.
+export function codeLocations(lookup, response, repo, token) {
+  if (
+    !response ||
+    response.abstain ||
+    response.ambiguous ||
+    response.partial ||
+    response.epistemic === "partial" ||
+    response.degraded ||
+    response.overlay ||
+    response.stale ||
+    response.ignored_args?.length ||
+    response.set_changed ||
+    response.coverage?.complete === false ||
+    response.next_cursor ||
+    response.truncated ||
+    response.cut != null ||
+    !repo ||
+    typeof repo.asOf !== "string" ||
+    !FLOW_REVISION.test(repo.asOf) ||
+    repo.status?.git_head !== repo.asOf ||
+    repo.status.fetch_overdue ||
+    !currentFlowEvidence(repo.status, repo) ||
+    (response.org != null && response.org !== repo.org) ||
+    (response.namespace != null && response.namespace !== repo.namespace)
+  )
+    return null;
+  const state = response.as_of;
+  if (
+    state != null &&
+    (!currentFlowEvidence(state, repo) ||
+      (state.status !== undefined && state.status !== "fresh") ||
+      (state.commit !== undefined && state.commit !== repo.asOf))
+  )
+    return null;
+  let kind, locations;
+  if (lookup.definitions) {
+    const chain = definitionLocations(lookup, response, repo, token);
+    if (!chain) return null;
+    kind = "static_call_path";
+    locations = chain.map((step) => ({ role: "definition", ...step }));
+  } else if (lookup.dispatch) {
+    const chosen = dispatchLocations(lookup, response, repo, token);
+    if (!chosen) return null;
+    kind = "keyed_dispatch";
+    const { name, path, dispatch_line, selection_line, import_line } = chosen.dispatcher;
+    locations = [
+      { role: "immediate_caller", ...chosen.immediate_caller },
+      { role: "dispatcher", name, path, dispatch_line, selection_line, import_line },
+      { role: "selected_handler", ...chosen.selected_handler },
+    ];
+  } else if (lookup.traceback) {
+    const hit = tracebackLocation(lookup, response, repo, token);
+    if (!hit) return null;
+    kind = "traceback";
+    locations = [{ role: "exception", ...hit }];
+  } else return null;
+  const prefixes = repo.prefixes ?? [];
+  const evidence = lookup.traceback ? response.definitions : locations;
+  if (
+    !Array.isArray(prefixes) ||
+    (prefixes.length && evidence.some(({ path }) => !prefixes.some((p) => typeof p === "string" && path.startsWith(p))))
+  )
+    return null;
+  return {
+    status: "found",
+    kind,
+    commit: repo.asOf,
+    epistemic: lookup.traceback ? "numbered_source" : "lower_bound",
+    locations,
+  };
 }
 
 // Only a local-read card can supply a range. An older server might

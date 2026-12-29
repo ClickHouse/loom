@@ -53,6 +53,7 @@ from server.knowledge.domain import content_batch
 from server.knowledge.store import access_groups, vector_codes
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.registry import pass_deadline_seconds, worker_spec
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
@@ -721,6 +722,15 @@ async def test_a_group_unreferenced_at_two_runs_goes_under_the_shards_writer_lea
     assert ("drop_run", (99,), {}) in compaction.calls and result.groups == 1
 
 
+async def test_a_run_records_at_most_a_page_of_unreferenced_groups_a_namespace(
+    shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_compaction_group_page", 3)
+    await cc.compact_shard(5, cc.Result())
+    reads = _of(compaction.calls, "unreferenced_now")
+    assert reads and all(kw == {"limit": 3} for _, _, kw in reads)
+
+
 async def test_a_group_a_batch_referenced_before_the_take_stays(
     shard: _Shard, compaction: _Compaction
 ) -> None:
@@ -797,6 +807,17 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
     cursor["value"] = json.dumps(left)
     await compaction_worker.run_pass()
     assert ran == [None, [6], [6], None]
+
+
+def test_each_pass_gets_its_settings_cadence_and_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_masking_interval_seconds", 120)
+    monkeypatch.setattr(settings, "content_masking_pass_seconds", 5000)
+    monkeypatch.setattr(settings, "content_compaction_pass_seconds", 6000)
+    assert worker_spec("content_masking").interval_seconds == 120
+    assert pass_deadline_seconds("content_masking") == 5000
+    assert pass_deadline_seconds("content_compaction") == 6000
 
 
 # -- receipts ------------------------------------------------------------------------------

@@ -6,11 +6,13 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from loom import file_passage_links as connections
 from loom import file_passages as passages
+from loom.file_intent import coordinated_actions
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
@@ -47,6 +49,8 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
+_MEMO_WORDS = 4096
+_Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
 _Digest = Callable[[str], bytes]
 
@@ -76,23 +80,27 @@ def _parts(word: str) -> tuple[str, ...]:
     )
 
 
-def _tokens(line: str, memo: dict[str, tuple[str, ...]]) -> Iterator[tuple[str, int]]:
+def _tokens(line: str, memo: dict[str, _Spelling]) -> Iterator[tuple[str, int]]:
     previous = ""
     for match in _WORD.finditer(line, 0, _MAX_LINE):
         word = match[0]
+        start = match.start()
         if word[0].isdigit():
-            yield "#" + word, match.start()
+            yield "#" + word, start
             continue
-        if "_" in word or any(c.isupper() for c in word[1:]):
-            yield "@" + word.lower(), match.start()
-        if word not in memo:
-            if len(memo) >= 4096:
+        cached = memo.get(word)
+        if cached is None:
+            if len(memo) >= _MEMO_WORDS:
                 memo.clear()
-            memo[word] = _parts(word)
-        for part in memo[word]:
+            exact = "@" + word.lower() if "_" in word or any(c.isupper() for c in word[1:]) else ""
+            cached = memo[word] = (exact, _parts(word))
+        name, parts = cached
+        if name:
+            yield name, start
+        for part in parts:
             if previous and part != previous:
-                yield ":" + previous + " " + part, match.start()
-            yield part, match.start()
+                yield ":" + previous + " " + part, start
+            yield part, start
             previous = part
 
 
@@ -105,6 +113,7 @@ class Document:
     path: str
     layout: passages.Layout
     positions: Mapping[bytes, tuple[int, ...]]
+    content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
 
 
@@ -150,7 +159,7 @@ def _build(
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
-    memo: dict[str, tuple[str, ...]] = {}
+    memo: dict[str, _Spelling] = {}
     lexicon: dict[str, bytes] = {}
     docs = []
     for path, text in verified.items():
@@ -200,7 +209,7 @@ def _build(
             tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
         )
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(Document(path, layout, postings, bytes(active)))
+        docs.append(Document(path, layout, postings, sha256(text.encode()).digest(), bytes(active)))
     return tuple(docs)
 
 
@@ -242,21 +251,30 @@ def _nearby(
     )
 
 
+def _covers_both(actions: tuple[str, str], evidence: set[bytes], digest: _Digest) -> bool:
+    left, right = (terms(part, digest) for part in actions)
+    return bool(evidence & (left - right) and evidence & (right - left))
+
+
 def action_in_code(
     docs: tuple[Document, ...], path: str, context: str, question: str, digest: _Digest
 ) -> bool:
     """A report can repeat the symptom or subject in an unrelated log message."""
-    if not (actor := passages.actor_prefix(question)):
+    actions = coordinated_actions(question)
+    actor = passages.actor_prefix(question)
+    if not actor and not actions:
         return True
     doc = next((d for d in docs if d.path == path), None)
     if not doc:
-        return True
+        return not actions
     words = terms(question, digest) - terms(actor, digest)
+    evidence = {w for w in words if any(doc.layout.code[i] == 1 for i in doc.positions.get(w, ()))}
+    if actions:
+        return _covers_both(actions, evidence, digest)
     # A repeated verb can still identify the operation. For a filtered
     # verb such as "return", require two words of the repeated expression.
     verb = question.partition(actor)[2].strip().partition(" ")[0]
     decisive = (words - terms(context, digest)) | (terms(verb, digest) & words)
-    evidence = {w for w in words if any(doc.layout.code[i] == 1 for i in doc.positions.get(w, ()))}
     return bool(evidence & decisive) if decisive else len(evidence) >= 2
 
 
@@ -312,8 +330,11 @@ def colocated(docs: tuple[Document, ...], context: str, question: str, digest: _
         }
 
     left, right = terms(context, digest), terms(question, digest)
-    observation_words = local(left)
-    action_words = local(right - left)
+    visible = local(left | right)
+    observation_words = visible & left
+    action_words = visible - left
+    if (steps := coordinated_actions(question)) and not _covers_both(steps, visible, digest):
+        return ""
     # The actor and one input attribute can identify a logger. A
     # single other term needs to be the action, or an operand used
     # repeatedly in code that produces a value.

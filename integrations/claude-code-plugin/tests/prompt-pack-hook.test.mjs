@@ -2303,6 +2303,7 @@ test("compact dispatch requires an uncut direct edge and a matching selection at
 });
 
 test("compact definition questions carry a bounded ordered path or nothing", async (t) => {
+  const head = "b".repeat(40);
   const symbols = ["open_cart", "build", "save_item"].map((name, i) => ({
     id: String(i + 1),
     name: "store." + name,
@@ -2313,12 +2314,18 @@ test("compact definition questions carry a bounded ordered path or nothing", asy
     signature: "untrusted text",
     source: "unexpected body",
   }));
-  const hops = symbols
-    .slice(1)
-    .map((s, i) => ({ caller: symbols[i].id, callee: s.id, path: symbols[i].path, line: 3 + i }));
-  const flow = { status: "found", hops, symbols };
+  const hops = symbols.slice(1).map((s, i) => ({
+    caller: symbols[i].id,
+    callee: s.id,
+    path: symbols[i].path,
+    line: 3 + i,
+    tier: "treesitter",
+    confidence: 0.8,
+  }));
+  const flow = { status: "found", head, epistemic: "lower_bound", hops, symbols };
   const reply = { flow };
-  const { ask, seen } = await contractFixture(t, { "code.edit_context": reply }, compactEnv);
+  const { ask, seen, index } = await focused(t, { LOOM_PROMPT_FOCUS: "off" }, { "code.edit_context": reply });
+  index({ asOf: head, status: { git_head: head } });
   const prompt =
     "Which files define the functions on the call chain from open_cart to save_item? Include both endpoints and all intermediate functions, starting with the entry point.";
   const out = context(await ask(prompt));
@@ -2347,6 +2354,8 @@ test("compact definition questions carry a bounded ordered path or nothing", asy
     (r) => (r.epistemic = "partial"),
     (r) => (r.as_of = { stale: true }),
     (r) => (r.ambiguous = true),
+    (r) => delete r.flow.head,
+    (r) => (r.flow.head = "d".repeat(40)),
     (r) => (r.flow.status = "limit"),
     (r) => (r.flow.stop = "deadline"),
     (r) => r.flow.hops.pop(),
@@ -2368,6 +2377,9 @@ test("compact definition questions carry a bounded ordered path or nothing", asy
     for (const key of Object.keys(reply)) delete reply[key];
     Object.assign(reply, backup);
   }
+  // A failed status lookup can leave only the head from the repository listing.
+  index({ asOf: head, status: null });
+  assert.equal(context(await ask(prompt)), "");
 });
 
 const traceQuestion =

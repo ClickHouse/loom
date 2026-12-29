@@ -422,6 +422,8 @@ module = [
   "pipecat.*",
   "dspy",
   "dspy.*",
+  "semantic_kernel",
+  "semantic_kernel.*",
 ]
 ignore_missing_imports = true
 

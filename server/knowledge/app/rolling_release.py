@@ -1,6 +1,7 @@
 """The release evaluators of a rolling source's copies a legal hold kept
 (docs/architecture/source-governance.md#rolling-sources): cause `rolling_expired`, past
-their window (`rolling_sweep`), and a Drive source's `credential_revoked`, whose purge a
+their window (`rolling_sweep`), of a native rolling source or a worker-fed one whose terms
+in force bound its copies, and a Drive source's `credential_revoked`, whose purge a
 refused token queued (`source_sync.rolling_revocation`). A removed source's copies
 (`source_removed`) go on release whatever its kind (`hold_release`): its terms' duty to
 delete outlives its row."""
@@ -11,10 +12,16 @@ from collections.abc import Sequence
 
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
-from server.knowledge.app import document_state, hold_release
+from server.knowledge.app import document_state, hold_release, source_windows
 from server.knowledge.domain import rolling
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.sources import LAST_OK_AT, KnowledgeSource, json_object, source_tag
+from server.knowledge.domain.sources import (
+    LAST_OK_AT,
+    KnowledgeSource,
+    is_assigned,
+    json_object,
+    source_tag,
+)
 from server.knowledge.store import sources as sources_store
 
 
@@ -22,21 +29,25 @@ async def rolling_expired(
     src: KnowledgeSource | None, removals: Sequence[Removal]
 ) -> dict[str, hold_release.Verdict]:
     """Remove while the copy at the address is still past its expire age, and whatever a
-    source gone, or now of a kind that is not rolling, left. A record in a mirror resolves
-    to no source, since the release leg reads the registry of the record's namespace, so it
-    is removed even where a mirror turn derived the copy again since: that turn's next
-    listing fetches the file again. Cancel once the source keeps its copies (an attested
-    source that sets no window), or the head is no longer its copy, or a derivation since
-    wrote a copy within its age. Raises while the heads cannot be read, which keeps the
-    records (`hold_release._judge`)."""
-    if src is None or not src.active or not rolling.rolling_kind(src.kind):
+    source gone, or now neither of a rolling kind nor fed by a worker, left. A record in a
+    mirror resolves to no source, since the release leg reads the registry of the record's
+    namespace, so it is removed even where a mirror turn derived the copy again since: that
+    turn's next listing fetches the file again. Cancel once the source keeps its copies
+    (`source_windows.windows`: an attested source that sets no window, or a worker-fed one
+    whose terms in force bound none), or the head is no longer its copy, or a derivation
+    since wrote a copy within its age, as a worker's put past the re-derive age does.
+    Raises while the window or the heads cannot be read, which keeps the records
+    (`hold_release._judge`)."""
+    if src is None or not src.active or not (is_assigned(src) or rolling.rolling_kind(src.kind)):
         return {r.removal_id: "remove" for r in removals}
-    window = rolling.rolling_of(src)
+    window = (await source_windows.windows([src]))[src.source_id]
     if window is None:
         return {r.removal_id: "cancel" for r in removals}
     heads = await document_state.head_facts(
         src.org, src.namespace, [r.source_uri for r in removals]
     )
+    # Every copy in the source's namespace carries its name's tag, a worker-fed one its
+    # id's too (`copy_tag`), so the name's tag marks either kind's.
     tag = source_tag(src.name)
     now = utc_now()
     out: dict[str, hold_release.Verdict] = {}

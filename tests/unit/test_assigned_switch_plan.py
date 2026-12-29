@@ -33,6 +33,7 @@ from server.knowledge.domain.assigned_source import (
     with_reads_as,
 )
 from server.knowledge.domain.audience_admission import Binding, Enrolment
+from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_moves
@@ -309,6 +310,26 @@ def test_a_widening_whose_mirror_cannot_be_read_for_its_moves_still_answers(
     assert registry.queue[held.source_id].home == MIRROR
     assert world.widened == []
     assert world.noted == [("knowledge.source.worker_assign", "decisions_left")]
+
+
+def test_a_widening_whose_switch_meets_unreadable_controls_queues_nothing(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmed widening that also sends `mine_decisions`, over controls
+    this build cannot read, is refused after the retirement of the mirror's copies was
+    queued or the full turn asked for: the refusal says that nothing was written."""
+    held = _mirrored(registry, world)
+    confirmed = _preview(access="namespace").preview_sha256
+    written = len(registry.written)
+
+    async def unreadable(src: KnowledgeSource) -> Any:
+        raise ControlsUnreadable("a later build's value")
+
+    monkeypatch.setattr(source_controls, "stored_controls", unreadable)
+    refusal = _refused(access="namespace", mine_decisions=True, preview_sha256=confirmed)
+    assert (refusal["status"], refusal["reason"]) == (409, "retention_unreadable")
+    assert registry.rows["notes"] == held and registry.queue == {}
+    assert len(registry.written) == written and world.full == []
 
 
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(

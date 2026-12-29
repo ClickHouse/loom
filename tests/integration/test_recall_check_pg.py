@@ -20,6 +20,7 @@ from server.core.logging_config import request_id_var
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import recall_check, vector_leg
 from server.knowledge.domain.vector_lists import Rescored, Slice
+from server.knowledge.store import content_metering
 from server.knowledge.store import vector_codes as store
 from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
@@ -60,7 +61,7 @@ def _sampled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "content_training_check_seconds", 3600.0)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
     monkeypatch.setattr(settings, "content_recall_sample_share", 1.0)
-    monkeypatch.setattr(store, "datetime", _HourLater)
+    monkeypatch.setattr(content_metering, "datetime", _HourLater)
     yield
     recall_check._pending.clear()
 
@@ -131,10 +132,13 @@ def _metrics(
 
 
 async def _counts(entry: content_directory.Entry) -> dict[str, int]:
+    """The recall check's counts of the namespace; its writes count their chunks without a
+    vector beside them."""
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
     rows = await writer.query_all(
         "SELECT metric, sum(value) AS value FROM metering "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY metric",
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "AND startsWith(metric, 'recall_') GROUP BY metric",
         {"org_id": entry.org_id, "ns_id": entry.ns_id},
     )
     return {str(r["metric"]): int(r["value"]) for r in rows}

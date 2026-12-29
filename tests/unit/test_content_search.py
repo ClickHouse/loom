@@ -1212,6 +1212,7 @@ class _Search:
         self.lists: dict[int, int] = {}
         self.unreadable: set[int] = set()
         self.stats_reads = 0
+        self.unembedded: dict[int, int] = {}
         self.lexical = False
         self.resolved = 0
         app.reset()
@@ -1243,7 +1244,14 @@ class _Search:
         async def slice_stats(client: Any, org_id: int, models: Any, scope: Any, **kw: Any) -> Any:
             await act("plan", _shard_of(client))
             return {
-                ns: SliceStats(ns, m, 0, 1000, int(1000 * self.shares.get(ns, 1.0)))
+                ns: SliceStats(
+                    ns,
+                    m,
+                    0,
+                    1000,
+                    int(1000 * self.shares.get(ns, 1.0)),
+                    unembedded=self.unembedded.get(ns, 0),
+                )
                 for ns, m in models.items()
             }
 
@@ -1813,6 +1821,25 @@ async def test_a_lost_completion_keeps_the_rescorings_recall_sample(
     fakes.fail = {"rescore"}
     await fakes.search()
     assert fakes.offered == 1
+
+
+async def test_a_search_names_the_namespaces_whose_chunks_wait_for_a_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count rides the slice's plan read, kept with it: the search reads no queue row
+    and adds nothing to its candidate statement."""
+    entries = [_entry("docs", NS, 1), _entry("wiki", NS + 1, 2), _entry("notes", NS + 2, 1)]
+    fakes = _Search(monkeypatch, entries)
+    fakes.unembedded = {NS + 1: 40, NS + 2: 1}
+    answer = await fakes.search()
+    assert [(c.reason, c.state, c.namespaces) for c in answer.coverage] == [
+        (app.UNEMBEDDED, "partial", ["notes", "wiki"])
+    ]
+    assert all("unembedded" not in str(params) for _, params in fakes.sent)
+    # Every chunk embedded: nothing named.
+    fakes.unembedded = {}
+    app.reset()
+    assert (await fakes.search()).coverage == []
 
 
 # A restoring namespace, and one moved to a newer generation.

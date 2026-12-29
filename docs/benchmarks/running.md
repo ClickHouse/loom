@@ -2297,13 +2297,16 @@ verdict exits 1.
 Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
 growth and judges every gate of a rung against its pass and fail line. The hosted rungs
 `H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
-services' endpoints and `--approve-spend`, and create nothing; their legs are not in the
-harness yet.
+services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
+of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3`
+([below](#rung-h3)), whose legs come with the build that moves namespaces and deletes orgs
+on content shards.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
-    --real-queries real-queries.npy --out bench/out/content_scale/rig.json
+    --real-queries real-queries.npy --real-documents documents.npy \
+    --out bench/out/content_scale/rig.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
     --rig bench/out/content_scale/rig.json --ingest-rate <documents a second> \
     --out bench/out/content_scale/l.json
@@ -2321,7 +2324,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   figures within their intervals; a generator that fails the check is never pooled with
   the real vectors. The fit shares one slope across sources, each with its own level, and
   its interval comes from a bootstrap over the queries. At the generator's largest size it
-  holds 8.8 GB of int8 vectors.
+  holds 8.8 GB of int8 vectors. With `--real-documents` it also runs the generator's
+  filtered check, which rung `H3` rests on ([below](#rung-h3)); `--vectors` must then hold
+  the 363,254 held-out rows alone, since a slice of a longer file splits its documents.
 - `run` draws its corpus from the generator the `--rig` output checked, and refuses one
   that failed the check. It loads the corpus through the content writers onto the
   ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
@@ -2362,10 +2367,226 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   its first batch has landed. The rate it reached counts the batches that landed in order,
   over their schedule. The results are saved after each row. On a local object store it
   spends nothing.
+- `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
 - `judge` merges the results files, reads from the model file the lines measured or priced
-  before the harness, the cost model's other lines and the reference ingest rate
-  (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A gate whose section
-  no file holds fails as not measured.
+  before the harness, the cost model's other lines, the reference ingest rate and the
+  hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
+  gate whose section no file holds fails as not measured. `--section NAME=FILE` reads a
+  section whole from a report another harness wrote, such as rung `H1`'s embedder section
+  from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
+  results it reads, is recorded beside its line.
+
+#### Rung H1
+
+Rung `H1` loads 10^8 documents onto a ClickHouse Cloud warehouse of the ladder's own, an
+inserting service (`--writer`) and a search service (`--search`), under a Postgres of its
+own (`LOOM_PG_DSN`), and runs its legs (`--leg`, every one by default) on the shard
+search path (`bench/content_scale_hosted.py`). It spends: it refuses to start until it
+names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
+`--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
+`LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
+and, for the filtered leg, the model file (`--model`).
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --keep-services \
+    --out bench/out/content_scale/h1.json
+# The leakage suite and the rung's other suites run on the kept services here.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
+    --results bench/out/content_scale/h1.json
+# The generator's run, on services and a Postgres directory of its own (a fresh
+# LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
+    --rig bench/out/content_scale/rig.json --leg growth \
+    --writer <generator-insert-host:port> --search <generator-search-host:port> \
+    --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
+    --service <generator-search-id> --hourly-usd <usd> \
+    --out bench/out/content_scale/h1-generator.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
+    --points bench/out/content_scale/h1.npz \
+    --points bench/out/content_scale/h1-generator.npz \
+    --points bench/out/content_scale/rig.npz --rig bench/out/content_scale/rig.json \
+    --out bench/out/content_scale/h1-growth.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
+    --results bench/out/content_scale/h1.json \
+    --results bench/out/content_scale/h1-generator.json \
+    --results bench/out/content_scale/h1-growth.json \
+    --section embedder=embedder-cost.json --model model.json
+```
+
+- The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked
+  as a write chunks it and embedded by the content embedder the settings name, or the
+  generator the rig checked (`--corpus generator --rig rig.json`, with `--leg growth` for
+  the slope check); a generator that failed its check is refused. The first `--queries`
+  documents of distinct first words are held out as the queries. Documents are dealt over
+  the namespaces as at rung `L`. The load writes `--in-flight` batches at once, each
+  batch's namespaces at once, and embeds the next batches while those write, in
+  `--embed-concurrency` calls a batch.
+- `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
+  rows by default), and once more when the whole corpus is in, the load's writes drain,
+  the slice is trained on the rows it holds, as the rig trains its lists at each size, and
+  the run records the IVF path's recall and rows scanned over the slice's own lists,
+  probing the fine lists under each query's best coarse lists as the server does, with the
+  active parts of the slice's partition beside them. The truth is the exact int8 top 10 of
+  each query, ranked on the search service in one scan of the slice's vectors a batch of
+  at most 32 queries, the queries sent as a table in the request's body. Each query is a
+  constant the scan scores a row against, so a row holds a score a query and no copy of
+  the batch. Each of the scan's 16 threads ranks the whole batch, so a batch is cut to
+  keep its ranking within about 2 GiB: 10 queries at the narrowest filtered reader's
+  depth. The load runs with `content_exhaustive_rows` at 0, so a small slice has lists to
+  measure. The records go to the run's `.npz`, which the `growth` command fits with the
+  rig's, pools the generator only if the rig's check passed, and compares the generator's
+  slope against the self-hosted vectors' over the checkpoints. Each generator point
+  records the generator's spec, and `growth` refuses a generator point of another spec
+  than `--rig`'s.
+- `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
+  10 documents), each trained on its rows once the load is in, readers granted groups at
+  each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
+  0.001 from the model file; each draw's readable share as the server counts it, and the
+  rows its records scan for recall 0.95.
+- `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
+  times with the shards' caches dropped and warm, read from every replica's query log by
+  the tables each statement reads; a replica's GET rate over rounds of cold searches as
+  wide as the search service's `max_io_thread_pool_size`, the caches dropped before each
+  round, for `--burst-seconds`; each class fully cold; a burst of searches while the
+  search service's replicas are counted (`--burst-concurrency`, `--burst-seconds`); and
+  the hedges that landed on the replica already running their statement. The passes whose
+  statements are timed raise every class's budget and send no hedge, so no statement is
+  cut, duplicated or cancelled; a failed statement is left out of the times, and the gate
+  fails on it and on a timed answer that lost a part. The burst runs as the server does,
+  starting with no answer or stage times as a process just started, so the timed passes
+  set none of its hedges or cut-offs: each class's p99 is judged beside the share of its
+  answers left partial, and the hedges are read from it. The leg's searches run on a
+  search client of their own with no slot gate, so the one process stands in for a
+  fleet's.
+- The results and the points are saved after the load, each checkpoint and each leg, so a
+  run that fails keeps what it measured. On the way out, whether the run ended or failed,
+  it logs its spend and stops its services, then deletes them one at a time in the
+  reverse of the order `--service` names them, each gone before the next, since Cloud
+  deletes a service after the call answers and a warehouse's first service only once its
+  others are gone; a delete it refuses is tried again once another is gone. A service left
+  standing is named. With `--keep-services` it keeps them instead, so the leakage suite,
+  the fault gate's cases that act on the ClickHouse service and the other gates that need
+  the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
+  were kept to the results' spend, and a service it leaves standing stays kept for the
+  next `drop`.
+
+#### Rung H2
+
+Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each
+of the ladder's eight namespaces on a shard of its own, so the first namespace's slice
+reaches a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace
+takes no more documents once it holds a full shard's rows: dealt 3 documents in 10, the
+first namespace would reach about 2.6 full shards. The documents left out are not
+embedded, and the results count them. The cap counts the ladder's own rows, and the
+neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
+`--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
+of a full shard to its shard. It spends as rung `H1` does and takes the same arguments,
+with `--corpus real` only and, for the latency leg, the rate of the 3x peak
+(`--peak-rate`, searches a second), which it refuses below the model's `peak_rate`, and at
+least one held-out query for each neighbour org (`--queries`). It refuses to start until
+the build holds the masking and compaction passes, erasure at petabyte scale and the
+content shards' backup and restore; `plan --rung H2` names what is missing.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --peak-rate <3x peak> \
+    --out bench/out/content_scale/h2.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
+    --results bench/out/content_scale/h2.json --model model.json
+```
+
+- `growth` and `filtered` run as at rung `H1`, the checkpoints at 10^6 to 10^9 rows. The
+  vectors are the content embedder's alone, so the growth line checks no generator slope.
+- The latency and org legs' reader reads every group of the fixed layout, so all of each
+  namespace dealt that way, and as many of the last namespace's groups as hold 0.001 of
+  it, the narrowest share the design serves: all of its groups would be a principal a
+  group, ten million at this rung.
+- `org`: at each checkpoint, each class searched one search at a time after a pass that
+  warms it, then warm and fully cold: each search's time, whether it came back complete,
+  the shards in its scope, and its candidate statements' CPU, hedges and refills included,
+  over the shards that answered, from every replica's query log. The judge needs every
+  warm whole-org answer complete and records the fully cold ones cut at their deadline; it
+  needs the largest checkpoint at a full shard's rows and, there, every class's warm
+  answers complete and within its warm targets, and it records each class's p99 and the
+  CPU a shard fitted over a shard's rows, no further than the full shard. Past a full
+  shard an org grows by shards, and the rung's 1, 5 and 8 shards span less than the decade
+  a fit needs, so the org sizes are the model's: the CPU a shard must be at or below the
+  model's, and each class's p99 the model derives at the largest org it names must be
+  within its warm target; its figures at 20 and 50 PB are recorded.
+- `latency`, on partitions of at least the design's 11 parts: searches arriving at random
+  at `--peak-rate` for `--peak-seconds`, each class drawn by the E6 mix and again with 30%
+  whole-org searches, a one- or five-namespace search over the namespaces the reader reads
+  whole, and each query at random from every held-out one. The judge holds the rate
+  offered to the model's peak and records the rate answered, which a random stream's count
+  and the pass's drain set below it, and how late the arrivals left the harness's loop; it
+  needs every search answered and complete and each class within its warm targets, and
+  records the contention model's estimate the run is nearer, the search service's replicas
+  and its busiest replica's CPU a second from every replica's metric log. Then the
+  ladder's own org searched beside 1, 2, 4 and 8 neighbour orgs, its queries drawn the
+  same way. Each neighbour holds the first `--neighbour-documents` documents of the load
+  (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
+  process of its own, over a share of the held-out queries no other neighbour searches, so
+  the victim's searches alone run on the loop that times them.
+- The restore and backup gates have their lines; their legs come with the content shards'
+  backup and restore, and until then the judge holds them.
+
+#### Rung H3
+
+Rung `H3` stores 10^10 documents on services of the ladder's own. Its gates are about
+storage at scale, not search latency. It runs on the generator's vectors and Zipf-vocabulary
+text, so its gates count only if the generator passes the rig's own check and two more:
+
+- the filtered check: `rig --real-documents documents.npy`, each real vector's document id
+  of any type in the vectors' order, with `--vectors` holding the held-out rows alone,
+  deals the held-out real vectors' documents and the generator's as rung `H1`'s filtered
+  leg deals its last namespace, one group a 10 documents, and grants readers groups at
+  f = 0.3 and 0.1, 4 draws each. The generator's filtered rows scanned for recall 0.95 at
+  the held-out size must lie inside the real figure's interval from a bootstrap over the
+  queries (`filtered_check`);
+- the slope check: at rung `H1`, the generator's slope over the hosted checkpoints within
+  0.05 of the self-hosted vectors' (`generator_slope`).
+
+`growth --rig rig.json` writes the rig's spec, its own check and its filtered check, with
+the slope check, into the `generator` section of its output, `h1-growth.json` in rung
+`H1`'s example; it refuses generator points of another spec than the rig's, so the slope
+check is of that spec too. `run --rung H3` refuses unless it names `--corpus generator`,
+the rig file whose spec the generator runs at (`--rig`), and that growth file (`--growth`)
+with every check passed at the same spec. Its legs drive namespace moves and org deletion
+on content shards, so they come with the build that has them; until then the run refuses,
+and `plan --rung H3` names what the build lacks.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
+    --results <h3 results> --results bench/out/content_scale/h1-growth.json \
+    --model model.json
+```
+
+The judge holds rung `H3` to these lines:
+
+- `generator`: the rig's own check and both checks above. A generator that failed any of
+  them leaves the rung's gates unproven, and the rung fails.
+- `moves`: a namespace's writes wait at most 5 minutes across its move; a move, then its
+  target lost before its next backup and restored, loses no acknowledged document; an org
+  move across the authority switch, with a shard restore, a masking pass under a hold and a
+  write burst, loses no acknowledged document and keeps every held version; a per-org
+  restore asked during a move's step-9 window waits it out.
+- `org_deletion`: the times from the request to the commit that deletes the org's keys, to
+  the shard step's done and to the last object deleted are recorded. No search of the org
+  serves a hit after the key commit, and every dedicated replica's cache is empty when the
+  shard step reports done.
+- `statements`: the counts per op, as at every rung, and the control cell's statements a
+  second and CPU a statement for unwraps, lease renewals and batch statements, recorded
+  beside the model's estimates (`control_cell_ms`).
+- The leakage suite and the fault gate, from their own suites, and the spend beside its
+  line.
+- The `moves` and `org_deletion` gates have their lines; the judge holds them until the
+  build has dedicated shards and namespace moves, and for `org_deletion` erasure at
+  petabyte scale too.
 
 ### Documents class run
 

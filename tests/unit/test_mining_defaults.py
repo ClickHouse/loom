@@ -4,11 +4,11 @@ the switch an add or a first assignment stores with none sent (on only for an or
 that default sent, the answer's `applied` entry naming the setting or the rolling reason,
 the reason stored with the source's mining options, a later assignment with none sent
 keeping the stored switch, one that sends another storing it as an admin's and one that
-sends the stored switch keeping its reason, a mirrored assignment's default and switch
-waiting for every process to mine a per-item document, and the mining options an add
-sends: stored beside the reason once every process mines within them, and refused before
-any probe for a source never mined, a field both sent and reset or a selection field the
-kind does not record."""
+sends the stored switch keeping its reason unless a window holds it off, a mirrored
+assignment's default and switch waiting for every process to mine a per-item document,
+and the mining options an add sends: stored beside the reason once every process mines
+within them, and refused before any probe for a source never mined, a field both sent and
+reset or a selection field the kind does not record."""
 
 from __future__ import annotations
 
@@ -22,12 +22,19 @@ from pydantic import ValidationError
 
 from server.auth import machines
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
-from server.core.errors import BadConfigError, LoomServerError, OverloadedError
+from server.core.errors import (
+    BadConfigError,
+    LoomServerError,
+    OverloadedError,
+    PreconditionFailedError,
+)
 from server.core.read_envelope import Applied
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import collection_wide_ack
 from server.knowledge.app import sources as app
-from server.knowledge.domain import mining
+from server.knowledge.app.conformance import CONTRACT_KEY
+from server.knowledge.domain import mining, rolling
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.kinds import Exposure
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.mining_defaults import (
@@ -49,7 +56,7 @@ from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.settings import Settings, settings
 from server.settings._live import coerce, is_live
-from tests.unit.test_assigned_source import _assign, _preview, _refusal
+from tests.unit.test_assigned_source import DIGEST, _assign, _preview, _refusal
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_knowledge_sources import ACK, ATTESTED, NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -161,6 +168,10 @@ def test_an_admin_s_switch_the_source_holds_keeps_the_stored_reason() -> None:
     }
     # With no switch stored, the source reads off: either switch sent is the admin's.
     assert set_switch({}, False) == {"mine_decisions": False, "default_reason": SET_BY_ADMIN}
+    # A window that holds the stored switch off makes the admin's switch on a change.
+    assert set_switch(held, True, held=True) == {**held, "default_reason": SET_BY_ADMIN}
+    off = {"mine_decisions": False, "default_reason": ORIGIN_NOT_LISTED}
+    assert set_switch(off, False, held=True) == off
 
 
 def test_the_setting_lists_the_released_origins_and_refuses_any_other() -> None:
@@ -438,6 +449,28 @@ def test_a_later_assignment_that_sends_only_the_switch_answers_and_previews_a_ch
     assert _assign(mine_decisions=True).changed is False and len(kept["written"]) == 1
 
 
+def test_a_later_switch_over_controls_this_build_cannot_read_is_refused(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later call's switch, or its preview, over controls this build cannot
+    read answers a 500 or writes the switch over a row it did not read."""
+    kept = _assigned_controls(monkeypatch, registry)
+    _assign()
+    written = len(registry.written)
+
+    async def unreadable(src: KnowledgeSource) -> Any:
+        raise controls_domain.ControlsUnreadable("a later build's value")
+
+    monkeypatch.setattr(assigned.source_controls, "stored_controls", unreadable)
+    for call in (_preview, _assign):
+        with pytest.raises(PreconditionFailedError) as refused:
+            call(mine_decisions=True)
+        detail = refused.value.to_detail()
+        assert detail["reason"] == "retention_unreadable"
+        assert "its mining options are unchanged" in detail["message"]
+    assert kept["written"] == [] and len(registry.written) == written
+
+
 def test_an_identical_assignment_again_keeps_the_switch_its_default_set(
     registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -451,6 +484,58 @@ def test_an_identical_assignment_again_keeps_the_switch_its_default_set(
     assert _assign(mine_decisions=True).changed is False and kept["written"] == []
     by_default = {"default_reason": ORIGIN_LISTED, "mine_decisions": True}
     assert json.loads(kept["stored"].mining_json) == by_default
+
+
+def test_a_switch_on_sent_while_a_window_holds_the_default_off_is_the_admin_s(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `mine_decisions: true`, sent on a later assignment to a worker-fed source
+    whose origin's default stored its switch on, writes nothing once its worker declared
+    terms that bound its copies: the window holds that default off, so the source would
+    read off with reason `rolling` until the switch was sent off and on again. Also when a
+    call that sends terms bounding the copies is judged by the terms before it."""
+    kept = _assigned_controls(monkeypatch, registry)
+    monkeypatch.setattr(settings, SETTING, "document")
+    assert _assign().created is True
+    by_default = {"default_reason": ORIGIN_LISTED, "mine_decisions": True}
+    assert json.loads(kept["stored"].mining_json) == by_default
+    week = {"storage": "bounded", "bounded_days": 7}
+    declared = {CONTRACT_KEY: {"digest": DIGEST, "contract": {"terms": week}}}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(declared)}
+    src = registry.rows["notes"]
+    assert not mining.mines(src, kept["stored"].mining_json, windowed=True)
+    assert _preview(mine_decisions=True).changed is True and kept["written"] == []
+    assert _assign(mine_decisions=True).changed is True
+    raw = kept["stored"].mining_json
+    assert json.loads(raw) == {"default_reason": SET_BY_ADMIN, "mine_decisions": True}
+    assert mining.mines(src, raw, windowed=True)
+    # Terms the call sends are the ones the source is then kept under.
+    sent = {"terms_override": json.dumps(week)}
+    plan = assigned._Plan("notes", src, created=False, changed=False, card_changes=sent)
+    assert asyncio.run(assigned._window_after(plan)) == rolling.Rolling(7, True, worker_fed=True)
+
+
+def test_a_mirrored_assignment_under_bounded_terms_refuses_mining_before_any_write(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `mine_decisions: true` on an assignment that leaves a source mirrored
+    under terms that bound its copies is taken, or refused only after the call wrote
+    (`mining.window_refuses`). The preview refuses it the same way."""
+    kept = _assigned_controls(monkeypatch, registry)
+    week = {"storage": "bounded", "bounded_days": 7}
+    assert _refusal(access="mirrored", mine_decisions=True, terms=week) == (422, "BAD_CONFIG")
+    assert registry.rows == {} and kept["inserted"] == []
+    # Once a namespace source's worker declared such terms, a call that narrows it to
+    # mirrored and turns mining on is refused before the switch retires any copy.
+    assert _assign().created is True
+    declared = {CONTRACT_KEY: {"digest": DIGEST, "contract": {"terms": week}}}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(declared)}
+    held = registry.rows["notes"]
+    with pytest.raises(BadConfigError) as refused:
+        _preview(generation=2, access="mirrored", mine_decisions=True)
+    assert str(refused.value) == mining.WINDOWED_NOT_MINED
+    assert _refusal(generation=2, access="mirrored", mine_decisions=True) == (422, "BAD_CONFIG")
+    assert registry.rows["notes"] == held and kept["written"] == []
 
 
 def test_a_first_assignment_of_a_listed_origin_mines(

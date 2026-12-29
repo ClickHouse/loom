@@ -214,6 +214,20 @@ async def test_a_user_without_read_on_remote_is_named_before_any_cluster_read() 
     assert not [s for s in ch.sql("query_all") if "clusterAllReplicas" in s]
 
 
+async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
+    """A cluster read ClickHouse denies is refused with the user, the whole message and the
+    grants it needs; any other failure passes on."""
+    relayed = "Received from ch-1.example.internal:9000. DB::Exception: " * 3
+    lacks = "attach: Not enough privileges. It needs the grant SELECT ON system.clusters"
+    denied = _DatabaseError(f"Code: 497. DB::Exception: {relayed}{lacks}")
+    ch = _granted(FakeCH().on("clusterAllReplicas", denied))
+    with pytest.raises(Refused, match="user attach.*497.*ON system.clusters.*READ ON REMOTE"):
+        await cell_catalog.host_names(ch, TWO)
+    lost = _DatabaseError("Code: 279. DB::Exception: All connection tries failed")
+    with pytest.raises(_DatabaseError, match="279"):
+        await cell_catalog.host_names(_granted(FakeCH().on("clusterAllReplicas", lost)), TWO)
+
+
 @pytest.mark.parametrize(
     ("rows", "reason"),
     [

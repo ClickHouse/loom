@@ -54,8 +54,9 @@ DEPENDENTS = {
     "loom.memory": (("loom.memory_embeddings", True),),
     "loom.documents": (("loom.chunks", False),),
 }
-# The head tables whose retired row keeps a tombstone under its name.
-TOMBSTONED = frozenset({"loom.memory", "loom.working_memory"})
+# The head tables a case leaves a tombstone in: a block alone (`_live`). No case retires a
+# memory row, so a read of `loom.memory` returns a tombstoned row too.
+TOMBSTONED = frozenset({"loom.working_memory"})
 
 
 async def _run_read_r1(w: World, run: str) -> dict[str, str]:

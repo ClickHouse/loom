@@ -242,6 +242,7 @@ FIXED_ORDER = [
     "review",
     "discussion_decision",
     "decision_owner_inactive",
+    "decision_orphaned",
     "proposal",
     "link_suggestion",
     "change_request",
@@ -1374,6 +1375,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "stale_verification",
         "discussion_decision",
         "decision_owner_inactive",
+        "decision_orphaned",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -1496,6 +1498,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("stale_verification", 0),
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -1747,6 +1750,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("review", 0),
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -2270,6 +2274,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
                 "listing_role": "writer",
                 "code": "",
             },
+            {"kind": "decision_orphaned", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "live_operation", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2304,14 +2309,15 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         assert out.entries == []
     assert reads == []
     # A writer is listed the skill drafts and not the entity suggestions, the possibly
-    # stale terms, the reports, the duplicates, the curator's drafted answers or the suites
-    # whose draft cases wait, or the people who left with kept memories, which an admin
-    # lists.
+    # stale terms, the reports, the orphaned decisions, the duplicates, the curator's
+    # drafted answers or the suites whose draft cases wait, or the people who left with kept
+    # memories, which an admin lists.
     withheld_below_admin = [
         "entity_suggestion",
         "stale_term",
         "report",
         "answer_report",
+        "decision_orphaned",
         "duplicate",
         "curator_draft",
         "live_operation",
@@ -2409,6 +2415,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "discussion_decision": ("viewer", "decision.review", "writer", 1),
         # The open decisions of an owner who left are a writer's to see and to review.
         "decision_owner_inactive": ("writer", "decision.review", "writer", 1),
+        "decision_orphaned": ("admin", "decision.purge_orphaned", "admin", 1),
         # A seeder's candidate is every reader's to see, as learnings.list shows it, and
         # its admins' to decide.
         "learning": ("viewer", "learnings.review", "admin", 1),
@@ -3043,6 +3050,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "acknowledgement_due": 0,
         "declaration_due": 0,
         "curator_draft": 1,
+        "decision_orphaned": 0,
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
@@ -3365,6 +3373,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("review", 0),
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -3548,6 +3557,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "review",
         "discussion_decision",
         "decision_owner_inactive",
+        "decision_orphaned",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -5360,6 +5370,53 @@ def test_a_listed_decision_names_the_class_its_record_is_read_by(
     assert (item.kind, item.memory_type, item.source_class) == ("proposal", "decision", named)
     assert item.owner == (None if record_class is None else "Ben Lee")
     assert records.calls == [("n", ["k1"])]
+
+
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("recorded", [False, True], ids=["no_record", "a_record_with_no_class"])
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_an_item_whose_row_stores_no_class_is_fenced_as_copied_text_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    recorded: bool,
+    explain: bool,
+) -> None:
+    """A decision row that waits under a kind and stores no class, with no record and
+    under a record that stores none, read over MCP. The item names the class its row
+    stores, '', which a lean answer leaves out, and the fence reads it as copied text, as
+    `memory.get` names `imported` for the same row: its type and its record's people are
+    fenced as data in the text block and in `structuredContent`. Fails when either reaches
+    a model as written, or when the item names another class than the one stored."""
+    from server.memory.domain import prompt_fence
+    from server.transport import mcp_tools
+    from tests.unit.test_untrusted_fence import _claude_code
+
+    nonce = "0a1b2c3d"
+    _as(monkeypatch, "writer")
+    waiting = _row("proposal", 1, memory_type="decision", source_class="")
+    if recorded:
+        records.by_ns = {"team": [_classed_record(waiting, "")]}
+    _ch([waiting]).install(monkeypatch)
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: nonce)
+    call = _claude_code(monkeypatch)
+    try:
+        result = call("loom_namespace_worklist", {"kinds": ["proposal"], "explain": explain})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    fenced = {"memory_type": "decision"}
+    if recorded:
+        fenced |= {"decision_maker": "Ana Ruiz", "owner": "Ben Lee"}
+    note, _, text = result["content"][0]["text"].partition("\n")
+    assert note == prompt_fence.UNTRUSTED_NOTE
+    for sent in (result["structuredContent"], json.loads(text)):
+        (item,) = sent["items"]
+        assert (item["kind"], item["memory_key"]) == ("proposal", "k1")
+        assert {k: item.get(k) for k in fenced} == {
+            k: prompt_fence.fence_data(k, v, nonce) for k, v in fenced.items()
+        }
+        assert item.get("source_class", "") == "" and ("source_class" in item) is explain
+        assert item.get("owner_basis") == ("reviewed" if recorded else None)
 
 
 def test_an_owner_a_copied_decision_quotes_is_served_with_its_class_and_fenced_over_mcp(

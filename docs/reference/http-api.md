@@ -261,7 +261,7 @@ not an integration surface. They are not registry ops and can change in any rele
 | `GET /v1/me/sharing-summary`                                                                                | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `GET /v1/me/aliases`                                                                                        | bearer | The caller's own email aliases, pending and verified, for **Settings → Connected accounts**, where the person confirms a pending one. Only a person's own sign-in session lists them; any other token gets an empty list ([a person's email aliases](../features/knowledge.md#a-persons-email-aliases)).                                                                                                                                                                                                                                                                                                                                                          |
 | `POST /v1/connect/{kind}/start`                                                                             | bearer | Starts connecting the caller's own `gdrive`, `notion` or `linear` account: it answers the provider's consent address as `authorization_url` and sets a cookie that binds the flow to this browser. The token must be a person's own sign-in session (403 with `reason: sign_in_session_required` otherwise). A kind that is unknown or not configured, an org host and a call sent with `X-Loom-On-Behalf-Of` answer 422 `CONNECTION_UNAVAILABLE` ([connected accounts](../architecture/document-sources.md#connected-accounts)).                                                                                                                                 |
-| `GET /v1/connect/{kind}/callback`                                                                           | none   | Where the provider sends the browser back. It stores the connection for the person who started it, only when the request carries the cookie the start set, then redirects a browser to `/settings/connected-accounts` and answers any other client `{"connected": true}`. A missing cookie, a state already used and a declined consent answer 422 `CONNECTION_UNAVAILABLE`.                                                                                                                                                                                                                                                                                      |
+| `GET /v1/connect/{kind}/callback`                                                                           | none   | Where the provider sends the browser back. It stores the connection for the person who started it, only when the request carries the cookie the start set, then redirects a browser to `/settings/connected-accounts` and answers any other client `{"connected": true}`. A missing cookie or a state already used answers 422 `CONNECTION_UNAVAILABLE`. A consent the provider refused stores nothing: a browser returns to the page with the kind's row showing why, any other client gets 422 `CONNECTION_UNAVAILABLE` with `reason: provider_refused` ([errors](./errors.md#common-errors-and-what-to-do)).                                                   |
 | `POST /v1/worker-connect/start`, `POST /v1/worker-connect/finish`                                           | bearer | A person's own authorization on a source worker profile. The start takes `{org, namespace, worker_id, profile_digest}` and answers `{"status": "ok", "authorization_url": ...}` with a cookie, or `{"status": "unavailable"}` for every refusal of the caller, the approval, the profile, the worker or the store. The finish takes `{state, code}`, or `{state, error}` for a declined consent, with that cookie, and answers a `status` of `connected`, `declined`, `expired` or `unavailable`. Any other body answers 400 `{"status": "invalid"}` ([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)). |
 
 ### Operator routes
@@ -308,6 +308,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/cell.subject_revoke` | `platform_admin automation bot` | Revoke one exact global subject through the ordinary subject revocation owner. |
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name, of the orgs and namespaces the caller may read. |
+| `POST /v1/admin/content_embedding.set` | `platform_admin` | Set or clear an org's content embedding controls on every server process. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
 | `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
@@ -980,6 +981,23 @@ Three shapes; each op's schema says which it takes.
 
 Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 `paginate` walks a cursor-paginated op for you.
+
+`memory.list` with `include_per_item: true` folds a collection's per-item decisions into
+its pages only when it also sends `mirror_cursor`: `""` on the first page, then the
+previous answer's `next_mirror_cursor`, beside `offset` plus its `rows_read`. The cursor
+is sealed and reads back only for the caller and the filters it was issued for. A page
+first reads twice its `limit` of those decisions (1,000 at most). When that read comes
+back full and holds a decision you are admitted to, the page stops before the
+collection's rows older than the last decision it read, so it may hold fewer entries
+than `limit` with `truncated` set; keep paging. When it comes back full with none you
+are admitted to and the page takes all of them, or would end the list short of them,
+the page reads on, up to 1,000 a page.
+A decision you are admitted to behind more than 1,000 you are not comes on a later page
+after older collection rows, or not at all once the collection's rows end first; a
+narrower filter, such as `prefix` or `contains`, reaches it. `total`
+and `today` count the collection's own rows and leave the folded decisions out. Without
+`mirror_cursor` none is folded in, and in a collection with per-item sources `applied`
+names `mirror_cursor` with reason `per_item_not_folded`.
 
 ## Rate limits
 

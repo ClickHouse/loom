@@ -59,6 +59,7 @@ from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import bulk_set, labels, suite_holds
 from server.memory.app.bulk_verdicts import NOT_LANDING
+from server.memory.app.set_commit import count_write
 from server.memory.domain import labels as label_rules
 from server.memory.domain import protection
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
@@ -156,7 +157,9 @@ async def write_labelled(
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
     entries it writes. Every result carries `label_checked` and `input_namespaces`. The
     entries' labels and the settle of each entry written alone over the version it revises
-    share one read of the call's evidence, readers and item sets (`labels.one_call`)."""
+    share one read of the call's evidence, readers and item sets (`labels.one_call`). An
+    entry refused before a write counts `rejected` on `loom.memory.writes`, as memory.set
+    counts the refusal of its label; the batch path and a write alone count their own."""
     with labels.one_call():
         ctx = labels.WriteContext.current(
             input.org,
@@ -228,6 +231,10 @@ async def write_labelled(
                 input.entries[i], _label(found[i]), done[i], listed, skipped=skipped
             )
         _merge_lists(out, listed, keys)
+        if not dry_run:  # a dry run is no write
+            counted = len(plain) + sum(not isinstance(done[i], _BulkSetResult) for i in bodies)
+            for _ in range(len(found) - counted):
+                count_write("rejected")
         if any(e.entity_types is not None for e in input.entries):
             # The pairs that resolved for each entry written alone; none for one stored apart,
             # which states no fact in the target.

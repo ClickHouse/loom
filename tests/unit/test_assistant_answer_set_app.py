@@ -598,7 +598,9 @@ def test_an_answer_token_from_a_consented_delegation_keeps_its_bot_consent_and_a
     )
     names = ("a", "docs-public", "secret")
     token, read = asyncio.run(
-        runtime.answer_token(parent, "o", names, list(names), answer_reach=answer_reach)
+        runtime.answer_token(
+            parent, "o", names, list(names), answer_reach=answer_reach, jti=runtime.answer_jti()
+        )
     )
     answer = verify_token(token)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", consent)
@@ -629,7 +631,7 @@ def test_a_home_the_delegation_cannot_carry_refuses_alike_whatever_else_it_carri
     )
     names = ("secret", *carried)
     with pytest.raises(AuthInsufficientError) as refused:
-        asyncio.run(runtime.answer_token(parent, "o", names, list(names)))
+        asyncio.run(runtime.answer_token(parent, "o", names, list(names), jti=runtime.answer_jti()))
     assert refused.value.extra["reason"] == "no_read"
     assert refused.value.message == "the caller cannot read 'secret' in 'o'"
 

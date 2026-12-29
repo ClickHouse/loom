@@ -1006,6 +1006,10 @@
               "body",
               "options"
             ],
+            "purge_orphaned": [
+              "body",
+              "options"
+            ],
             "record": [
               "body",
               "options"
@@ -2631,6 +2635,14 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "plan_ontology": [
               "body",
               "options"
@@ -3954,6 +3966,9 @@
               "body"
             ],
             "consumers": [
+              "body"
+            ],
+            "content_embedding_set": [
               "body"
             ],
             "discard_model_configuration": [

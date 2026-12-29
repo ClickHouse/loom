@@ -70,24 +70,49 @@ def _literal(node: Any) -> str:
         return ""
     text = str(node.text.decode())
     if 2 <= len(text) <= 130 and text[0] in {"'", '"'} and text[-1] == text[0]:
-        return text[1:-1]
+        # Escapes and multiline delimiters need language-specific decoding.
+        value = text[1:-1]
+        if "\\" not in value and text[0] not in value and value.isprintable():
+            return value
+    return ""
+
+
+def _literal_argument(node: Any, position: int) -> str:
+    args = node.child_by_field_name("arguments")
+    if args is None:
+        return ""
+    for arg in args.named_children:
+        if arg.is_extra:  # Comments take no argument slot.
+            continue
+        if arg.type in {
+            "list_splat",
+            "dictionary_splat",
+            "spread_element",
+            "keyword_argument",
+            "parameter_pack_expansion",
+        }:
+            break
+        if position == 0:
+            return _literal(arg)
+        position -= 1
     return ""
 
 
 def _boundary(node: Any, name: str, lang: str) -> tuple[str, str]:
-    args = node.child_by_field_name("arguments")
-    values = args.named_children if args is not None else []
     fn = node.child_by_field_name("function")
     # Java method invocations have a name and arguments but no function field.
     if name in {"getMethod", "getDeclaredMethod"} and (fn is not None or lang == "java"):
-        return "reflection", _literal(values[0]) if values else ""
+        return "reflection", _literal_argument(node, 0)
     if fn is None:
         return "", ""
     if name == "getattr" or fn.text == b"Reflect.get":
-        return "reflection", _literal(values[1]) if len(values) > 1 else ""
+        return "reflection", _literal_argument(node, 1)
     if name in {"__import__", "import_module"} or fn.type == "import":
-        return "dynamic_import", _literal(values[0]) if values else ""
+        return "dynamic_import", _literal_argument(node, 0)
     if fn.type in {"subscript", "subscript_expression", "index_expression"}:
+        # Even a trailing comma makes a Python subscript a tuple.
+        if lang == "python" and any(c.type == "," for c in fn.children):
+            return "keyed_dispatch", ""
         key = fn.child_by_field_name("subscript") or fn.child_by_field_name("index")
         # Go also parses generic calls such as F[T](a, b) as indexed calls.
         # A literal key is never a type. The edge must still bind the operand.
@@ -242,11 +267,12 @@ class Walk:
                 source, target = target, source
             if source not in self.front[side]:
                 continue
-            expanded.add(source)
-            if target in paths:
-                continue
-            paths[target] = [hop, *paths[source]] if side else [*paths[source], hop]
-            following.add(target)
+            if target not in paths:
+                paths[target] = [hop, *paths[source]] if side else [*paths[source], hop]
+                following.add(target)
+            # A shared new callee advances both callers. A back edge advances neither.
+            if target in following:
+                expanded.add(source)
         if not side:
             self.leaves.update(self.front[0] - expanded)
         self.front[side] = following
