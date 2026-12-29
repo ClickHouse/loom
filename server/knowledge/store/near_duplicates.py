@@ -2,15 +2,17 @@
 
 Every read is of one namespace and one embedding model, the prefix of the table's sort
 key, under the namespace condition of the label scope, and of live chunks only
-(`live_chunk_sql`); a placeholder chunk (`embedding_dim = 0`) and a chunk of a passage the
-original hid (`hidden = 1`) are never compared. The vectors are read as fixed-width
-RowBinary rows (`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into
-Python lists: pages of chunks as BFloat16 for the projection, and the full vectors of the
-candidate sections alone, summed as Float32, for the verification. With `copy` the
-vectors come from the namespace's coded copy, joined to the chunks the comparison selects
-by key, and those of a readable shadow, whose copy may lack rows until its fill, from its
-chunks beside; the caller asks for it for every namespace but a derived shadow. Every
-list a statement binds is cut to what one form field carries (`server.core.ch_params`).
+(`live_chunk_sql`, its retirements read in every namespace that condition reads, the
+readable shadow included: `label_scope.read_names`, bound as `nss`); a placeholder chunk
+(`embedding_dim = 0`) and a chunk of a passage the original hid (`hidden = 1`) are never
+compared. The vectors are read as fixed-width RowBinary rows
+(`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into Python lists:
+pages of chunks as BFloat16 for the projection, and the full vectors of the candidate
+sections alone, summed as Float32, for the verification. With `copy` the vectors come from
+the namespace's coded copy, joined to the chunks the comparison selects by key, and those
+of a readable shadow, whose copy may lack rows until its fill, from its chunks beside; the
+caller asks for it for every namespace but a derived shadow. Every list a statement binds
+is cut to what one form field carries (`server.core.ch_params`).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from server.knowledge.store.lexical import IN_SHADOWS, KEY
 # not a setting: the documents one count reads; past it a report is partial
 COUNTS_MAX = 200_000
 
-_LIVE = f"{live_chunk_sql(namespace='ns', model='model')} AND hidden = 0"
+_LIVE = f"{live_chunk_sql(namespaces='nss', model='model')} AND hidden = 0"
 _SECTION_IDX = "toUInt32(JSONExtractUInt(chunk_metadata, 'section_idx'))"
 _PATH_RAW = "JSONExtractRaw(chunk_metadata, 'section_path')"
 _START = "JSONExtractUInt(chunk_metadata, 'char_start')"
@@ -54,8 +56,11 @@ def _copied(at: str) -> str:
 
 async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
     """The chunks a comparison reads of the namespace under the model bound as `model`:
-    those the request reads (`label_scope.where`), live and not hidden."""
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    those the request reads (`label_scope.namespaces_sql`), live and not hidden, the
+    namespaces of their retirements bound in `params` as `nss`."""
+    scope = await label_scope.scope(org, [namespace])
+    params["nss"] = label_scope.read_names(scope)
+    names = label_scope.namespaces_sql(scope, params)
     return f"org = {{org:String}} AND {names} AND embedding_model = {{model:String}} AND {_LIVE}"
 
 
@@ -143,8 +148,13 @@ async def section_counts(
     """Each live document of the namespace with chunks embedded by `model`, in source_uri
     order, at most COUNTS_MAX, documents kept out of the content checks left out. Reads
     no text and no vector."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "n": COUNTS_MAX}
     scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "model": model,
+        "n": COUNTS_MAX,
+    }
     names = label_scope.namespaces_sql(scope, params)
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -201,7 +211,7 @@ async def section_spans(
     a hidden passage between two chunks not at all. Reads no vector; one statement for the
     versions one parameter carries."""
     client = ch or _default_client()
-    scoped: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
+    scoped: dict[str, Any] = {"org": org, "model": model}
     compared = await _compared(scoped, org, namespace)
     rows: list[dict[str, Any]] = []
     for part in ch_params.chunks([(u, int(v)) for u, v in versions]):
@@ -378,13 +388,14 @@ async def section_vectors(
 async def other_model_documents(org: str, namespace: str, *, model: str, ch: Any = None) -> int:
     """How many of the namespace's documents have live chunks under another model, hidden
     passages' chunks left out as the comparison leaves them."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {"org": org, "nss": label_scope.read_names(scope), "model": model}
+    names = label_scope.namespaces_sql(scope, params)
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT uniqExact(source_uri) AS documents FROM loom.chunks
         WHERE org = {{org:String}} AND {names}
-          AND embedding_model != {{model:String}} AND {live_chunk_sql(namespace="ns")}
+          AND embedding_model != {{model:String}} AND {live_chunk_sql(namespaces="nss")}
           AND hidden = 0
         LIMIT 1
         """,

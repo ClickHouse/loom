@@ -3588,9 +3588,10 @@ which then do not wait), and Postgres is not asked again in the call; the job se
 say so under their own name when their jobs were not compared. An owed or parked
 delivery or the outage makes `listed_complete` false; the job lines do not. An outage
 the memory sections' own wait finds first is named `projection: …`. A listed row is
-kept only while `get_many_by_uris` serves it at the version ClickHouse listed, live; a
-document rewritten or deleted in Postgres since leaves the listing, counted in
-`skipped` (`listed.heads: …`).
+kept only while `get_many_by_uris`, read in the namespace that stores the row (the
+target's derived shadow for a labelled document), serves it at the version ClickHouse
+listed, live; a document rewritten or deleted in Postgres since leaves the listing,
+counted in `skipped` (`listed.heads: …`).
 
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,

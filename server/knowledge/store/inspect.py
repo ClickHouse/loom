@@ -79,11 +79,15 @@ async def _docs(params: dict[str, Any], org: str, namespace: str) -> str:
 
 async def _live_chunks(params: dict[str, Any], org: str, namespace: str) -> str:
     """The FROM and WHERE of a read of the namespace's live chunks, its namespace condition
-    bound in `params`; the liveness term reads the namespace bound as `ns`."""
-    names = await label_scope.where(params, org=org, targets=[namespace], prefix="lc")
+    bound in `params`; the liveness term reads the retirements of every namespace that
+    condition reads, the readable shadow included (`label_scope.read_names`), bound as
+    `nss`."""
+    scope = await label_scope.scope(org, [namespace])
+    params["nss"] = label_scope.read_names(scope)
+    names = label_scope.namespaces_sql(scope, params, prefix="lc")
     return (
         f"FROM loom.chunks WHERE org = {{org:String}} AND {names} "
-        f"AND {live_chunk_sql(namespace='ns')}"
+        f"AND {live_chunk_sql(namespaces='nss')}"
     )
 
 
@@ -133,7 +137,7 @@ async def chunk_models(
     """(model, live, embedded, held) over the namespace's live chunks, most first: one row
     per embedding model the namespace was written under; `held` the chunks with no vector
     on purpose (`_HELD`)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "held": HELD_UNEMBEDDED}
+    params: dict[str, Any] = {"org": org, "held": HELD_UNEMBEDDED}
     chunks = await _live_chunks(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
@@ -173,7 +177,7 @@ async def chunk_health(
         f"groupArrayIf({n})(d.source_uri, {cond} AND {ingested}) AS {name}_ingested_uris"
         for name, cond in checks.items()
     )
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "held": HELD_UNEMBEDDED}
+    params: dict[str, Any] = {"org": org, "model": model, "held": HELD_UNEMBEDDED}
     docs = await _docs(params, org, namespace)
     chunks = await _live_chunks(params, org, namespace)
     return await (ch or _default_client()).query_one(
@@ -314,7 +318,8 @@ async def newest_documents(
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest live documents, at most `limit`, ties broken by source_uri, with their
+    """The newest live documents, at most `limit`, ties broken by source_uri, with the
+    namespace that stores each (the target's derived shadow for a labelled one), their
     source class, revision and the ingestion that published them ('' for a text write).
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` for the rows the listing leaves out, which take no place
@@ -324,8 +329,8 @@ async def newest_documents(
     left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
-               ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
+        SELECT namespace, source_uri, title, toString(source_class) AS source_class, version,
+               revision, ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
                {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {docs} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
@@ -338,8 +343,8 @@ async def newest_documents(
 async def one_document(
     org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The document at `source_uri`, live or deleted, as `newest_documents` reads a row,
-    with `superseded_at`; empty when the namespace has none there."""
+    """The document at `source_uri`, live or deleted, as `newest_documents` reads a row
+    less its namespace, with `superseded_at`; empty when the namespace has none there."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
@@ -386,7 +391,6 @@ async def document_chunks(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "uris": source_uris,
         "model": model,
         "held": HELD_UNEMBEDDED,

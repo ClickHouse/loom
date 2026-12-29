@@ -44,6 +44,7 @@ from datetime import date, datetime
 from typing import Any, cast
 
 from server.core import pg
+from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
@@ -1377,18 +1378,24 @@ class _Inspect:
     async def served(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the
         version read, live: a document rewritten or deleted since in the authority is not
-        listed, and `skipped` counts it. A failed read lists ClickHouse's rows as read."""
+        listed, and `skipped` counts it. Each row's head is read in the namespace that
+        stores it, the target's derived shadow for a labelled document the label scope
+        listed. A failed read lists ClickHouse's rows as read."""
         # not served: which listed rows their heads serve; the listing shows no text
         if not pg.enabled() or self.pg_not_answered:
             # Down already: said once, not asked again.
             return rows
         i = self.inp
-        uris = [str(r["source_uri"]) for r in rows]
+        stored: dict[str, list[str]] = {}
+        for r in rows:
+            stored.setdefault(str(r["namespace"]), []).append(str(r["source_uri"]))
         # knowledge.get's own read, whole documents included (at most `sample_limit`): its
         # newer-of rule, which leaves out a head whose row ClickHouse lacks, is what a
         # reader is served, and a version-only copy of that rule could drift from it.
         try:
-            got = await documents_repo.get_many_by_uris(i.org, i.namespace, uris)
+            read = await gather_or_cancel(
+                *(documents_repo.get_many_by_uris(i.org, ns, uris) for ns, uris in stored.items())
+            )
         except _PG_NOT_NOW as e:
             self.down(e.code)
             return rows
@@ -1400,11 +1407,12 @@ class _Inspect:
             self.skipped.append(f"{LISTED_HEADS}: {type(exc).__name__}")
             self.documents_whole = False
             return rows
-        heads = {d.source_uri: d for d in got}
+        heads = {(ns, d.source_uri): d for ns, got in zip(stored, read, strict=True) for d in got}
         kept = [
             r
             for r in rows
-            if (d := heads.get(str(r["source_uri"]))) is not None and d.version == int(r["version"])
+            if (d := heads.get((str(r["namespace"]), str(r["source_uri"])))) is not None
+            and d.version == int(r["version"])
         ]
         if len(kept) < len(rows):
             self.documents_whole = False

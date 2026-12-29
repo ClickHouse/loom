@@ -130,6 +130,7 @@ _NO_COVERAGE = {
 }
 NEWEST = [
     {
+        "namespace": "ns",
         "source_uri": "docs/b.md",
         "title": "B",
         "source_class": "",
@@ -142,6 +143,7 @@ NEWEST = [
         **_NO_COVERAGE,
     },
     {
+        "namespace": "ns",
         "source_uri": "docs/b.md#v2",
         "title": "B2",
         "source_class": "",
@@ -1787,8 +1789,10 @@ def test_an_exception_names_another_finding_by_its_label_on_the_page() -> None:
 
 class _Authority:
     """The Postgres authority as knowledge.inspect reads it: its unpublished document
-    commits, what `knowledge.get` serves for each listed source, and how many jobs
-    ClickHouse holds at an older version (and whether more jobs were left uncompared)."""
+    commits, what `knowledge.get` serves for each listed source of `ns` (`served`) and of
+    another namespace (`served_in`, by namespace), each read of those heads, and how many
+    jobs ClickHouse holds at an older version (and whether more jobs were left
+    uncompared)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.core import pg
@@ -1801,13 +1805,16 @@ class _Authority:
         self.jobs_reads = 0
         self.cancels: Any = ([], False)
         self.served: Any = {"docs/b.md": (9, False), "docs/b.md#v2": (4, False)}
+        self.served_in: dict[str, Any] = {}
+        self.heads_read: list[tuple[str, list[str]]] = []
 
         async def unpublished(org: str, ns: str) -> tuple[int, int]:
             return Stubs._answer(self.unpublished)
 
         async def get_many(org: str, ns: str, uris: list[str]) -> Any:
             # As knowledge.get reads: a deleted document is not served.
-            served = Stubs._answer(self.served)
+            self.heads_read.append((ns, list(uris)))
+            served = Stubs._answer(self.served if ns == "ns" else self.served_in.get(ns, {}))
             return [
                 SimpleNamespace(source_uri=u, version=v)
                 for u, (v, deleted) in served.items()
@@ -1934,6 +1941,42 @@ async def test_under_postgres_a_listed_document_the_authority_moved_past_is_not_
     # The dashboard's match for a dropped row (DocumentInspection.tsx `documentsMayBeShort`).
     assert [s for s in out.skipped if re.match(r"^listed\.heads: \d+ ", s)]
     assert not out.listed_complete
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_listed_labelled_document_is_checked_where_it_is_stored(
+    stubs: Stubs, authority: _Authority
+) -> None:
+    """A labelled document is stored in the target's derived shadow, where the label
+    scope lists it from. Its head is read there, so it stays listed at the version
+    `knowledge.get` serves: fails when the check reads the target's heads alone, which
+    would drop it as rewritten or deleted in the authority. A listing with no shadow row
+    reads no shadow head."""
+    from server.core import naming
+
+    _whole(stubs)
+    shadow = naming.shadow_of("ns")
+    stubs.answers["newest_documents"] = [NEWEST[0], {**NEWEST[1], "namespace": shadow}]
+    authority.served = {"docs/b.md": (9, False)}
+    authority.served_in = {shadow: {"docs/b.md#v2": (4, False)}}
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [d.source_uri for d in out.listed] == ["docs/b.md", "docs/b.md#v2"]
+    assert sorted(authority.heads_read) == [("ns", ["docs/b.md"]), (shadow, ["docs/b.md#v2"])]
+    assert not [s for s in out.skipped if s.startswith("listed.heads")]
+    assert out.listed_complete
+
+    # Rewritten in the shadow since ClickHouse's copy, it leaves the listing as a target's
+    # document does.
+    authority.served_in = {shadow: {"docs/b.md#v2": (5, False)}}
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [d.source_uri for d in out.listed] == ["docs/b.md"]
+    assert any(s.startswith("listed.heads: 1 document(s) ") for s in out.skipped)
+
+    authority.heads_read.clear()
+    stubs.answers["newest_documents"] = NEWEST
+    authority.served = {"docs/b.md": (9, False), "docs/b.md#v2": (4, False)}
+    await ki.handle_knowledge_inspect(_inp())
+    assert authority.heads_read == [("ns", ["docs/b.md", "docs/b.md#v2"])]
 
 
 @pytest.mark.asyncio
