@@ -7,10 +7,12 @@ own paths: no caller's namespace is on the shards.
 H1 places every namespace on one shard. H2 places each namespace on a shard of its own, so
 the first namespace's slice reaches a full shard's 10^9 rows and a whole-org search reaches
 every shard. A namespace's documents past a full shard's rows are left out before they are
-embedded, so no shard holds more than the design serves: the first namespace, dealt 3
-documents in 10, would reach about 2.6 full shards. For its victim case H2 also places
-neighbour orgs of the ladder's own on the same shards, each holding the first
-`--neighbour-documents` documents the load writes.
+embedded: the first namespace, dealt 3 documents in 10, would reach about 2.6 full shards.
+For its victim case H2 also places neighbour orgs of the ladder's own on the same shards,
+each holding the first `--neighbour-documents` documents the load writes. The cap counts the
+ladder's own rows, so the slice still reaches a full shard, and the neighbours' copies sit
+beside them: at the default, the eight neighbours' copies of the first namespace add about
+2% of a full shard to its shard.
 
 The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked as a
 write chunks it and embedded by the content embedder the settings name, the self-hosted
@@ -608,7 +610,8 @@ async def load_corpus(
     runs with the mark, the load waiting. A mark the load never reaches is left out, and
     said so. Where each namespace has a shard of its own, a namespace takes no documents
     once the batches sent hold `gates.FULL_SHARD_ROWS` of its rows, and those left out are
-    counted."""
+    counted. The cap counts the ladder's own rows: the neighbours' copies of a namespace are
+    on its shard beside them."""
     pending = sorted(marks)
     done, started = load.Loaded(), time.monotonic()
     shown = started

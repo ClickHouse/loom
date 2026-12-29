@@ -75,6 +75,10 @@ HELD_OUT = 363_254
 # The generator's nested sizes at rung L, up to its 8.6 x 10^6 chunks.
 GENERATOR_SIZES = (363_254, 1_000_000, 3_000_000, 8_600_000)
 RIG_QUERIES = 400
+# Each H2 neighbour org's documents: their first namespace's 3 in 10, at 8.6 chunks each,
+# are 2.6 x 10^6 rows on that namespace's shard, so the eight neighbours' copies add about
+# 2% of a full shard to the one the ladder fills.
+NEIGHBOUR_DOCUMENTS = 10**6
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
 # rows scanned for each target recall, and the codes' recall at each top N.
@@ -495,7 +499,10 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--peak-rate", type=float, help="H2: searches a second at the 3x peak")
     h.add_argument("--peak-seconds", type=float, default=600.0, help="H2: each mix's pass")
     h.add_argument(
-        "--neighbour-documents", type=int, default=10**7, help="H2: each neighbour org's"
+        "--neighbour-documents",
+        type=int,
+        default=NEIGHBOUR_DOCUMENTS,
+        help="H2: each neighbour org's",
     )
     h.add_argument(
         "--neighbour-concurrency",

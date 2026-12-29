@@ -320,12 +320,21 @@ async def test_at_h2_a_namespace_takes_no_documents_past_a_full_shard(monkeypatc
     assert loaded["documents"] == 40 - loaded["left_out"]
     rows = sum(run.group_rows[hosted.FIXED].values()) + run.wide_rows[hosted.FIXED]
     assert rows == sum(chunks[i] for i in mine)
-    # the other namespaces take all theirs, and a neighbour copies what was written
+    # the other namespaces take all theirs, and a neighbour copies what was written: the cap
+    # counts the ladder's own rows, the copies sit on the shard beside them
     for ns in load.NAMESPACES[1:]:
         theirs = sorted(i for o, n, found in written if o == load.ORG and n == ns for i in found)
         assert theirs == [d.index for d in docs if load.namespace_of(d.index) == ns]
     copies = sorted(i for o, _, found in written if o == neighbour for i in found)
     assert copies == sorted(i for o, _, found in written if o == load.ORG for i in found)
+
+
+def test_the_neighbours_copies_add_about_two_percent_of_a_full_shard() -> None:
+    documents = _args(rung="H2").neighbour_documents
+    share = load.DEAL.count(0) / len(load.DEAL)  # the first namespace's 3 in 10
+    copies = max(gates.NEIGHBOUR_COUNTS) * documents * share * corpus.Spec().chunks_mean
+
+    assert copies / gates.FULL_SHARD_ROWS == pytest.approx(0.02, abs=0.005)
 
 
 @pytest.mark.parametrize("documents", [800, 797])

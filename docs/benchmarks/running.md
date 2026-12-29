@@ -2471,15 +2471,17 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
 Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each
 of the ladder's eight namespaces on a shard of its own, so the first namespace's slice
 reaches a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace
-takes no more documents once it holds a full shard's rows, so no shard holds more than the
-design serves: dealt 3 documents in 10, the first namespace would reach about 2.6 full
-shards. The documents left out are not embedded, and the results count them. It spends
-as rung `H1` does and takes the same arguments, with `--corpus real` only and, for the
-latency leg, the rate of the 3x peak (`--peak-rate`, searches a second), which it refuses
-below the model's `peak_rate`, and at least one held-out query for each neighbour org
-(`--queries`). It refuses to start until the build holds the masking and compaction
-passes, erasure at petabyte scale and the content shards' backup and restore;
-`plan --rung H2` names what is missing.
+takes no more documents once it holds a full shard's rows: dealt 3 documents in 10, the
+first namespace would reach about 2.6 full shards. The documents left out are not
+embedded, and the results count them. The cap counts the ladder's own rows, and the
+neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
+`--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
+of a full shard to its shard. It spends as rung `H1` does and takes the same arguments,
+with `--corpus real` only and, for the latency leg, the rate of the 3x peak
+(`--peak-rate`, searches a second), which it refuses below the model's `peak_rate`, and at
+least one held-out query for each neighbour org (`--queries`). It refuses to start until
+the build holds the masking and compaction passes, erasure at petabyte scale and the
+content shards' backup and restore; `plan --rung H2` names what is missing.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
@@ -2520,9 +2522,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   and its busiest replica's CPU a second from every replica's metric log. Then the
   ladder's own org searched beside 1, 2, 4 and 8 neighbour orgs, its queries drawn the
   same way. Each neighbour holds the first `--neighbour-documents` documents of the load
-  and keeps `--neighbour-concurrency` whole-org searches running in a process of its own,
-  over a share of the held-out queries no other neighbour searches, so the victim's
-  searches alone run on the loop that times them.
+  (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
+  process of its own, over a share of the held-out queries no other neighbour searches, so
+  the victim's searches alone run on the loop that times them.
 - The restore and backup gates have their lines; their legs come with the content shards'
   backup and restore, and until then the judge holds them.
 
