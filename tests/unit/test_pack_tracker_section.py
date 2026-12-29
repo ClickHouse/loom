@@ -6,7 +6,8 @@ unavailable. A binding on Loom's store answers each caller from its own reach: a
 leaves its rows out, and a review brief serves them to its caller, is not stored and reads
 no stored brief; the readers of the stored risk fit, of a stored pack's tracker section and
 of the backport report read none over such a binding, and the status answers such a
-namespace's state rows without the fit's."""
+namespace's state rows without the fit's. A pack writes each row of the section as one
+line, and a stored pack is cut of the section by position."""
 
 from __future__ import annotations
 
@@ -583,17 +584,18 @@ PACK_OTHER = "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_FILES])
 
 
 class _Packs:
-    """A code namespace's stored pack of PR 42, whose tracker section holds an open issue's
-    title; `reads` keeps each point read."""
+    """A code namespace's stored pack of PR 42, `PACK` unless one is given, whose tracker
+    section holds an open issue's title; `reads` keeps each point read."""
 
-    def __init__(self) -> None:
+    def __init__(self, pack: str = PACK) -> None:
+        self.pack = pack
         self.reads: list[int] = []
 
     async def context_pack(self, org: str, ns: str, pr_number: int) -> dict[str, Any]:
         self.reads.append(pr_number)
         return {
-            "pack": PACK,
-            "pack_tokens": packs.estimate_tokens(PACK),
+            "pack": self.pack,
+            "pack_tokens": packs.estimate_tokens(self.pack),
             "merge_commit_sha": "m" * 40,
         }
 
@@ -1039,3 +1041,160 @@ def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names()
     assert packs.without_tracker_section(other) == "\n".join([*PACK_HEAD, *PACK_FILES])
     head_only = packs.filter_sections(packs.without_tracker_section(PACK), ["qa"])
     assert head_only == "\n".join(PACK_HEAD)
+
+
+ROW_8 = "- open #8 [major]: another issue title"
+HEAD_AND_TESTS = "\n".join([*PACK_HEAD, *PACK_TESTS])
+
+
+def _stored(header: str, blank: bool) -> str:
+    """`PACK` with a line equal to `header` and a second row inside its tracker section,
+    after an empty line when `blank`."""
+    inside = [*([""] if blank else []), header, ROW_8]
+    return "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, *inside, *PACK_FILES])
+
+
+# Every line boundary of `str.splitlines`, whitespace that is none of them, then a run of both.
+SEPS = {
+    "lf": "\n",
+    "cr": "\r",
+    "crlf": "\r\n",
+    "vt": "\v",
+    "ff": "\f",
+    "fs": "\x1c",
+    "gs": "\x1d",
+    "rs": "\x1e",
+    "nel": "\x85",
+    "line_separator": "\u2028",
+    "paragraph_separator": "\u2029",
+    "tab": "\t",
+    "two_spaces": "  ",
+    "no_break_space": "\xa0",
+    "mixed_run": " \n\n\t",
+}
+
+
+@pytest.mark.parametrize("sep", list(SEPS.values()), ids=list(SEPS))
+async def test_a_pack_writes_each_row_of_its_tracker_section_as_one_line(
+    wired: Any, sep: str
+) -> None:
+    """The section is its header and one line per row, each starting with `- `: every run
+    of whitespace in a row's text, a line break of any kind included, is written as one
+    space, with none at the row's end, in the fact line and in an issue's severity, its
+    bisect outcome and its title alike. The `tests` filter of a pack built with those
+    lines answers the head and the tests section."""
+    tests_header = packs.SECTION_HEADERS["tests"]
+    wired(
+        _Source(
+            issues=[
+                {
+                    "number": 7,
+                    "title": "an issue title" + sep + tests_header,
+                    "severity_level": "critical",
+                },
+                {"number": 8, "title": "another issue title", "severity_level": "major"},
+                {"number": 9, "title": "", "severity_level": "minor"},
+                {
+                    "number": 10,
+                    "title": "a change title" + sep,
+                    "severity_level": "major" + sep + "impact",
+                    "bisect_outcome": "CONVERGED" + sep + "early",
+                },
+            ],
+            pr={
+                "repo": REPO,
+                "number": 77,
+                "is_pr": 1,
+                "has_test": 0,
+                "ci_result": "success" + sep + tests_header,
+                "reviewers": [],
+                "labels": [],
+            },
+        )
+    )
+    lines = await packs._tracker_lines(ORG, NS, 77, SYMS)
+    assert lines == [
+        "",
+        packs.SECTION_HEADERS["qa"],
+        "- [tracker] #77: adds no test; CI success ## Related tests; fixes #12; backported by #90.",
+        "- open #7 [critical]: an issue title ## Related tests",
+        ROW_8,
+        "- open #9 [minor]:",
+        "- open #10 [major impact, bisect CONVERGED early]: a change title",
+    ]
+    assert all(row.splitlines() == [row] and row.startswith("- ") for row in lines[2:])
+    pack = "\n".join([*PACK_HEAD, *PACK_TESTS, *lines, *PACK_FILES])
+    assert packs.filter_sections(pack, ["tests"]) == HEAD_AND_TESTS
+
+
+@pytest.mark.parametrize("blank", [False, True], ids=["no_empty_line", "empty_line"])
+@pytest.mark.parametrize("name", [name for name in packs.SECTION_HEADERS if name != "qa"])
+def test_a_stored_pack_is_cut_of_its_tracker_section_from_its_header_to_the_header_of_the_changed_files(
+    name: str, blank: bool
+) -> None:
+    """Every line from the tracker header up to the last line that is the header of the
+    changed files is left out, whatever it holds: the pack's other sections are answered."""
+    stored = _stored(packs.SECTION_HEADERS[name], blank)
+    assert packs.without_tracker_section(stored) == PACK_OTHER
+
+
+def test_the_cut_of_the_tracker_section_by_position() -> None:
+    """The cut starts at the first line that is the tracker header and ends before the last
+    line that is the header of the changed files, or at the pack's end with no such line
+    after the tracker header; a header is its text with any whitespace after it."""
+    cut, headers = packs.without_tracker_section, packs.SECTION_HEADERS
+    qa, tests, files = headers["qa"], headers["tests"], headers["files"]
+    head_and_files = "\n".join([*PACK_HEAD, *PACK_FILES])
+    # the tracker section last, with and without a line equal to a named header inside it
+    assert cut("\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER])) == HEAD_AND_TESTS
+    last = [*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, tests, ROW_8]
+    assert cut("\n".join(last)) == HEAD_AND_TESTS
+    # the only header of the changed files before the tracker header: cut to the end
+    assert cut("\n".join([*PACK_HEAD, *PACK_FILES, *PACK_TRACKER, ROW_8])) == head_and_files
+    # each of the two headers followed by spaces
+    spaced_files = ["", files + " ", "- src/x.cpp"]
+    spaced = [*PACK_HEAD, *PACK_TESTS, "", qa + "  ", tests, ROW_8, *spaced_files]
+    assert cut("\n".join(spaced)) == "\n".join([*PACK_HEAD, *PACK_TESTS, *spaced_files])
+    # two tracker headers: from the first
+    twice = [*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, tests, ROW_8, *PACK_TRACKER, *PACK_FILES]
+    assert cut("\n".join(twice)) == PACK_OTHER
+    # two headers of the changed files after the tracker header: to the last
+    assert cut(_stored(files, False)) == PACK_OTHER
+    # no tracker header
+    assert cut("\n".join(PACK_HEAD)) == "\n".join(PACK_HEAD) and cut("") == ""
+    # a pack whose rows are one line each and that holds each of the two headers once
+    assert cut(PACK) == packs.filter_sections(PACK, [name for name in headers if name != "qa"])
+
+
+async def test_a_stored_pack_is_cut_by_position_before_the_sections_filter_and_the_budget(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a binding on Loom's store `code.context_pack` cuts the stored pack of its
+    tracker section by position, then applies the request's `sections` and the token
+    budget to the pack as cut: `tokens_used` and `truncated` are of the context served."""
+    stored_pack = _stored(packs.SECTION_HEADERS["tests"], False)
+    for sections, served in (
+        ([], PACK_OTHER),
+        (["tests"], HEAD_AND_TESTS),
+        (["tests", "qa"], HEAD_AND_TESTS),
+        (["qa"], "\n".join(PACK_HEAD)),
+    ):
+        out, stored = await _pack(monkeypatch, tl.ORG, CODE, sections, stored=_Packs(stored_pack))
+        assert out.context == served and out.source == "precomputed" and not out.truncated
+        assert out.tokens_used == packs.estimate_tokens(out.context) and stored.reads == [42]
+    budget = packs.estimate_tokens(PACK_OTHER)
+    out, stored = await _pack(
+        monkeypatch, tl.ORG, CODE, token_budget=budget, stored=_Packs(stored_pack)
+    )
+    assert out.context == PACK_OTHER and not out.truncated and out.tokens_used == budget
+    assert stored.reads == [42]
+    # a budget over the head and the tests section and under the pack as cut
+    tight = packs.estimate_tokens(HEAD_AND_TESTS) + 3
+    assert tight == 34 and tight < budget
+    out, stored = await _pack(
+        monkeypatch, tl.ORG, CODE, token_budget=tight, stored=_Packs(stored_pack)
+    )
+    assert out.context == packs.fit_pack_budget(PACK_OTHER, tight)[0] and out.truncated
+    assert "issue title" not in out.context
+    assert out.tokens_used == packs.estimate_tokens(out.context) and stored.reads == [42]
+    assert on_loom.statements == [] and on_loom.edge_calls == []

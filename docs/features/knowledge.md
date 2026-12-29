@@ -909,17 +909,24 @@ no extension, so they take the extensions the Drive desktop client shows for the
 A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
 Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
 the `include` paragraph below says. The list is closed: the server lists Drive by MIME
-type, each type has an extractor, and audio and video go to the deployment's transcriber.
-The field names any other extension it holds
-("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
-(`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
-Check and Add stay off until it names only these. Under the field, a chip per type adds
-its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. Once the field names an audio or video pattern, a line
-under it says that every file of that kind is pulled, whatever its extension, and
-transcribed. The form sends the same `include` keys in the server's order, whatever
-order the patterns were typed in. A source's details list its `include` under **File
-types**, and a filter item's `kinds`, as these patterns.
+type, each type has an extractor, and audio and video go to the deployment's
+transcriber. The field names any other extension it holds ("Loom can't read .zip files
+from Drive"), refuses a file name, a path or a wildcard (`report.pdf`, `**/*.pdf`, `*`)
+and an empty field, and lists the patterns it takes; Check and Add stay off until it
+names only these. **All file types** writes the pattern of each type in the table by
+name, audio and video included, in the server's order, so a type a later server reads is
+pulled only once an admin names it; unticked, it puts back what the field held before it
+was ticked, or the four default patterns. Under the field, a chip per type adds its
+pattern and hands the focus to the field, and **Use the default file types** puts the
+four default patterns back. Once the field names an audio or video pattern, a line under
+it says that every file of that kind is pulled, whatever its extension, and transcribed
+where the deployment has a speech-to-text service it can run or pay for and a daily
+quota above 0 for the namespace, and that Check warns when it has none, for a source of
+a shared credential or a connected account alike. While a server does not yet read every
+type the field names, the add is refused until it does. The form sends the same
+`include` keys in the server's order, whatever order the patterns were typed in. A
+source's details list its `include` under **File types**, and a filter item's `kinds`,
+as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
@@ -7362,9 +7369,9 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
-  check's result, a quota the window passes as a warning. On `none` a warning stands in
-  place of the hours: that no transcriber serves audio or video or, when no kind is named,
-  that not every Loom process transcribes a source's media yet. Otherwise there is one
+  check's result, a quota of 0 or a quota the window passes as a warning. On `none` a
+  warning stands in place of the hours: that no transcriber serves audio or video or,
+  when no kind is named, that not every Loom process transcribes a source's media yet. Otherwise there is one
   warning for each reason `untranscribed` gives ("Video files are not transcribed: no
   transcriber on this deployment takes them, ..."), and on `unpriced` with no kind named
   `unpriced` one that the files the remote route takes are not transcribed; these come

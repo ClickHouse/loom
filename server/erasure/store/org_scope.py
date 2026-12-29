@@ -395,6 +395,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
     Batch("loom.conversation_threads", (("namespace", "text"), ("thread_id", "text"))),
     Batch("loom.content_deliveries", (("namespace", "text"), ("token", "uuid"))),
+    # A per-org content restore's runs: ids, steps and times, which no shard step reads.
+    Batch("loom.content_restores", (("run_id", "uuid"),)),
     Batch(
         "loom.working_memory",
         tuple(

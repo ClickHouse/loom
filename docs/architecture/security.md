@@ -2637,7 +2637,11 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   `run.retract_credit` on the run takes those labels back too and counts their notes in
   `private_retracted`, for the person alone. The audit row of a `run.begin` or a
   `run.complete` is made from the split input. For a caller whose private notes are not
-  read, nothing is split and nothing is read.
+  read, nothing is split, and only a per-item decision's key is read: one the team does not
+  hold is dropped, as its decision is in the team's mirror, which serves it only to the
+  people its item's list admits ([per-item decisions](decision-lineage.md#per-item-decisions)).
+  `run.get` and `run.list` serve no such key a stored row holds unless the team holds a row
+  at it that the caller reads.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team

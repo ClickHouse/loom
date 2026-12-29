@@ -85,6 +85,13 @@ _HEADS = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND doc_key IN {doc_keys:Array(FixedString(16))}"
 )
+# Every head row of the documents given, not only each version's newest: a restore's replay
+# reads what a version's head was below each batch it replays.
+_HEAD_ROWS = (
+    f"/* content:restore_head_rows */ SELECT {_HEAD_COLUMNS} FROM heads "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND doc_key IN {doc_keys:Array(FixedString(16))}"
+)
 # The bucket's highest epoch and the highest of every bucket of the namespace on the shard,
 # each 0 for none.
 _EPOCHS = (
@@ -120,6 +127,18 @@ async def heads_of(
     found: list[StoredHead] = []
     for part in ch_params.chunks(keys):
         rows = await c.query_all(_HEADS, {"org_id": org_id, "ns_id": ns_id, "doc_keys": part})
+        found += [_head(r) for r in rows]
+    return found
+
+
+async def head_rows_of(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, doc_keys: Iterable[bytes]
+) -> list[StoredHead]:
+    """Every head row of each version of each of `doc_keys`, each version's older rows
+    among them."""
+    found: list[StoredHead] = []
+    for part in ch_params.chunks(sorted(set(doc_keys))):
+        rows = await c.query_all(_HEAD_ROWS, {"org_id": org_id, "ns_id": ns_id, "doc_keys": part})
         found += [_head(r) for r in rows]
     return found
 

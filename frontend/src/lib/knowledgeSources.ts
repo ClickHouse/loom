@@ -4301,13 +4301,13 @@ export function parseFileTypes(text: string): ParsedFileTypes {
 /** The kinds of `include` that take every file of their media type, each transcribed. */
 const MEDIA_KINDS = ["audio", "video"] as const;
 
-/** What the File types field says once it names audio or video: any one of a kind's
- *  extensions takes every file of the kind, and each file is transcribed; "" when it
- *  names neither. */
+/** What the File types field says once it names audio or video: every file of the kind
+ *  is pulled and transcribed where the deployment can, and Check warns where it cannot.
+ *  "" when the field names neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.`;
 }
 
 /** The File types field's refusal when it names no type. */
@@ -4339,6 +4339,27 @@ export function addFileType(text: string, value: string): string {
   if (!type || parseFileTypes(text).include.includes(value)) return text;
   const typed = text.trim().replace(/[,;]$/, "").trimEnd();
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
+
+/** Every type a Drive source's `include` takes, in the server's order. */
+export const ALL_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value);
+
+/** The All file types checkbox as the File types field stands: checked when the field
+ *  names every type, mixed when it names some. */
+export function allFileTypesChecked(text: string): boolean | "indeterminate" {
+  const named = parseFileTypes(text).include.length;
+  if (named === ALL_FILE_TYPES.length) return true;
+  return named > 0 ? "indeterminate" : false;
+}
+
+/** The File types field once All file types is pressed. Ticked, it holds every type's
+ *  pattern by name, audio and video included, never one that stands for all, so a type a
+ *  later server reads is pulled only once an admin names it. Unticked, it holds `before`,
+ *  the field as it stood at the tick, when that passes the field's checks, and the default
+ *  types otherwise, so it never ends empty. */
+export function pressAllFileTypes(text: string, before: string): string {
+  if (allFileTypesChecked(text) !== true) return fileTypePatterns(ALL_FILE_TYPES);
+  return fileTypesProblem(before) ? DEFAULT_FILE_TYPES : before;
 }
 
 /** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
@@ -6230,7 +6251,8 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
- *  (recording) hours, days and cost, and a warning when the quota does not cover a window.
+ *  (recording) hours, days and cost, a warning in that line at a daily quota of 0, which
+ *  transcribes nothing, and a warning when the quota does not cover a window.
  *  In place of them one warning when no transcriber takes the media (`none`), or not every
  *  process transcribes it yet (`none` with `untranscribed` empty), or when a remote one
  *  with no price takes some of it and the answer, a previous build's, has no
@@ -6309,7 +6331,7 @@ export function transcriptionLines(
       t.backfill_days_at_quota == null
         ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
         : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
-    warning: false,
+    warning: t.backfill_days_at_quota == null,
   });
   if (t.meeting_transcripts)
     lines.push({

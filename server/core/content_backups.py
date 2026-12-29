@@ -149,14 +149,18 @@ def plan(
     *,
     every: timedelta,
     window: timedelta,
+    restored: datetime | None = None,
 ) -> Plan:
     """The plan for a shard whose destination holds `backups`, of which `running` are
-    running on its service, at `now` on that service's clock."""
+    running on its service, at `now` on that service's clock. A restore of the shard that
+    ended at `restored` makes a backup due until one started after it, since no restore
+    takes an earlier one."""
     done = sorted((b for b in backups if b.complete), key=lambda b: b.started_at)
     drop = [b.name for b in backups if not b.complete and b.name not in running]
     drop += _expired(done, now, window)
     kept = [b for b in done if b.name not in drop]
-    if running or (kept and now - kept[-1].started_at < every):
+    recent = kept and now - kept[-1].started_at < every
+    if running or (recent and (restored is None or kept[-1].started_at >= restored)):
         return Plan(drop=tuple(drop))
     fulls = [b for b in kept if b.full]
     if not fulls or now - fulls[-1].started_at >= window:
