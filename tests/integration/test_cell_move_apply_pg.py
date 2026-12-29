@@ -275,10 +275,10 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
             **{**run.__dict__, "ident": cell_move_copy.Move(MOVE.move_id, "c" * 32, "x")}
         )
         with pytest.raises(cell_move.Blocked):
-            await apply.write_registry(other, org_row)
+            await apply.write_registry(other.cells, other.ident, org_row)
         assert await c2.fetchval("SELECT count(*) FROM loom.orgs WHERE org = 'x'") == 0
 
-        await apply.write_registry(run, org_row)
+        await apply.write_registry(run.cells, run.ident, org_row)
         row = await c2.fetchrow("SELECT state, version, change_seq FROM loom.orgs WHERE org = 'x'")
         assert (row["state"], row["version"]) == ("active", 3)
         await c2.execute(
@@ -286,7 +286,7 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
             "VALUES ('c2-reader', now(), $1, 30)",
             row["change_seq"] - 1,
         )
-        switch = asyncio.create_task(apply.switch(run))
+        switch = asyncio.create_task(apply.switch(run.cells, run.ident))
         await asyncio.sleep(1.5)
         assert not switch.done() and await _state(c2) == "incoming"
         await c2.execute("UPDATE loom.cell_readers SET orgs_seq = $1", row["change_seq"])
@@ -301,8 +301,8 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
         assert [r["kind"] for r in kinds] == sorted(apply.FLIP_GENERATIONS)
         assert len(sent) == 1 and len(sent[0]) == len(apply.FLIP_GENERATIONS)
         # A re-run finds the switch done, and writes the registry row no more.
-        assert await apply.switch(run) is False
-        await apply.write_registry(other, org_row)
+        assert await apply.switch(run.cells, run.ident) is False
+        await apply.write_registry(other.cells, other.ident, org_row)
 
 
 class _Directory:
@@ -311,6 +311,7 @@ class _Directory:
     def __init__(self) -> None:
         self.move = {
             "move_id": MOVE.move_id,
+            "org": "x",
             "state": "flipping",
             "owner": MOVE.owner,
             "from_cell": "eu-1",
