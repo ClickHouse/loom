@@ -54,7 +54,7 @@ IDP_PORT: Final = 7787
 IDP_EMAIL: Final = "bench-idp@example.com"  # who signs in when no sign-in names a person
 PEOPLE_CONCURRENCY: Final = 16  # grants, accounts and sign-ins in flight at once
 RENEW_S: Final = 300  # a session this close to its expiry signs in again
-GRANT_ATTEMPTS: Final = 5  # a grant refused with a 429 is sent again after its Retry-After
+GRANT_ATTEMPTS: Final = 5  # a grants op refused with a 429 is sent again after its Retry-After
 REQUEST_TIMEOUT_S: Final = 130.0
 PAIRED_IN_FLIGHT: Final = 64
 
@@ -446,15 +446,23 @@ async def session_for(run: ArmRun, email: str) -> Session:
     return Session(token, float(claims.get("exp") or 0), str(claims.get("sub") or ""))
 
 
-async def _grant(http: httpx.AsyncClient, body: dict[str, Any]) -> None:
-    """`grants.create`, sent again after a 429's Retry-After up to `GRANT_ATTEMPTS` times:
-    a grant of the same role to the same subject changes nothing."""
-    r = await http.post("/v1/grants.create", json=body)
+async def grants_call(http: httpx.AsyncClient, op: str, body: Mapping[str, Any]) -> httpx.Response:
+    """`op` (`grants.create` or `grants.revoke`) sent again after a 429's Retry-After, up
+    to `GRANT_ATTEMPTS` times: a refused call changed nothing, and a stream of them for
+    every person empties the namespace's rate bucket they share."""
+    r = await http.post(f"/v1/{op}", json=body)
     for _ in range(GRANT_ATTEMPTS - 1):
         if r.status_code != 429:
             break
         await asyncio.sleep(float(r.headers.get("retry-after") or 1))
-        r = await http.post("/v1/grants.create", json=body)
+        r = await http.post(f"/v1/{op}", json=body)
+    return r
+
+
+async def _grant(http: httpx.AsyncClient, body: dict[str, Any]) -> None:
+    """`grants.create` (`grants_call`): a grant of the same role to the same subject
+    changes nothing."""
+    r = await grants_call(http, "grants.create", body)
     if not r.is_success:
         raise PeopleRefused(
             f"grants.create of {body['role']} on {body['namespace']} for {body['subject']} "
@@ -538,6 +546,7 @@ __all__ = [
     "bench_people",
     "call_misses",
     "client",
+    "grants_call",
     "paired_delta",
     "people_preflight",
     "probe_built",

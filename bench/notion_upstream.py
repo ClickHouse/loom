@@ -55,6 +55,15 @@ START_S: Final = 10.0  # how long the server thread may take to start listening
 Sleep = Callable[[float], Awaitable[None]]
 
 
+def bind_address(bind: str) -> tuple[str, int]:
+    """`bind` (`host:port`, no host for every address) as the socket's address; ValueError
+    when it names no port from 1 to 65535."""
+    host, _, port = bind.rpartition(":")
+    if not port.isdecimal() or not 0 < int(port) < 65_536:
+        raise ValueError(f"{bind!r} is not host:port with a port from 1 to 65535")
+    return host.strip("[]") or "0.0.0.0", int(port)
+
+
 def page_id(item: int) -> str:
     """The page id of `item`, in the upstream's dashed form."""
     return str(uuid.UUID(int=item))
@@ -309,12 +318,11 @@ class NotionUpstream:
 
     @contextmanager
     def serving(self, bind: str, certfile: str, keyfile: str) -> Iterator[NotionUpstream]:
-        """Serve over HTTPS on `bind` (`host:port`) with the certificate for `HOST` and its
-        key for the block. The socket is bound here, before the server thread starts, so a
-        bind error (a port below 1024 for a plain user, an address in use) raises `OSError`
-        at once."""
-        host, _, port = bind.rpartition(":")
-        sock = socket.create_server((host.strip("[]") or "0.0.0.0", int(port)))
+        """Serve over HTTPS on `bind` (`bind_address`) with the certificate for `HOST` and
+        its key for the block. The socket is bound here, before the server thread starts,
+        so a bind error (a port below 1024 for a plain user, an address in use) raises
+        `OSError` at once."""
+        sock = socket.create_server(bind_address(bind))
         config = uvicorn.Config(
             self.app(),
             ssl_certfile=certfile,
@@ -343,6 +351,7 @@ __all__ = [
     "MARKER",
     "PAGE_SIZE",
     "NotionUpstream",
+    "bind_address",
     "item_of",
     "page_id",
     "page_of",

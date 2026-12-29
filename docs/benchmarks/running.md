@@ -2044,13 +2044,14 @@ it first with the flags of the run:
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
     --tokens tokens.json --spend-cap-usd 400 --arms observed,recheck \
-    --observed-presenters 200 --observed-items 500 \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
     --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
 ```
 
-Its `observed:` line ends `: withheld` when the deployment would refuse the cadence or
-cannot list the workload at it. The flags above fit a deployment's default sync
-settings at the default cadence. Drop `--dry-run` to measure.
+Its `observed:` line ends `: withheld` when the workload cannot make the changes of its
+changed pass, or the deployment would refuse the cadence or cannot list the workload at
+it. The flags above make their changes and fit a deployment's default sync settings at
+the default cadence. Drop `--dry-run` to measure.
 
 **Wall time and spend.** Each arm runs the mix at the design rate until its own steps
 end, at most for its window: the observed arm for up to four cadences (two hours at the
@@ -2067,8 +2068,9 @@ A later run without it keeps the source an earlier run added: the add answers
 A kept source that states another cadence than `--observed-cadence-s` is set to it by
 the collection admin's `knowledge.source.update`, so every run lists at its own flag.
 `--observed-teardown` removes the source and revokes the presenters' `viewer` grants
-after the arms, and keeps the collection admin's grant, which the collection's last
-admin cannot lose.
+after the arms, each sent again after a 429, and keeps the collection admin's grant,
+which the collection's last admin cannot lose. Its report counts the revokes refused
+and names the first 20.
 
 **The cadence and the deployment's rate model.** The deployment takes a source's
 `listing_cadence_s` of at least 900 s and `knowledge_source_sync_interval_seconds`, and

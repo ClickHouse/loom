@@ -69,6 +69,7 @@ import httpx
 
 from bench import documents_scale as ds
 from bench.documents_scale_arms import (
+    PEOPLE_CONCURRENCY,
     Arm,
     ArmResult,
     ArmRun,
@@ -80,6 +81,7 @@ from bench.documents_scale_arms import (
     bench_people,
     call_misses,
     client,
+    grants_call,
     paired_delta,
     probe_built,
     withheld_row,
@@ -120,6 +122,7 @@ ITEM_LINES: Final = 3  # body lines of an item's text, after its title
 LINE_WORDS: Final = 20
 
 POLL_S: Final = 60.0  # presenter rows are read this often while a pass runs
+SPEND_BOOKED_S: Final = 60.0  # a listing turn running as a pass ends has booked its spend by then
 READABLE_POLL_S: Final = 30.0
 LATE_EVERY_S: Final = 10.0
 ROUTE_S: Final = 300.0  # a due presenter's listing is waited for this past a pass's interval
@@ -129,6 +132,7 @@ LATEST_RETRY_S: Final = 60.0  # an earlier listing's rows are deleted asynchrono
 PRESENTER_BATCH: Final = 10_000
 FIRST_INGEST_MAX_S: Final = 86_400.0
 CONNECT_CONCURRENCY: Final = 16
+TEARDOWN_REFUSALS: Final = 20  # refused revokes the teardown's report names
 # The operation a mirror's listing turn books its spend under, in the mirror's private
 # ledger (`loom.agent_events_private`).
 LISTING_OP: Final = "worker.knowledge_source_sync"
@@ -332,12 +336,18 @@ class ObservedWorkload:
     def with_changes(self, seed: int) -> ObservedWorkload:
         """The workload with `CHANGED` unsampled presenters' listings changed by `seed`:
         each loses `CHANGE_ITEMS` items of their team's set and gains as many of another
-        team's. What does not depend on the changes is shared with this one."""
+        team's. What does not depend on the changes is computed on this one and shared.
+        The changes are drawn here, so a workload that cannot make them raises ValueError
+        now, not on the upstream's first read of a listing."""
         changed = replace(self, changes=seed)
         for name in ("_sets", "_item_set", "_by_set", "_team_sets", "_cut", "_sampled"):
-            if name in self.__dict__:
-                changed.__dict__[name] = self.__dict__[name]
+            changed.__dict__[name] = getattr(self, name)
+        _ = changed._changes
         return changed
+
+    def changed(self) -> ObservedWorkload:
+        """The workload of the changed pass: `with_changes` by the next seed."""
+        return self.with_changes(self.seed + 1)
 
     @property
     def touched(self) -> tuple[int, ...]:
@@ -851,12 +861,17 @@ def _presenters_wanted(args: argparse.Namespace) -> int:
 
 
 def workload_for(args: argparse.Namespace, presenters: int) -> ObservedWorkload:
-    return ObservedWorkload(
+    """The run's workload. One that cannot make the changed pass's changes (`changed`)
+    raises ValueError like one that cannot be built, so the arms are withheld before the
+    base schedule."""
+    w = ObservedWorkload(
         presenters,
         args.observed_items,
         args.observed_access_sets or presenters // 25,
         seed=args.seed,
     )
+    w.changed()
+    return w
 
 
 def cadence_refusal(cadence_s: int) -> str | None:
@@ -914,15 +929,15 @@ def describe(args: argparse.Namespace) -> str:
     workload (`listing_fit`)."""
     checks = (
         f"the upstream on {args.upstream_bind}, this host's route to it, the kind's client, "
-        "the build serves it, the deployment takes the cadence and its rate model lists "
-        "every presenter"
+        "the build serves it, the workload can make its changes, the deployment takes the "
+        "cadence and its rate model lists every presenter"
     )
     if why := cadence_refusal(args.observed_cadence_s):
         return f"{checks}; {why}: withheld"
     try:
         w = workload_for(args, _presenters_wanted(args))
     except ValueError as e:
-        return f"{checks}; the workload cannot be built: {e}"
+        return f"{checks}; the workload cannot be built: {e}: withheld"
     fits, figures = listing_fit(w, args.observed_cadence_s)
     return f"{checks}; {figures}{'' if fits else ': withheld'}"
 
@@ -989,11 +1004,11 @@ async def upstream_probe() -> str | None:
 async def _preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
     """The checks the source's arms share, writing nothing: the upstream serves, this host
     reaches it, the `notion` kind's client is configured, the build serves what the arm
-    sends, the workload is the cap in force, the deployment takes the cadence
-    (`cadence_refusal`), so its add is never refused once people are written, and its rate
-    model lists every presenter of the workload at that cadence (`listing_fit`), so a
-    workload the server would never list is withheld at once, not after a day of first
-    ingest."""
+    sends, the workload is the cap in force and can make its changes (`workload_for`, as
+    `serve` built it), the deployment takes the cadence (`cadence_refusal`), so its add
+    is never refused once people are written, and its rate model lists every presenter of
+    the workload at that cadence (`listing_fit`), so a workload the server would never
+    list is withheld at once, not after a day of first ingest."""
     held = run.held.get(NAME)
     if not isinstance(held, Held):
         return "the bench upstream is not served"
@@ -1410,32 +1425,35 @@ async def _set_up(run: ArmRun, args: argparse.Namespace, held: Held) -> str | No
 
 
 async def _teardown(run: ArmRun, args: argparse.Namespace) -> Row:
-    """The source removed and each presenter's `viewer` on the collection revoked; the
-    collection admin's `admin` kept, since the collection's last admin cannot be revoked."""
-    held = held_of(run)
-    revoked, refused = 0, []
+    """The source removed and each presenter's `viewer` on the collection revoked,
+    `PEOPLE_CONCURRENCY` at a time (`grants_call`); the collection admin's `admin` kept,
+    since the collection's last admin cannot be revoked. Every refused revoke is counted,
+    and the first `TEARDOWN_REFUSALS` are named."""
+    w = held_of(run).workload
+    emails = [w.email(p) for p in range(w.presenters)]
+    gate = asyncio.Semaphore(PEOPLE_CONCURRENCY)
     async with client(run, run.admin) as http:
         r = await http.post(
             "/v1/knowledge.source.remove",
             json={"org": run.org, "namespace": OBS_NS, "name": SOURCE_NAME},
         )
-        removed = r.is_success
-        for p in range(held.workload.presenters):
-            body = {
-                "org": run.org,
-                "namespace": OBS_NS,
-                "subject": held.workload.email(p),
-                "role": "viewer",
-            }
-            g = await http.post("/v1/grants.revoke", json=body)
-            if g.is_success:
-                revoked += 1
-            else:
-                refused.append(f"{body['subject']}: {call_outcome(g)}")
+
+        async def revoke(email: str) -> str:
+            """'' once revoked, else why not."""
+            body = {"org": run.org, "namespace": OBS_NS, "subject": email, "role": "viewer"}
+            async with gate:
+                try:
+                    g = await grants_call(http, "grants.revoke", body)
+                except httpx.HTTPError as e:
+                    return f"{email}: {type(e).__name__}"
+            return "" if g.is_success else f"{email}: {call_outcome(g)}"
+
+        refused = [why for why in await asyncio.gather(*map(revoke, emails)) if why]
     return {
-        "source_removed": removed,
-        "revoked": revoked,
-        "refused": refused[:20],
+        "source_removed": r.is_success,
+        "revoked": len(emails) - len(refused),
+        "refused": len(refused),
+        "refusals": refused[:TEARDOWN_REFUSALS],
         "kept": [f"{ADMIN_EMAIL} admin on {OBS_NS}"],
     }
 
@@ -1558,18 +1576,21 @@ class Observed:
         else:
             self.result.miss(miss)
 
-    async def first_pass(self, t0: float) -> None:
+    async def first_pass(self, t0: float) -> list[Row]:
         """The pass from T0, judged against the cadence, with its listing requests, its
         spend and what it asked of the bench upstream; a pass the upstream may have set
-        the time of is unresolved."""
+        the time of is unresolved. The presenter rows read as it ended, from which the
+        next pass is counted."""
         up = self.held.upstream
         asked = {r: up.presenter_requests(r) for r in ("search", "page", "blocks")}
         busy = up.busy_s()
         up.peak()
         samples: list[tuple[float, int]] = []
+        rows: list[Row] = []
 
         async def done() -> bool:
-            n = pending(await self.rows("pass"), int(t0 * 1000))
+            rows[:] = await self.rows("pass")
+            n = pending(rows, int(t0 * 1000))
             samples.append((self.now(), n))
             return n == 0
 
@@ -1580,13 +1601,12 @@ class Observed:
         span = max(ended - t0, 1.0)
         listed = {r: up.presenter_requests(r) - n for r, n in asked.items()}
         share = round((up.busy_s() - busy) / span, 3)
-        spend = await read(self.run.ch, SPEND_SQL, self.spend_params(t0, ended), NAME, "spend")
         self.result.measured.update(
             cadence_s=cadence,
             pass_s=pass_s,
             pending_by_minute=[n for _t, n in samples],
             listing_requests=listed,
-            spend_usd=round(float(spend[0]["usd"] or 0) if spend else 0.0, 4),
+            spend_usd=await self.pass_spend(t0, ended),
             upstream={
                 "pages_per_s": round(listed["search"] / span, 1),
                 "busy_share": share,
@@ -1604,23 +1624,32 @@ class Observed:
             )
         elif pass_s > cadence:
             self.result.miss(f"pass {pass_s} s > cadence {cadence} s")
+        return rows
 
-    def spend_params(self, started: float, ended: float) -> dict[str, Any]:
-        """The mirror's private ledger rows of the source's listing turns from `started`
-        until a minute past `ended`, by which a turn running at `ended` has booked them."""
-        return {
+    async def pass_spend(self, started: float, ended: float) -> float:
+        """What the source's listing turns booked to the mirror's private ledger from
+        `started` until `SPEND_BOOKED_S` past `ended`, read once that time has passed, or
+        at the window's end: a turn books its spend as it ends, so one running at `ended`
+        has booked it by then."""
+        until = ended + SPEND_BOOKED_S
+        await asyncio.sleep(max(min(until - self.now(), self.deadline - time.monotonic()), 0.0))
+        params = {
             **self.params,
             "mirror": self.held.mirror,
             "op": LISTING_OP,
             "s": int(started * 1000),
-            "u": int(ended * 1000) + 60_000,
+            "u": int(until * 1000),
         }
+        spend = await read(self.run.ch, SPEND_SQL, params, NAME, "spend")
+        return round(float(spend[0]["usd"] or 0) if spend else 0.0, 4)
 
-    async def next_pass(self, step: str) -> int | None:
-        """Wait until every presenting person but the late has listed again: when the
-        last of those listings started (milliseconds since the epoch), or None when the
-        window ends first."""
-        snapshot = complete_passes(await self.rows(step), self.late_subjects())
+    async def next_pass(self, step: str, since: Sequence[Row] | None = None) -> int | None:
+        """Wait until every presenting person but the late has listed again since the
+        presenter rows `since`, or since now: when the last of those listings started
+        (milliseconds since the epoch), or None when the window ends first."""
+        snapshot = complete_passes(
+            await self.rows(step) if since is None else since, self.late_subjects()
+        )
         last: list[int] = []
 
         async def done() -> bool:
@@ -1824,13 +1853,13 @@ class Observed:
         try:
             if (t0 := await self.wait_t0()) is None:
                 return
-            await self.first_pass(t0)
-            if await self.next_pass("second-pass") is None:
+            ended = await self.first_pass(t0)
+            if await self.next_pass("second-pass", ended) is None:
                 result.miss("the second pass did not end within the window")
                 return
             await self.check_latest()
             await self.check_access_sets()
-            held.upstream.workload = held.workload.with_changes(held.workload.seed + 1)
+            held.upstream.workload = held.workload.changed()
             changed_from = self.now()
             readable: dict[str, float | None] = {}
             late = asyncio.create_task(self.late_presents(readable))
@@ -2137,7 +2166,8 @@ def add_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=CADENCE_S,
         help="the source's listing cadence, set on a source an earlier run kept too: at "
-        "least 900 s and a sync interval, at most half knowledge_source_acl_stale_seconds",
+        "least the option's lower bound and a sync interval, at most half "
+        "knowledge_source_acl_stale_seconds",
     )
     parser.add_argument(
         "--observed-reuse",

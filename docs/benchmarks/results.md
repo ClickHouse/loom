@@ -2931,7 +2931,9 @@ answers in 40 ms or, for 6% of the items, in 400 ms. The mirror stores the items
 two presenters or more list, a count the report gives as `stored_items`. Of the
 presenters, 100 sign in: 50 read, and 50 present late, inside the window. Every other
 presenter has an account, a `viewer` grant on `obs`, a connection and a presenter row,
-and no session.
+and no session. The changed pass changes the listings of 100 of those, in two teams at
+least whose listings reach 50 items or more of their team's own set: a workload without
+them is withheld before the base schedule, as one that cannot be built is.
 
 **The deployment's rate model.** Before the base schedule the arms' shared checks read
 the deployment's own model of the workload in the bench process, as it admits presenters:
@@ -2962,7 +2964,9 @@ The pass reports the listing requests the upstream served, its pages a second, t
 share of the pass it spent rendering listing pages and the most requests it held at
 once. The bench upstream shares the bench process with the mix, so a pass the upstream
 spent more than half of rendering is unresolved: the upstream, not the server, may have
-set its time. The spend is the source's listing turns in the mirror's private ledger.
+set its time. The spend is the source's listing turns in the mirror's private ledger,
+from T0 until a minute past the pass's end, read once that minute has passed, since a
+turn books its spend as it ends.
 
 T0 is the first listing request once no presenter is due a listing, so a pass under way
 when the arm starts, which listed some presenters before it, is never timed: a pass that

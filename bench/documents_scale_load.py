@@ -84,6 +84,7 @@ from bench import documents_scale_arms as arms
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_observed as dso
 from bench._gate import Verdict, worst
+from bench.notion_upstream import bind_address
 from bench.scale_load import (
     EMBED_DIM,
     EMBED_MODEL,
@@ -1520,18 +1521,22 @@ def run_load(args: argparse.Namespace) -> int:
 
 def check_arms(args: argparse.Namespace) -> list[str]:
     """The requested arms in order, once each; an unknown arm, or a source arm without a
-    readable `--upstream-cert` and `--upstream-key`, refuses the setup before any call."""
+    readable `--upstream-cert` and `--upstream-key` or with an `--upstream-bind` that is
+    no address (`bind_address`), refuses the setup before any call."""
     requested = list(dict.fromkeys(args.arms))
     if unknown := [n for n in requested if n not in ARMS]:
         raise SetupRefused(f"no such arm: {', '.join(unknown)}; the arms are {', '.join(ARMS)}")
-    if any(ARMS[n].shared is dso.OBSERVED for n in requested):
+    if sourced := ", ".join(n for n in requested if ARMS[n].shared is dso.OBSERVED):
         for flag in ("upstream_cert", "upstream_key"):
             path = getattr(args, flag)
             if not path or not Path(path).is_file() or not os.access(path, os.R_OK):
                 raise SetupRefused(
-                    f"--{flag.replace('_', '-')} must name a readable file for the arms "
-                    f"{', '.join(n for n in requested if ARMS[n].shared is dso.OBSERVED)}"
+                    f"--{flag.replace('_', '-')} must name a readable file for the arms {sourced}"
                 )
+        try:
+            bind_address(args.upstream_bind)
+        except ValueError as e:
+            raise SetupRefused(f"--upstream-bind for the arms {sourced}: {e}") from None
     return requested
 
 
@@ -1547,7 +1552,10 @@ def shared_of(requested: Sequence[str]) -> list[arms.Shared]:
 
 def dry_run(args: argparse.Namespace, requested: Sequence[str]) -> int:
     """The run's order, its checks and each requested arm's wall time, calling nothing."""
-    print(f"1. parse checks: arms {', '.join(requested) or 'none'} known; upstream files readable")
+    print(
+        f"1. parse checks: arms {', '.join(requested) or 'none'} known; upstream files "
+        "readable; --upstream-bind is host:port"
+    )
     if requested:
         print(
             f"2. checks, writing nothing: the identity provider on {args.idp_host}:"

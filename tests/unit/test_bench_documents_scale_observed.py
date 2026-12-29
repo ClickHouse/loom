@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib
 import json
+import shlex
 import socket
 import time
 import urllib.parse
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -36,6 +40,7 @@ from server.settings import settings
 from tests.integration import _fake_idp
 from tests.integration._fake_idp import FakeIdP
 
+ROOT = Path(__file__).resolve().parents[2]
 SMALL: dict[str, Any] = {"presenters": 400, "items": 20_000, "access_sets": 40, "team_size": 20}
 BASE = "http://bench"
 
@@ -192,6 +197,46 @@ def test_a_workload_the_arms_cannot_run_on_is_refused() -> None:
         dso.ObservedWorkload(400, 30, 40, team_size=20)
 
 
+def test_a_workload_that_cannot_make_its_changes_is_withheld_before_the_base_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The changes are drawn as the changed workload is built, so the run's workload is
+    refused when it cannot make them, and the arms are withheld before anything is
+    written, not when the bench upstream first reads a changed listing."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3_600)
+    # 200 presenters make 4 teams of 25 unsampled each, and the smallest team sets of
+    # 500 items hold fewer than 50.
+    w = dso.ObservedWorkload(200, 500, 8)
+    with pytest.raises(ValueError, match="unsampled presenters"):
+        w.changed()
+    args = _args(observed_presenters=200, observed_items=500, observed_access_sets=8)
+    with pytest.raises(ValueError, match="unsampled presenters"):
+        dso.workload_for(args, 200)
+    assert dso.describe(args).endswith(" are needed to change: withheld")
+    run = _Run()
+    with dso.serve(run, args) as why:
+        assert why.startswith("the observed workload cannot be built: ")
+        assert dso.NAME not in run.held
+
+
+def test_the_documented_dry_run_flags_make_their_changes_and_fit_the_rate_model() -> None:
+    """The flags of the dry run docs/benchmarks/running.md shows build a workload that can
+    make the changed pass's changes, which the deployment's rate model lists at the
+    default cadence and sync settings."""
+    from bench import documents_scale_load as dsl
+
+    doc = (ROOT / "docs" / "benchmarks" / "running.md").read_text(encoding="utf-8")
+    [line] = [x for x in doc.splitlines() if x.lstrip().startswith("--observed-presenters")]
+    argv = ["--size", "fifth", "--tokens", "t", "--spend-cap-usd", "1"]
+    args = dsl.parser().parse_args([*argv, *shlex.split(line.rstrip(" \\"))])
+    w = dso.workload_for(args, args.observed_presenters)
+    assert len(w.changed().touched) == dso.CHANGED
+    fits, figures = dso.listing_fit(w, args.observed_cadence_s)
+    assert fits, figures
+    assert not dso.describe(args).endswith(": withheld")
+
+
 def test_a_presenter_credential_maps_back_and_no_other_does() -> None:
     w = _w()
     assert w.presenter_of(w.credential(7)) == 7
@@ -240,33 +285,63 @@ def test_the_pass_ends_when_no_presenting_person_is_listed_before_t0() -> None:
 
 async def test_a_pass_past_the_cadence_is_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dso, "POLL_S", 0.0)
-    clock = iter([1_100.0, 4_800.0])
-    states = iter([[{"person": "a", "state": "presenting", "listed_ms": 0}], []])
-    ch = _CH(
-        ("knowledge_source_presenters", lambda: next(states)),
-        ("agent_events_private", [{"usd": 0.25}]),
-    )
+    monkeypatch.setattr(dso, "SPEND_BOOKED_S", 0.125)
+    clock = iter([1_100.0, 4_800.0, 4_800.0])
+    ended = [{"person": "a", "state": "presenting", "listed_ms": 4_700_000}]
+    states = iter([[{"person": "a", "state": "presenting", "listed_ms": 0}], ended])
+    read_at: dict[str, float] = {}
+
+    def presenters() -> list[dict[str, Any]]:
+        read_at["pass"] = time.monotonic()
+        return next(states)
+
+    def spend() -> list[dict[str, Any]]:
+        read_at["spend"] = time.monotonic()
+        return [{"usd": 0.25}]
+
+    ch = _CH(("knowledge_source_presenters", presenters), ("agent_events_private", spend))
     held = _held(_w())
     held.cadence_s, held.mirror = 3_600, "mirror-of-obs"
     run = _Run(ch=ch)
     obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60, now=lambda: next(clock))
-    await obs.first_pass(1_000.0)
+    assert await obs.first_pass(1_000.0) == ended  # the rows the next pass counts from
     assert obs.result.measured["pass_s"] == 3_800.0
     assert obs.result.measured["pending_by_minute"] == [1, 0]
     assert obs.result.measured["spend_usd"] == 0.25
     assert obs.result.misses == ["pass 3800.0 s > cadence 3600 s"]
     assert obs.result.unresolved == []
-    # The listing turns' spend is read from the mirror's private ledger, by source.
+    # The listing turns' spend is read from the mirror's private ledger, by source, up to
+    # `SPEND_BOOKED_S` past the pass's end and only once that has passed.
     [(sql, params)] = [(s, p) for s, p in ch.asked if "agent_events_private" in s]
     assert params["mirror"] == "mirror-of-obs" and params["id"] == "s1"
     assert params["op"] == "worker.knowledge_source_sync" and "args['source_id']" in sql
+    assert (params["s"], params["u"]) == (1_000_000, 4_800_125)
+    assert read_at["spend"] - read_at["pass"] >= 0.1
+
+
+async def test_the_next_pass_counts_from_the_rows_the_last_pass_ended_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A presenter listed again between the end of a pass and the wait for the next one
+    counts toward it: the wait reads the rows the pass ended on, not rows read later."""
+    monkeypatch.setattr(dso, "POLL_S", 0.0)
+    w = _w()
+    held = _held(w, signed_in=True)
+    p = next(p for p in range(w.presenters) if p not in held.late)
+    row = {"person": f"sub-{p}", "state": "presenting"}
+    ended = [{**row, "complete_pass": "p1", "listed_ms": 1_000}]
+    later = [{**row, "complete_pass": "p2", "listed_ms": 2_000}]
+    run = _Run(ch=_CH(("knowledge_source_presenters", later)))
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 0.05)
+    assert await obs.next_pass("second-pass", ended) == 2_000
+    assert await obs.next_pass("second-pass") is None  # counted from `later`: never passed
 
 
 async def test_a_pass_the_upstream_was_busy_through_is_unresolved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(dso, "POLL_S", 0.0)
-    clock = iter([1_100.0])
+    clock = iter([1_100.0, 1_160.0])
     ch = _CH(("knowledge_source_presenters", []), ("agent_events_private", [{"usd": None}]))
     held = _held(_w())
     busy = iter([0.0, 60.0])
@@ -315,7 +390,7 @@ async def test_t0_is_the_first_listing_request_once_nobody_is_due(
     w = _w()
     held = _held(w, signed_in=True)
     held.cadence_s = 60
-    now_ms = int(time.time() * 1000)
+    now_ms = 5_000_000
     under_way, listed = _listed(w, held, now_ms - 61_000), _listed(w, held, now_ms)
     reads = 0
 
@@ -326,10 +401,9 @@ async def test_t0_is_the_first_listing_request_once_nobody_is_due(
         return listed if reads == 3 else under_way
 
     run = _Run(ch=_CH(("knowledge_source_presenters", rows)))
-    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60)
-    before = time.time()
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60, now=lambda: 5_000.0)
     t0 = await obs.wait_t0()
-    assert t0 is not None and t0 >= before and reads == 3
+    assert t0 == 5_000.0 and reads == 3
     assert obs.result.withheld == "" and obs.result.misses == []
 
 
@@ -351,10 +425,11 @@ async def test_with_no_presenter_listing_request_the_arm_is_withheld_and_no_pass
     monkeypatch.setattr(dso, "ROUTE_POLL_S", 0.0)
     monkeypatch.setattr(dso, "server_versions", versions)
     monkeypatch.setattr(dso.Observed, "first_pass", first_pass)
+    monkeypatch.setattr(dso, "Observed", functools.partial(dso.Observed, now=lambda: 5_000.0))
     w = _w()
     held = _held(w, signed_in=True)
     held.set_up, held.cadence_s = True, 60
-    rows = _listed(w, held, int(time.time() * 1000) - 59_900)  # each due in 100 ms
+    rows = _listed(w, held, 5_000_000 - 59_900)  # each due in 100 ms
     run = _Run(ch=_CH(("knowledge_source_presenters", rows)), held={dso.NAME: held})
     row = await dso.measure_observed(run, None)  # type: ignore[arg-type]
     assert row["verdict"] == "withheld" and run.windows == ["observed"]
@@ -515,9 +590,15 @@ async def test_the_access_sets_are_counted_before_the_changes_and_the_late_prese
         order.append(f"{name}:{held.upstream.workload.changes}")
         return value
 
+    since: list[Any] = []
+
+    def next_pass(name: str, ended: Any = None) -> Any:
+        since.append(ended)
+        return step(name, 2.0)
+
     obs.wait_t0 = lambda: step("t0", 1.0)  # type: ignore[method-assign]
-    obs.first_pass = lambda t0: step("pass")  # type: ignore[method-assign]
-    obs.next_pass = lambda name: step(name, 2.0)  # type: ignore[method-assign,assignment]
+    obs.first_pass = lambda t0: step("pass", ["ended"])  # type: ignore[method-assign]
+    obs.next_pass = next_pass  # type: ignore[method-assign,assignment]
     obs.check_latest = lambda: step("latest")  # type: ignore[method-assign]
     obs.check_access_sets = lambda: step("access-sets")  # type: ignore[method-assign]
     obs.late_presents = lambda readable: step("late")  # type: ignore[method-assign]
@@ -532,6 +613,7 @@ async def test_the_access_sets_are_counted_before_the_changes_and_the_late_prese
     ]
     assert sorted(order[5:]) == ["changed-pass:2", "late:2", "rewrites:2"]
     assert order.index("rewrites:2") > order.index("changed-pass:2")
+    assert since == [["ended"], None]  # the second pass counts from the first's end
 
 
 def test_a_stored_listing_holds_the_current_pass_of_the_listed_items_alone() -> None:
@@ -1101,6 +1183,14 @@ async def test_an_upstream_bind_refused_withholds_the_source_arms_naming_the_rem
         assert "cannot serve the bench upstream on 0.0.0.0:443" in why
         assert "CAP_NET_BIND_SERVICE" in why and "--upstream-bind" in why
         assert await dso._preflight(run, args) == why
+
+
+def test_the_upstream_bind_is_a_host_and_a_port() -> None:
+    assert nu.bind_address("127.0.0.1:8443") == ("127.0.0.1", 8443)
+    assert nu.bind_address(":443") == ("0.0.0.0", 443)  # every address
+    for bad in ("0.0.0.0", "0.0.0.0:", "host:https", "host:0", "host:65536", "host:-1"):
+        with pytest.raises(ValueError, match="is not host:port"):
+            nu.bind_address(bad)
 
 
 def test_the_upstream_binds_its_port_before_it_serves() -> None:
@@ -1816,6 +1906,7 @@ async def test_a_cadence_the_deployment_refuses_withholds_the_arms_before_anyone
 
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3_600)
+    assert dso.CADENCE_OPTION == LISTING_CADENCE.key
     assert dso.CADENCE_S == LISTING_CADENCE.default and dso.cadence_refusal(dso.CADENCE_S) is None
     above = dso.cadence_refusal(3_600) or ""
     assert above.startswith("--observed-cadence-s 3,600: kind_options.listing_cadence_s: at most ")
@@ -1826,14 +1917,19 @@ async def test_a_cadence_the_deployment_refuses_withholds_the_arms_before_anyone
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
 
     seen = _reached(monkeypatch)
-    w = dso.ObservedWorkload(200, 500, 8)
+    w = dso.ObservedWorkload(200, 800, 5)
     run = _Run(transport=_transport(_built, seen), held={dso.NAME: _held(w)})
-    args = _args(observed_presenters=w.presenters, observed_items=w.items, observed_cadence_s=3_600)
+    flags = {
+        "observed_presenters": w.presenters,
+        "observed_items": w.items,
+        "observed_access_sets": w.access_sets,
+    }
+    args = _args(**flags, observed_cadence_s=3_600)
     assert await dso._preflight(run, args) == above
     assert all(s.body.get("dry_run") or s.path.endswith("presenter_set") for s in seen)
     assert dso.describe(args).endswith(f"; {above}: withheld")
     # The same workload at the default cadence passes every check.
-    assert await dso._preflight(run, _args(observed_presenters=200, observed_items=500)) is None
+    assert await dso._preflight(run, _args(**flags)) is None
 
 
 async def test_a_workload_the_deployments_rate_model_cannot_list_is_withheld_in_preflight(
@@ -1888,7 +1984,7 @@ async def test_a_step_that_raises_stops_the_late_presenters(
             stopped.set()
             raise
 
-    async def next_pass(step: str) -> int:
+    async def next_pass(step: str, since: Any = None) -> int:
         if step == "changed-pass":
             await started.wait()
             raise ConnectionError("the presenter rows were not read")
@@ -1930,6 +2026,33 @@ async def test_the_teardown_removes_the_source_and_keeps_the_admins_grant() -> N
     assert sorted(r["subject"] for r in revokes) == sorted(w.email(p) for p in range(w.presenters))
     assert {r["role"] for r in revokes} == {"viewer"}
     assert dso.ADMIN_EMAIL not in {r["subject"] for r in revokes}
-    assert (
-        report["kept"] == [f"{dso.ADMIN_EMAIL} admin on obs"] and report["revoked"] == w.presenters
-    )
+    assert report["kept"] == [f"{dso.ADMIN_EMAIL} admin on obs"]
+    assert (report["revoked"], report["refused"], report["refusals"]) == (w.presenters, 0, [])
+
+
+async def test_the_teardown_sends_a_revoke_again_after_a_429_and_counts_every_refusal() -> None:
+    w = _w()
+    seen: list[_Sent] = []
+    limited: set[str] = set()
+
+    def once_limited(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/grants.revoke" and body["subject"] not in limited:
+            limited.add(body["subject"])
+            return httpx.Response(429, headers={"Retry-After": "0"}, json={})
+        return httpx.Response(200, json={})
+
+    run = _Run(transport=_transport(once_limited, seen), held={dso.NAME: _held(w)})
+    report = await dso._teardown(run, _args())
+    revokes = Counter(s.body["subject"] for s in seen if s.path == "/v1/grants.revoke")
+    assert set(revokes.values()) == {2} and len(revokes) == w.presenters
+    assert (report["revoked"], report["refused"]) == (w.presenters, 0)
+
+    def forbidden(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/grants.revoke":
+            return httpx.Response(403, json={"detail": {"code": "FORBIDDEN"}})
+        return httpx.Response(200, json={})
+
+    run = _Run(transport=_transport(forbidden, []), held={dso.NAME: _held(w)})
+    report = await dso._teardown(run, _args())
+    assert (report["revoked"], report["refused"]) == (0, w.presenters)
+    assert len(report["refusals"]) == dso.TEARDOWN_REFUSALS

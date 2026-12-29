@@ -813,9 +813,14 @@ def test_arms_parse_as_a_comma_list_beside_the_identity_providers_address() -> N
             ["--arms", "recheck", "--upstream-cert", "{cert}", "--upstream-key", "{gone}"],
             "--upstream-key",
         ),
+        (
+            ["--arms", "observed", "--upstream-cert", "{cert}", "--upstream-key", "{cert}"]
+            + ["--upstream-bind", "0.0.0.0"],
+            "--upstream-bind for the arms observed: '0.0.0.0' is not host:port",
+        ),
     ],
 )
-def test_an_unknown_arm_or_an_unreadable_upstream_file_refuses_before_any_call(
+def test_an_unknown_arm_an_unreadable_upstream_file_or_a_bind_of_no_port_refuses_at_once(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
