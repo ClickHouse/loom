@@ -923,10 +923,12 @@ def _refuse_labelled_compaction(stored: LabelSet) -> None:
 
 
 def _compact_remedy(planned: Callable[[], object]) -> str:
-    """`_COMPACT_REMEDY` for an overflowing append that archives when it is sent with
-    `on_overflow="compact"`, else '': a token that reads below the namespace is refused
-    the archive (`_offload_slice`), and `planned`, the plan that append makes, raises the
-    refusal of a labelled block or of an addition with no room beside the pointer."""
+    """`_COMPACT_REMEDY` for an overflowing append whose plan `on_overflow="compact"`
+    accepts, else '': a token that reads below the namespace is refused the archive
+    (`_offload_slice`), and `planned`, the plan that append makes, raises the refusal of
+    a labelled block or of an addition with no room beside the pointer. A refusal of the
+    offload's own (a slice over `context_offload_max_bytes`, a summary Postgres cannot
+    store) is not read here."""
     if request_narrowed():
         return ""
     try:
