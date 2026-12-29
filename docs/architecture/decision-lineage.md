@@ -497,7 +497,10 @@ PR's description reads live), and selects a key when:
   ([rolling sources](source-governance.md#rolling-sources));
 - a `kept` edge's document is live again, or the row changed since it was judged;
 - an own `retired` edge's row is standing again, or its document is live again within
-  14 days while the row is tombstoned.
+  14 days while the row is tombstoned;
+- an edge is `retired` with cause `orphaned`: an admin's purge of a collection's orphaned
+  decisions marked it ([the orphaned purge](#the-orphaned-purge)), and it stays selected
+  on every pass until its purge writes the key's edges `deleted`.
 
 Each arm selects only keys with work, and acting removes the key from every arm, so in
 steady state the statement selects nothing: a key the cascade judged (`judge`, below)
@@ -512,6 +515,7 @@ and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`
 
 | Rule     | When                                                                                                                          | Verdict                                                                     |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| R0o      | An edge, own or earlier, carries cause `orphaned` and is not `deleted`.                                                       | `delete` of the whole key, whatever the head, under a privacy cause if any  |
 | R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                                            | `delete` under a privacy removal, else `judge`                              |
 | R1, R2   | No row is left.                                                                                                               | `delete` under a privacy removal, else `drop`                               |
 | R2p      | The row is tombstoned and the mark reaches it.                                                                                | `delete`                                                                    |
@@ -527,6 +531,12 @@ and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`
 | R10      | Served, every own document gone.                                                                                              | `retire`                                                                    |
 | R11      | Served, every own document live, an own edge `kept` or `retired`.                                                             | `release`                                                                   |
 | R12, R13 | Otherwise.                                                                                                                    | `none`                                                                      |
+
+R0o answers before the frozen read, so no author is read for it, and its delete takes the
+whole key through the decision purge, never the version-by-version plan, which runs for
+privacy causes only: an admin's purge of decisions no one can read keeps nothing a person
+stood behind. The acting pass's mark leaves an edge that already carries the cause, so a
+key waiting on its purge costs no edge write a pass.
 
 A decision that still has one live own document stays. Only own edges decide the
 document set: an earlier incarnation's edge is a record, and counts only through the
@@ -1121,6 +1131,56 @@ and so do the cascade's reads of the edges and marks that decide which rows it i
 sequential, with the condition cache off. `DERIVED_NOT_PURGED` names the tables it leaves
 and why.
 
+### The orphaned purge
+
+A per-item decision whose governing item resolves to none (its record's `scope` set and
+`origin_item` empty, [per-item decisions](#per-item-decisions)) with a standing head is
+orphaned: no list admits anyone to it. `decision_orphans` counts a collection's orphaned
+decisions in its one live mirror (`server/memory/store/decision_orphans.py`), reading the
+mirror's decisions and their governing items and never an edge's `source_uri`, so no
+source is read from a collection admin's call. The worklist's `decision_orphaned` kind
+answers one entry for the collection with the count, a floor past 10,000. A read of the
+kind that lists no entry (a count-only read, the dashboard's badge) asks only whether any
+decision is orphaned, with no sort and no count, and never runs the capped count.
+
+`decision.purge_orphaned` (admin on the collection, audited, not served over MCP) refuses
+every call with reason `cascade_off`, the dry run first and before any read, while no
+decision cascade runs to finish the purge: `decision_cascade_enabled` off, or, where
+nothing runs outside the process (Loom Lite), the process running no `decision_cascade`
+worker. A call without `preview_sha256` answers the count of the first 10,000 by memory id,
+`capped` past them, and the SHA-256 of their sorted ids. A call with the hash reads the set
+again and refuses one that changed with reason `preview_changed`, so a decision that became
+readable since the dry run is never deleted, and just before it marks them it reads the
+set's keys again under the same predicate, unfiltered by the caller's labels and bound a
+slice at a time so that no slice outgrows one form field, leaving out a key it no longer
+holds (one a presenter listed since the set was read, or one written again, deleted or
+marked since), since the cascade deletes a marked key whatever its head.
+The call runs no purge itself:
+`purge_decisions` deletes a key's heads on its first call and confirms it only once its
+residue check finds nothing, so most keys need a later call. It reads the set's edges
+(every incarnation's) and writes each one that is not `deleted` and carries no privacy
+cause as `retired` with cause `orphaned`, its quotes, speaker and check flags emptied at
+once, then touches the mirror's memory write mark, so the cascade sweeps the mirror at its
+next pass. An edge with a privacy cause keeps it, as the cascade's own phase 1 leaves it,
+so the delete runs under that cause. A decision every edge of which carries one takes the
+mark on its first `kept` edge, whose cause a keep copied from its document's removal,
+which the cascade reads again; with no kept edge, each edge is a privacy mark the cascade
+already selects. It reads the edges again and answers in `queued` the keys with a marked
+edge: a key none of whose edges it could write (each rewritten since its read), or with
+no edge to take the mark, stays orphaned for the next call.
+
+The cascade selects a marked key on every pass ([candidates](#candidates)) and decides it
+`delete` by R0o, never by the per-version plan, under the privacy cause behind the key (an
+edge's, an own `kept` one's included, or a gone document's), else `orphaned`: a provider's
+terms purge what was derived from it first, an erasure deletes its edges, and the audit
+row and `due_by` name that removal. Phase 1 tombstones a standing head with the privacy
+trace of that cause, so R3 never revives it, and leaves the mark on the edges that carry
+it; the pass defers while `decision_purge.mutations_behind()`; else `purge_decisions` runs
+with that cause, and a key it leaves unconfirmed keeps its marked edges and is purged
+again on a later pass until its edges read `deleted`. Each
+confirmed key is audited `deleted` as every cascade purge is. The mark sits on `retired`
+edges and the edge drop deletes only `live` ones, so no build's drop removes it.
+
 ### Restore
 
 `knowledge.restore` of a document a privacy removal deleted answers `restored: false`,
@@ -1631,9 +1691,16 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
   each read, not its label.
-- **Reads.** `decision.precedents` and the `search.query` memory section fold in the
-  per-item decisions of the namespace's one live mirror (`decision_mirror`), and only for
-  a caller's own read, under no audience, that may be served a mirrored copy at all
+- **Reads.** `decision.precedents`, the `search.query` memory section, `memory.get` by
+  key, `memory.get_by_id`, `memory.history`, `memory.timeline`, the `decided_in` links of
+  `knowledge.get` and, with `include_per_item: true` and a `mirror_cursor`, `memory.list`
+  fold in the per-item decisions of the namespace's one live mirror (`decision_mirror`),
+  each read described below the list. Each serves a decision only while the copy of the
+  item it governs from (`origin_item`) is admitted for the caller, under the namespace's
+  name with `access: "per_item"`; a refused one answers as missing and is never counted.
+- **Precedents and search.** `decision.precedents` and the `search.query` memory section
+  fold them in only for a caller's own read, under no audience, that may be served a
+  mirrored copy at all
   (`source_access.serves_copies`): a request of no per-item scope and every audience read
   no mirror, a bot's group audience included, though its read is served copies through
   its bindings. A service token's read is planned as any caller's: the mirror is ranked
@@ -1668,14 +1735,127 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   fold them in serves its own answer alone and names `item_decisions_dropped` in
   `degraded`. A page of parked precedents serves none of them.
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
-  governing item (`Admission.note_served`, through `request_work.note_served_item`), as a
-  read of the item's copy is: on `decision.precedents` once the answer is cut to its
-  `top_k`, and on the `search.query` memory section for each decision the fold admits. A
+  governing item (`request_work.note_served_item`), as a read of the item's copy is: on
+  `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
+  on the `search.query` memory section for each decision the fold admits, and on the other
+  reads for each decision their check admits (`decision_mirror.admit`), a list's or a
+  timeline's before the answer is cut, as a search notes the copies it ranked. A
   later write of the reader is then attributed to that item (`labels.item_evidence`), so
   it is kept for its writer or stored for the readers every item's list admits, never for
   a reader of the namespace that list leaves out. The item alone is noted: noted as a
   namespace, the mirror would stand in place of the namespaces a `decision.precedents`
   answer names in the run's record (`run_reads.served_names`).
+- **The other reads.** They check each decision through `decision_mirror.admit`, which
+  plans the namespace's per-item reads (`source_access.prepare`) and admits a decision
+  only while the copy of the item it governs from is admitted for the caller, and only for
+  a caller's own read under no audience (`source_access.serves_copies`), as precedents and
+  search do. The check itself marks nothing: the answer is marked as one that read a
+  mirror (`request_work.mark_mirrored`, which drops the store parts of `Server-Timing` and
+  flags an MCP answer `mirrored`) only once a decision is admitted. Every read made before
+  that runs as private work (`diagnostics.private_work`), counted in no part of
+  `Server-Timing`: the plan, the mirror's rows and records a list or timeline reads, the
+  record a key is checked by, and for an id its collection and its row or key in the
+  mirror. So a refused or orphaned decision leaves the answer exactly as a key nobody
+  holds leaves it, its statement count and bytes read included. A request cut to an
+  audience, a request of no per-item scope and a failed read admit none, and a list or
+  timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
+  the plan before it reads), so their answer is the same whatever the mirror holds. A
+  failed read of the plan, or of its check, fails a list that folds (503), whose pages
+  would skip what it did not read; a timeline then serves the collection's events alone
+  and names `item_decisions_dropped` in `degraded`, and a list that only counts serves its
+  page with no count in `applied`.
+- **Words of the item alone.** A decision is served with the words of the item it governs
+  from, the one document its check admitted the caller to, as a search hit is
+  (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
+  quote and check flags only when the quote was read said in that item, and its proposed
+  revision's source title, link, quotes and changed text only when the revision was
+  stated there, else its origin and the fields it changes alone; `memory.list` and
+  `memory.timeline`, which read no quoted document, serve neither; and `memory.history`
+  names a source's title, address, link, speaker and place in a recording only for a
+  source in that item, every other source by its origin, said time and stance alone.
+- **By key and by id.** A per-item key (its `~` and 16 hex) names a row of the collection
+  only once a widening moved a kept decision there with its key and id
+  ([path changes](#path-changes)), while its copy in the mirror waits for the move's purge,
+  so the collection is read first. `memory.get` of one the collection misses, and
+  `memory.history` of one the collection holds no revision of, read the mirror's rows once
+  the key's decision is admitted (`decision_mirror.by_key`). A history decides by the
+  collection's newest revision the caller's labels read, not by the page: a page or a
+  period that lists none of a moved decision's revisions answers empty, never from its
+  mirror copy. That revision is read before the mirror is asked, since admitting the
+  mirror's copy marks the answer `mirrored` and notes its item as served. Its cursor is
+  bound to the call as sent, so its next page reads the collection first too. A list names
+  each row it serves by its store and id, so a page holding both copies of a moved decision
+  serves the collection's with its label view.
+  `memory.get` cites it only by a section of the item it governs from, at the address the
+  namespace serves the item's copy at (`decision_mirror.served_citation`), as a search
+  hit does. `memory.get_by_id` reads a head where `namespace_for_id` answers; for a mirror
+  decision, which no grant reaches, it answers None, and
+  `decision_mirror.collection_of_id` takes the id's holders that `namespace_for_id` read
+  in the same request (`id_namespace.read_holders`, so they are read once), keeps the one
+  mirror holding it whose collection's live mirror it is (`mirrors.home_of`), authorizes
+  viewer on that collection as any holder of an id is reached
+  (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
+  refuses) and admits the row, else answers missing. `namespace_for_id` itself is
+  unchanged, so an update, verify or review by id answers a mirror decision as missing.
+- **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
+  most) of the mirror's decisions that match the same filters, from the position its
+  `mirror_cursor` carries, admits them in one batch and merges them newest first, the
+  collection's row first on a tie, before the limit. Only decisions are read, so no other
+  row of the mirror takes a place. A read of them that came back full and holds one the
+  caller is admitted to bounds the page: no collection row older than the last one read
+  is served, so the page can be short with `truncated` set, and the next page continues
+  both reads, from `offset` plus `rows_read` and the answer's `next_mirror_cursor`. A read
+  of refused decisions alone sets no bound and no `truncated`, and a refused decision left
+  unread sets no `truncated` either, so a caller admitted to none gets, at every `limit`,
+  the page of a collection without them. A page that takes every decision of such a full
+  read, or that would end the list short of it, reads on past it before it is served, so
+  an admitted decision behind it places on this page or sets `truncated` for a later one,
+  three times as many again each time and at
+  least 64, under the same plan (`decision_mirror.reads_on`, `read_on`), until a read
+  holds an admitted decision, the decisions end or the page has read 1,000 of them, which
+  takes three reads on at most. The position counts the
+  mirror rows read, refused ones included, so it travels sealed
+  (`secrets_at_rest.seal_handle`, at a fixed width) under a MAC bound to the caller and
+  every field of the request that chooses rows: no answer states how many decisions the
+  caller is refused, and a cursor sent under other filters, where it would tell how many
+  they matched, is refused. A caller's own
+  offset pager without `mirror_cursor` folds none, so its offsets keep meaning the
+  collection's rows, and its answer names `mirror_cursor` in `applied` (reason
+  `per_item_not_folded`) in a collection with a mirror. A list without `include_per_item`
+  reads the same bounded leg and counts the admitted rows in `applied` as left out. The
+  two reads run side by side. The collection's live mirror is kept per process for
+  seconds (`mirrors.single_live_mirror`), since most collections have none and every list
+  asks; a mirror this process registers drops the entry.
+- **The bound a full read sets.** Admission is decided per item after the read, so the
+  bounded read holds refused decisions too, and only an admitted one turns a full read
+  into a bound. Two trade-offs follow from keeping each page's reads bounded. A caller
+  admitted to a decision among a full read learns from the short page that at least
+  twice the page's `limit` of per-item decisions match its filters ahead of the
+  collection's next row, and by varying `limit` how many refused ones match ahead of the
+  one it reads, up to 1,000; no key or text of them. And a full read of refused ones
+  sets no bound, so a page that took all of it, or that would end the list short of it,
+  reads on, at least quadrupling the read, to find whether an admitted decision places on
+  the page or follows it: at most 1,000 decisions a
+  page, read in three reads on at most, each a mirror read, a records read and one
+  admission check, whose count no answer states. An admitted decision behind more
+  refused ones than that comes on a later page after collection rows older than it, or
+  on none once the collection's rows end first; a narrower filter reaches it. Removing
+  that would take reading the mirror on until the page fills, a scan of every refused
+  decision for each page, or an admission decided in the statement, which no predicate
+  over the stored row can make. A caller whose plan binds no source reads no leg.
+  `memory.timeline` has no pages, so it takes no bound: it merges the admitted rows of
+  the first twice its `top_k` (1,000 at most) matching mirror decisions, read with no
+  total, into the collection's events and adds them to `total_matching`, and never
+  leaves a collection event out for them, so a caller admitted to none answers as for a
+  collection without them. An admitted decision past that read is not served, and a
+  narrower `since` or `until` reaches it; whether it is served tells a caller admitted
+  to it how many refused decisions match ahead of it, up to the read's size, as a
+  list's bound does.
+- **Links.** `knowledge.get`'s `decided_in` ends, and the decision ends `memory.chain`
+  reaches, that name a mirror decision are shown under the collection at its address
+  there (`decision:<collection>/<key>`) with `access: per_item`, never the mirror's; a
+  walk reads the decision's own links at its stored address. A chain does not walk past
+  such a decision, and serves no outcome of its versions.
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites
@@ -1685,7 +1865,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   leaves a hash-only `decision.cascade` row (`handed_off`, or `orphaned` with no item
   left) naming the old and new item by their addresses' SHA-256. A key whose lease is held
   is left for the next pass. With none left, `origin_item` is emptied and the decision is
-  orphaned: no reader is admitted to it. A later version carries `origin_item` forward.
+  orphaned: no reader is admitted to it, and its collection's admins may delete it
+  ([the orphaned purge](#the-orphaned-purge)). A later version carries `origin_item`
+  forward.
 - **Chat notices.** A per-item chat source's channels are held to the notice its
   members were told as any chat source's are: its notice names mining by the switch in
   its controls, and turning that switch on holds each read channel told a notice without

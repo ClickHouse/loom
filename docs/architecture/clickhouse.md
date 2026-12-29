@@ -4993,6 +4993,22 @@ Postgres authority `loom.conversation_states`, has more than one. A save's tombs
 check does not rest on this: on such a cluster it asks every replica and refuses the save
 when one does not answer.
 
+**A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
+last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
+sequentially consistent read needs that part, or one that covers it. An erasure, an org's
+deletion or a TTL can take every row of it. ClickHouse then removes the empty part by
+default while Keeper still names it, and every such read of the table fails on every
+replica with code 289 (`REPLICA_IS_NOT_IN_QUORUM`) until the next quorum insert into the
+partition. So `loom migrate` turns `remove_empty_parts` off on the replicated tables that
+take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays until a
+merge takes it in. A table partitioned by org keeps the default, since its empty part would
+hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
+migrations made it, and it takes no such insert under that authority. A deployment that
+changed to the Postgres authority over that table takes them: there the deletion of an org
+whose rows were written since leaves the table's sequentially consistent reads failing, and
+an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+says. SharedMergeTree and a single server need no change and get none.
+
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
 Keeper session. A Keeper node answers reads from its local state, which can trail the

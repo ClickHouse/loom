@@ -1740,6 +1740,92 @@ the pass clears no cache key, so under the Postgres authority an erasure whose s
 an org's content shards, a user's or a namespace's, gets no `storage_clear_at` on its
 receipt (`server/erasure/app/storage_clear.py`).
 
+## Backups
+
+Each shard is backed up whole by its warehouse's services: every table of its database,
+`postings`, `term_df`, the code rows and the holds among them, so a restored shard serves by
+both legs and keeps its holds and its embedding queue. No cell table records a backup: the
+listing of a shard's backups gives each one and its start.
+
+A warehouse whose registry row names its ClickHouse Cloud service (`cloud_service`, [the
+directory's tables](content-directory.md#the-tables)) is backed up by that service, on the
+schedule its backup configuration holds. At start, and in the `content_backups` line of
+`loom doctor`, Loom reads each such service's configuration from the ClickHouse Cloud API
+(`content_cloud_api_url`, in the organization `content_cloud_organization`, with
+`content_cloud_api_key`, a key allowed to view the service's backups). A service falls short
+when it backs up less often than `content_backup_hours`, or keeps a backup less than its
+period and `content_backup_window_days` together: its oldest backup is up to a period
+younger than its retention, and one at or before the window's start must be kept. A
+shortfall is a warning at start and fails the doctor's line, since a change in the Cloud
+console must not stop every replica at its next restart. An API that does not answer is a
+warning in both, and the services after the first are not asked. A Cloud warehouse with no
+API key refuses the start.
+
+Every other warehouse's shards are backed up by the `content_backups` worker
+(`server/knowledge/app/content_backups.py`) to `content_backup_destination`, the prefix of
+a bucket in the URL form ClickHouse's `S3()` takes. Every hour it looks at each shard under
+the shard's lease (`content-backup:<shard>`):
+
+1. It reads the backups the shard's writer service is taking under the destination and the
+   shard's newest backup there (`system.backups`), then lists the shard's backups under
+   `<prefix>/<cell>/<shard>/`, each a directory named by its start on that service's clock,
+   `<start>Z-full` or `<start>Z-incr`. A backup is complete once its `.backup` file, which
+   ClickHouse writes last, is there.
+2. With no backup of the shard running and none complete within `content_backup_hours`, it
+   sends `BACKUP DATABASE … TO S3(…) ASYNC`: a full backup when the newest full one is
+   `content_backup_window_days` old or there is none, else an increment on the newest
+   complete backup. It starts none while `content_backup_concurrency` backups of other
+   shards run on the service, so a warehouse's shards spread over the hours rather than
+   all back up beside its inserts and merges at once.
+3. It deletes the backups no restore in the window needs: one not running and not complete,
+   and every one started before the newest full backup that is a window old, whose chain
+   restores any time in the window. A chain is so kept up to two windows, 14 days by
+   default. A deletion takes the `.backup` file first, so a backup whose deletion stops
+   midway is never read as complete.
+4. It reports a failed leg of the pass when the shard's newest backup on the service ended
+   failed or cancelled, with the service's error, when the shard's newest complete backup
+   started more than twice `content_backup_hours` ago, and when its due backup waits for the
+   others on the service or starts once that newest complete one started
+   `content_backup_hours` and two hours ago. The two hours cover the hour between looks and
+   as long again for the passes, which their 15-minute deadline bounds. Every look checks a
+   due backup, so none that waits or starts later goes unreported. A shard whose backups
+   keep failing or waiting so fails every look, and the worker reads as degraded.
+
+The destination is an object store, not a backup disk: no ClickHouse statement lists or
+deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)
+and the credentials boto3 finds. The shard's service writes with the static keys its `<s3>`
+configuration holds for the endpoint, or with its own credentials (environment, instance
+role) where Loom's ClickHouse user has `s3_allow_server_credentials_in_user_queries`, which
+is off by default; with neither it refuses every backup. Only AWS hosts of the form
+`<bucket>.s3.<region>.amazonaws.com`, with no dot in the bucket's name, or
+`s3.<region>.amazonaws.com/<bucket>` are taken: boto3 lists and deletes at the host named,
+which the outbound host allowlist holds, us-east-1's included rather than the global host
+boto3 sends to by default. The settings refuse any other AWS host, the region-less and
+`s3-<region>` forms included, at which boto3 would reach another host or read the bucket
+wrong. A self-managed shard's database is on one server (a `Replicated` one on more than one
+host is refused, [the schema](#the-schema)), whose `system.backups` lists every backup of
+the shard that is running. On a versioned bucket a deleted backup's objects stay as
+noncurrent versions until the bucket's lifecycle rule expires them. A deployment with such a
+warehouse and no destination, or no boto3 1.36 or later, refuses to start, and the worker
+fails each pass while a warehouse registered later has none. The doctor's line also fails on
+a shard with no complete backup started within twice `content_backup_hours`, one that has
+none included. ClickHouse-only and Loom Lite read none of these settings.
+
+A backup copies the tables one at a time while writes go on, so it has no single point in
+time, and it copies no lightweight-update patch parts: the rows the [masking
+pass](#the-masking-pass) deleted with one are in a backup until the [compaction
+pass](#the-compaction-pass) rewrote their parts, so a restored shard needs masking again. An
+erased document stays in the backups taken before its erasure until they are deleted: up to
+two windows later on a warehouse Loom backs up, after the retention its configuration holds
+on ClickHouse Cloud.
+
+A restore replays the [batch logs](content-writers.md#the-batch-log) from an hour before its
+backup started. The oldest backup the window needs started up to a window, a backup interval
+and two hours ago, as a look reports a backup that waits or starts later (step 4), so with
+the defaults the replay reads logs 8 days and 3 hours old. The batch logs are kept 9 days,
+and the settings refuse a `content_backup_window_days` and `content_backup_hours` whose
+window, interval and three hours do not fit in 9 days.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:

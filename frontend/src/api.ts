@@ -994,6 +994,9 @@ export interface DecisionTrustFields extends DecisionPeople {
   /** How many of a mined decision's sources were folded past the lineage limit; absent at
    *  0. */
   lineage_folded?: number;
+  /** `per_item` for a decision read on its collection that only the people the list of the
+   *  item it came from admit read; absent for one every reader of the namespace reads. */
+  access?: string;
 }
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row

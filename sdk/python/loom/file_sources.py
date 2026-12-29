@@ -152,6 +152,7 @@ if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
     from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_declaration_evidence import DeclarationEvidence, Site
 
 _FILE_BYTES = 256 * 1024
 _TOTAL_BYTES = 4 * 1024 * 1024
@@ -1272,9 +1273,22 @@ def _source_names(
     return names, declarations
 
 
+def _guard_evidence(
+    catalog: FileCatalog, pending: list[tuple[str, LocalFunction]], source: str
+) -> dict[str, _ErrorEvidence]:
+    lines = source.split("\n")
+    return {
+        name: _error_terms(item, catalog._owners[name][0].qualified, name, *cause)
+        for name, item in pending
+        if (cause := leading_error(lines, item, name))
+    }
+
+
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
+    from loom.file_declaration_evidence import sites as declaration_sites
+
     if expected_commit != catalog.commit or not isinstance(sources, Mapping):
         return None
     paths = catalog.source_paths
@@ -1313,12 +1327,7 @@ def source_catalog(
         if module.path.endswith(".java"):
             java[module.path] = source
         if module.path in pending:
-            lines = source.split("\n")
-            for name, item in pending[module.path]:
-                if cause := leading_error(lines, item, name):
-                    errors[name] = _error_terms(
-                        item, catalog._owners[name][0].qualified, name, *cause
-                    )
+            errors.update(_guard_evidence(catalog, pending[module.path], source))
         total += doc.length
         frequency.update(doc.positions.keys())
         if len(frequency) > _VOCABULARY:
@@ -1412,6 +1421,9 @@ def source_catalog(
         _passage_links=passage_links,
         _spellings=file_spelling_pairs.sites(
             catalog, python_files, trees, passage_docs, passage_links, digest
+        ),
+        _declaration_sites=MappingProxyType(
+            declaration_sites(catalog, python_files, trees, passage_links)
         ),
     )
 
@@ -2005,6 +2017,22 @@ class SourceCatalog:
     _passage_docs: tuple[file_passage_terms.Document, ...] = field(repr=False)
     _passage_links: file_passage_links.Links = field(repr=False)
     _spellings: tuple[file_spelling_pairs.Site, ...] = field(repr=False)
+    _declaration_sites: Mapping[str, Site] = field(repr=False)
+
+    def declaration_evidence(
+        self, question: str, *, expected_commit: str
+    ) -> tuple[DeclarationEvidence, ...]:
+        """Inspect a named Python declaration in this reader's authorized snapshot.
+
+        Calls show the indexed caller and target spans. A key match shows the
+        declaration and a section with the same spelling. Neither establishes
+        runtime behavior. This local view leaves the shortlist unchanged.
+        """
+        if type(expected_commit) is not str or self.catalog.commit != expected_commit:
+            return ()
+        from loom.file_declaration_evidence import associations
+
+        return associations(self, question)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request

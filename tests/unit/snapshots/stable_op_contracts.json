@@ -16453,6 +16453,13 @@
       "object"
      ]
     },
+    "graph.nodes[].access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "graph.nodes[].address": {
      "required": true,
      "type": [
@@ -35054,6 +35061,13 @@
       "object"
      ]
     },
+    "knowledge.results[].linked[].node.access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "knowledge.results[].linked[].node.address": {
      "required": true,
      "type": [
@@ -36580,6 +36594,13 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "memory.results[].linked[].node.access": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "memory.results[].linked[].node.address": {

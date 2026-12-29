@@ -1169,7 +1169,10 @@ async def handle_working_memory_append(
     label added: the separator stands between two texts only, and nothing may be left of
     one. When `on_overflow="compact"` and appending would exceed `char_limit`, archives the
     oldest prefix outside the lease, rechecks the head under the lease, prepends the
-    pointer bookmark, and appends atomically. `label`'s set is already stored (`_label`)."""
+    pointer bookmark, and appends atomically. Under the Postgres authority an append past
+    `char_limit` whose text Postgres cannot store is refused as the store refuses its row
+    (`pg_working_memory.refuse_unstorable_content`), whatever `on_overflow` holds, so it
+    archives nothing. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.compact_summary)
@@ -1187,6 +1190,9 @@ async def handle_working_memory_append(
         content = input.separator.join(t for t in (existing, kept) if t)
         if len(content) <= char_limit:
             return content, char_limit
+        if pg.enabled():
+            # The store checks a row, and past the limit an archive is written before one.
+            pg_working_memory.refuse_unstorable_content(content)
 
         def planned() -> tuple[str, str, str]:
             _refuse_labelled_compaction(stored)

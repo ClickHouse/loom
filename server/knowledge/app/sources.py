@@ -3213,11 +3213,7 @@ async def handle_knowledge_source_inspect(
         await _fill_rules(
             "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
         )
-        if output.sync.copies_withheld is not None:
-            output.sync.copies_withheld = await store.count_assigned_copies(
-                src.org, src.namespace, src.source_id
-            )
-        _fill_lagging(src, output, detail)
+        await _fill_inspected_sync(src, output, detail)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -3278,12 +3274,17 @@ async def handle_knowledge_source_inspect(
         return output
 
 
-def _fill_lagging(
+async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """An inspected source's `lagging_container`, when its sync state counts containers
-    (`detail`). Inspect serves no health: the bound is the one list judges by."""
+    """Inspect's two reads of its sync block: the live copies a withheld source holds, and
+    the container past the health's bound longest."""
+    if output.sync.copies_withheld is not None:
+        output.sync.copies_withheld = await store.count_assigned_copies(
+            src.org, src.namespace, src.source_id
+        )
     if total := output.sync.containers_total:
+        # Inspect serves no health: the bound is the one list judges by.
         now = utc_now()
         health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
         bound = health[src.source_id].lag_bound_s

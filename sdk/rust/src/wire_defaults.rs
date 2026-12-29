@@ -1594,6 +1594,9 @@ fn default_graph_node_cut() -> Option<NodeCut> {
 fn default_graph_node_live() -> Option<EntityLive> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_graph_node_access() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_graph_edge_attributes() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -8384,6 +8387,12 @@ fn default_decision_precedents_output_audience() -> Option<String> {
 }
 fn default_decision_precedents_output_embedding_model() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_purge_orphaned_output_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_purge_orphaned_output_queued() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_record_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -19445,6 +19454,9 @@ fn default_memory_get_by_id_output_memory_id() -> String {
 fn default_memory_get_by_id_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_get_by_id_output_access() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_get_by_id_output_agent() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -19871,6 +19883,9 @@ fn default_decision_version_out_rederiving() -> bool {
 }
 fn default_memory_history_output_decision_versions() -> Vec<DecisionVersionOut> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_history_output_access() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_output_applied() -> Option<Vec<Applied>> {
     serde_json::from_str("null").expect("schema default")
@@ -20337,6 +20352,9 @@ fn default_memory_list_output_audience() -> Option<String> {
 }
 fn default_memory_list_output_rows_read() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_list_output_next_mirror_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_list_output_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -21481,6 +21499,9 @@ fn default_memory_timeline_entry_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_timeline_entry_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_timeline_entry_access() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_timeline_output_total_matching() -> Integer {

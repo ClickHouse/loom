@@ -1172,6 +1172,17 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
         max_pass_setting="content_compaction_pass_seconds",
     ),
+    # Backs up the shards of the content warehouses no ClickHouse Cloud service backs up to
+    # content_backup_destination, and deletes the backups no restore in the window needs
+    # (Postgres authority: content shards): a look at each shard every hour, under the
+    # shard's lease.
+    _Worker(
+        "content_backups",
+        "server.knowledge.workers.content_backups",
+        None,
+        3600,
+        runs_under="postgres",
+    ),
     # Raises the probes of each content slice whose sampled recall@10 fell below the floor
     # (Postgres authority: content shards), once a day and at start; it writes only those
     # marks, which its next pass computes again from the recall counts.
@@ -1746,6 +1757,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "rewrites content shards' parts without the rows deletes masked, and the centres"
         " those rows were averaged into: a deletion"
     ),
+    "content_backups": "backs up content shards whole and deletes their old backups",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
     "key_tables_rewrite": (

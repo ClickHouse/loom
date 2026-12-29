@@ -1591,6 +1591,11 @@ class PreconditionFailedError(LoomServerError):
     hash.
     `governance.declassify` answers it with `reason: "preview_changed"` when the selection
     changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
+    `decision.purge_orphaned` answers it with `reason: "cascade_off"`, before it counts
+    anything, on a deployment where no decision cascade runs to delete the decisions (an
+    operator turns it on), and with `reason: "preview_changed"` when the collection's
+    orphaned decisions changed since the dry run: run the dry run again and confirm its new
+    `preview_sha256`.
     A disclosure's confirm answers it with `reason: "preview_changed"` when the target's
     readers, the items or the row changed since its preview, or it names an item the
     preview did not: preview again and confirm the new `preview_sha256`; nothing is stored.
