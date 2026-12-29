@@ -875,6 +875,11 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
     return file_rust_reports.request(catalog, query, _terms)
 
 
+def _report_question(query: str) -> str:
+    question = file_passages.question(query)
+    return "" if _DECLARATION_NOUN.search(question) else question
+
+
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
         return bool(decode)
@@ -950,7 +955,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and bool(_locations(query, paths[:2]))
         )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
-        or (len(paths) >= 2 and file_passages.report(query))
+        or (len(paths) >= 2 and bool(_report_question(query)))
     )
 
 
@@ -2484,7 +2489,7 @@ class SourceCatalog:
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
-        if not (question := file_passages.question(query)):
+        if not (question := _report_question(query)):
             return paths
         if paths:
             if len(paths) == 1 and _source_query(query, self.catalog):
@@ -2506,12 +2511,16 @@ class SourceCatalog:
         # A detailed observation can outweigh an unrelated question.
         focused = self._ranked(question)
         answer = next(m for m in focused if m.doc.path == selected[0])
-        if answer.score <= 0 or focused[0].score > 1.2 * answer.score:
+        words = set(_terms(question))
+        if (
+            answer.score <= 0
+            or focused[0].score > 1.2 * answer.score
+            or not words.intersection(self._unique).issubset(answer.doc.positions)
+            or not self._supports_names(question, sorted(words), "", answer.doc)
+        ):
             return ()
         if not any(
-            answer.doc.layout.code[i]
-            for w in _terms(question)
-            for i in answer.doc.positions.get(w, ())
+            answer.doc.layout.code[i] for w in words for i in answer.doc.positions.get(w, ())
         ):
             return ()
         return _locations(query, selected)

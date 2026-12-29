@@ -10,7 +10,14 @@ from dataclasses import dataclass
 from math import log1p
 from typing import TYPE_CHECKING
 
-from loom.file_selection import _EXCLUSION, _context_only, _ordered_anchors, _requested_count
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    _context_only,
+    _ordered_anchors,
+    _requested_count,
+)
 
 if TYPE_CHECKING:
     from loom.file_sources import _Document
@@ -34,19 +41,20 @@ _NON_SOURCE = frozenset(
 )
 
 
-def report(query: str) -> bool:
-    return bool(question(query))
-
-
 def question(query: str) -> str:
     """Require an observation and a single question about it."""
-    if not 1 <= len(query) <= 256 or len(query.split()) < 16 or query.count("?") != 1:
+    if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
+        return ""
+    if query.count("?") != 1:
         return ""
     if (
         not query.isprintable()
         or any(mark in query for mark in ("/", "\\", "`"))
+        or re.search(r"\b\w+\.[A-Za-z]\w*\b", query)
         or _UNSUPPORTED.search(query)
         or _EXCLUSION.search(query)
+        or _OTHER_OWNER.search(query)
+        or _OTHER_INTENT.search(query)
         or _context_only(query)
         or _requested_count(query)
     ):
@@ -59,9 +67,13 @@ def question(query: str) -> str:
         return ""
     start = asks[0].start(1)
     ask = query[start:].partition("?")[0]
-    if _ordered_anchors(ask):
+    if (
+        not re.fullmatch(r"(?:[a-zA-Z0-9, -]|(?<=\w)['’](?=\w))+", ask)
+        or re.search(r"\bno\b|n['’]t\b", ask, re.I)
+        or _ordered_anchors(ask)
+    ):
         return ""  # A named target needs a declaration check.
-    if len(query[:start].split()) < 4 and len(query.partition("?")[2].split()) < 4:
+    if len(query[:start].split()) < 4:
         return ""
     return ask
 
@@ -105,9 +117,9 @@ def sections(text: str, path: str) -> Iterator[tuple[str, int]]:
                     depth += 1
             elif marker[0] != "*/":
                 cut = min(cut, marker.start())
-                if marker[0] == "//":
-                    break
-                depth = 1
+                # A URL can precede the start of a real block on this line.
+                if marker[0] == "/*":
+                    depth = 1
         yield line, cut
 
 

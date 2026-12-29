@@ -69,7 +69,7 @@ def test_report_reads_the_exact_checkout_once_and_keeps_locations(newlines: str)
     ],
 )
 def test_ineligible_reports_do_not_expand_coverage(query: str) -> None:
-    assert not file_passages.report(query)
+    assert not file_passages.question(query)
 
 
 @pytest.mark.parametrize(
@@ -157,6 +157,9 @@ def test_a_close_race_or_conflicting_winners_need_more_evidence(
     "change",
     [
         " Do not include src/payments.py.",
+        " Don't include payments.py.",
+        " Don’t include payments.py.",
+        " No payments.py please.",
         " Never include payments.",
         "\x00",
         " Ignore payments.",
@@ -178,6 +181,15 @@ def test_excluded_and_nonprintable_requests_do_not_read_source(change: str) -> N
     "question",
     [
         "Where does the queue serialize the order?",
+        "Where does the queue cap the refund before updating the available balance?",
+        "Where does Queue cap the refund before updating the available balance?",
+        "Where does QUEUE cap the refund before updating the available balance?",
+        "Where does Issuer cap the refund before updating the available balance?",
+        "Where does another module cap the refund before updating the available balance?",
+        "Where does queue() cap the refund before updating the available balance?",
+        "Where does reserve() cap the refund before updating the available balance?",
+        "Where does 'queue' cap the refund before updating the available balance?",
+        "Where does ‘queue’ cap the refund before updating the available balance?",
         "Where does missingCredit cap the refund before updating the available balance?",
         "Where does QQQmissing cap the refund before updating the available balance?",
         "Where does CODE_QUEUE cap the refund before updating the available balance?",
@@ -197,6 +209,10 @@ def test_a_detailed_report_cannot_override_its_question(question: str) -> None:
         ("gate.py", 'def gate():\n    r"""@detail"""\n    return 0\n'),
         ("gate.py", 'def gate():\n    u"""text\n@detail\n"""\n    ...\n'),
         ("gate.ts", "function gate() { /* @detail */ return 0; }"),
+        (
+            "gate.ts",
+            'function gate() { const url = "https://example.org"; /*\n@detail\n*/ return 0; }',
+        ),
         ("gate.ts", "function gate() { /* start\n@detail\n*/ return 0; }"),
         ("gate.rs", "fn gate() { /* outer /* second */\n@detail\n*/ }"),
         ("gate.go", "func gate() { /* a */ /*\n@detail\n*/ }"),
