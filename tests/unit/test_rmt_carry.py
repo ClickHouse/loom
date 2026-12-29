@@ -814,57 +814,88 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
     assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
-async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
+class _SampledClock:
+    """A server clock, epoch seconds, and a client that reads it: the reply to each reading
+    waits `stall` seconds to be read, on a process clock that only this moves."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.process = ManualClock(t=100.0)
+        self.ahead, self.stall, self.asked = 1_000_000.0, 0.0, 0
+        self.fail = False
+        monkeypatch.setattr(rmt_carry.time, "monotonic", self.process.monotonic)
+        monkeypatch.setattr(rmt_carry, "_server_anchor", None)
+        monkeypatch.setattr(rmt_carry, "_skew_due", -math.inf)
+
+    async def query_one(self, _sql: str) -> dict[str, int]:
+        self.asked += 1
+        at = self.now()
+        await asyncio.sleep(0)
+        self.process.advance(self.stall)
+        if self.fail:
+            raise RuntimeError("no answer")
+        return {"ms": round(at * 1000)}
+
+    def now(self) -> float:
+        return self.ahead + self.process.t
+
+    async def read_after(self, wait: float, stall: float) -> tuple[bool, float]:
+        """Whether the clock was read, asked for `wait` seconds on, and how far the measure
+        kept is behind then."""
+        self.process.advance(wait)
+        self.stall, before = stall, self.asked
+        await rmt_carry.measure_server_clock(self)
+        kept = rmt_carry.server_now()
+        assert kept is not None
+        return self.asked > before, self.now() - kept
+
+
+async def test_a_send_after_a_stall_keeps_the_clock_of_the_reading_before_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slow reading replaces the last one only when it gives a later clock, and the next
-    comes in seconds either way. A quick one always does, after a server clock that stepped
-    back as well."""
-    clock = ManualClock(t=100.0)
-    monkeypatch.setattr(rmt_carry.time, "monotonic", clock.monotonic)
-    server, stall, asked = 1_000_000.0, 60.0, 0
+    """The deadline of a send made after a reading that waited a minute is still ahead of
+    the server's clock, so the server takes the send."""
+    server = _SampledClock(monkeypatch)
+    assert await server.read_after(0.0, stall=0.0) == (True, 0.0)
+    assert await server.read_after(61.0, stall=60.0) == (True, 0.0)
+    assert rmt_carry.send_deadline() > server.now()
 
-    class _Clock:
-        async def query_one(self, _sql: str) -> dict[str, int]:
-            nonlocal asked
-            asked += 1
-            at = server + clock.t
-            clock.advance(stall)
-            return {"ms": round(at * 1000)}
 
-    def behind() -> float:
-        now = rmt_carry.server_now()
-        assert now is not None
-        return server + clock.t - now
+async def test_a_slow_first_reading_is_read_again_in_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of two slow readings the later clock stays, a quick one always does, and after it the
+    clock is not read again for a minute."""
+    server = _SampledClock(monkeypatch)
+    assert await server.read_after(0.0, stall=60.0) == (True, 60.0)
+    assert await server.read_after(1.0, stall=0.0) == (False, 60.0)
+    assert await server.read_after(5.0, stall=61.0) == (True, 60.0)
+    assert await server.read_after(6.0, stall=8.0) == (True, 8.0)
+    assert await server.read_after(6.0, stall=60.0) == (True, 8.0)
+    assert await server.read_after(6.0, stall=0.0) == (True, 0.0)
+    assert await server.read_after(6.0, stall=0.0) == (False, 0.0)
 
-    monkeypatch.setattr(rmt_carry, "_server_anchor", None)
-    monkeypatch.setattr(rmt_carry, "_skew_due", -math.inf)
-    await rmt_carry.measure_server_clock(_Clock())
-    assert (behind(), asked) == (60.0, 1)
-    # Seconds since the row before, how late the next one is read, whether it is due, and how
-    # far behind the clock is then.
-    for wait, stall, due, left in (
-        (1.0, 0.0, False, 60.0),
-        (5.0, 61.0, True, 60.0),
-        (6.0, 8.0, True, 8.0),
-        (6.0, 60.0, True, 8.0),
-        (6.0, 0.0, True, 0.0),
-        (6.0, 0.0, False, 0.0),
-        (61.0, 60.0, True, 0.0),
-    ):
-        clock.advance(wait)
-        before = asked
-        await rmt_carry.measure_server_clock(_Clock())
-        assert (asked - before, behind()) == (int(due), left), (wait, stall)
-    server -= 30.0
-    clock.advance(61.0)
-    stall = 8.0
-    await rmt_carry.measure_server_clock(_Clock())
-    assert behind() == -30.0
-    clock.advance(61.0)
-    stall = 0.0
-    await rmt_carry.measure_server_clock(_Clock())
-    assert behind() == 0.0
+
+async def test_a_quick_reading_follows_a_server_clock_that_stepped_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _SampledClock(monkeypatch)
+    assert await server.read_after(0.0, stall=0.0) == (True, 0.0)
+    server.ahead -= 30.0
+    assert await server.read_after(61.0, stall=8.0) == (True, -30.0)
+    assert await server.read_after(6.0, stall=0.0) == (True, 0.0)
+
+
+async def test_sends_that_find_the_clock_due_wait_for_one_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reading that fails is not repeated by each send that waited for it."""
+    server = _SampledClock(monkeypatch)
+    await server.read_after(0.0, stall=0.0)
+    for server.fail in (False, True):
+        server.process.advance(61.0)
+        before = server.asked
+        await asyncio.gather(*(rmt_carry.measure_server_clock(server) for _ in range(5)))
+        assert server.asked == before + 1
 
 
 def test_a_host_clock_step_does_not_move_the_servers_clock(
