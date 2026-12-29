@@ -41,7 +41,7 @@ KEPT = timedelta(days=30)
 STATUSES = ("ok", "failed", "timeout", "partial", "cancelled", "idle")
 # `manual`: an operator ran the pass outside the supervisor (`loom code
 # backfill`, the scip-delta subcommand). `overdue`: the last pass was older than
-# the interval at boot, so the first pass starts within the overdue spread.
+# the interval at boot, so the first pass starts within the due spread.
 # `interval` also marks a first pass held until the last pass's interval ended.
 TRIGGERS = ("interval", "first_pass", "overdue", "retry_backoff", "boot", "manual")
 
@@ -550,9 +550,10 @@ async def latest_rows(
 # When this worker last finished a pass, and last finished one that ended ok or idle, in
 # this process's deployment family (every colour of `deploy:workers:*`, never an iso or a
 # bench server's rows): a restart does not restart a long interval, and the worker's
-# success age starts at its last success.
+# success age starts at its last success. A pass the process stopped mid-way (`cancelled`)
+# is not a finished one: the next pass is due from the one before it.
 LAST_PASSES_SQL = f"""
-SELECT max(pass_finished) AS finished,
+SELECT maxIf(pass_finished, status != 'cancelled') AS finished,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
@@ -560,7 +561,8 @@ WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}
 
 
 class LastPasses(NamedTuple):
-    """When a worker last finished a pass, and one that ended ok or idle; None for none."""
+    """When a worker last finished a pass that a stop did not cut, and one that ended ok or
+    idle; None for none."""
 
     finished: datetime | None
     succeeded: datetime | None
@@ -583,14 +585,15 @@ def label_family(label: str) -> str:
 async def last_passes(
     worker: str, family: str, *, ch: Any = None, timeout_s: float = 5.0
 ) -> LastPasses:
-    """When `worker` last finished a pass in `family`, and one that ended ok or idle, in
-    one read; each None when there is none, both when the store cannot answer (the caller
-    then keeps the stagger and counts the success age from its own start)."""
+    """When `worker` last finished a pass in `family` that a stop did not cut, and one that
+    ended ok or idle, in one read; each None when there is none, both when the store cannot
+    answer (the caller then keeps the stagger and counts the success age from its own
+    start)."""
     try:
         client = ch if ch is not None else _client()
         async with asyncio.timeout(timeout_s):
             row = await client.query_one(LAST_PASSES_SQL, {"worker": worker, "family": family})
-    except Exception as e:  # noqa: BLE001 — unknown reads as "not overdue" and no success
+    except Exception as e:  # noqa: BLE001 — unknown reads as no last pass and no success
         log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
         return LastPasses(None, None)
     row = row or {}

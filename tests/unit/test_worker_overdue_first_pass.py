@@ -1,7 +1,7 @@
 """A restart neither pushes a pass back nor adds one.
 
 A worker whose last pass in this deployment family is known runs its first pass when that
-pass's interval ends, plus a phase its name picks within OVERDUE_SPREAD_SECONDS; an unknown
+pass's interval ends, plus a phase its name picks within DUE_SPREAD_SECONDS; an unknown
 last pass keeps the crc32 stagger (fail-quiet)."""
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import pytest
 from server.observability import metrics_gauges
 from server.workers import status_store, supervisor
 from server.workers.registry import WorkerSpec
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 DAY = 86400.0
@@ -32,7 +33,7 @@ def _ago(hours: float) -> datetime:
 
 
 def _phase(spec: WorkerSpec) -> float:
-    spread = min(supervisor.first_pass_delay(spec), supervisor.OVERDUE_SPREAD_SECONDS)
+    spread = min(supervisor.first_pass_delay(spec), supervisor.DUE_SPREAD_SECONDS)
     return supervisor._name_phase(spec, spread)
 
 
@@ -82,7 +83,7 @@ async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
     time left in its interval, starts every due worker in one tick, or names a trigger the
     worker_status row does not keep."""
     stagger = supervisor.first_pass_delay(spec)
-    assert stagger > supervisor.OVERDUE_SPREAD_SECONDS and _phase(spec) > 0
+    assert stagger > supervisor.DUE_SPREAD_SECONDS and _phase(spec) > 0
     delay, got = await _begin(monkeypatch, spec, _ago(hours_ago))
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
     at = datetime.now(UTC)
@@ -150,13 +151,51 @@ async def test_begin_loop_marks_the_trigger(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:workers:green")
     delay, state = await supervisor._begin_loop(_spec())
     assert asked == [("code_backport_gaps", "deploy:workers:")]
-    assert state.trigger == "overdue" and delay < supervisor.OVERDUE_SPREAD_SECONDS
+    assert state.trigger == "overdue" and delay < supervisor.DUE_SPREAD_SECONDS
     started, _ = metrics_gauges._worker_success["code_backport_gaps"]
     assert started == metrics_gauges._PROCESS_STARTED
     # ...and the row keeps it: a trigger outside the store's vocabulary is written as ''.
     now = datetime.now(UTC)
     row = status_store.build_row("w", status="ok", started=now, finished=now, trigger=state.trigger)
     assert row["trigger"] == "overdue"
+
+
+# (worker, label, status, finished at)
+_PASSES = [
+    ("w", "deploy:workers:green", "ok", "2026-03-02 08:00:00"),
+    ("w", "deploy:workers:green", "timeout", "2026-03-02 09:00:00"),
+    ("w", "deploy:workers:blue", "cancelled", "2026-03-02 10:00:00"),  # a stop cut it
+    ("w", "iso:bench-7", "ok", "2026-03-02 11:00:00"),  # another deployment's row
+    ("cut", "deploy:workers:green", "cancelled", "2026-03-02 10:00:00"),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
+    """Fails when a cancelled pass counts as the last one, which would hold the next pass a
+    whole interval after a deploy cut it, or when a timed-out pass does not count, or a pass
+    of another deployment does."""
+    rows = ", ".join(f"('{w}', '{label}', '{s}', '{at}')" for w, label, s, at in _PASSES)
+    setup = [
+        ddl("worker_status"),
+        "INSERT INTO loom.worker_status (pass_id, worker, instance_label, status, "
+        "pass_started, pass_finished, version) SELECT generateUUIDv4(), w, l, s, t, t, 1 "
+        f"FROM values('w String, l String, s String, t DateTime64(3)', {rows})",
+    ]
+
+    def last(worker: str) -> dict[str, str]:
+        params = {"worker": worker, "family": "deploy:workers:"}
+        (row,) = run(setup, status_store.LAST_PASSES_SQL, params)
+        return row
+
+    assert last("w") == {
+        "finished": "2026-03-02 09:00:00.000",
+        "succeeded": "2026-03-02 08:00:00.000",
+    }
+    assert last("cut") == {
+        "finished": "1970-01-01 00:00:00.000",
+        "succeeded": "1970-01-01 00:00:00.000",
+    }
 
 
 @pytest.mark.asyncio

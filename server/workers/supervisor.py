@@ -560,9 +560,9 @@ def _lease_fresh(spec: WorkerSpec) -> bool:
 async def first_pass_is_due(spec: WorkerSpec) -> bool:
     """The worker's own answer to "is your output missing or stale?", bounded by
     FIRST_PASS_DUE_TIMEOUT_SECONDS and fail-quiet — an error or a slow ClickHouse reads as
-    "not due", the default behaviour (stagger, then the interval). No hook → not due. A spec
-    with owned tables and no hook of its own derives one — due when an owned table holds no
-    row for a namespace in scope."""
+    "not due", the default behaviour (the boot wait, then the interval). No hook → not
+    due. A spec with owned tables and no hook of its own derives one — due when an owned
+    table holds no row for a namespace in scope."""
     hook = spec.first_pass_hook()
     if hook is None:
         return False
@@ -573,7 +573,7 @@ async def first_pass_is_due(spec: WorkerSpec) -> bool:
         raise
     except Exception as e:  # noqa: BLE001 — the check never blocks the loop
         log.warning(
-            "%s: first_pass_due failed (%s: %s); keeping the stagger",
+            "%s: first_pass_due failed (%s: %s); keeping the boot wait",
             spec.name,
             type(e).__name__,
             e,
@@ -667,11 +667,7 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         recheck = _llm_recheck_seconds(spec)
         stagger = _name_phase(spec, recheck)
     elif stagger > 0 and await first_pass_is_due(spec):
-        log.info(
-            "%s: first pass is due — running now instead of after the %.0fs boot stagger",
-            spec.name,
-            stagger,
-        )
+        log.info("%s: first pass is due — running now instead of after the boot wait", spec.name)
         stagger = 0.0
         state.trigger = "first_pass"
     elif stagger > 0 and last is not None and last.finished is not None:
@@ -699,19 +695,19 @@ async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
 # that pass's interval ends: a restart neither pushes a pass back nor adds one. A phase its
 # name picks within this spread is added on top, so the workers a boot finds due do not all
 # start in one tick.
-OVERDUE_SPREAD_SECONDS = 300.0
+DUE_SPREAD_SECONDS = 300.0
 
 
 def _delay_until_due(spec: WorkerSpec, stagger: float, last: datetime) -> tuple[float, str]:
     """The first delay of a worker whose last pass in this deployment family finished at
     `last`, and its trigger. The delay is the time left until `last` plus the interval
     (none once that has passed, at most one interval whatever a skewed clock wrote), plus
-    the phase its name picks within the shorter of OVERDUE_SPREAD_SECONDS and its crc32
+    the phase its name picks within the shorter of DUE_SPREAD_SECONDS and its crc32
     `stagger`. The trigger is `overdue` when the pass was already due, else `interval`."""
     interval = float(spec.interval_seconds)
     age = time.time() - last.timestamp()
     left = min(interval, max(0.0, interval - age))
-    delay = left + _name_phase(spec, min(stagger, OVERDUE_SPREAD_SECONDS))
+    delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
     due = datetime.fromtimestamp(last.timestamp() + interval, UTC)
     log.info(
         "%s: last pass %.1f h ago, next due at %s (%.1f h interval) — "

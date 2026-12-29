@@ -38,10 +38,11 @@ starts one asyncio task per enabled spec and owns its loop:
   `loom.worker_status`, from either colour of this deployment) runs its first
   pass when that pass's interval ends, at once if it already has, plus a phase
   its name picks within 300 s: a restart neither pushes a pass back nor adds
-  one, and the workers a boot finds due do not start in one tick. A worker with
-  none waits `crc32(name) % interval` seconds (zero for intervals under 2 s), a
-  hash stable across processes and restarts, so the workers do not all query
-  ClickHouse in the same boot tick.
+  one, and the workers a boot finds due do not start in one tick. A pass a stop
+  cut short does not count, so the next pass is due from the one before it. A
+  worker with none waits `crc32(name) % interval` seconds (zero for intervals
+  under 2 s), a hash stable across processes and restarts, so the workers do not
+  all query ClickHouse in the same boot tick.
 - **First pass due.** A worker whose output is missing runs at once instead.
   The check is the worker's own `first_pass_due` hook, or the generic rule
   derived from its `owned_tables`: due when an owned table holds no row for a
