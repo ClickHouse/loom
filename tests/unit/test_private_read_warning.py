@@ -292,6 +292,48 @@ class TestPrivateReadWarning(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertIs(ident._kept.get(key), newer)
 
+    async def test_identity_retry_completion_does_not_overwrite_newer_entry(self) -> None:
+        for outcome in ("success", "error"):
+            with self.subTest(outcome=outcome):
+                is_public = [False]
+                ident = _load_isolated(
+                    "server/llm/identity.py",
+                    f"_test_isolated_identity_owner_{outcome}",
+                    _identity_stubs(is_public),
+                )
+                ident._reset_for_tests()
+                key = ("owner", "org", f"ns-owner-{outcome}")
+                ident._kept.put(key, (0.0, "agent-old", False))
+
+                async def immediate_fail() -> str:
+                    raise RuntimeError("private fail")
+
+                await ident._kept_read(key, immediate_fail, "ns")
+                self.assertTrue(ident._kept.get(key)[2])
+
+                entered = asyncio.Event()
+                release = asyncio.Event()
+
+                async def slow_read() -> str:
+                    entered.set()
+                    await release.wait()
+                    if outcome == "error":
+                        raise RuntimeError("retry fail")
+                    return "agent-stale-retry"
+
+                is_public[0] = True
+                task = asyncio.create_task(ident._kept_read(key, slow_read, "ns"))
+                await entered.wait()
+                newer = (time.monotonic() + 10.0, "agent-new", False)
+                ident._kept.put(key, newer)
+                release.set()
+                if outcome == "error":
+                    with self.assertLogs(ident.log.name, level="WARNING"):
+                        await task
+                else:
+                    await task
+                self.assertIs(ident._kept.get(key), newer)
+
     async def test_identity_warning_state_evicts_with_bounded_cache(self) -> None:
         is_public = [False]
         ident = _load_isolated(

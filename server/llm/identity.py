@@ -257,9 +257,11 @@ async def _kept_read(
         else:
             next_warn_pending = True
         value = hit[1]
-        _kept.put(key, (now, value, next_warn_pending))
+        if claimed is None or _kept.get(key) is claimed:
+            _kept.put(key, (now, value, next_warn_pending))
         return value
-    _kept.put(key, (now, value, False))
+    if claimed is None or _kept.get(key) is claimed:
+        _kept.put(key, (now, value, False))
     return value
 
 
