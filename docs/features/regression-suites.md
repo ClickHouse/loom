@@ -145,13 +145,18 @@ A pin is refused with 422 and the case and the field named, before anything is s
 | `pin_repeated`          | The pin repeats an earlier pin of its case.                                              |
 | `pin_not_found`         | The namespace holds no such item of its own.                                             |
 | `pin_not_current`       | The pin asks for a revision that is neither the current one nor the one the case stores. |
-| `pin_rolling`           | The pin names a rolling Drive source's document, whose terms bound how long it is kept.  |
+| `pin_rolling`           | The pin names a rolling source's document, whose terms bound how long it is kept.        |
 
-The `pin_rolling` refusal names the source and its days. A document of a source whose terms
-attestation keeps no window is pinned, one copied while the source rolled included. A pin
-kept from the revision the publish edits is not read again: one taken before its source
-began rolling holds a digest and no copy, and drifts when the text changes. A suite's
-covered addresses (`source_uris`) are no pins, and may cover a rolling source's documents
+The `pin_rolling` refusal names the source and its days. A rolling source is a Drive source
+under its window, or a worker-fed source whose terms in force bound its copies; a copy at a
+worker-fed source's addresses is judged by those terms whether or not it carries the
+rolling stamp. A document of a source whose terms attestation keeps no window is pinned,
+one copied while the source rolled included. A Drive copy, or a copy at a worker-fed
+source's addresses, whose source was removed or cannot be found is refused under the
+default window of 28 days. A pin kept from the revision the publish edits is not read
+again: one taken before its source began rolling holds a digest and no copy, and drifts
+when the text changes. A suite's covered addresses (`source_uris`) are no pins, and may
+cover a rolling source's documents
 ([rolling Drive sources](knowledge.md#rolling-drive-sources)).
 
 ## Maintain a suite from a file

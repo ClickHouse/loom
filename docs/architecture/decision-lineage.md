@@ -1727,7 +1727,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
   which would name the decisions it ranked that the caller may not read; the decisions
-  served are recorded as exposed under the namespace, and credited no recall. The
+  served are credited no recall and recorded in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a
@@ -1745,6 +1745,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   a reader of the namespace that list leaves out. The item alone is noted: noted as a
   namespace, the mirror would stand in place of the namespaces a `decision.precedents`
   answer names in the run's record (`run_reads.served_names`).
+- **Run records.** A run is read by every viewer of the namespace, so its record names no
+  per-item decision the namespace does not hold. `run.begin` and `run.complete` leave such
+  a key out of the run's row, its report, its reflection and the audit row, whoever the
+  caller is (`private_notes.split_keys`), and `run.get` and `run.list` serve none that a
+  stored row holds unless the namespace holds a row at it that the caller reads. The coding
+  plugins send no key served with `access: "per_item"` on a close: neither their stash of
+  recalled keys nor their log of likely used ones keeps it (`runMayName`).
 - **The other reads.** They check each decision through `decision_mirror.admit`, which
   plans the namespace's per-item reads (`source_access.prepare`) and admits a decision
   only while the copy of the item it governs from is admitted for the caller, and only for
@@ -1797,6 +1804,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
   refuses) and admits the row, else answers missing. `namespace_for_id` itself is
   unchanged, so an update, verify or review by id answers a mirror decision as missing.
+- **Sensitive reads.** The `memory.sensitive_read` row of a read of a `high` per-item
+  decision by key, by id or through its history is filed under the collection, and its
+  `row_labels` names the item it governs from (`audit_label.item_entry`). `audit.list`,
+  `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+  `memory.lineage` serve the row only to a caller that item's current list admits, on
+  its own read under no audience, as the decision is read, so a viewer of the collection
+  the list leaves out is served neither the row nor the decision's key or id. A page of
+  `audit.list` is still paged by the rows it read, such a row among them, as the paging
+  rule of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
@@ -1876,6 +1892,27 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   answer cites, leaves the row a count at most and withholds nothing.
   The key's form decides, so a served call, a refused one and a call of a kept decision a
   widening moved into the collection with its key are filed alike, over HTTP and MCP.
+- **Counts.** No figure counts a per-item decision for a reader of the namespace its
+  item's list leaves out, an admin included. No read names one it serves in an exposure
+  row (`memory.get`, `memory.list`, `decision.precedents`, `search.query`): the call files
+  its row of the other keys it served, so `memory.exposure_summary` and a
+  `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
+  marked as one that read a mirror, and a breadth rule reads it as it reads every marked
+  call, as history it cannot count: an enforcing rule refuses while one is in its window.
+  A decision stratum report stores figures that count no per-item decision and no
+  per-item item, the items drawn from a mirror's documents, so `get`, the gauge and the
+  alert read the same figures for every admin. Its answer adds, for its caller alone, the
+  per-item items whose copy the caller's list admits now (`decision_mirror.counted_copies`)
+  and the per-item decisions of the namespace's one live mirror that quote them and that
+  their item's list admits the caller to (`decision_sample.per_item_on_items`, through
+  `decision_mirror.counted_records`), both checked under one read plan prepared once
+  (`decision_mirror.counting_plan`), and says in `per_item_counted` how many of them enter
+  a figure. Those checks serve and mark nothing, and every read of the mirror they make
+  is private work: the edges in a statement of their own, then, once, the records the
+  check and the people fields read. A check whose read failed refuses the report (503)
+  before it stores anything. No progress count tells whether a per-item item's document
+  was removed: `left` counts the namespace's own items alone
+  ([decision strata](../features/memory/decision-strata.md#per-item-items)).
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites

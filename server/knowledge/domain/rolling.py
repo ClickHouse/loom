@@ -38,6 +38,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address
 from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.source_fields import TERMS_KEY
@@ -136,11 +137,17 @@ NO_COPY_TEXT: Final = "holds no text of a copy"
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.llm_response_cache": (
         NEVER_WRITTEN,
-        "memory.ask answers; an ask over a rolling passage bypasses the cache",
+        "memory.ask answers; an ask over a rolling passage bypasses the cache. An earlier "
+        "build judges a copy by its stamp and kind alone, so a row it cached during a roll "
+        "may hold text of an unstamped worker-fed copy under its source's window; the "
+        "cache's 7-day TTL removes it, or sooner an erasure of its namespace or user",
     ),
     "loom.learnings_queue": (
         NEVER_WRITTEN,
-        "curator draft answers; a question over a rolling copy ends rolling_source",
+        "curator draft answers; a question over a rolling copy ends rolling_source. An "
+        "earlier build judges a copy by its stamp and kind alone, so a draft it wrote "
+        "during a roll may hold text of an unstamped worker-fed copy under its source's "
+        "window, with no TTL; a review keeps the text, and only an erasure removes it",
     ),
     "loom.session_summaries": (NO_COPY_TEXT, "a session's digest of its own handoff rows"),
     "loom.entity_summaries": (NO_COPY_TEXT, "no code path derives a new summary; re-embed only"),
@@ -523,31 +530,51 @@ def window_end(
     return None if held is None else held.derived_at + timedelta(days=window.days)
 
 
-def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
-    """Whether a document may be a copy of a rolling source: one stamped `source_terms:
-    rolling`, or any copy of a rolling kind (`rolling_kind`), since one derived before the
-    stamp existed carries none. A reader that keeps text derived from a document past its
-    request treats such a copy as rolling and keeps none of it."""
+def marked(metadata: Mapping[str, Any]) -> bool:
+    """Whether a copy's metadata marks it as a rolling source's: stamped `source_terms:
+    rolling`, or of a rolling kind (`rolling_kind`), since one derived before the stamp
+    existed carries none. The ask, the curator and the restatement check of a mined
+    decision count such a copy as rolling with no source read."""
     return metadata.get(TERMS_KEY) == TERMS or rolling_kind(metadata.get("source_kind"))
 
 
+def unresolved_at(uri: str, metadata: Mapping[str, Any]) -> bool:
+    """Whether the document at `uri` is a copy at an assigned source's addresses
+    (`is_copy_address`) that `marked` does not mark: a worker-fed source rolls by its
+    terms in force, not by its kind, and its copy written before those terms bound its
+    copies, or by an earlier build, carries no stamp, so only its source's window says
+    whether it is rolling (`document_rolling`)."""
+    return is_copy_address(uri) and not marked(metadata)
+
+
+def may_be_rolling_at(uri: str, metadata: Mapping[str, Any]) -> bool:
+    """Whether the document at `uri` may be a copy of a rolling source: one `marked`
+    marks, or one at an assigned source's addresses, which its source's window decides
+    (`unresolved_at`)."""
+    return marked(metadata) or is_copy_address(uri)
+
+
 def document_rolling(
-    metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
+    uri: str, metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
 ) -> Rolling | None:
-    """The window a document's copy is under, from its metadata and `src`, the source its
-    `source_name` names (None when none is registered), whose own window is `window`
-    (`source_windows.window`): a stamped copy is rolling, under its source's window or
-    else the default; an unstamped copy of a rolling kind is under its source's window,
-    and the default when its source is gone or is now of another kind; any other is under
+    """The window the document at `uri` is under, from its metadata and `src`, the source
+    the caller read for it (None when it found none), whose own window is `window`
+    (`source_windows.window`). A copy that `src` wrote is under `window`, stamped or not:
+    the terms in force of the source that wrote it decide, for a suite pin, `loom
+    decisions extract` and the decision mining worker, which hand a stamped copy here,
+    while the ask and the curator hand only a copy `marked` does not mark. `src` wrote a
+    copy at an assigned source's addresses when it is the source the address names, and
+    any other copy `marked` marks when it holds the copy's kind. A copy that may be
+    rolling (`may_be_rolling_at`) whose writer the caller did not find, a removed source
+    included, is under the default window, fail closed; any other document is under
     none."""
-    if not may_be_rolling(metadata):
-        return None
-    if src is None or src.kind != metadata.get("source_kind"):
-        # None registered, or one added again under the name: not the one that wrote it.
-        return Rolling(DEFAULT_DAYS, True)
-    if metadata.get(TERMS_KEY) == TERMS:
-        return window or Rolling(DEFAULT_DAYS, True)
-    return window
+    if is_copy_address(uri):
+        wrote = src is not None and src.source_id == copy_source_id(uri)
+    else:
+        wrote = src is not None and marked(metadata) and src.kind == metadata.get("source_kind")
+    if wrote:
+        return window
+    return Rolling(DEFAULT_DAYS, True) if may_be_rolling_at(uri, metadata) else None
 
 
 __all__ = [
@@ -599,7 +626,8 @@ __all__ = [
     "decision_due",
     "document_rolling",
     "expired_map",
-    "may_be_rolling",
+    "marked",
+    "may_be_rolling_at",
     "mined_map",
     "mined_ranges",
     "record_mined",
@@ -609,6 +637,7 @@ __all__ = [
     "spread",
     "stamp_at",
     "stored_ranges",
+    "unresolved_at",
     "window_end",
     "window_of",
     "worker_window",

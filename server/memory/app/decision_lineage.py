@@ -17,6 +17,7 @@ from typing import Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
+from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
 from server.knowledge.app import document_state
@@ -615,25 +616,32 @@ async def mark_source(
             out.restated += written
             out.complete = out.complete and written == len(group)
 
-    if uris is not None:
-        found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
-        await stamp(
-            [e for e in found if e.source_name == source_name and e.source_uri.endswith(uri_suffix)]
-        )
-    else:
-        out.after = after
-        while page := await store.edges_of_source(
-            org, namespace, source_name, after=out.after, limit=MARK_PAGE, uri_suffix=uri_suffix
-        ):
-            await stamp(page)
-            if not out.complete:
-                break  # an edge rewritten since its read: the next call reads this page again
-            out.after = (page[-1].key[4], page[-1].source_uri)
-            if len(page) < MARK_PAGE:
-                break
-            if stop is not None and stop():
-                out.complete = False
-                break
+    # Every statement is a decision statement: the reads pick the edges stamped, and each
+    # write's read back decides whether the stamping is complete.
+    with decision_reads():
+        if uris is not None:
+            found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
+            await stamp(
+                [
+                    e
+                    for e in found
+                    if e.source_name == source_name and e.source_uri.endswith(uri_suffix)
+                ]
+            )
+        else:
+            out.after = after
+            while page := await store.edges_of_source(
+                org, namespace, source_name, after=out.after, limit=MARK_PAGE, uri_suffix=uri_suffix
+            ):
+                await stamp(page)
+                if not out.complete:
+                    break  # an edge rewritten since its read: the next call reads this page again
+                out.after = (page[-1].key[4], page[-1].source_uri)
+                if len(page) < MARK_PAGE:
+                    break
+                if stop is not None and stop():
+                    out.complete = False
+                    break
     out.held, out.pending = sorted(kept), sorted(pending)
     return out
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
 from math import sqrt
 from typing import NamedTuple
 
@@ -202,7 +204,25 @@ def _previewed_call(
     )
 
 
-def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
+@dataclass(frozen=True, eq=False, repr=False)
+class Assessment:
+    """Share work only while inspecting one validated preview."""
+
+    query: str
+    sources: SourceCatalog
+    preview: dict[str, str]
+
+    @cached_property
+    def matches(self) -> list[passages.Match]:
+        return terms.ranked(self.sources._passage_docs, (self.query,), _digest)
+
+    @cached_property
+    def pair(self) -> LinkedPair | None:
+        return _pair(self)
+
+
+def _pair(request: Assessment) -> LinkedPair | None:
+    query, sources, preview = request.query, request.sources, request.preview
     parts = _questions(query)
     if not parts or not sources._passage_links or _file_match(query, preview):
         return None
@@ -217,7 +237,11 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return LinkedPair(caller, target, "indexed_call")
     plans = []
     for part in (query, *parts):
-        matches = terms.ranked(sources._passage_docs, (part,), _digest)
+        matches = (
+            request.matches
+            if part == query
+            else terms.ranked(sources._passage_docs, (part,), _digest)
+        )
         if not matches or matches[0].score <= 0:
             return None
         plans.append(_Ranks({m.path: m for m in matches}, matches[0].score))
@@ -268,22 +292,47 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
             return None
     if not _locations(query, (pair.caller, pair.target)):
         return None
-    if pair.caller not in preview:
-        # Every caller repeats the helper's name. Look for independent evidence
-        # on opposite sides, or both actions in code at the exact helper's caller.
-        docs = {d.path: d for d in sources._passage_docs}
-        call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
-        report = terms.terms(query.partition(parts[0])[0], _digest)
-        a, b = first - second - report, second - first - report
-        nearby = any(
-            _in_code(docs[pair.caller], call, left - edge.terms)
-            and _in_code(docs[pair.target], definition, right)
-            for left, right in ((a, b), (b, a))
+    return pair if _supported_call(request, pair, edge, survey, parts, first, second) else None
+
+
+def _supported_call(
+    request: Assessment,
+    pair: LinkedPair,
+    edge: Link,
+    survey: _Survey,
+    parts: tuple[str, str],
+    first: set[bytes],
+    second: set[bytes],
+) -> bool:
+    sources, preview = request.sources, request.preview
+    docs = {d.path: d for d in sources._passage_docs}
+    call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
+    # A target can answer both questions in a different function. If the
+    # caller only repeats the report or callee, check the selected spans.
+    caller, target = docs[pair.caller], docs[pair.target]
+    report = terms.terms(request.query.partition(parts[0])[0], _digest)
+    a, b = first - second, second - first
+    if pair.caller in preview:
+        return not (
+            _mentions(target, a)
+            and _mentions(target, b)
+            and not _in_code(caller, call, (a | b) - report - edge.terms)
+            and any(
+                _mentions(target, part)
+                and not _in_code(caller, call, part)
+                and not _in_code(target, definition, part)
+                for part in (a - report, b - report)
+            )
         )
-        if not nearby and (
-            not survey.first.files[pair.caller].local
-            or not survey.second.files[pair.caller].local
-            or not _previewed_call(sources, edge, preview[pair.target], docs[pair.caller], a, b)
-        ):
-            return None
-    return pair
+    # A caller outside the preview needs independent support on
+    # opposite sides, or both actions in the exact helper's caller.
+    a, b = a - report, b - report
+    nearby = any(
+        _in_code(caller, call, left - edge.terms) and _in_code(target, definition, right)
+        for left, right in ((a, b), (b, a))
+    )
+    return nearby or (
+        bool(survey.first.files[pair.caller].local)
+        and bool(survey.second.files[pair.caller].local)
+        and _previewed_call(sources, edge, preview[pair.target], caller, a, b)
+    )

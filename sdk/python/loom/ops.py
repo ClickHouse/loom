@@ -9607,7 +9607,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stale": "",
         "audience": "audience",
     },
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.search": {
         "citation_prior": "",
@@ -27077,6 +27083,9 @@ class KnowledgeIngestInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 
@@ -27120,6 +27129,9 @@ class KnowledgeIngestBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 
@@ -30463,7 +30475,15 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     cost_usd_per_window: NotRequired[Optional[float]]
     backfill_cost_usd: NotRequired[Optional[float]]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
+    untranscribed: NotRequired[list["KnowledgeSourceUntranscribed"]]
     meeting_transcripts: NotRequired[bool]
+
+
+class KnowledgeSourceUntranscribed(TypedDict, total=False):
+    "A media kind a source includes no file of which is transcribed, and why."
+
+    kind: Required[Literal["audio", "video"]]
+    reason: Required[Literal["no_route", "unpriced"]]
 
 
 class TierCheckView(TypedDict, total=False):
@@ -34523,6 +34543,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     by_source: NotRequired[dict[str, "SourceFigures"]]
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
+    per_item_counted: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 

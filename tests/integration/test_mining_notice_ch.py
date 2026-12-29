@@ -186,7 +186,7 @@ async def test_mining_on_holds_each_channel_until_a_notice_that_names_mining_is_
     # The model leg is recorded, not run: each document it is handed is settled mined.
     mined: list[str] = []
 
-    async def recorded(src: Any, doc_namespace: str, uri: str, *_: Any) -> ExtractReport:
+    async def recorded(src: Any, doc_namespace: str, uri: str, *_: Any, **__: Any) -> ExtractReport:
         mined.append(uri)
         return ExtractReport(uri, False)
 
