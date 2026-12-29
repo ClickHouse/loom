@@ -77,7 +77,7 @@ from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_metering, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, VersionKey
+from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, QueueRow, VersionKey
 from server.llm import customer
 from server.llm.identity import Attribution
 from server.settings import settings
@@ -604,7 +604,7 @@ async def _drop_retired(batch: _Batch, retired: Sequence[Queued]) -> None:
     """Delete the queue rows of `retired`, chunks of an id their namespace's name no longer
     holds (a namespace erasure gives the name a fresh one), unsent. Their counts stay under
     that id, which no search reads."""
-    rows: dict[tuple[int, int], list[tuple[int, bytes, int, int, str]]] = defaultdict(list)
+    rows: dict[tuple[int, int], list[QueueRow]] = defaultdict(list)
     for q in retired:
         rows[q.org_id, q.key[1]] += [(at, *q.key[2:], m) for at, m in q.rows]
     for (org_id, ns_id), found in sorted(rows.items()):
@@ -917,9 +917,7 @@ async def _settle(
     await store.meter(batch.client, metered)
 
 
-async def _backlog_rows(
-    batch: _Batch, entry: Entry, rows: Sequence[tuple[int, bytes, int, int, str]]
-) -> int:
+async def _backlog_rows(batch: _Batch, entry: Entry, rows: Sequence[QueueRow]) -> int:
     """How many of the namespace's queue rows `rows` are its org's backlog, which a sync
     turn's backpressure reads (`content_backpressure.backlog_models`): those under its
     serving model, or, while this process cannot embed that model, those under the model it
@@ -934,7 +932,7 @@ async def _backlog_rows(
     return len(mine)
 
 
-def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[tuple[int, bytes, int, int, str]]:
+def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[QueueRow]:
     """The queue rows of `rows`, each a chunk and one of its models, by their key after the
-    namespace: (queued at, doc_key, content_version, chunk, model)."""
+    namespace (`QueueRow`)."""
     return [(at, *q.key[2:], m) for q, m in rows for at, model in q.rows if model == m]

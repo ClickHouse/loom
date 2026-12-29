@@ -540,23 +540,20 @@ async def _vectors(c: ch.ContentShardClient, entry: Entry, recoded: set[tuple[by
     await vector_codes.rebuild_bitmaps(c, entry.org_id, entry.ns_id, indexes)
 
 
-async def _settle_queue(c: ch.ContentShardClient, entry: Entry) -> int:
+async def _settle_queue(c: ch.ContentShardClient, entry: Entry) -> None:
     """Delete the namespace's queue rows the drain has nothing to send for: their version is
     not live, or their chunk has a vector or a parked row under their model. The replay puts
     back the queue rows the drain deleted since the backup, as the drain's deletes are not
     logged, and a backup copies `embed_queue` and `vectors` at different times; the drain
     would embed such a chunk again, or take its count off below the exact read
-    `_count_unembedded` moves it to. Read `content_restore_queue_page_rows` rows at a time.
-    The rows deleted."""
-    deleted = 0
+    `_count_unembedded` moves it to. Read `content_restore_queue_page_rows` rows at a
+    time."""
     after = None
     rows = settings.content_restore_queue_page_rows
     while page := await store.queue_page(c, entry.org_id, entry.ns_id, after, rows):
         settled = [row for row, done in page if done]
         await embed_queue.settle(c, entry.org_id, entry.ns_id, settled)
-        deleted += len(settled)
         after = page[-1][0]
-    return deleted
 
 
 async def _count_unembedded(c: ch.ContentShardClient, entry: Entry) -> None:

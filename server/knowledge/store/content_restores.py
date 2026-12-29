@@ -25,6 +25,7 @@ from clickhouse_connect.driver.binding import quote_identifier
 from server.core import ch, ch_params, governance_journal, pg
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain.content_replay import Table, present_columns
+from server.knowledge.store.embed_queue import QueueRow
 
 # A run's steps, each recorded once finished: its row written, its namespaces `restoring`
 # with their `placement` rows fenced, its rows restored on the shard it brings back, done.
@@ -307,9 +308,6 @@ async def sizes(
     return {(int(r["org_id"]), int(r["ns_id"])): int(r["heads"]) for r in rows}
 
 
-# A queue row's key after its namespace: (queued at in milliseconds since the epoch, doc_key,
-# content_version, chunk, model), as `embed_queue.settle` takes it.
-QueueRow = tuple[int, bytes, int, int, str]
 _FIRST_ROW: Final[QueueRow] = (0, bytes(16), 0, 0, "")
 
 # A page of a namespace's queue rows in key order after a row, parked rows left out, each

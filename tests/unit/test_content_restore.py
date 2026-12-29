@@ -344,7 +344,7 @@ async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_a
     monkeypatch.setattr(store, "queue_page", queue_page)
     monkeypatch.setattr(restore.embed_queue, "settle", settle)
     monkeypatch.setattr(settings, "content_restore_queue_page_rows", 2)
-    assert await restore._settle_queue(object(), _entry()) == 3  # type: ignore[arg-type]
+    await restore._settle_queue(object(), _entry())  # type: ignore[arg-type]
     # Each read starts after the last row of the one before, whatever it found of it.
     assert asked == [(None, 2), (rows[1], 2), (rows[3], 2), (rows[4], 2)]
     assert settled == [[rows[0]], [rows[2], rows[3]], []]

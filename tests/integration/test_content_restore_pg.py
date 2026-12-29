@@ -8,10 +8,11 @@ serving shard's by its UUID, and kept whole where its `placement` table does not
 read of the logs ends at its bytes and reads only the payloads it returns, and a run stopped
 midway comes back the same when started again; one org's namespaces come back in place while
 another org's rows on the shard stay as they were; a batch whose outcome no record names is
-replayed, and a user erasure that may have missed it ends its versions again; the queue
-rows the drain settled after the backup stay settled, and its next pass sends nothing and
-leaves the replaced shard out; a namespace a drop took after the run read it is refused,
-and one whose row was deleted since is left out."""
+replayed, and a user erasure that may have missed it ends its versions again; the queue rows
+the drain settled after the backup stay settled, and its next pass sends nothing and leaves
+the replaced shard out; a queue row the replay puts back beside a parked row under its model
+is deleted and the parked row kept; a namespace a drop took after the run read it is
+refused, and one whose row was deleted since is left out."""
 
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import batch_logs, mirrors, shard_writes
+from server.knowledge.store import batch_logs, embed_queue, mirrors, shard_writes
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
@@ -508,6 +509,34 @@ async def test_queue_rows_the_drain_settled_after_the_backup_are_not_sent_again(
         assert (again.embedded, again.tokens, again.ended, failed) == (0, 0, 0, [])
         assert (await _rows(new, entry, ("vectors",)))["vectors"] == found["vectors"]
         assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 0
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def test_a_queue_row_put_back_beside_a_parked_row_under_its_model_is_deleted(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = shards.pooled[0]
+    entry = await directory_cases.place(unique_org("cr-parked"), "docs", lost)
+    assert await cw.submit(entry, [_write(entry, FIRST, "parked notes")]) == [None]
+    old = await _client(entry)
+    # The chunk's queue rows are parked before the backup, as the drain parks those under
+    # the model a switch moves to. The batch log still holds them at their queued time, so
+    # the replay puts them back beside the parked rows.
+    queued = await restore_store.queue_page(old, entry.org_id, entry.ns_id, None, 10)
+    assert queued and not any(settled for _, settled in queued)
+    await embed_queue.park(old, entry.org_id, entry.ns_id, [row for row, _ in queued])
+    assert await restore_store.queue_page(old, entry.org_id, entry.ns_id, None, 10) == []
+    parked = await _rows(old, entry, ("embed_queue",))
+    assert len(parked["embed_queue"]) == len(queued)
+    await _backed_up(monkeypatch, lost)
+
+    report = await content_restore.restore_shard(lost)
+    try:
+        new = await content_directory.writer_client(report.target)
+        assert await restore_store.queue_page(new, entry.org_id, entry.ns_id, None, 10) == []
+        assert await _rows(new, entry, ("embed_queue",)) == parked
     finally:
         await cw.shut_down()
         await _drop(report.target)
