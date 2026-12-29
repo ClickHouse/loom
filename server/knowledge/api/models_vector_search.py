@@ -16,10 +16,9 @@ or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
 namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
 `exact` that either is configured with. The `derived` scope of the documents, memory and
 conversations classes is the namespace's derived shadow, read through each reader's
-label predicate: it follows the scan by default and refuses `hnsw`; the documents scope
-takes `exact`, `codes_first` or `ivf`, clusters trained within each label set, the
-conversations scope `exact` or `codes_first`, and memory's follows the memory scan, which
-no set changes.
+label predicate: it follows the scan by default and refuses `hnsw`; the documents and
+memory scopes take `exact`, `codes_first` or `ivf`, clusters trained within each label
+set, and the conversations scope `exact` or `codes_first`.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
 there by the scan, since a namespace that follows an `ivf` default gets no clusters
@@ -96,8 +95,8 @@ class VectorSearchSetInput(BaseModel):
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
     # agent's conversations; derived for the derived shadow; mirror for mirrored
-    # sources, which take no method. The derived shadow of documents takes exact,
-    # codes_first or ivf, of conversations exact or codes_first, and never hnsw.
+    # sources, which take no method. The derived shadow of documents or memory takes
+    # exact, codes_first or ivf, of conversations exact or codes_first, and never hnsw.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the scope's scan method; default
     # to clear the scope's override, so it follows the scope's default (the class
@@ -550,11 +549,10 @@ class VectorSearchReportEntry(BaseModel):
     # column carries a codec, else `exact`; a derived shadow's own, that of the table
     # holding its rows), then `hnsw`, then `ivf`. A not-helping scope whose threshold is
     # clear lists the scan. Empty for a scope no set writes (a mirror, whose method is
-    # fixed, memory's `chunks`, which follows the `private` and `shared` scopes, and
-    # memory's `derived`, which the memory scan ranks), for one whose configured method
-    # is still to serve (`pending_build`), where every method that would help is
-    # withheld (`graph_refused`), and where none would; each surface says which in a
-    # recommendation's place.
+    # fixed, and memory's `chunks`, which follows the `private` and `shared` scopes),
+    # for one whose configured method is still to serve (`pending_build`), where every
+    # method that would help is withheld (`graph_refused`), and where none would; each
+    # surface says which in a recommendation's place.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # What a change to the first recommended method takes: an HNSW index's or an `ivf`
     # copy's clusters' estimate; null for a scan, which builds nothing, and with no

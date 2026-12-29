@@ -6,10 +6,17 @@ restores, narrows or widens, and the close of one that did not land codes again 
 moved while they stay live. A training builds the generation after the newest complete one,
 never generation 0, once its slice is due; it merges every list below the minimum and puts
 about the square root of the lists above them; a recompute sets each list to its rows' unit
-mean, an empty one to zero."""
+mean, an empty one to zero. A search probes fewer lists of each slice as the slices in scope
+grow and more as the caller's readable share falls, at most every list for any table the
+setting takes, reads every code row of a slice with no complete generation or few rows,
+keeps at most the rescoring limit a shard, and stops rescoring once the best unrescored
+candidate's estimate is below the 10th rescored score; a codes partition merges once its
+rows outside its largest part pass their share."""
 
 from __future__ import annotations
 
+import json
+import math
 import tracemalloc
 from datetime import datetime
 from fractions import Fraction
@@ -21,6 +28,8 @@ import pytest
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import vector_lists as vl
 from server.knowledge.domain.content_batch import StoredHead
+from server.settings import settings
+from server.settings.catalog import KnowledgeSettings, parse_probe_table
 
 AT = datetime(2026, 1, 1)
 WIDE, NARROW = b"\x01" * 16, b"\x02" * 16
@@ -55,6 +64,9 @@ def test_the_newest_complete_generation_is_read_and_an_incomplete_one_never() ->
     # Numbers wrap: 0 follows 255.
     assert vl.newest_complete([_gen(255), _gen(0)], "m") == _gen(0)
     assert vl.newer(0, 255) and not vl.newer(255, 0) and not vl.newer(3, 3)
+    # A search's plan reads the newest complete generation's lists, from (generation, lists).
+    assert vl.newest_lists([]) == 0
+    assert vl.newest_lists([(255, 3), (2, 6), (1, 4)]) == 6
 
 
 def _centres(generation: int, rows: list[tuple[int, list[int], float]]) -> vl.Centres:
@@ -386,3 +398,109 @@ def test_a_batch_that_did_not_land_miscoded_the_live_versions_it_moved() -> None
     assert vl.miscoded([_written(10), _written(20)], live) == set()
     # It reads the heads once, so a generator of them answers as a list does.
     assert vl.miscoded([_written(10, group=NARROW)], iter(live)) == {(DOC, 10)}
+
+
+# -- the vector leg --------------------------------------------------------------------------
+
+TABLE = parse_probe_table(settings.content_probe_table)
+
+
+def test_a_slice_probes_fewer_lists_as_the_slices_grow_and_more_as_its_share_falls() -> None:
+    def probes(lists: int = 1023, slice_count: int = 1, share: float = 1.0) -> int:
+        return vl.probes(TABLE, lists=lists, slice_count=slice_count, share=share)
+
+    assert probes() == 123
+    by_slices = [probes(slice_count=n) for n in (1, 3, 6, 12, 24)]
+    assert by_slices == sorted(by_slices, reverse=True) and by_slices[-1] == by_slices[-2] == 100
+    by_share = [probes(share=s) for s in (1.0, 0.3, 0.1, 0.01, 0.001)]
+    assert by_share == sorted(by_share) and by_share[-1] == 492
+    # Held at the table's smallest share, a share of 0 too.
+    assert probes(share=0.0001) == probes(share=0) == 492
+    # Between two counts in log space, and grown at the slope past the ends.
+    assert 31 < probes(lists=181) < 53
+    assert probes(lists=4092) == math.ceil(123 * 4**0.75)
+    assert probes(lists=16) == math.ceil(21 * 0.25**0.75)
+    # At least one list and never more than the slice holds.
+    assert probes(lists=2, share=0.001) == 2
+    assert vl.probes(TABLE, lists=1, slice_count=1000, share=1.0) == 1
+
+
+def test_a_table_the_setting_takes_never_overflows_the_probes() -> None:
+    def plan(table: dict[str, Any], lists: int) -> int:
+        taken = KnowledgeSettings(content_probe_table=json.dumps(table)).content_probe_table
+        stats = vl.SliceStats(9, "m", lists, 2_000_000, 2_000_000)
+        probed = vl.plan(
+            stats,
+            slice_count=1,
+            filter_share=1.0,
+            table=parse_probe_table(taken),
+            exhaustive_rows=1000,
+        )
+        return probed.probes
+
+    base = json.loads(settings.content_probe_table)
+    # Values whose product passes a float's range, and a slope whose growth does.
+    huge = {**base, "lists": [[64, 1e300], [1023, 1e308]], "shares": [[1, 1e300], [0.1, 1e301]]}
+    assert plan(huge, 512) == 512
+    assert plan({**base, "slope": 2000}, 4096) == 4096
+    # Shrunk past a float's range below the table's first count: one list.
+    assert plan({**base, "slope": 1e308}, 2) == 1
+
+
+def _stats(*, lists: int = 1023, rows: int = 2_000_000, raised: int = 0) -> vl.SliceStats:
+    return vl.SliceStats(9, "m", lists, rows, rows // 10, raised)
+
+
+def test_a_slice_with_no_complete_generation_or_few_rows_is_read_whole_else_probed() -> None:
+    def plan(stats: vl.SliceStats, **kw: Any) -> vl.Slice:
+        return vl.plan(
+            stats,
+            slice_count=1,
+            filter_share=kw.pop("filter_share", 1.0),
+            table=TABLE,
+            exhaustive_rows=kw.pop("exhaustive_rows", 1_100_000),
+        )
+
+    assert plan(_stats(lists=0)) == vl.Slice(9, "m", 0)
+    assert plan(_stats(rows=1_100_000)) == vl.Slice(9, "m", 0)
+    # The readable share (a tenth here) and the filter's multiply.
+    assert plan(_stats()).probes == vl.probes(TABLE, lists=1023, slice_count=1, share=0.1)
+    assert plan(_stats(), filter_share=0.1).probes == vl.probes(
+        TABLE, lists=1023, slice_count=1, share=0.01
+    )
+    # The recall check's probes raise it, within the lists the generation holds.
+    assert plan(_stats(raised=700)).probes == 700
+    assert plan(_stats(lists=300, raised=700)).probes == 300
+    assert plan(_stats(raised=3)).probes == vl.probes(TABLE, lists=1023, slice_count=1, share=0.1)
+    # A slice the bitmaps count no row of reads as wholly readable.
+    assert vl.SliceStats(9, "m", 0, 0, 0).share == 1.0
+
+
+def test_a_shard_keeps_twice_the_limit_over_the_shards_within_a_round_and_the_limit() -> None:
+    def keep(shards: int) -> int:
+        return vl.shard_keep(shards, round_=200, limit=2000)
+
+    assert [keep(n) for n in (1, 2, 3, 20, 100)] == [2000, 2000, 1334, 200, 200]
+
+
+def test_rescoring_stops_once_the_best_unrescored_estimate_is_below_the_tenth_score() -> None:
+    codes = [float(c) for c in range(20, 0, -1)]
+    scores = [2.0 * c for c in codes]  # 10th best: 22
+    assert vl.rescoring_done(codes, scores, None, margin=4.0)
+    assert vl.rescoring_done(codes, scores, 10, margin=4.0)
+    assert not vl.rescoring_done(codes, scores, 11, margin=4.0)
+    # Too few rescored to fit a line: never before the 10th.
+    assert not vl.rescoring_done(codes[:9], scores[:9], 0, margin=4.0)
+    # A noisy fit lifts the estimate by its residuals' deviation times the margin.
+    rng = np.random.default_rng(3)
+    noisy = [s + float(e) for s, e in zip(scores, rng.normal(scale=2.0, size=20), strict=True)]
+    tenth = sorted(noisy, reverse=True)[9]
+    assert vl.rescoring_done(codes, noisy, 0, margin=4.0)
+    assert not vl.rescoring_done(codes, noisy, (tenth - 1) / 2, margin=4.0)
+
+
+def test_a_codes_partition_merges_once_its_rows_outside_its_largest_part_pass_the_share() -> None:
+    assert not vl.merge_due(0, 0, share=0.0025)
+    assert not vl.merge_due(10_000, 10_000, share=0.0025)
+    assert not vl.merge_due(10_000, 9_975, share=0.0025)
+    assert vl.merge_due(10_000, 9_974, share=0.0025)

@@ -1849,7 +1849,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # its staging table.
     "memory_chunk_vectors.drop": ("loom.memory_vector_state",),
     # The memory index's reset rows a user erasure writes around its delete of the memory
-    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`.
+    # copies, whose census rows are `loom.memory_ivf` and `loom.memory_chunk_ivf`, and the
+    # `build/memory/derived` row of each target it reaches, whose recall reference and
+    # cursor are keys of the derived shadow's memories.
     "memory_copies.delete": ("loom.memory_vector_state",),
     # The same for each class with a shared graph table, whose `build` row's cursor and
     # recall sample are base rows' keys, which can encode a user id or an entity's text:

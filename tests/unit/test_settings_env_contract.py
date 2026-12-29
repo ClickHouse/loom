@@ -151,6 +151,11 @@ _VALID = {
     "vector_method_check_share": 1.25,
     # Revisions this build speaks, comma-separated, each once.
     "mcp_protocol_versions": ",".join(BUILT_PROTOCOL_VERSIONS[:2]),
+    # A probe table: exactly its five keys, each list of points in order.
+    "content_probe_table": (
+        '{"lists": [[64, 21]], "slope": 0.75, "shares": [[1, 1.0]], "slices": [[1, 1.0]], '
+        '"coarse": 8}'
+    ),
 }
 
 

@@ -26309,8 +26309,45 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` and `tests/unit/test_pin_keeps_source.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1051. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
-      holds a chunk by the class its own row stores** (`516_memory_chunk_class.sql`,
+1051. **A derived shadow's memory scope takes `ivf`, its memories copied by label set and
+      clustered within their label sets, once every live process runs migration 516**
+      (migration 516, a gate with no statement; no setting, no wire field added or
+      removed). N takes a set of the memory scope `derived` and writes the target's
+      `method/memory/derived` row; while it says `ivf`, every fact write of N copies a
+      shadow's memories into `loom.memory_ivf`, each row in its memory's label set
+      (`memory_ivf.set_id`), and N's build fills, clusters and checks the shadow's copy
+      under the target's `build/memory/derived` and `generation/memory/derived` rows and
+      its centroids of the scope `derived`, answering a purge request of the shadow
+      written on the target's `purge/memory/derived` row. N's memory search reads a
+      readable shadow's clusters beside the namespace's own graph or clusters. N-1 takes
+      no set of the scope (`scope_not_settable`) and lists it as the fact statement's
+      scan; it writes a shadow's memories with no copy row, which a clustered read of
+      the shadow would miss, writes no purge request for a shadow, and its user erasure
+      resets and deletes the shadow's copy rows under the shadow's own name and leaves
+      the centroids under the target, means of vectors it erased. N-1 scans a readable
+      shadow's memories in the fact statement, so it serves the rows N serves, by a
+      scan. So a set of `ivf` on the memory scope `derived` waits for every live process
+      to run 516 (`vector_copy.MEMORY_SHADOW_MIGRATION`), answering `rollout_incomplete`
+      until then; N's index worker fills, trains, moves, serves and retires no shadow's
+      memory clusters while a process below 516 is live (`shadow_clusters.run_once` of
+      the memory plane), and N's search reads no shadow's memory clusters then, reading
+      the fact statement's scan (`filtered`). A rollback to N-1 after a shadow's
+      memories were clustered needs a step first, before any N-1 process starts: set the
+      memory scope `derived` back to a scan and wait for N's index worker to empty the
+      target's `build/memory/derived` row, which it does once every write and every read
+      that took the `ivf` row has ended, deleting the shadow's copy rows and every
+      centroid of the scope. Without the step N-1's writes would leave the
+      copy short of the memories they store, its hourly sweep of the copies, which finds
+      a shadow under no state of its own, would delete the shadow's copy rows under a
+      serving generation, and its erasure would leave the centroids.
+      `tests/unit/test_memory_shadow_clusters.py`,
+      `tests/unit/test_memory_vector_leg_plan.py` and
+      `tests/unit/test_vector_search_derived_scope.py` check N's side, and
+      `tests/integration/test_derived_shadow_methods.py` its reads; the mixed-version
+      gate does not check this rule.
+
+1052. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
+      holds a chunk by the class its own row stores** (`517_memory_chunk_class.sql`,
       additive: the column `source_class LowCardinality(String) DEFAULT ''` of
       `loom.memory_chunks`; no wire field added or removed). N writes the class on every
       chunk row: a chunk of a conversation the class its request's evidence rows store

@@ -307,9 +307,9 @@ export const defaultNote = (scope: string): string => (scope === "derived" ? SHA
 
 /** The scopes no set writes, as `class/scope`, the server's read-only list
  *  (vectorBindingText.fixture.json holds it for both sides' tests): the memory chunks
- *  follow the memory scopes, memory's derived shadow is ranked by the memory scan, and
- *  mirrored sources keep the method their access rule fixes. */
-export const READ_ONLY: ReadonlySet<string> = new Set(["documents/mirror", "memory/chunks", "memory/derived"]);
+ *  follow the memory scopes, and mirrored sources keep the method their access rule
+ *  fixes. */
+export const READ_ONLY: ReadonlySet<string> = new Set(["documents/mirror", "memory/chunks"]);
 
 /** Whether a scope's method is set from its row. */
 export const settable = (vectorClass: VectorClass, scope: string): boolean => !READ_ONLY.has(`${vectorClass}/${scope}`);
