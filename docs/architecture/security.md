@@ -4466,6 +4466,72 @@ rendered reads of the other commands serve none whatever the release. A principa
 writes nothing into the namespace, such as a `viewer` token, has no such row to carry
 ([rows that drew on per-item items](../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
 
+## Per-item content under an audience bound to a bot
+
+An answer posted in a team's conversation is read by every member of it, so a per-item
+item may reach such an answer only when each member's own access list admits it. A read
+cut to an audience checks a mirrored copy for one reader, never for a group, so it admits
+no per-item item (`source_access.prepare`). An audience admission is the standing decision
+that may later let one: a namespace admin enrols a bot on a source read per item and binds
+it to group audiences (`audience_admission` on `knowledge.source.update`). Each binding
+names the group (`group:<id>`, a group entry whose members the source's group evidence
+holds), the private conversation the bot answers its members in, or `host_enforced` when
+the bot's host keeps its answers to the group, and the person accountable for it. This
+build stores and previews enrolments; a read under a narrowed audience still admits no
+per-item item.
+
+- **The enrolment is a person's act.** Only a namespace admin stores one, over HTTP;
+  MCP refuses the field (`OP_NOT_ON_MCP`), so no agent enrols a bot or picks the people
+  it answers for. The accountable person defaults to that admin and must be an active
+  Loom person of the org: an account with a verified address that SCIM has not
+  deactivated, never `<erased>`. A binding with no conversation and no `host_enforced`,
+  or with an accountable person who is not one, answers 422 `binding_incomplete`.
+- **The conversation is private.** It is read from the chat source of the collection
+  that holds it: one its source reports public, joinable or a group conversation
+  answers 422 `conversation_not_private`, and one that no private chat source holds
+  answers `conversation_unverified`, since its members are never read. A binding the
+  source already holds is kept without these checks, so removing another binding is
+  never refused for this one.
+- **A binding that adds is previewed and confirmed.** The dry run answers, per binding,
+  the group's members as the source's evidence holds them within its bound, whether
+  their number lies within `knowledge_audience_admission_min_members` and
+  `knowledge_audience_admission_max_members`, the copies whose stored list admits every
+  member and the accountable person, and on an observed source who of them presents.
+  Per bot it states what a write costs after an admitted read: each write within
+  `labels_token_run_window_s` carries a per-item label naming the items read, or is kept
+  in the person's own scope ([per-item labels](per-item-labels.md)), and the bot's
+  registration with `isolates_contexts`, a platform admin's, narrows that to the reads of
+  the write's own context. The confirm sends the dry run's `preview_sha256`; without it
+  the change answers 409 `preview_required`, and with one that no longer matches the
+  source and the enrolments sent, `preview_changed`. A change that only removes bindings
+  needs none.
+- **Each change is recorded.** The governance journal records each added binding as
+  widening and each removed one as restrictive, naming the bot, group and conversation
+  and the accountable person only by a digest. A digest of a login handle is reversed by
+  guessing the handle, so the field's record is sealed under the month's data key, as a
+  person's ids are ([governance journal](governance-journal.md#sealing)). The audit row
+  names how many bots and bindings, how many are host-enforced and a digest of the
+  whole, never a person.
+- **The enrolments live in the source's options.** A binding is added only once every
+  live process keeps the key, since an older build's rewrite of the source would drop it
+  ([rolling upgrades](rolling-upgrades.md), rule 1053); a removal, which such a rewrite
+  only narrows further, waits for none. A namespace erasure that retires the source
+  clears them with its `reads_as` mapping.
+- **A user erasure takes the accountable person's name.** It writes `<erased>` in place
+  of the user wherever a binding names them as its accountable person, on every source
+  of the org, under each namespace's sources lease, in the registry of the deployment's
+  authority, and under the Postgres authority in the ClickHouse rows its first boot
+  copied (`knowledge_sources.forget_accountable`). Each older ClickHouse version that
+  still names them is then deleted: a merge would drop it, but none is promised. The
+  binding stays, so its admins see that it lost its person, and admits nothing:
+  `<erased>` names no person, and the dry run counts no item for it
+  (`accountable_erased`). Naming another person is an added binding, which the confirm
+  checks. A row whose stored admission does not read (a newer build's, or a corrupt
+  one) may name the user too: the step rewrites every row it reads and then fails, so a
+  run on a build that reads it reaches the rest.
+  Under the Postgres authority the registry rows are heads, and the step runs again
+  whenever the erasure is replayed after a restore.
+
 ## Prompt safety
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:

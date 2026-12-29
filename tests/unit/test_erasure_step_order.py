@@ -833,6 +833,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
     ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
+    # The user as a binding's accountable person: the stub holds no source with a binding.
+    ("knowledge_sources.forget_accountable", ()),
     # The user's addresses held out of the org identity source's turns, then the org's
     # memberships that name them rewritten without them and the older versions deleted.
     ("org_identity_members.rewrite", ((L, "loom.knowledge_group_members"),)),

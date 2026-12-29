@@ -273,8 +273,9 @@ async def named_group_members(
 ) -> list[dict[str, Any]]:
     """`group_members` read once for several readers, whose verified addresses `emails`
     holds: each row also says which of `emails` it names (`named`). No other member leaves
-    the store. The addresses are bound a part at a time, each fitting one form field
-    (`ch_params.chunks`), and each row's `holds` and `named` are joined across the parts."""
+    the store. The addresses are bound a part at a time, as the groups are, each fitting
+    one form field (`ch_params.chunks`), and each row's `holds` and `named` are joined
+    across the parts."""
     merged: dict[tuple[str, str, str], dict[str, Any]] = {}
     for part in list(ch_params.chunks(sorted(emails))) or [[]]:
         for row in await _group_members(org, groups, part, named=True, ch=ch):
@@ -293,32 +294,98 @@ async def _group_members(
     named: bool,
     ch: _CHClient | None,
 ) -> list[dict[str, Any]]:
-    wanted = sorted(set(groups))
-    if not wanted:
-        return []
+    """The rows of `groups`, bound a part at a time, each fitting one form field
+    (`ch_params.chunks`): one statement per part."""
     which = (
         "arrayIntersect(arrayMap(m -> lowerUTF8(trimBoth(m)), members), "
         "{emails:Array(String)}) AS named, "
         if named
         else ""
     )
-    return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, `group`, read_at, deleted, "
-        "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) AS holds, "
-        f"{which}"
-        "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
-        f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
-        "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "groups": wanted,
-            "emails": list(emails),
-            "cap_group": CAP_GROUP,
-            "all": ALL_READERS,
-            "limit": len(wanted),
-        },
-    )
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(groups))):
+        rows += await (ch or _default_client()).query_all(
+            "SELECT namespace, source_id, `group`, read_at, deleted, "
+            "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) "
+            f"AS holds, {which}"
+            "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
+            f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "
+            "LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "groups": part,
+                "emails": list(emails),
+                "cap_group": CAP_GROUP,
+                "all": ALL_READERS,
+                "limit": len(part),
+            },
+        )
+    return rows
+
+
+async def group_member_lists(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    *,
+    most: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The membership rows of the (mirror, source id, group) `groups`: each with how many
+    distinct members it holds (`n`, each compared with its spaces trimmed and lower-cased)
+    and, only when that is at most `most`, those members (`members`; [] past it), so a
+    group larger than a binding admits never leaves the store. For a binding's dry run;
+    the groups are bound a part at a time, each fitting one form field
+    (`ch_params.chunks`)."""
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(groups))):
+        rows += await (ch or _default_client()).query_all(
+            "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
+            "if(n <= {most:UInt32}, listed, []) AS members FROM ("
+            "SELECT namespace, source_id, `group`, read_at, deleted, "
+            "arrayDistinct(arrayFilter(m -> m != '', "
+            "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
+            f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))}"
+            ") LIMIT {limit:UInt32}",
+            params={"org": org, "groups": part, "most": most, "limit": len(part)},
+        )
+    return rows
+
+
+async def distinct_lists(
+    org: str, mirror: str, source_id: str, *, most: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]] | None:
+    """The distinct access lists of the source's live copies in `mirror`, each once
+    (`list_json`, one copy's) with how many copies hold it (`n`), the most held first:
+    grouped by what decides whom a list admits (its keys, groups, owner and presenter set),
+    never by when it was read. The list takes an alias no column has: a SELECT alias holds
+    in the whole statement, so `access_json` would make the GROUP BY read the aggregate
+    (code 184). None when there are more than `most`, or when the mirror
+    holds more rows than `knowledge_source_reads_as_count_max_rows_to_read`, which
+    ClickHouse refuses from the parts' index before it reads. One statement over the
+    mirror's key range, for a binding's dry run: the counts leave it, never a list."""
+    try:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT any(access_json) AS list_json, count() AS n "
+            "FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {mirror:String} AND superseded_at IS NULL "
+            f"AND {MIRROR_COPY_SQL} AND {COPY_SOURCE_SQL} = {{source:String}} "
+            "GROUP BY access_keys, JSONExtract(access_json, 'groups', 'Array(String)'), "
+            "JSONExtractString(access_json, 'owner'), "
+            "JSONExtractString(access_json, 'presenters') "
+            "ORDER BY n DESC LIMIT {limit:UInt32}",
+            params={"org": org, "mirror": mirror, "source": source_id, "limit": most + 1},
+            settings={
+                "max_rows_to_read": settings.knowledge_source_reads_as_count_max_rows_to_read,
+                "read_overflow_mode": "throw",
+            },
+        )
+    except DatabaseError as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        return None
+    return None if len(rows) > most else rows
 
 
 async def count_named(

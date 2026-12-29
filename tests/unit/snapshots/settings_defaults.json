@@ -767,6 +767,8 @@
  "jwt_trusted_issuers": "",
  "keeper_sweep_interval_seconds": 3600.0,
  "kept_label_max_items": 4096,
+ "knowledge_audience_admission_max_members": 50,
+ "knowledge_audience_admission_min_members": 2,
  "knowledge_bm25_capped_blocks_max": 10000,
  "knowledge_bm25_corpus_ttl_s": 300.0,
  "knowledge_bm25_prune_min_chunks": 1000000,

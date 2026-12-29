@@ -109,14 +109,15 @@ _NAMED: Final = frozenset(
     }
 )
 # The sets whose members are values, not ids: a bot's keys and return URIs, the label
-# mappings a bot or a source reads as, and the document digests a keep-out entry holds
-# back. The report counts them as an event does.
+# mappings a bot or a source reads as, a source's audience bindings, and the document
+# digests a keep-out entry holds back. The report counts them as an event does.
 _VALUES: Final = frozenset(
     {
         ("loom.machine_identities", "public_keys"),
         ("loom.machine_identities", "redirect_uris"),
         ("loom.machine_identities", "reads_as"),
         ("loom.knowledge_sources", "reads_as"),
+        ("loom.knowledge_sources", "audience_admission"),
         ("loom.speaker_suppressions", "added_sha256"),
     }
 )

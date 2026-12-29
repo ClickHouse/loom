@@ -499,8 +499,8 @@ counts `rejected` at the same boundary.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical
-`MemorySetOutput`. The handler captures `had_existing_row` before the merge
-branch rebinds `existing`, which is the only place the distinction survives.
+`MemorySetOutput`. The write holds the distinction as
+`_SetWrite.had_existing_row`, set when its row is built.
 
 The mix is the signal, not the total. A namespace whose writes are ~all
 `merged` has stopped learning and is only re-hearing itself — indistinguishable

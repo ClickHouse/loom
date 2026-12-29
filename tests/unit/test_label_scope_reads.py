@@ -766,7 +766,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a sync turn's count of the items two registrations of one upstream both hold: it "
         "serves no row, `knowledge.source.inspect` names the other registration only where "
         "the caller reads its namespace, and a count against copies read per item goes only "
-        "to a caller shown mirror figures"
+        "to a caller shown mirror figures; a consolidation answers it to an org admin who "
+        "administers each collection named"
+    ),
+    "server.knowledge.store.documents:held_items": (
+        "a consolidation's count of the items a registration holds, or another source an "
+        "offered grant opens at or under the survivor's collection: it serves no row, and "
+        "it answers an org admin who administers each collection named"
+    ),
+    "server.knowledge.store.documents:item_addresses": (
+        "a consolidation's map of one registration's copies to another's, for an org admin "
+        "who administers both collections: it names an address of a copy read per item only "
+        "where the item check admits the caller, and of one read collection-wide only where "
+        "the label condition keeps its row (`label_hidden`)"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "

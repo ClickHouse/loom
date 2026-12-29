@@ -319,8 +319,8 @@ later pass reads more than its state.
 rolling source is mined only once an admin turns mining on for it, and its decisions,
 confirmed or not, and the rows derived from them are purged with its window (below). A
 stored `mine_decisions` never turns mining on for one: an add that does not send it stores
-it off, whatever origin default the deployment lists, and only an explicit
-`mine_decisions: true` on add or update mines it, which the server records as
+it off with reason `rolling`, whatever origin default the deployment lists, and only an
+explicit `mine_decisions: true` on add or update mines it, which the server records as
 `mining_enabled_at`; `false` drops that time, and so does an update that leaves the source
 with no window (a terms attestation), so a later withdrawal leaves it unmined until an
 admin turns mining on again. The window must then be at least 4 days (`BAD_CONFIG`, reason
