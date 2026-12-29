@@ -322,16 +322,17 @@ def _entry(cid: str, op: str, run: CompositeCall) -> LiveCallResult:
 
 def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     """`entry` within `budget`, measured as `live.query` measures its reply
-    (`units.text_block_chars`). While it measures more, the result of the last part that
-    still holds one is left out: null, the part marked `truncated`, its status, coverage
-    and receipt kept. The entry then names the cut, `dropped` the parts left out, with no
-    `next`: the parts' results are read by calling again with a larger budget. Each result
-    is measured once, alone, and the entry again only when the results left out should
-    cover what it is over. An entry still over `budget` with every result left out is
-    refused `reply_budget_too_small`, as a call whose first row does not fit is, with the
-    `reply_chars` that serves it sent alone (`query.alone_chars`): the entry is measured
-    with every time it names at its widest, since the call sent again takes its own. The
-    refusal keeps the entry's `stats`: its parts ran. No budget, or an entry that fits, is
+    (`units.text_block_chars`) with every time it names at its widest
+    (`query.widest_times`), so the entry takes the same cuts, and a refusal names the same
+    least, whatever time its parts took. While it measures more, the result of the last
+    part that still holds one is left out: null, the part marked `truncated`, its status,
+    coverage and receipt kept. The entry then names the cut, `dropped` the parts left out,
+    with no `next`: the parts' results are read by calling again with a larger budget.
+    Each result is measured once, alone, and the entry again only when the results left
+    out should cover what it is over. An entry still over `budget` with every result left
+    out is refused `reply_budget_too_small`, as a call whose first row does not fit is,
+    with the `reply_chars` that serves it sent alone (`query.alone_chars`). The refusal
+    keeps the entry's `stats`: its parts ran. No budget, or an entry that fits, is
     returned as it is. `live.query` places the entry in its reply as it comes and never
     cuts it."""
     if budget.chars is None or not entry.parts:
@@ -343,13 +344,13 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     held = [i for i in reversed(range(len(entry.parts))) if entry.parts[i].result is not None]
     fitted = entry
     for n, i in enumerate(held, 1):
-        over -= units.text_block_chars(entry.parts[i].result, budget)
+        over -= units.text_block_chars(query.widest_times(entry.parts[i].result), budget)
         if over <= 0 or n == len(held):
             fitted = _left_out(entry, held[:n], budget)
             over = _measure(fitted, budget) - budget.chars
             if over <= 0:
                 return fitted
-    least = query.alone_chars() + _measure(fitted, budget, widest=True)
+    least = query.alone_chars() + _measure(fitted, budget)
     bound_by = budget.bound_by or "call"
     rewrite = {
         "min_reply_chars": least,
@@ -377,9 +378,8 @@ def _left_out(entry: LiveCallResult, at: list[int], budget: ReplyBudget) -> Live
     return entry.model_copy(update={"parts": parts, "truncated": True, "cut": cut})
 
 
-def _measure(entry: LiveCallResult, budget: ReplyBudget, *, widest: bool = False) -> int:
-    dumped = entry.model_dump(mode="json")
-    return units.text_block_chars(query.widest_times(dumped) if widest else dumped, budget)
+def _measure(entry: LiveCallResult, budget: ReplyBudget) -> int:
+    return units.text_block_chars(query.widest_times(entry.model_dump(mode="json")), budget)
 
 
 # ---- one part

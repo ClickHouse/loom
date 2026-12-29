@@ -27421,26 +27421,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1081. **The `min_reply_chars` a `live.query` refusal names** (no migration, no setting, no
       wire field; `_add_fences`, `widest_times` and `_with_a_row` in
-      `server/live/app/query.py`, `_size` in `server/core/read_envelope.py`). Over MCP the
-      fence wraps a value of a table's `constants` where a row has that field wrapped, so
-      the reply with no rows can hold as written a constant that the reply with its first
-      row holds wrapped: a text beside a copied row, a person beside a row that holds
-      `memory_key` or a basis. When N fits the rows to the reply it adds the markers
-      around the constants fenced beside the first row to that row's size, so the
-      `min_reply_chars` of a `reply_budget_too_small` refusal is larger by them and the
-      call sent again with that `reply_chars` answers its first row. N-1 leaves those
-      markers out: the call sent again with the `min_reply_chars` N-1 named can answer
-      `ok` with no rows and a `cut.next` on N-1, and is refused with the larger one on N.
-      N counts the markers around the constants fenced beside a later row from the second
-      row on, where N-1 takes rows off a filled reply that is over by them, so a preview
-      of the same call can hold a different number of rows on the two builds, and its
-      `cut` names the rest on both. N also measures the reply with no rows with every time
-      it names written at its widest, six digits before any fraction: a call's
-      `stats.elapsed_ms`, each coverage leg's `ms`, and for a composite call each part's
-      `elapsed_ms` and the times in its coverage, its parts' coverage and their answers, a
-      search's `fallback_elapsed_ms`, `loop_lag_ms` and `stage_ms` among them. It counts
-      that reply's coverage block as the longer of the one it writes and the one a reply
-      that holds a row writes: the second has no sentence on an empty answer, so it can
+      `server/live/app/query.py`, `_size` in `server/core/read_envelope.py`, `fit_entry`
+      in `server/knowledge/app/composite_run.py`). Over MCP the fence wraps a value of a
+      table's `constants` where a row has that field wrapped, so the reply with no rows
+      can hold as written a constant that the reply with its first row holds wrapped: a
+      text beside a copied row, a person beside a row that holds `memory_key` or a basis.
+      When N fits the rows to the reply it adds the markers around the constants fenced
+      beside the first row to that row's size, so the `min_reply_chars` of a
+      `reply_budget_too_small` refusal is larger by them and the call sent again with that
+      `reply_chars` answers its first row. N-1 leaves those markers out: the call sent
+      again with the `min_reply_chars` N-1 named can answer `ok` with no rows and a
+      `cut.next` on N-1, and is refused with the larger one on N. N counts the markers
+      around the constants fenced beside a later row from the second row on, where N-1
+      takes rows off a filled reply that is over by them, so a preview of the same call
+      can hold a different number of rows on the two builds, and its `cut` names the rest
+      on both. N also measures the reply with no rows with every time it names written at
+      its widest, six digits before any fraction: a call's `stats.elapsed_ms`, each
+      coverage leg's `ms`, and for a composite call each part's `elapsed_ms` and the times
+      in its coverage, its parts' coverage and their answers, a search's
+      `fallback_elapsed_ms`, `loop_lag_ms` and `stage_ms` among them; a number there whose
+      JSON is longer than that counts as written. N fits a composite call's entry to its
+      share with its times counted the same way, so the entry leaves out the same results
+      whatever time its parts took; N-1 counts them as the parts ran, so an entry within
+      those digits of its share keeps on N-1 a result N leaves out, and its `cut` names
+      what is left out on both. N measures the reply with no rows with each of two
+      coverage blocks, the one it writes and the one a reply that holds a row writes, and
+      keeps the larger measure: the second has no sentence on an empty answer, so it can
       keep the legs' hits and times where the first is cut to its bound. On every read
       that answers a summary view of its coverage, N cuts the block to its bound with each
       leg's `ms` read at six digits, so the cuts a block takes are the same whatever time
@@ -27453,7 +27459,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       given is refused again, with a larger one, when its time is a digit longer. Neither
       build sends a reply over its budget, and in the `objects` and `csv` formats and over
       HTTP the two builds differ by that room for the times and by the coverage block
-      alone. A rollback needs no step. `tests/unit/test_live_query_budget.py` checks N's
+      alone. A rollback needs no step. `tests/unit/test_live_query_budget.py`,
+      `tests/unit/test_read_envelope.py` and `tests/unit/test_composite_run.py` check N's
       side; the mixed-version gate does not check this rule.
 
 ## What checks them

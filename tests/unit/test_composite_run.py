@@ -801,6 +801,52 @@ async def test_the_entry_fits_its_share_the_last_result_left_out_first(
     ]
 
 
+def test_an_entry_takes_the_same_cuts_whatever_time_its_parts_took() -> None:
+    """An entry two characters under its share in a run of 7 ms is over it in a run of
+    70,000 ms, by the digits its times grew. `fit_entry` measures the entry with every
+    time at its widest, so both runs leave out the same result. Fails when the fit reads
+    the times as the run reports them: the short run then keeps the result the long run
+    leaves out, and a call refused beside the entry names a least that turns on the run."""
+    from server.live.api.models import CompositePart
+
+    def entry(ms: int) -> LiveCallResult:
+        def legs(name: str) -> read_envelope.Coverage:
+            leg = LegCoverage(leg=f"part:{name}", state="searched", hits=1, ms=ms)
+            return read_envelope.present_coverage([leg], empty=False, view="summary")
+
+        def found(name: str) -> dict[str, Any]:
+            hit = {"id": name, "text": "x" * 300}
+            return {"memory": {"results": [hit], "fallback_elapsed_ms": ms}}
+
+        parts = [
+            CompositePart(
+                id=name,
+                kind="search",
+                status="ok",
+                coverage=legs(name),
+                elapsed_ms=ms,
+                result=found(name),
+            )
+            for name in ("lines", "fixes")
+        ]
+        return LiveCallResult(
+            id="weekly",
+            op="team/composite/weekly",
+            status="ok",
+            parts=parts,
+            coverage=legs("weekly"),
+            stats=LiveCallStats(elapsed_ms=ms, upstream_calls=2),
+        )
+
+    as_run = units.text_block_chars(entry(7).model_dump(mode="json"), ReplyBudget())
+    budget = ReplyBudget(chars=as_run + 2)
+    short, long = (composite_run.fit_entry(entry(ms), budget) for ms in (7, 70_000))
+    assert long.cut is not None and (long.cut.reason, long.cut.dropped) == ("reply_budget", 1)
+    assert short.cut == long.cut
+    left_out = [[p.result is None for p in e.parts or ()] for e in (short, long)]
+    assert left_out == [[False, True]] * 2
+
+
 async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
     world: World, live: ScriptedReach, monkeypatch: pytest.MonkeyPatch
 ) -> None:

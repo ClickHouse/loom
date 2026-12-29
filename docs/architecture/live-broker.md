@@ -204,16 +204,17 @@ measured once, with each call that can store its rows answered as a cut whose ha
 `next` are at least as long as any it is given, so the cuts never take the budget past
 its end; a call that answers whole leaves that room unused. It is measured with every
 time it names at its widest (`widest_times`), so the measure is the same for the call
-sent again, and with its coverage block as the longer of its own and the one a reply
-that holds a row writes: the sentence on an empty answer counts toward the block's
-bound, and can cut the legs of the first alone to their names. `fairshare.allocate`
-shares what the measure leaves by water-filling: from the smallest need up, each call
-takes the lower of its need and an equal part of what is left. A call over its share
-keeps the whole rows its share covers, found by bisection on the prefix sums. The filled
-reply is then measured with `units.reply_chars`, which equals MCP's measure and bounds
-HTTP's, with the clamp entry and `degraded` notes the transport adds; what it is over is
-taken from the largest previews, a whole row at a time, at most three times before every
-preview is emptied. A routed call arrives fitted to its own share and is never cut.
+sent again, and with each of two coverage blocks, its own and the one a reply that holds
+a row writes, keeping the larger measure: the sentence on an empty answer counts toward
+the block's bound, and can cut the legs of the first alone to their names.
+`fairshare.allocate` shares what the measure leaves by water-filling: from the smallest
+need up, each call takes the lower of its need and an equal part of what is left. A call
+over its share keeps the whole rows its share covers, found by bisection on the prefix
+sums. The filled reply is then measured with `units.reply_chars`, which equals MCP's
+measure and bounds HTTP's, with the clamp entry and `degraded` notes the transport adds;
+what it is over is taken from the largest previews, a whole row at a time, at most three
+times before every preview is emptied. A routed call arrives fitted to its own share and
+is never cut.
 
 A cut call's rows go to `loom.live_handles` (`server/live/app/handles.py`), all of them,
 the preview's too, so a handle pages the whole result in order. The rows are split into

@@ -1108,20 +1108,25 @@ async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_
 
 
 @pytest.mark.parametrize("over_mcp", [True, False], ids=["mcp", "http"])
+@pytest.mark.parametrize("empty", [3, 5], ids=["three_empty_calls", "five_empty_calls"])
 async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_keeps(
-    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, over_mcp: bool
+    monkeypatch: pytest.MonkeyPatch,
+    engine: RowsEngine,
+    held: MemoryHandles,
+    over_mcp: bool,
+    empty: int,
 ) -> None:
     """A coverage block ends with the sentence on an empty answer while no call holds a
     row, and the sentence counts toward the block's bound. With the bound at the block of
     a reply that holds a row, the reply with no rows cuts its legs to their names, and the
     reply that holds the first row keeps their hits and times, which over six calls are
-    longer than the sentence. The least a refusal names counts the longer block: sent
-    again with it, the call answers its first row, with every leg's time. Fails when the
-    reply with no rows is measured with its own block alone: the first row is then taken
-    off the reply sent again."""
+    longer than the sentence and over four are not. The least a refusal names covers the
+    reply with either block: sent again with it, the call answers its first row, with
+    every leg's time. Fails over six calls when the reply with no rows is measured with
+    its own block alone: the first row is then taken off the reply sent again."""
     took = _timed(monkeypatch)
     took["ms"] = query.WIDEST_MS
-    none = ("none_a", "none_b", "none_c", "none_d", "none_e")
+    none = tuple(f"none_{i}" for i in range(empty))
     _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200), **dict.fromkeys(none, []))
     calls = [_call("wide"), *(_call(name) for name in none)]
 
@@ -1141,24 +1146,30 @@ async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_kee
     assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
     assert refused.rewrite is not None
     assert [leg.ms for leg in out.coverage.legs] == [None] * len(calls)
+    cut_to_names = read_envelope._size(out.coverage)
     out = await ask(refused.rewrite["min_reply_chars"])
     c = out.calls[0]
     assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
     assert [leg.ms for leg in out.coverage.legs] == [query.WIDEST_MS] * len(calls)
+    # Beside three empty calls the cut block is still the longer one, by its sentence.
+    assert (read_envelope._size(out.coverage) > cut_to_names) is (empty == 5)
 
 
 def test_widest_times_widens_every_time_of_an_entry_and_leaves_its_rows() -> None:
     """A number at the key `ms` or at one that ends in `_ms`, and each number of a
-    mapping there, is written no narrower than the widest, a whole one as a whole number
-    and one with a fraction with two decimals, at any depth. A longer number, a value
-    that is no number and a cell of such a name under `rows` or `constants` stay as
-    written."""
+    mapping there, is written as the widest, a whole one as a whole number and one with a
+    fraction with two decimals, at any depth, one below zero too. A number whose JSON is
+    longer than the widest's (one past six digits, an offset below zero, a mean that was
+    never rounded), a value that is no number and a cell of such a name under `rows` or
+    `constants` stay as written: the measure is never under what the reply writes."""
     work = {"embedding_calls": 1, "loop_lag_ms": 0.36, "stage_ms": {"plan": 0.3, "total": 46.0}}
     entry = {
         "stats": {"elapsed_ms": 7, "rows_read": 3},
         "coverage": {"legs": [{"leg": "live:team/events", "ms": 7, "hits": 1}]},
         "parts": [{"elapsed_ms": 7, "result": {"fallback_elapsed_ms": 7, "retrieval_work": work}}],
         "receipt": {"params": {"timeout_ms": 2_500_000, "strict_ms": True, "since_ms": "7"}},
+        "params": {"utc_offset_ms": -18_000_000, "skew_ms": -5},
+        "metadata": {"mean_ms": 41.66666666666667, "p50_ms": -0.5},
         "rows": [{"ms": 7, "elapsed_ms": 7}],
         "constants": {"ms": 7},
         "ms": None,
@@ -1175,6 +1186,8 @@ def test_widest_times_widens_every_time_of_an_entry_and_leaves_its_rows() -> Non
         "coverage": {"legs": [{"leg": "live:team/events", "ms": widest, "hits": 1}]},
         "parts": [{"elapsed_ms": widest, "result": result}],
         "receipt": {"params": {"timeout_ms": 2_500_000, "strict_ms": True, "since_ms": "7"}},
+        "params": {"utc_offset_ms": -18_000_000, "skew_ms": widest},
+        "metadata": {"mean_ms": 41.66666666666667, "p50_ms": fraction},
         "rows": [{"ms": 7, "elapsed_ms": 7}],
         "constants": {"ms": 7},
         "ms": None,
