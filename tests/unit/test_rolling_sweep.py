@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import instances, leases
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.erasure.store.steps_lineage import version_at
 from server.knowledge.app import (
@@ -40,9 +40,11 @@ from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     assigned_uri,
+    copy_uri,
     encode_assigned_source,
 )
-from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.legal_holds import HeldSet, Hold, HoldsUnreadable, Target, held_set_in
+from server.knowledge.domain.mail_guard import MAIL_TERMS_MIGRATION
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import (
@@ -51,6 +53,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     copy_tag,
     home,
+    mirror_uri,
 )
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import rolling as rolling_store
@@ -131,6 +134,11 @@ class World:
         # the heartbeats keep once it stopped; None for none ever.
         self.terms: bool | None = False
         self.older_beat: datetime | None = None
+        # Whether a process of a build that reads no window of a worker-fed source (below
+        # `MAIL_TERMS_MIGRATION`) is live, and the newest beat of one, kept once it
+        # stopped; None for none ever.
+        self.unranged_live = False
+        self.unranged_beat: datetime | None = None
         self.edges: list[LineageEdge] = []
         self.short = 0
         self.calls: dict[str, list[Any]] = defaultdict(list)
@@ -143,7 +151,7 @@ class World:
         m.setattr(rolling_sweep, "utc_now", lambda: self.now)
         m.setattr(rolling_sweep, "get_client", lambda: None)
         m.setattr(rolling_sweep.machines, "fleet_at", self._fleet_at)
-        m.setattr(rolling_sweep.instances, "read_below", self._read_below)
+        m.setattr(rolling_sweep.instances, "read_below_both", self._read_below_both)
         m.setattr(store, "removed_sources", self._removed_sources)
         m.setattr(store, "read_states_across", self._read_states_across)
         m.setattr(store, "read_states", self._read_states)
@@ -221,16 +229,27 @@ class World:
     async def _fleet_at(self, ch: Any, migration: int) -> bool:
         return self.fleet
 
-    async def _read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
-        assert migration == ROLLING_MINING_MIGRATION
+    async def _read_below_both(self, ch: Any, migration: int, later: int) -> instances.Below:
+        assert (migration, later) == (ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION)
         self.calls["read_below"].append(migration)
         if self.terms is None:
             raise RuntimeError("heartbeats unread")
         if self.terms is False:
             self.older_beat = self.now  # live: its beat is kept once it stops
-            return 0, True
-        beat = self.older_beat or datetime(1970, 1, 1, tzinfo=UTC)
-        return int((self.now - beat).total_seconds() * 1000), False
+            return instances.Below(0, 0, migration - 1)
+        if self.unranged_live:
+            self.unranged_beat = self.now
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        beat = self.older_beat or epoch
+        # A process below the first migration is below the second too.
+        later_beat = max(beat, self.unranged_beat or epoch)
+
+        def age(at: datetime) -> int:
+            return int((self.now - at).total_seconds() * 1000)
+
+        return instances.Below(
+            age(beat), age(later_beat), later - 1 if self.unranged_live else None
+        )
 
     async def _removed_sources(self, kinds: Sequence[str]) -> list[KnowledgeSource]:
         self.calls["removed_sources"].append(list(kinds))
@@ -325,19 +344,29 @@ class World:
         return SimpleNamespace(done=list(uris))
 
     async def _edges_of_source(
-        self, org: str, ns: str, name: str, *, after: Any, limit: int
+        self, org: str, ns: str, name: str, *, after: Any, limit: int, uri_suffix: str = ""
     ) -> list[LineageEdge]:
         self.calls["edges_of_source"].append(after)
+        self.calls["edges_in"].append((ns, uri_suffix))
         mine = sorted(self.edges, key=lambda e: (e.key[4], e.source_uri))
-        return [e for e in mine if e.source_name == name and (e.key[4], e.source_uri) > after][
-            :limit
-        ]
+        return [
+            e
+            for e in mine
+            if e.key[0] == e.doc_namespace == ns
+            and e.source_name == name
+            and e.source_uri.endswith(uri_suffix)
+            and (e.key[4], e.source_uri) > after
+        ][:limit]
 
     async def _edges_of_documents(
         self, org: str, dns: str, uris: Any, *, namespace: str
     ) -> list[LineageEdge]:
         self.calls["edges_of_documents"].append(list(uris))
-        return [e for e in self.edges if e.source_uri in uris]
+        return [
+            e
+            for e in self.edges
+            if e.key[0] == namespace and e.doc_namespace == dns and e.source_uri in uris
+        ]
 
     async def _set_edge_state(self, edges: Any, **kw: Any) -> int:
         self.calls["set_edge_state"].append(([e.key[4] for e in edges], kw))
@@ -401,6 +430,49 @@ def _edge(key: str, uri: str = "https://example.com/a", **over: Any) -> LineageE
     )
     base.update(over)
     return LineageEdge(**base)
+
+
+MIRROR = "acl-0123456789abcdef01234567"  # the namespace's mirror (`naming.is_mirror_name`)
+
+
+def _mirrored() -> KnowledgeSource:
+    """The drive source with its copies in its namespace's mirror, each address ending in
+    its id (`mirror_uri`)."""
+    return replace(_src(), access=MIRRORED_ACCESS, mirror=MIRROR)
+
+
+def _mirror_state(world: World, src: KnowledgeSource) -> dict[str, Any]:
+    """A mirrored source's sync state, which is its mirror's, by its id."""
+    return world.states.setdefault(("acme", MIRROR, src.source_id), {})
+
+
+def _in_mirror(key: str, uri: str, **over: Any) -> LineageEdge:
+    """An edge of a per-item decision: the decision and the copy it cites in the mirror."""
+    edge = _edge(key, uri, doc_namespace=MIRROR, **over)
+    return replace(edge, key=(MIRROR, *edge.key[1:]))
+
+
+def _held_in_mirror(*targets: tuple[str, str]) -> HeldSet:
+    """What one active hold of the namespace naming `targets` (kind, value) covers in its
+    mirror, as the sweep reads it there (`legal_holds.held_set_in`)."""
+    at = NOW - timedelta(days=1)
+    hold = Hold(
+        org="acme",
+        namespace="docs",
+        hold_no=1,
+        state="active",
+        reason="litigation",
+        targets=tuple(Target(kind, value) for kind, value in targets),
+        placed_by="ada",
+        placed_at=at,
+        updated_by="ada",
+        updated_at=at,
+        released_by="",
+        released_at=None,
+        erased_at=None,
+        version=1,
+    )
+    return held_set_in(MIRROR, [hold])
 
 
 @pytest.fixture
@@ -779,6 +851,8 @@ async def test_the_decisions_are_stamped_once_after_the_backfill_wait(world: Wor
     world.now = NOW + FORCED_SWEEP_EVERY
     tally = await world.sweep()
     assert world.calls["edges_of_source"] == [("", "")]
+    # A namespace source's edges are read in its namespace, by its name alone.
+    assert world.calls["edges_in"] == [("docs", "")]
     stamped = {k for keys, _ in world.calls["set_edge_state"] for k in keys}
     assert stamped == {"decision:served", "decision:pinned", "decision:gone"}
     for _, kw in world.calls["set_edge_state"]:
@@ -848,21 +922,201 @@ async def test_a_worker_fed_namespace_sources_decisions_are_stamped_under_bounde
     assert world.failures == []
 
 
-async def test_a_mirrored_sources_step_stamps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the step stamps the edges citing a mirrored source's name in its
-    namespace under the mirror's holds: no extractor mines a mirrored source, so they are
-    another source's, and a document hold in the namespace would not keep them."""
-    src = replace(_src(), access=MIRRORED_ACCESS, mirror="docs-mirror")
+async def test_a_mirrored_sources_decisions_in_its_mirror_are_stamped_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, while a process that keeps a decision a person stood behind may write,
+    the step leaves the decisions a per-item source mined into its mirror before a window
+    bounded its copies unstamped (they would outlive the window), changes an edge's state
+    or keeper, stamps an edge kept for a person, or records the step anywhere but the
+    source's state in the mirror: as in the namespace, the cascade then decides each
+    decision by its rules."""
+    src = _mirrored()
     world = World(monkeypatch, src)
-    key = ("acme", "docs-mirror", src.source_id)  # a mirrored source's state is its mirror's
-    world.states[key] = {rolling.SINCE_KEY: (NOW - FORCED_SWEEP_EVERY).isoformat()}
-    held_uri = "https://example.com/held"
-    world.edges = [_edge("decision:a", held_uri)]
-    world.held_in = {"docs": HeldSet({}, {held_uri: (1,)})}
+    _mirror_state(world, src)[rolling.SINCE_KEY] = (NOW - FORCED_SWEEP_EVERY).isoformat()
+    own = mirror_uri("https://example.com/a", src.source_id)
+    world.edges = [
+        _in_mirror("decision:served", own),
+        _in_mirror("decision:pinned", own, kept_by="pinned"),
+        _in_mirror("decision:kept", own, state="kept"),  # kept for a person: not markable
+    ]
     tally = await world.sweep()
-    assert tally.sources == 1 and tally.decisions_marked == 0
+    assert world.calls["edges_in"] == [(MIRROR, f"#{src.source_id}")]
+    assert _stamped(world) == ["decision:pinned", "decision:served"]
+    assert {(kw["state"], kw["kept_by"]) for _, kw in world.calls["set_edge_state"]} == {
+        ("live", ""),
+        ("live", "pinned"),
+    }
+    assert tally.decisions_marked == 2
+    assert _mirror_state(world, src)[rolling.DECISIONS_DONE_KEY] is True
+    assert ("acme", "docs", src.name) not in world.states
+    # Done for the window: the cascade keeps the pinned row and turns its edge live with
+    # no cause, and it is never stamped again.
+    world.edges = [replace(e, cause="") for e in world.edges]
+    world.calls.clear()
+    for _ in range(3):
+        world.now += rolling_sweep.SWEEP_EVERY
+        await world.sweep()
     assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
-    assert world.states[key][rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+async def test_holds_read_for_the_mirror_keep_a_mirrored_sources_decisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hold on a mirrored source, read through its mirror, lets the step stamp
+    a decision there, or once released is not let go of; or when a document hold, which
+    names an address of the namespace and keeps no copy in the mirror, keeps the decisions
+    citing the mirror's copy of that item past the window."""
+    src = _mirrored()
+    world = World(monkeypatch, src)
+    _mirror_state(world, src)[rolling.SINCE_KEY] = (NOW - FORCED_SWEEP_EVERY).isoformat()
+    item = "https://example.com/held"
+    world.edges = [
+        _in_mirror("decision:a", mirror_uri("https://example.com/a", src.source_id)),
+        _in_mirror("decision:b", mirror_uri(item, src.source_id)),
+    ]
+    world.held_in = {MIRROR: _held_in_mirror(("source", src.name))}
+    await world.sweep()
+    # A hold on the source reads nothing, the heartbeats included.
+    assert world.calls["edges_of_source"] == world.calls["read_below"] == []
+    assert _mirror_state(world, src).get(rolling.DECISIONS_DONE_KEY) is not True
+    # Released, with a hold on the item's address in the namespace in its place.
+    world.held_in = {MIRROR: _held_in_mirror(("document", item))}
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert _stamped(world) == ["decision:a", "decision:b"] and tally.decisions_held == 0
+    state = _mirror_state(world, src)
+    assert state[rolling.DECISIONS_HELD_KEY] == [] and state[rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+async def test_a_worker_fed_mirrored_sources_decisions_in_its_mirror_are_stamped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step leaves unstamped the decisions a mirrored source a worker feeds
+    mined into its namespace's mirror before its terms bound its copies (they would outlive
+    the window), stamps one citing a copy an earlier source of its name left there or one
+    in the namespace, or records the step anywhere but the source's state in its
+    namespace, where a worker-fed source keeps it wherever its copies live."""
+    src = replace(_fed(), access=MIRRORED_ACCESS, mirror=MIRROR)
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    earlier = "11111111-2222-4333-8444-000000000009"
+    world.edges = [
+        _in_mirror("decision:a", copy_uri(src, "conv-1"), source_name=src.name),
+        _in_mirror(
+            "decision:earlier",
+            mirror_uri(assigned_uri(earlier, "conv-1"), earlier),
+            source_name=src.name,
+        ),
+        _edge("decision:namespace", assigned_uri(src.source_id, "conv-1"), source_name=src.name),
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_in"] == [(MIRROR, f"#{src.source_id}")]
+    assert _stamped(world) == ["decision:a"] and tally.decisions_marked == 1
+    for _, kw in world.calls["set_edge_state"]:
+        assert kw["cause"] == "rolling_expired"
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    assert ("acme", MIRROR, src.source_id) not in world.states
+    assert world.failures == []
+
+
+async def test_a_worker_fed_sources_edges_are_read_whole_while_a_build_that_records_no_range_may_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, by revision, the step leaves a decision a mirrored source a worker feeds
+    mined into its mirror with no range unstamped, reads its edges anywhere but there, or
+    records the step anywhere but its state in its namespace; or when a complete read
+    counts for the window while a build that reads no window of such a source may write:
+    that build mines it under the window and records no range, so a decision it mines
+    after the read would outlive the window. A native source's read is not held to it."""
+    src, drive = replace(_fed(), access=MIRRORED_ACCESS, mirror=MIRROR), _src()
+    world = World(monkeypatch, src, drive)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    for s in (src, drive):
+        world.rolling_since(s, NOW - FORCED_SWEEP_EVERY)
+    world.terms, world.unranged_live = True, True
+    in_mirror = (MIRROR, f"#{src.source_id}")
+    world.edges = [
+        _in_mirror("decision:a", copy_uri(src, "conv-1"), source_name=src.name),
+        _edge("decision:native"),
+    ]
+    tally = await world.sweep()
+    assert sorted(world.calls["edges_in"]) == [in_mirror, ("docs", "")]
+    assert _stamped(world) == ["decision:a", "decision:native"] and tally.decisions_marked == 2
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.DECISIONS_DONE_KEY] is True
+    assert ("acme", MIRROR, src.source_id) not in world.states
+    # The older build mines another thread into the mirror and records no range.
+    world.edges.append(_in_mirror("decision:b", copy_uri(src, "conv-2"), source_name=src.name))
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_in"] == [in_mirror] and _stamped(world) == ["decision:b"]
+    # It stops: the read after its last write is the window's, and the next reads nothing.
+    world.unranged_live = False
+    for reads in ([in_mirror], []):
+        world.now += rolling_sweep.SWEEP_EVERY
+        world.calls.clear()
+        await world.sweep()
+        assert world.calls["edges_in"] == reads
+    assert world.failures == []
+
+
+async def test_a_worker_fed_sources_cut_read_resumes_while_a_build_that_records_no_range_may_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, while a build that reads no window of a worker-fed source may write, a
+    read of its edges the deadline cut starts again from the first edge: a source with more
+    edges than one sweep reads would never have the rest stamped. Fails too when the read
+    it completes counts as complete then: no later read would find a decision that build
+    mined behind the cut."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _fed()
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms, world.unranged_live = True, True
+    uris = [assigned_uri(src.source_id, f"conv-{n}") for n in range(5)]
+    world.edges = [_edge(f"decision:{n}", u, source_name=src.name) for n, u in enumerate(uris)]
+    world.cut_after = ("set_edge_state", 1)
+    assert (await world.sweep()).behind and _stamped(world) == ["decision:0", "decision:1"]
+    assert world.state(src)[rolling.DECISIONS_AFTER_KEY] == ["decision:1", uris[1]]
+    world.cut_after = None
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("decision:1", uris[1])
+    assert _stamped(world) == ["decision:2", "decision:3", "decision:4"]
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.DECISIONS_AFTER_KEY] == []
+    # The build mined behind the cut: the next sweep reads every edge from the first.
+    world.edges.append(_edge("decision:00", uris[0], source_name=src.name))
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("", "")
+    assert _stamped(world) == ["decision:00"]
     assert world.failures == []
 
 
@@ -1108,6 +1362,46 @@ async def test_a_source_that_mines_no_more_is_read_whole_once_then_left(world: W
         world.now += rolling_sweep.SWEEP_EVERY
         await world.sweep()
     assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+
+
+async def test_a_mirrored_sources_decisions_mined_before_its_window_are_stamped_in_its_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step of a mirrored source leaves the decisions a per-item source mined
+    into its namespace's mirror before a window bounded its copies (it mines none once
+    rolling, `mining.refusal`): each cites a copy the window bounds, and would outlive it.
+    Fails too when it stamps an edge in the mirror citing the copy of another source of
+    its name (an earlier one, removed), whose id ends that address, or an edge in the
+    namespace citing its name, which cites no copy of it; or when the step is not done
+    once the mirror's edges are read whole, so the next sweeps read them again."""
+    src = _mirrored()
+    world = World(monkeypatch, src)
+    world.terms = True
+    _mirror_state(world, src)[rolling.SINCE_KEY] = (NOW - FORCED_SWEEP_EVERY).isoformat()
+    own_a, own_b = mirror_uri(A_URI, src.source_id), mirror_uri(B_URI, src.source_id)
+    world.edges = [
+        _in_mirror("decision:a", own_a),
+        _in_mirror("decision:b", own_b, state="retired"),
+        # Kept for a person once its copy was deleted: under the terms, live again.
+        _in_mirror("decision:kept", own_b, state="kept", cause="deleted", kept_by="pinned"),
+        _in_mirror("decision:earlier", mirror_uri(A_URI, "id-earlier")),
+        _edge("decision:namespace", A_URI),
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_in"] == [(MIRROR, f"#{src.source_id}")]
+    assert _stamped(world) == ["decision:a", "decision:b", "decision:kept"]
+    assert (tally.decisions_marked, tally.decisions_restated) == (2, 1)
+    for _, kw in world.calls["set_edge_state"]:
+        assert kw["cause"] == "rolling_expired"
+    state = _mirror_state(world, src)
+    assert state[rolling.DECISIONS_DONE_KEY] is True and state[rolling.TERMS_SWEPT_KEY] is True
+    assert state[rolling.DECISIONS_HELD_KEY] == [] and state[rolling.DECISIONS_AFTER_KEY] == []
+    world.calls.clear()
+    for _ in range(3):
+        world.now += rolling_sweep.SWEEP_EVERY
+        await world.sweep()
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+    assert world.failures == []
 
 
 async def test_a_whole_read_resumes_only_at_a_position_it_wrote(

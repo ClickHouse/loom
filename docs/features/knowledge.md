@@ -3463,11 +3463,9 @@ namespace, such as a restricted namespace without their admin grant: the Catalog
 every platform admin as the namespace's admin, while the list serves pending versions, and
 the composite ops act, only for a caller with the admin role there. The section then says
 "Changing composite reads needs the admin role on this namespace, which this read did not
-find for you.", and shows even when the list is empty. When the Catalogue's read ignored
-`lint` and no source's card is on the tab, the tab says "This read did not confirm you as
-an admin of this namespace, so the admin actions are hidden. Refresh to ask again."; with a
-source's card, it says that lint findings show only to an admin. Each of these lines says
-"collection" in a collection, and the section's never shows beside the tab's.
+find for you." ("collection" in a collection) and shows even when the list is empty. When
+the Catalogue's own read ignored `lint`, the tab shows its notice in place of this line
+([the Catalogue tab](dashboard.md#document-sources)).
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -4749,10 +4747,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
   never a child of it, with the other sources at and under it that every reader of their
   namespace reads, in the namespaces you read, and their item counts, those retiring left
-  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
-  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
-  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
-  after it lists no one;
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Sources
+  of a namespace whose grant cannot be verified are left out, and the answer says so in
+  `degraded` (`identity: source_opens_unverified`): the dialog then says a grant may open
+  more sources than listed. Each offer is confirmed on its own, with **Grant** in the
+  dialog after a prompt that says what it opens, or with `grants.create`, which renews
+  and records it as any grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
@@ -6027,10 +6027,12 @@ namespace admin turns it on or off with `mine_decisions` sent alone or with `min
 (`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
 source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
 person's connected account and for a mirrored or observed rolling Drive source
-(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
-rolling Drive source, and the update also refuses `false` named alone there
-(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
-again.
+(`BAD_CONFIG`); the decisions such a source mined into the mirror before a window bounded
+its copies, while an org admin's terms attestation held, say, are purged with the window
+as a rolling source's are ([rolling Drive sources](#rolling-drive-sources)). A source of
+the `crawl` credential mode takes no kind options, so it is a rolling Drive source, and
+the update also refuses `false` named alone there (`BAD_CONFIG`): the switch changes
+nothing, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -6091,13 +6093,13 @@ included, mines nothing and reads off with reason `rolling`, until an admin sets
 `mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
 when its default stored it on. A mirrored one under such a window mines nothing whatever
 its switch, its mining view says why in `not_mined`, and turning it on is refused
-(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
-namespace's mirror, where the window's purge removes none of them. Decisions it mined
-there before a window bounded its copies stay: once a copy is purged, the decision cascade
-hands each to an item of the list that still cites it, or keeps it with no governing item.
-The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+(`BAD_CONFIG`), at an assignment and its preview too. The decisions it mined into the
+namespace's mirror before a window bounded its copies are purged with the window: the
+rolling sweep stamps each, and the decision cascade purges it rather than hand it to
+another item of the list
+([rolling sources](../architecture/source-governance.md#rolling-sources)). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the

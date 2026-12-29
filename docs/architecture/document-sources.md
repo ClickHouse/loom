@@ -3427,10 +3427,13 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   namespaces the caller reads (`authz.readable_among`), and their item counts, and the
   renewal dry run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`),
   read side by side. A source read per item or by its owner alone is not listed: a
-  grant opens of its copies only those an item's list admits. The grants are separate
-  widenings, confirmed through `grants.create`: each keeps its own acknowledgement
-  renewal, person check and audit row, and changes the grants the consolidation's hash
-  covers, so the dialog runs the dry run again after it. A public grant is not offered;
+  grant opens of its copies only those an item's list admits. Sources of a namespace
+  whose grant cannot be verified are left out too: the answer's `degraded` names
+  `identity: source_opens_unverified`, and the dialog then says a grant may open more
+  sources than listed. The grants are separate widenings, confirmed through
+  `grants.create`: each keeps its own acknowledgement renewal, person check and audit
+  row, and changes the grants the consolidation's hash covers, so the dialog runs the
+  dry run again after it. A public grant is not offered;
 - per retiring registration, the item addresses it holds, those the survivor holds too
   (`documents.shared_items`), and the first 2,000 of its copies split by whether the
   survivor holds each item (`documents.item_addresses`: a page of its stored addresses

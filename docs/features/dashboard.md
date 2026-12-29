@@ -2575,30 +2575,30 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   admin of this namespace, and this read did not confirm you as one. Refresh to ask
   again." ("collection" in a collection). With no source's card on the tab, it says
   "This read did not confirm you as an admin of this namespace, so the admin actions are
-  hidden. Refresh to ask again." instead. The tab offers such a caller no **Edit card…**
-  and no change to a composite read, since both need the admin grant. Where the tab's read
-  took the caller as admin and the composite list's did not, as for a platform admin
-  without the admin role on a restricted namespace, the Composite reads section offers no
-  change and says "Changing composite reads needs the admin role on this namespace, which
-  this read did not find for you." When the Catalogue
-  is empty, readers who can add a source see **Show Sources**. It opens the Sources tab
-  and moves focus there. Other readers see who can add sources to the current namespace
-  or collection. The tab omits these instructions when adding sources is off, when the
-  namespace or collection takes no new sources, and until the Sources list has been read.
-  Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
-  read shows the error with its request id, and a server without the catalogue has no
-  Catalogue tab. A card with
-  [mode advice](../architecture/source-contract.md#mode-advice) shows it under
-  **Mode advice** to every reader: the window and when it was computed, then one row per
-  move with its data set, its rung now and the rung advised, and its reasons in words,
-  with their figures only on an admin's card. **Apply** shows on a move the server marks
-  applicable, which is a namespace admin's: it asks "Change `<data set>` from `<rung>` to
-  `<rung>`? This is audited." and sends the advised rung unchanged in one
-  `knowledge.source.update`, as the data set's mode, or, for a move to a rolling window
-  on a Drive source whose mode is its window (one Loom syncs, not a worker's), as the
-  window's days. The focus moves to the card's name, the tab and the Sources list read
-  again and the move is gone. A refusal, or a server a release behind that ignores or
-  refuses the field, shows as a failure in the open step and changes nothing.
+  hidden. Refresh to ask again." ("collection" in a collection) instead. The tab offers
+  such a caller no **Edit card…** and no change to a composite read, since both need the
+  admin grant. Where the tab's read took the caller as admin and the composite list's did
+  not, as for a platform admin without the admin role on a restricted namespace, the
+  Composite reads section offers no change and says "Changing composite reads needs the
+  admin role on this namespace, which this read did not find for you." ("collection" in a
+  collection). When the Catalogue is empty, readers who can add a source see **Show
+  Sources**. It opens the Sources tab and moves focus there. Other readers see who can add
+  sources to the current namespace or collection. The tab omits these instructions when
+  adding sources is off, when the namespace or collection takes no new sources, and until
+  the Sources list has been read. Past 20 pages of cards it says more exist and names
+  `loom sources catalog`; a failed read shows the error with its request id, and a server
+  without the catalogue has no Catalogue tab. A card with [mode
+  advice](../architecture/source-contract.md#mode-advice) shows it under **Mode advice**
+  to every reader: the window and when it was computed, then one row per move with its
+  data set, its rung now and the rung advised, and its reasons in words, with their
+  figures only on an admin's card. **Apply** shows on a move the server marks applicable,
+  which is a namespace admin's: it asks "Change `<data set>` from `<rung>` to `<rung>`?
+  This is audited." and sends the advised rung unchanged in one `knowledge.source.update`,
+  as the data set's mode, or, for a move to a rolling window on a Drive source whose mode
+  is its window (one Loom syncs, not a worker's), as the window's days. The focus moves to
+  the card's name, the tab and the Sources list read again and the move is gone. A
+  refusal, or a server a release behind that ignores or refuses the field, shows as a
+  failure in the open step and changes nothing.
 - **Live**: the namespace's [live sources](../guides/live-clickhouse-registration.md#from-the-dashboard),
   read when the tab opens and every 30 seconds while it is shown, each row with its name,
   engine, state (ready, pending, refused, or stale with when its check expired) and when

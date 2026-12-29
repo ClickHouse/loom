@@ -8,6 +8,7 @@ from typing import Any, Final
 
 from fastapi import HTTPException
 
+from server.core.listed_names import quoted_name
 from server.memory.domain import record_constraints
 
 # Matched with `fullmatch`: a pattern ending in `$` passes a name with a final newline.
@@ -140,7 +141,9 @@ def _check_record_fields(
             status_code=400,
             detail={
                 "code": "UNKNOWN_FIELD",
-                "message": (f"fields not in schema {input.schema_name!r}: {unknown_fields}"),
+                "message": (
+                    f"fields not in schema {quoted_name(input.schema_name)}: {unknown_fields}"
+                ),
                 "fields": unknown_fields,
             },
         )
@@ -155,7 +158,8 @@ def _check_record_fields(
             detail={
                 "code": "MISSING_REQUIRED_FIELD",
                 "message": (
-                    f"required fields missing for {input.schema_name!r}: {missing_required}"
+                    f"required fields missing for {quoted_name(input.schema_name)}: "
+                    f"{missing_required}"
                 ),
                 "fields": missing_required,
             },
