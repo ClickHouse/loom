@@ -151,8 +151,8 @@ covers its originals with its other rows.
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
 its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
 by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. Its partition 0 holds the restores' markers, which no
-`DROP PARTITION` removes: they leave with the TTL, or with their namespace's drop ([the
+30-day TTL removes an abandoned run's. Its partition 0 holds the restores' markers, which
+neither a `DROP PARTITION` nor the TTL removes: they leave with their namespace's drop ([the
 masking pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the
 term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
 unpartitioned. No table has a projection.
@@ -1653,12 +1653,14 @@ older marker's restore has landed its head or never will. A restore that did not
 the version `deleted` at the head its marker names, since its close writes no head for a
 version that has one; the run whose window less the orphan lag holds the marker stages the
 version, and its deletes take the restore's rows and the version's own rows that an earlier
-run left for the marker. Every other table loses rows only with a dropped namespace: term
-counts, centres, access groups and bitmaps hold no document, an original's rows are shared
-by every upload of its bytes, and a head row names no sync entry. The deletes on `heads`,
-`vectors` and `chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'`
-and write a patch part ([partitions and parts](#partitions-and-parts)); a posting's delete
-matches the staged keys' first 8 bytes, its `doc_key8`.
+run left for the marker. A marker stays until its namespace's drop, so that run finds it
+after a legal hold of any length, and a delete reads only its run's namespaces' markers.
+Every other table loses rows only with a dropped namespace: term counts, centres, access
+groups and bitmaps hold no document, an original's rows are shared by every upload of its
+bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
+`chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'` and write a
+patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
+staged keys' first 8 bytes, its `doc_key8`.
 
 Once every delete has returned, each dropped namespace's restore markers, its batch logs and
 term statistics (on the cell's service, [the batch log](content-writers.md#the-batch-log),

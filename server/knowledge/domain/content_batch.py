@@ -571,7 +571,8 @@ def chunk_terms(doc_key: bytes, rows: Iterable[Any]) -> list[dict[str, Any]]:
 # the deleted version a restore makes live again and the head it read. The batch inserts it
 # before the version's rows, so a masking delete that could take them reads it and leaves
 # the version while the restore's head can still land; a later run stages the version of
-# one that did not land (docs/architecture/content-shards.md#the-masking-pass).
+# one that did not land (docs/architecture/content-shards.md#the-masking-pass). No TTL takes
+# a marker: it leaves with its namespace's drop.
 RESTORES_RUN: Final = 0
 RESTORING: Final = "restoring"
 

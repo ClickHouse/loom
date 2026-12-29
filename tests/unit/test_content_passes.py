@@ -145,6 +145,9 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
                 "OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (\n"
                 "            SELECT org_id, ns_id, doc_key, content_version, head_version "
                 "FROM pass_sets\n            WHERE run = 0 AND kind = 'restoring'\n"
+                "              AND (org_id, ns_id) IN (\n"
+                "                  SELECT org_id, ns_id FROM pass_sets\n"
+                "                  WHERE run = {run:UInt64} AND kind = 'deleted')\n"
                 "              AND ins_time > {marker_cutoff:DateTime64(3)}))"
             ) in sql
     assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
@@ -170,12 +173,20 @@ async def test_a_run_stages_the_markers_whose_restores_can_no_longer_land() -> N
         store.Window(7, 12, cm.EPOCH, 0),
     ]
     client: Any = _Client()
+    cutoff = store.marker_cutoff(NOW, lag.total_seconds())
     await store.stage(
-        client, 42, windows, upto=NOW, orphans_to=0, orphan_lag_s=lag.total_seconds(), dropping=[]
+        client,
+        42,
+        windows,
+        upto=NOW,
+        orphans_to=0,
+        orphan_lag_s=lag.total_seconds(),
+        cutoff=cutoff,
+        dropping=[],
     )
     [(sql, params)] = sent
     assert params["markers_after"] == [NOW - timedelta(hours=1) - lag, cm.EPOCH]
-    assert params["marker_cutoff"] == store.marker_cutoff(NOW, lag.total_seconds()) == NOW - lag
+    assert params["marker_cutoff"] == cutoff == NOW - lag
     assert (
         "SELECT org_id, ns_id, {run:UInt64}, 'deleted', doc_key, content_version, 0,\n"
         "       any(org), any(namespace)\nFROM heads\n"
@@ -323,7 +334,9 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     # each counting the restore markers a later run's insert stages.
     masks = {c[1][0]: (c[1][2], c[1][3]) for c in _named(shard.calls, "mask")}
     assert list(masks) == list(store.DROPPED)
+    # The run's one cutoff bounds the markers its insert stages and those its deletes count.
     cutoff = upto - timedelta(seconds=cm.orphan_lag_s())
+    assert stage[2]["cutoff"] == cutoff
     assert {c[2]["cutoff"] for c in _named(shard.calls, "mask")} == {cutoff}
     assert masks["heads"] == (["head"], True)
     assert masks["segments"] == (["erased"], True)

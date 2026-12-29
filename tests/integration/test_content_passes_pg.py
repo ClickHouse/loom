@@ -8,13 +8,14 @@ its erasure wrote. A superseded version keeps its heads and segments, a deleted 
 vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
 version restored while a run deletes keeps the rows its restore wrote, one whose restore was
 between its rows and its head included, and one whose restore failed after its marker keeps
-them until its head could no longer land, then loses them. A headless version that no head
-insert can still land for loses its segments. A dropped namespace's old id loses its rows of
-every table but its `dropped` `placement` row, and its restore markers, batch logs, term
-statistics and lease rows. An erased head leaves only once the masking pass and the centre
-recompute have read it, and one whose version kept an earlier row stays. An access group a
-record a day old found unreferenced goes with its members, under the writer leases, which go
-back."""
+them until its head could no longer land, then loses them, after a legal hold that outlasts
+the table's TTL too: no TTL takes a restore's marker, as it does an abandoned run's keys. A
+headless version that no head insert can still land for loses its segments. A dropped
+namespace's old id loses its rows of every table but its `dropped` `placement` row, and its
+restore markers, batch logs, term statistics and lease rows. An erased head leaves only once
+the masking pass and the centre recompute have read it, and one whose version kept an
+earlier row stays. An access group a record a day old found unreferenced goes with its
+members, under the writer leases, which go back."""
 
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ from server.knowledge.app import content_erasure, group_deletion, vector_trainin
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import (
+    RESTORES_RUN,
+    RESTORING,
     Embedded,
     Entry,
     Op,
@@ -373,6 +376,35 @@ async def test_a_restore_between_its_rows_and_its_head_keeps_them_across_a_run(
     assert all(rows.values()), rows
 
 
+async def _fail_restore(
+    entry: content_directory.Entry, restore: Entry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Submit `restore`, whose head insert fails once its marker and rows are in, then close
+    its batch."""
+    real_heads = cw._insert_heads
+    armed = [True]
+
+    async def insert_heads(*args: Any, **kw: Any) -> bool:
+        if armed and armed.pop():
+            raise RuntimeError("the heads insert failed")
+        return await real_heads(*args, **kw)
+
+    monkeypatch.setattr(cw, "_insert_heads", insert_heads)
+    with pytest.raises(writer_client.OutcomeUnknown):
+        await cw.submit(entry, [restore])
+    await cw.release(cw._writers.buckets[(entry.org, entry.namespace, 0)])
+
+
+def _clock_ahead(monkeypatch: pytest.MonkeyPatch, by: timedelta) -> None:
+    """Every later run reads the shard's clock `by` ahead."""
+    real_now = store.now
+
+    async def later(c: ch.ContentShardClient) -> Any:
+        return await real_now(c) + by
+
+    monkeypatch.setattr(store, "now", later)
+
+
 async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_cannot_land(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,41 +413,87 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     shard_id, c = await _shard(entry)
     version, restore = await _deleted_version(entry, c)
     deleted = await _heads(c, entry, THEIRS)
-    real_heads = cw._insert_heads
-    armed = [True]
-
-    async def insert_heads(*args: Any, **kw: Any) -> bool:
-        # The restore's marker and rows are in; its head insert fails.
-        if armed and armed.pop():
-            raise RuntimeError("the heads insert failed")
-        return await real_heads(*args, **kw)
-
-    monkeypatch.setattr(cw, "_insert_heads", insert_heads)
-    with pytest.raises(writer_client.OutcomeUnknown):
-        await cw.submit(entry, [restore])
+    await _fail_restore(entry, restore, monkeypatch)
     # Its close writes no head for a version that has one: the version stays deleted.
-    await cw.release(cw._writers.buckets[(entry.org, entry.namespace, 0)])
     assert await _heads(c, entry, THEIRS) == deleted
-    # The run that stages the deleted head meets the marker, which its restore's head could
-    # still land past: every row of the version stays.
+    # The run that stages the deleted head finds the marker, whose restore's head could
+    # still land: every row of the version stays.
     await _mask(shard_id)
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
-    real_now = store.now
-    past = timedelta(seconds=content_masking.orphan_lag_s() + 60)
-
-    async def later(c: ch.ContentShardClient) -> Any:
-        return await real_now(c) + past
 
     # Past the orphan lag a run stages the version from its marker alone, which its deletes
     # no longer count: the restore's rows go, and the version's own the first run left.
-    monkeypatch.setattr(store, "now", later)
+    _clock_ahead(monkeypatch, timedelta(seconds=content_masking.orphan_lag_s() + 60))
     result = await _mask(shard_id)
     assert result.staged >= 1
     rows = await _version_rows(c, entry, THEIRS, version)
     derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
     assert {t: rows[t] for t in derived} == derived, rows
     assert rows["heads"] == len(deleted) and rows["segments"] and rows["vectors"]
+
+
+async def test_a_restore_that_failed_under_a_month_long_hold_loses_its_rows_once_it_lifts(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace("cp-restore-held-long")
+    shard_id, c = await _shard(entry)
+    version, restore = await _deleted_version(entry, c)
+    # The deleted version loses its derived rows before the hold.
+    assert (await _mask(shard_id)).staged >= 1
+    held = {entry.namespace}
+
+    async def held_namespaces(org: str, names: Any) -> set[str]:
+        return held & set(names) if org == entry.org else set()
+
+    monkeypatch.setattr(content_erasure, "held_namespaces", held_namespaces)
+    await _fail_restore(entry, restore, monkeypatch)
+    restored = await _version_rows(c, entry, THEIRS, version)
+    assert restored["vector_codes"] and restored["chunk_terms"] and restored["postings"]
+    # A month on, past the table's 30-day TTL, a run still leaves the held namespace as it
+    # is, and its watermark where it was.
+    _clock_ahead(monkeypatch, timedelta(days=31))
+    result = await _mask(shard_id)
+    assert result.held == 1 and result.staged == 0
+    assert await _version_rows(c, entry, THEIRS, version) == restored
+    # The first run after the hold lifts finds the marker, which no TTL took: the restore's
+    # rows go.
+    held.clear()
+    result = await _mask(shard_id)
+    assert result.staged >= 1
+    rows = await _version_rows(c, entry, THEIRS, version)
+    derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
+    assert {t: rows[t] for t in derived} == derived, rows
+    assert rows["segments"] and rows["vectors"]
+
+
+async def test_the_restore_markers_outlive_the_ttl_that_takes_an_abandoned_runs_keys(
+    shards: Shards,
+) -> None:
+    entry = await _namespace("cp-marker-ttl")
+    _, c = await _shard(entry)
+    month_ago = await store.now(c) - timedelta(days=31)
+    row = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "org": entry.org,
+        "namespace": entry.namespace,
+        "doc_key": doc_address(THEIRS),
+        "content_version": 1,
+        "head_version": 1,
+        "ins_time": month_ago,
+    }
+    marker = {**row, "run": RESTORES_RUN, "kind": RESTORING}
+    abandoned = {**row, "run": store.new_run(), "kind": store.DELETED}
+    await shard_writes.insert(c, "pass_sets", [marker, abandoned])
+    # A merge applies the TTL.
+    await c.execute("OPTIMIZE TABLE pass_sets FINAL")
+    left = await c.query_all(
+        "SELECT run, kind FROM pass_sets WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+        {"o": entry.org_id, "n": entry.ns_id},
+    )
+    assert [(int(r["run"]), r["kind"]) for r in left] == [(RESTORES_RUN, RESTORING)]
 
 
 async def test_an_erased_head_waits_for_the_masking_pass_and_the_centres(

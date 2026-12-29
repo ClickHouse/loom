@@ -136,6 +136,8 @@ FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 # restore inserts its marker before the version's rows and its head after them, so a delete
 # that could take those rows, which reads its subquery after the rows it may take were
 # inserted, finds one or the other. An older marker's restore has landed or never will.
+# Markers stay until their namespace's drop, so the marker read takes only the run's
+# namespaces, by the key's leading columns.
 _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
     SELECT org_id, ns_id, doc_key, content_version FROM heads
     WHERE (org_id, ns_id, doc_key, content_version) IN (
@@ -146,6 +148,9 @@ _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
         OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (
             SELECT org_id, ns_id, doc_key, content_version, head_version FROM pass_sets
             WHERE run = {RESTORES_RUN} AND kind = '{RESTORING}'
+              AND (org_id, ns_id) IN (
+                  SELECT org_id, ns_id FROM pass_sets
+                  WHERE run = {{run:UInt64}} AND kind = '{DELETED}')
               AND ins_time > {{marker_cutoff:DateTime64(3)}}))"""
 _STAGED = (
     "/* content:masking_staged */ SELECT kind, count() AS n FROM pass_sets "
@@ -284,8 +289,9 @@ async def write_marks(c: ch.ContentShardClient, rows: Sequence[Mapping[str, Any]
 
 
 def marker_cutoff(upto: datetime, orphan_lag_s: float) -> datetime:
-    """The newest restore marker a run whose window ends at `upto` no longer counts: the
-    orphan lag before it, by when the marker's restore has landed its head or never will."""
+    """The insert time at or before which a run whose window ends at `upto` no longer counts
+    a restore marker: the orphan lag before `upto`, by when its restore has landed its head
+    or never will."""
     return utc(upto) - timedelta(seconds=orphan_lag_s)
 
 
@@ -297,12 +303,13 @@ async def stage(
     upto: datetime,
     orphans_to: int,
     orphan_lag_s: float,
+    cutoff: datetime,
     dropping: Iterable[tuple[int, int]],
 ) -> None:
     """Stage run `run`'s keys (`_STAGE`): the versions whose heads changed in each window up
     to `upto`, the headless versions written in each orphan window up to `orphans_to`, the
-    deleted versions of the restore markers inserted in each window less the orphan lag,
-    and the namespaces of `dropping`."""
+    deleted versions of the restore markers inserted in each window less the orphan lag up
+    to `cutoff` (`marker_cutoff`), and the namespaces of `dropping`."""
     since = [utc(w.since) for w in windows]
     after = [w.orphans_after for w in windows]
     orphans_from = min(after, default=orphans_to)
@@ -328,7 +335,7 @@ async def stage(
             "orphans_after": after,
             "headed_since": headed_since,
             "markers_after": [max(epoch, s - lag) for s in since],
-            "marker_cutoff": marker_cutoff(upto, orphan_lag_s),
+            "marker_cutoff": utc(cutoff),
             "dropping": sorted(dropping),
         },
         dedup=False,

@@ -213,6 +213,9 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         return
     result.namespaces += len(masked)
     upto = await store.now(c) - timedelta(seconds=settings.knowledge_content_recount_settle_s)
+    # The staging insert takes the markers at or before the cutoff whose restore did not
+    # land, and a delete counts only those inserted after it.
+    cutoff = store.marker_cutoff(upto, lag_s)
     run = store.new_run()
     with within():
         await store.stage(
@@ -222,13 +225,12 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             upto=upto,
             orphans_to=max(0, _ns(upto) - round(lag_s * 1e9)),
             orphan_lag_s=lag_s,
+            cutoff=cutoff,
             dropping=[(p.org_id, p.ns_id) for p in found.dropped],
         )
         kinds = await store.staged(c, run)
     result.staged += sum(kinds.values())
     dropping = DROPPING in kinds
-    # The deletes count the restore markers inserted after it, which a later run stages.
-    cutoff = store.marker_cutoff(upto, lag_s)
     for table in store.DROPPED:
         states = [s for s in store.MASKED.get(table, ()) if s in kinds]
         if not states and not dropping:
