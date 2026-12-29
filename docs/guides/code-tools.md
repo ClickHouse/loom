@@ -279,6 +279,14 @@ or pass a converted value to a form encoder. The check uses the checkout
 you supplied and adds no links to the catalog. An explicit empty list,
 partial link data or a directory filter disables this check.
 
+Ask about the result directly, for example “Where does the thumbnail
+calculate the scale, and where does it use that scale to resize the image?”
+The Python client follows a helper call passed directly to a method or
+through a single local variable. The helper and the method must act on the
+same input. For a live suggestion with local sources, the first two hits
+must also identify the checked declarations by path, name and line range.
+The search preview stays available when the argument differs.
+
 These are static locations. The client does not run the package. It
 checks direct imports and visible base classes, including simple aliases.
 A class decorator or an explicit metaclass on the class or a visible base
@@ -286,6 +294,15 @@ rules out a match. So can a direct write such as `setattr(self, key, value)`
 or an assignment that gives another name to `self.__dict__`. This check
 cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
+
+If a complete listing omits call links, an unrelated module can still
+contain code that updates an object through a parameter. For a direct
+call between top-level functions such as `rates.convert(amount)`, the
+client checks imports from both files and the package initializer. It
+can set aside a dynamic write through a parameter only when that module
+lies outside these imports. This check covers a single package at the
+root or under `src/` and follows at most 64 modules from each end. An
+uncertain local import or a reachable write leaves the call unconfirmed.
 
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
@@ -322,6 +339,15 @@ for question in questions:
         paths = choice.shortlist
     print(paths)
 ```
+
+When a report describes an observation and asks a single question about it,
+the local catalog can suggest a file even if the report names no declaration.
+For example, “A refund credits only the original order amount. Where does
+the application cap a refund before updating the available balance?” The
+client compares overlapping passages and checks how well the terms match
+each file as a whole. It gives comments less weight. A suggestion points
+to a place to read. Check the source before drawing conclusions about
+runtime behavior. If the evidence is weak or tied, use the live lookup.
 
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
@@ -480,6 +506,13 @@ into a context manager or a cached buffer into a loop that sets the
 slice width for a zero size. These checks need the call link and both
 Python sources. If two calls fit, use live search.
 
+A formatting question can name the class that holds the value.
+For example, “A service normalizes the number string 1.0.0 to 1. Where
+does the formatter decide whether to remove trailing zeros, and how
+does Number keep one series component?” The client checks that the
+example matches the operation, follows the imported class and verifies
+that the loop preserves the first component of the requested field.
+
 A literal in a report can identify a default and its use. For example,
 “I set `ORDER_TRACE=1`. Where is the environment setting read, and how
 does the caller use the result when the audit flag is omitted?” With
@@ -543,6 +576,14 @@ optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
 direct aliases or repeated tests on the same expression.
+
+For an incremental decoder, ask “Where is the decoder's final output
+added to the label, and where is its error policy chosen?” In a Python
+catalog with `include_links=True`, the client checks that the property
+combines the decoded value and final output from the same instance.
+It follows the import to the class that sets the error policy. If you
+report a replacement character, the encoding and policy must support
+that example. Competing matches leave the choice to live search.
 
 In a Python-only catalog with `include_links=True`, describe the trailing
 delimiter and whether the query or fragment is missing or empty.

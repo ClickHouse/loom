@@ -1958,6 +1958,25 @@ tr[data-row]:focus-visible {
   .term-depth {
     padding-inline-start: calc(var(--depth, 0) * var(--spaces-5));
   }
+  /* Document rows form one list. Keep each card's stroke for focus and selection. */
+  .library-documents > .list-row:not(:first-child) {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
+  .library-documents > .list-row:not(:last-child) {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .library-documents > .list-row + .list-row:not([data-active]) {
+    border-top-color: transparent;
+  }
+  /* A CardHorizontal surface for a source list with tabs and its own headings. */
+  .library-sources {
+    border: 1px solid var(--click-card-horizontal-default-color-stroke-default);
+    border-radius: var(--click-card-horizontal-radii-all);
+    background: var(--click-card-horizontal-default-color-background-default);
+    padding: var(--click-card-horizontal-space-md-y) var(--click-card-horizontal-space-md-x);
+  }
   /* The Library beside its places (views/LibraryTree.tsx), where <main> has room
      (lib/useTreeHeight.ts): 16.5rem fits "Shared with you" and three levels of a 20-char title. */
   .library-layout {

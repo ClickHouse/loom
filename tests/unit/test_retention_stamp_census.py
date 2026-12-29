@@ -45,6 +45,9 @@ STAMPED_SITES = {
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
+    ("server/cli/cell_move_remove.py", "_insert_row"): (
+        "the audit log of a cell an org moved out of, outside namespace retention"
+    ),
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/cli/consolidate_pg.py", "_copy_over"): (

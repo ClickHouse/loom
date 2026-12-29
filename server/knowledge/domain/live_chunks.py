@@ -7,11 +7,11 @@ from typing import Final
 SUPERSESSIONS_TABLE = "loom.chunk_supersessions"
 # The migration from which an embedding rebuild writes every retirement again under its
 # target's label before it publishes (`chunks.carry_retirements`;
-# schemas/migrations/519_chunk_retirements_under_chunk_labels.sql). A build before it
+# schemas/migrations/520_chunk_retirements_under_chunk_labels.sql). A build before it
 # carries none, so a rebuild runs only once every live replica runs the migration
 # (`provider_coordinator.coordinate_once`). Tied to the file by
 # tests/unit/test_schema_baseline.py.
-RETIREMENTS_CARRIED_MIGRATION: Final = 519
+RETIREMENTS_CARRIED_MIGRATION: Final = 520
 # The key of a retired ingestion, in the side table's sort order.
 _INGESTION = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
 

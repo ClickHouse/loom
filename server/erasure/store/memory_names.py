@@ -39,11 +39,11 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store import pg_spellings
 from server.erasure.store.predicates import (
     RESOLVED_BY_USER,
-    names_user,
     pg_names_user,
     resolver_pattern,
 )
 from server.erasure.store.writes_left import tokens_made
+from server.memory.domain.trust import names_user
 
 
 def _theirs(actor: str) -> str:

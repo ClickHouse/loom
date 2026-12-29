@@ -5,7 +5,7 @@ A retirement is a row of `loom.chunk_supersessions` under the embedding model la
 the chunk rows it retires, and every reader matches it by the label of the chunk rows it
 reads. A rebuild publishes every chunk row, a retired version's too, under one new label,
 so its publication first writes each retirement again under that label
-(`chunks.carry_retirements`). Migration 519 writes the retirements of a label that no
+(`chunks.carry_retirements`). Migration 520 writes the retirements of a label that no
 chunk row carries under each label the chunk rows carry.
 
 A defect these fail on: a carried row that takes a later time than the version's first
@@ -30,7 +30,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, KeptCH, ddl, 
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-MIGRATION = "519_chunk_retirements_under_chunk_labels.sql"
+MIGRATION = "520_chunk_retirements_under_chunk_labels.sql"
 OLD, OTHER, NEW = "embed-a", "embed-b", "embed-c"
 REPLACED, DELETED, MOVED = "doc://replaced", "doc://deleted", "doc://moved"
 # A document's first version, the version that replaced it, and another document's only one.

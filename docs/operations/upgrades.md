@@ -1689,7 +1689,7 @@ embedding rebuild publishes every chunk row under its target's label, and this r
 rebuild writes each retirement again under that label before it publishes
 ([publication](../architecture/provider-reconfiguration.md#publication-primitives)).
 
-- **The upgrade.** Migration 519 (`519_chunk_retirements_under_chunk_labels.sql`)
+- **The upgrade.** Migration 520 (`520_chunk_retirements_under_chunk_labels.sql`)
   writes, under each label the chunk rows hold, the retirements whose rows are under a
   label no chunk row holds, and nothing where the chunk rows hold every retirement's
   label. It writes only from rows the table holds: a retirement whose row the

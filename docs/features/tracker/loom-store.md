@@ -409,7 +409,13 @@ tracker section out without reading it, and a duplicate check that read it is no
 replayed. A review brief's tracker, history and blame sections all read the binding, so a
 code namespace bound to it is served no stored brief: the ingest builds none, no
 `code.review_brief` call reads one, and each runs the full build, whose time the answer's
-`build_ms` reports.
+`build_ms` reports. A process that holds no read of the repositories' tracker links
+cannot tell which tracker a code namespace is bound to. Until a read of them lands, a
+`code.review_brief` call there reads no stored brief and builds, a pull request's context
+pack leaves its tracker section out, the ingest builds no brief and the nightly backport
+report leaves the code namespace out. While the repository registry is unread, a
+`code.review_brief` call reads no stored brief either, and its build answers the
+registry's retryable 503.
 The binding keeps no copy of the documents, facets or links it reads; its registry row
 holds namespace names, kinds, facet fields, relation names, link attribute names and the
 targets of its link tables with the values an admin set for them, and no content.

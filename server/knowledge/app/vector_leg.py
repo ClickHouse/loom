@@ -2,36 +2,33 @@
 (docs/architecture/content-shards.md#the-vector-leg). Postgres mode only: ClickHouse-only
 and Loom Lite keep main's vector paths and never call this module.
 
-Each shard in scope answers one statement over every slice of the scope it holds
-(`candidates`): a slice at or below `content_exhaustive_rows` code rows, or with no complete
-generation, has every code row of one generation scored, and a larger one the code rows of
-the lists `content_probe_table` gives it (`vector_lists.plan`). The caller's access bitmaps
-are tested while the codes are scanned, and the statement reads no table by key. Its best
-`vector_lists.shard_keep` candidates come back with the last one's code score as the
-shard's bound.
+Each shard in scope scores every slice of the scope it holds inside its candidate statement
+(`content_search`): a slice at or below `content_exhaustive_rows` code rows, or with no
+complete generation, has every code row of one generation scored, and a larger one the code
+rows of the lists `content_probe_table` gives it (`plan`). The caller's access bitmaps are
+tested while the codes are scanned. Its best `keep` candidates come back with the last
+one's code score as the shard's bound (`shard_candidates`).
 
 The union of every shard's candidates is rescored by int8 in rounds of
-`content_rescore_round` (`rescore`): each round sends one keyed statement to each shard that
-holds any of its candidates, all at once, to the shard's search service. After each round
-rescoring stops once the best unrescored candidate cannot reach the 10th rescored score
+`content_rescore_round` (`rescore_rounds`): each round sends one keyed statement to each
+shard that holds any of its candidates, all at once. After each round rescoring stops once
+the best unrescored candidate cannot reach the 10th rescored score
 (`vector_lists.rescoring_done`), counting a shard whose returned candidates are all rescored
-at its bound, or at `content_rescore_limit` candidates.
+at its bound, or at `content_rescore_limit` candidates. A drained shard is asked for its
+candidates below its bound when the next round may need them, and no round starts past the
+search's cut-off.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from uuid import UUID
 
-from server.core import content_directory
 from server.knowledge.domain import vector_lists
-from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice, SliceStats
-from server.knowledge.store import vector_codes as store
-from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
@@ -79,91 +76,149 @@ class ShardCandidates:
     shard: int
     candidates: list[Candidate]
     bound: int | None
+    # The last row the statement returned, which a follow-up reads past.
+    last: Candidate | None = None
 
 
-async def candidates(
-    shard: int,
-    org_id: int,
-    planned: Plan,
-    queries: Mapping[str, LegQuery],
-    scope: AccessScope,
-    *,
-    shards: int,
-    shown: Collection[UUID] = (),
+def shard_candidates(
+    shard: int, rows: Sequence[Candidate], wanted: int, served: Collection[int]
 ) -> ShardCandidates:
-    """The leg's statement over the slices `planned` of `shard`, on its warehouse's search
-    service, when the scope spans `shards` shards."""
-    wanted = keep(shards)
-    statement = store.leg_sql(
-        org_id, planned.slices, queries, scope, keep=wanted, coarse=planned.coarse, shown=shown
-    )
-    client = await content_directory.search_client(shard)
-    rows = await store.leg(client, shard, statement)
-    # The bound counts every row the statement returned, a chunk's two rows under two
-    # groups both; the candidates hold the chunk once.
+    """A shard's candidates from the rows of its statement, which was asked for `wanted`,
+    those of the namespaces of `served` alone. The bound counts every row the statement
+    returned: a chunk's two rows under two groups both, and those of a namespace the search
+    does not serve, whose rows the shard's unreturned ones may follow."""
     bound = rows[-1].code if len(rows) >= wanted else None
     found: dict[tuple[int, bytes, int, int], Candidate] = {}
     for c in rows:
-        found.setdefault(c.key, c)
-    return ShardCandidates(shard, list(found.values()), bound)
+        if c.ns_id in served:
+            found.setdefault(c.key, c)
+    return ShardCandidates(shard, list(found.values()), bound, rows[-1] if rows else None)
 
 
-async def rescore_round(
-    org_id: int, batch: Sequence[Candidate], queries: Mapping[str, LegQuery]
-) -> list[Rescored]:
-    """Rescore `batch`: one keyed statement to each shard holding any of it, on the shard's
-    search service, all sent at once."""
+# One shard's rescoring statement over its part of a round.
+type Send = Callable[[int, Sequence[Candidate]], Awaitable[list[Rescored]]]
+
+
+async def rescore_round(batch: Sequence[Candidate], send: Send) -> list[Rescored]:
+    """Rescore `batch`: one keyed statement to each shard holding any of it, all sent at
+    once by `send`."""
     by_shard: dict[int, list[Candidate]] = {}
     for c in batch:
         by_shard.setdefault(c.shard, []).append(c)
-    answers = await asyncio.gather(
-        *(_rescore_shard(s, org_id, part, queries) for s, part in sorted(by_shard.items()))
-    )
+    answers = await asyncio.gather(*(send(s, part) for s, part in sorted(by_shard.items())))
     return [r for answer in answers for r in answer]
 
 
-async def _rescore_shard(
-    shard: int, org_id: int, part: Sequence[Candidate], queries: Mapping[str, LegQuery]
-) -> list[Rescored]:
-    client = await content_directory.search_client(shard)
-    return await store.rescore(client, org_id, part, queries)
+def _drained(shards: Collection[ShardCandidates], left: Counter[int]) -> list[ShardCandidates]:
+    """The shards whose returned candidates are all rescored and that hold more."""
+    return [s for s in shards if s.bound is not None and not left[s.shard]]
 
 
 def _best_unrescored(
-    union: Sequence[Candidate], sent: int, left: Counter[int], shards: Sequence[ShardCandidates]
+    union: Sequence[Candidate], sent: int, left: Counter[int], shards: Collection[ShardCandidates]
 ) -> int | None:
     """The best code score a candidate not yet rescored may have: the union's next one, or
     the bound of a shard whose returned candidates are all rescored, where that is higher."""
     found = [union[sent].code] if sent < len(union) else []
-    found += [s.bound for s in shards if s.bound is not None and not left[s.shard]]
+    found += [s.bound for s in _drained(shards, left) if s.bound is not None]
     return max(found, default=None)
 
 
-async def rescore(
-    org_id: int, shards: Sequence[ShardCandidates], queries: Mapping[str, LegQuery]
-) -> list[Rescored]:
+@dataclass(frozen=True)
+class Rescoring:
+    """What the rounds rescored, best first, equal scores by key, and whether `until` cut
+    them before the stopping rule held."""
+
+    rescored: list[Rescored]
+    cut: bool = False
+
+
+# A shard's candidates below its last row: what a round asks a drained shard for.
+type More = Callable[[ShardCandidates], Awaitable[ShardCandidates]]
+
+
+async def _follow_up(
+    union: list[Candidate],
+    sent: int,
+    left: Counter[int],
+    shards: dict[int, ShardCandidates],
+    more: More,
+) -> list[Candidate]:
+    """The union with the candidates of each drained shard that the next round may need:
+    one with a bound at least the code score of the last candidate the round would take
+    (or with the union spent) is asked once for its candidates below its last row. The
+    union's unrescored part is sorted again."""
+    end = sent + settings.content_rescore_round - 1
+    floor = union[end].code if end < len(union) else None
+    needed = [
+        s
+        for s in _drained(shards.values(), left)
+        if floor is None or (s.bound is not None and s.bound >= floor)
+    ]
+    if not needed:
+        return union
+    found = await asyncio.gather(*(more(s) for s in needed))
+    fresh: list[Candidate] = []
+    for old, new in zip(needed, found, strict=True):
+        held = old.candidates + new.candidates
+        shards[old.shard] = ShardCandidates(old.shard, held, new.bound, new.last or old.last)
+        left[old.shard] += len(new.candidates)
+        fresh += new.candidates
+    return union[:sent] + sorted(union[sent:] + fresh, key=vector_lists.by_code)
+
+
+async def rescore_rounds(
+    shards: Sequence[ShardCandidates],
+    *,
+    send: Send,
+    more: More | None = None,
+    until: float | None = None,
+) -> Rescoring:
     """Rescore the union of `shards`' candidates by int8 in rounds, best code score first,
-    until the stopping rule holds or `content_rescore_limit` candidates are rescored: the
-    rescored, best first, equal scores by key."""
+    each shard's part of a round sent by `send`, until the stopping rule holds or
+    `content_rescore_limit` candidates are rescored. With `more`, a round that may need a
+    drained shard's unreturned candidates asks it for them first (`_follow_up`). Once the
+    monotonic clock passes `until` no round starts and no shard is asked for more."""
+    held = {s.shard: s for s in shards}
     union = sorted((c for s in shards for c in s.candidates), key=vector_lists.by_code)
     left = Counter(c.shard for c in union)
     limit, size = settings.content_rescore_limit, settings.content_rescore_round
     done: list[Rescored] = []
     sent = 0
-    while sent < min(len(union), limit):
+    cut = False
+    while sent < limit:
+        if sent >= len(union) and (more is None or not _drained(held.values(), left)):
+            break
+        if until is not None and time.monotonic() >= until:
+            cut = True
+            break
+        if more is not None:
+            union = await _follow_up(union, sent, left, held, more)
+            if sent >= len(union):
+                break
         batch = union[sent : min(sent + size, limit)]
         sent += len(batch)
         left.subtract(c.shard for c in batch)
-        done += await rescore_round(org_id, batch, queries)
-        best = _best_unrescored(union, sent, left, shards)
+        done += await rescore_round(batch, send)
         if vector_lists.rescoring_done(
             [r.candidate.code for r in done],
             [r.score for r in done],
-            best,
+            _best_unrescored(union, sent, left, held.values()),
             margin=settings.content_rescore_margin,
         ):
             break
-    return sorted(done, key=lambda r: (-r.score, r.candidate.key))
+    return Rescoring(sorted(done, key=lambda r: (-r.score, r.candidate.key)), cut)
 
 
-__all__ = ["Plan", "ShardCandidates", "candidates", "keep", "plan", "rescore", "rescore_round"]
+__all__ = [
+    "More",
+    "Plan",
+    "Rescoring",
+    "Send",
+    "ShardCandidates",
+    "keep",
+    "plan",
+    "rescore_round",
+    "rescore_rounds",
+    "shard_candidates",
+]

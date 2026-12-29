@@ -58,7 +58,7 @@ participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
 loads either the pending closed gate or the committed replacement before serving. A
 process acknowledges no transition, and runs none of its steps, while a live replica of
-any deployment runs a build before migration 519 (`instances.fleet_at_cached`): such a
+any deployment runs a build before migration 520 (`instances.fleet_at_cached`): such a
 build's rebuild writes no retirement under its target's label
 ([publication](#publication-primitives)), and a build before migration 441 also
 publishes the coded copy of document vectors empty, where this one reads every
@@ -406,7 +406,7 @@ reads, so a version retired before the rebuild reads as retired after it. The
 table replaces on its key: a resumed publication sends the insert again and
 leaves one row a version and label. A publication that fails after the insert
 leaves retirement rows under a label no chunk row carries, which no read
-matches. Migration `519_chunk_retirements_under_chunk_labels.sql` writes, under
+matches. Migration `520_chunk_retirements_under_chunk_labels.sql` writes, under
 each label the chunk rows hold, the retirements whose rows are under a label no
 chunk row holds. A label that a chunk row of any org holds is left out whole, and
 the migration writes only from rows the table holds: a retirement whose row the

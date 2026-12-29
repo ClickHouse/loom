@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -28,6 +28,7 @@ import { ListState } from "../../components/ui/ListState";
 import { Alert, Loading, Panel, SectionHeading, Unavailable } from "../../components/ui";
 
 import { MemoryKey } from "./ReviewMemoryKey";
+import { queueReadSignal } from "./queueReadSignal";
 
 /** Why a preview is unavailable while the server runs no LLM job. */
 const PREVIEW_NEEDS_LLM = "A preview needs the server's LLM, and LOOM_LLM_PROVIDER=none runs no server-side LLM job.";
@@ -89,8 +90,9 @@ export function NearDuplicateMerges({
   onDone: () => void;
   beginLookup: () => AbortSignal;
 }) {
-  const [agents, setAgents] = useState<string[]>([]);
-  const [agentsFailed, setAgentsFailed] = useState(false);
+  const [agents, setAgents] = useState<string[] | null>(null);
+  const [agentError, setAgentError] = useState<unknown>(null);
+  const [retry, setRetry] = useState(0);
   const [agent, setAgent] = useState("");
   // The user whose memories are previewed and merged, as typed; empty for those of no user.
   const [user, setUser] = useState("");
@@ -101,8 +103,8 @@ export function NearDuplicateMerges({
   const [results, setResults] = useState<Record<string, ConsolidationApplyResult>>({});
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<unknown>(null);
-  // The preview in force: an answer to an earlier one, or for another agent or user, is dropped.
-  const run = useRef(0);
+  // A preview and its merge calls belong to one agent, user and namespace.
+  const run = useRef<AbortController | null>(null);
   // Whether the health answer says the server runs no LLM job, when memory.consolidate
   // refuses with LLM_DISABLED: no preview, and no Retry of one. Absent (a server a release
   // behind) or not read yet, the preview stays offered.
@@ -113,7 +115,8 @@ export function NearDuplicateMerges({
   }, []);
 
   const discard = () => {
-    run.current += 1;
+    run.current?.abort();
+    run.current = null;
     setPreview(null);
     setPreviewing(false);
     setPreviewError(null);
@@ -122,21 +125,21 @@ export function NearDuplicateMerges({
     setMergeError(null);
   };
 
+  // Closing this panel must stop the request client's retry after a busy response too.
+  useLayoutEffect(() => () => run.current?.abort(), []);
   useAbortableEffect(
     (signal, live) => {
-      setAgentsFailed(false);
-      setAgent("");
-      setUser("");
-      discard();
-      listMemoryAgents(scope, { signal })
+      setAgents(null);
+      setAgentError(null);
+      listMemoryAgents(scope, { signal: queueReadSignal(signal) })
         .then((a) => live() && setAgents(a.filter((x) => x !== "-")))
-        .catch(() => {
+        .catch((e) => {
           if (!live()) return;
           setAgents([]);
-          setAgentsFailed(true);
+          setAgentError(e);
         });
     },
-    [scope.org, scope.namespace],
+    [scope.org, scope.namespace, retry],
   );
 
   const pick = (next: string) => {
@@ -153,15 +156,17 @@ export function NearDuplicateMerges({
 
   const runPreview = async () => {
     discard();
-    const mine = run.current;
+    const controller = new AbortController();
+    run.current = controller;
+    const { signal } = controller;
     setPreviewing(true);
     try {
-      const answer = await consolidateMemories(scope, agent, user.trim());
-      if (run.current === mine) setPreview(answer);
+      const answer = await consolidateMemories(scope, agent, user.trim(), { signal });
+      if (!signal.aborted) setPreview(answer);
     } catch (e) {
-      if (run.current === mine) setPreviewError(e);
+      if (!signal.aborted) setPreviewError(e);
     } finally {
-      if (run.current === mine) setPreviewing(false);
+      if (!signal.aborted) setPreviewing(false);
     }
   };
 
@@ -189,7 +194,8 @@ export function NearDuplicateMerges({
 
   const merge = async () => {
     const n = chosen.length;
-    const mine = run.current;
+    const signal = run.current?.signal;
+    if (!signal || signal.aborted) return;
     // Held from the click, so no preview and no other agent starts under the confirmation.
     setMerging(true);
     const answered: Record<string, ConsolidationApplyResult> = {};
@@ -203,17 +209,17 @@ export function NearDuplicateMerges({
         confirmLabel: "Merge",
         danger: true,
       });
-      if (!ok || run.current !== mine) return;
+      if (!ok || signal.aborted) return;
       // Only now: a declined confirmation sends nothing, so an earlier failure's reason stays.
       setMergeError(null);
       let pending = chosen;
       while (pending.length > 0) {
         const batch = pending.slice(0, CONSOLIDATE_APPLY_MAX);
-        const answer = await consolidateApply(scope, agent, batch, user.trim());
+        const answer = await consolidateApply(scope, agent, batch, user.trim(), { signal });
         for (const r of answer.clusters ?? []) answered[r.cluster_hash] = r;
         // The preview these clusters came from is gone (another namespace was opened):
         // nothing more of it is sent, and its answers have no card to land on.
-        if (run.current !== mine) return;
+        if (signal.aborted) return;
         setResults((prev) => ({ ...prev, ...answered }));
         const reached = new Set(
           batch.map(hashOf).filter((hash) => answered[hash] !== undefined && !notReached(answered[hash])),
@@ -238,10 +244,12 @@ export function NearDuplicateMerges({
       toast(message, merged === n ? "ok" : "info");
     } catch (e) {
       // The request's clusters and the unsent ones stay ticked.
-      if (run.current === mine) setMergeError(e);
+      if (!signal.aborted) setMergeError(e);
     } finally {
-      setMerging(false);
-      if (Object.keys(answered).length > 0) onDone();
+      if (!signal.aborted) {
+        setMerging(false);
+        if (Object.keys(answered).length > 0) onDone();
+      }
     }
   };
 
@@ -253,8 +261,11 @@ export function NearDuplicateMerges({
   const lossy = preview?.clusters_refused_lossy ?? 0;
 
   return (
-    <section aria-busy={busy || undefined}>
+    <section aria-busy={busy || agents === null || undefined}>
       <SectionHeading label="Near-duplicates to merge" level={2} />
+      {agentError !== null && (
+        <ListState kind="error" things="the agents" error={agentError} onRetry={() => setRetry((n) => n + 1)} />
+      )}
       <div className="mt-2 flex flex-wrap items-end gap-2">
         <div className="min-w-[200px]">
           <Select
@@ -263,15 +274,17 @@ export function NearDuplicateMerges({
             value={agent || undefined}
             onSelect={pick}
             placeholder={
-              agentsFailed
-                ? "Couldn't load the agents"
-                : agents.length === 0
-                  ? "No agent has written here"
-                  : "Pick an agent"
+              agents === null
+                ? "Loading agents…"
+                : agentError !== null
+                  ? "Agents unavailable"
+                  : agents.length === 0
+                    ? "No named agents found"
+                    : "Pick an agent"
             }
-            disabled={agents.length === 0 || merging}
+            disabled={!agents?.length || merging}
           >
-            {agents.map((a) => (
+            {agents?.map((a) => (
               <Select.Item key={a} value={a}>
                 {a}
               </Select.Item>
@@ -300,7 +313,11 @@ export function NearDuplicateMerges({
           </Button>
         </Unavailable>
       </div>
-      <p className="mt-2 text-xs text-text-muted">{previewNote(CONSOLIDATE_READ, hours, user.trim())}</p>
+      <p className="mt-2 text-xs text-text-muted">
+        {agents?.length === 0 && agentError === null
+          ? "A merge needs memories from a named agent. Check the namespace and which memories you can read."
+          : previewNote(CONSOLIDATE_READ, hours, user.trim())}
+      </p>
       {llmOff && <p className="mt-1 text-xs text-text-muted">{PREVIEW_NEEDS_LLM}</p>}
 
       {previewing && (

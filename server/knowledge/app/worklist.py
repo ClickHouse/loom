@@ -23,6 +23,7 @@ from server.knowledge.app import (
     collection_wide_ack,
     copy_freshness,
     drafts,
+    mining_view,
     observed_cadence,
     slack_sources,
     suite_stores,
@@ -32,11 +33,12 @@ from server.knowledge.domain import exposure, slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
 from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
-from server.knowledge.domain.mining import served_mines
+from server.knowledge.domain.mining import mines
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import (
+    KnowledgeSource,
     follow_item,
     is_observed,
     propose_item,
@@ -301,7 +303,7 @@ async def _channels(
             for s in slack
             if (item := waiting.item(s.items)) is not None
         ]
-        mined = [s for s in slack if mining and served_mines(s)]
+        mined = await _mining(org, namespace, slack) if mining else []
         if not found and not mined:
             return 0, False, []
         read = {s.source_id: s for s in [*(s for s, _ in found), *mined]}
@@ -320,7 +322,7 @@ async def _channels(
                 if (at := parse_iso_aware(since)) is not None
             ]
         for s in mined:
-            unmined = slack_sources.mining_waiting(s, states.get(s.source_id, {}))
+            unmined = slack_sources.mining_waiting(s, states.get(s.source_id, {}), mines=True)
             rows += [
                 (at, s.name, cid, w.name, MINING_PENDING_NOTICE)
                 for cid, w in unmined.items()
@@ -397,6 +399,16 @@ async def accountable_people_needed(
         for source, bot, group, since in rows[:limit]
     ]
     return len(rows), False, entries
+
+
+async def _mining(org: str, namespace: str, slack: list[KnowledgeSource]) -> list[KnowledgeSource]:
+    """The sources among `slack` that mine now (`mining.mines`): by their row's switch, or
+    by the one in their controls for a source that keeps it there (a per-item one), the
+    controls of every such source read in one statement (`mining_view.stored_options`). A
+    failed read reads their switch off, as an unreadable row does, and is noted in
+    `degraded`."""
+    stored = await mining_view.stored_options(org, namespace, slack, op="namespace.worklist")
+    return [s for s in slack if mines(s, stored.get(s.name, ""))]
 
 
 async def extractors_due(

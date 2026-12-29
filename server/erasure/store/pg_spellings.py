@@ -1,6 +1,6 @@
 """A user's spellings as a user erasure's Postgres statements bind them, so that each
 matches a person as its ClickHouse-only statement does with lowerUTF8
-(`predicates.names_user`), whatever the database's locale.
+(`trust.names_user`), whatever the database's locale.
 
 Postgres's lower() follows the database's locale, and under C it keeps `É` as it is. So a
 statement folds a person under "C" (`predicates.pg_names_user`), which lowers ASCII letters

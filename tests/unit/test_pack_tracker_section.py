@@ -42,8 +42,10 @@ class _Source:
     def __init__(self, *, issues=None, pr=None, down=False) -> None:
         self.issues, self.pr, self.down = issues or [], pr, down
         self.naming_calls: list[list[str]] = []
+        self.reads_loom_calls = 0
 
     async def reads_loom(self) -> bool:
+        self.reads_loom_calls += 1
         return self.on_loom
 
     async def open_issues_naming(self, org, ns, tokens, *, limit=5):
@@ -218,6 +220,8 @@ async def test_the_ingest_builds_no_brief_for_a_binding_on_loom_s_store(
 
     assert (await prepared(tl.NAMESPACE))["build_brief"] is None
     assert (await prepared(""))["build_brief"] is not None
+    _links_unread(monkeypatch)  # which tracker the namespace is bound to is not known
+    assert (await prepared(""))["build_brief"] is None
     assert on_loom.statements == []
 
 
@@ -282,6 +286,25 @@ class _Briefs:
     async def review_brief(self, org: str, ns: str, *, pr_number: int, merge_sha: str) -> Any:
         self.reads.append((pr_number, merge_sha))
         return {"payload": json.dumps(self.payload)}
+
+
+def _links_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process holds no read of the tracker links, and its read of them fails on a
+    connected client."""
+    from types import SimpleNamespace
+
+    from server.code.app import reads
+    from server.core import ch
+
+    class _Unread:
+        async def state_values_for_keys(self, keys: list[str]) -> Any:
+            raise RuntimeError("the links were not read")
+
+    for name in ("_OVERRIDES", "_BRANCH_OF", "_OVERRIDES_AT"):
+        monkeypatch.setattr(binding, name, getattr(binding, name))  # set back after the case
+    binding.reset_overrides_for_tests()
+    monkeypatch.setattr(ch, "get_client", lambda: SimpleNamespace(_client=object()))
+    monkeypatch.setattr(reads, "code_index", lambda: _Unread())
 
 
 async def _read(repo: Any, org: str, ns: str, *, is_open: bool = False) -> Any:
@@ -379,6 +402,72 @@ async def test_a_stored_brief_is_served_over_an_external_binding_and_with_no_bin
     served = await _read(repo, ORG, code_ns)
     assert repo.reads == [(42, "m" * 40)] and builds == []
     assert served == brief._Served(repo.payload, "precomputed")
+
+
+# The one build `_payload_for` asks for of the merged PR 42 when it reads no stored brief.
+ONE_BUILD = [
+    {"is_open": False, "pr_number": 42, "sha": "m" * 40, "store": True, "history_at_merge": False}
+]
+
+
+@pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
+async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_brief(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]], code_ns: str
+) -> None:
+    """Which tracker a code namespace is bound to is not known on a process that holds no
+    read of the links: the store check answers Loom's store and asks no source, the stored
+    brief stays unread and one build is asked for, and a pack leaves its tracker section
+    out with no read."""
+    src = wired(_Source())
+    _links_unread(monkeypatch)
+    degradations.begin()
+    assert await packs.tracker_on_loom_store(ORG, code_ns)
+    repo = _Briefs()
+    served = await _read(repo, ORG, code_ns)
+    assert repo.reads == [] and served == brief._Served(None, "missing")
+    assert builds == ONE_BUILD
+    assert degradations.current() == ["tracker: binding_overrides_unread (RuntimeError)"]
+    assert await packs._tracker_lines(ORG, code_ns, 77, SYMS) == [] and src.naming_calls == []
+    assert src.reads_loom_calls == 0
+
+
+async def test_a_kept_read_of_the_tracker_links_decides_while_its_refresh_fails(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]]
+) -> None:
+    """A read of the links the process holds decides past its interval while the refresh
+    fails: the stored brief of an external binding is the one point read's answer, and
+    the request carries the note of the failed refresh."""
+    import time
+
+    wired(_Source())
+    _links_unread(monkeypatch)
+    monkeypatch.setattr(binding, "_OVERRIDES_AT", time.monotonic() - 3600.0)
+    degradations.begin()
+    repo = _Briefs()
+    served = await _read(repo, ORG, NS)
+    assert repo.reads == [(42, "m" * 40)] and builds == []
+    assert served == brief._Served(repo.payload, "precomputed")
+    assert degradations.current() == ["tracker: binding_overrides_unread (RuntimeError)"]
+
+
+async def test_a_process_with_an_unread_repository_registry_reads_no_stored_brief(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]]
+) -> None:
+    """The operator's map binds through the repository registry, so while it is unread
+    the store check answers Loom's store and asks no source: the stored brief stays unread
+    and one build is asked for."""
+    from server.code.domain.index import repos
+
+    src = wired(_Source())
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    degradations.begin()
+    assert await packs.tracker_on_loom_store(ORG, NS)
+    repo = _Briefs()
+    served = await _read(repo, ORG, NS)
+    assert repo.reads == [] and served == brief._Served(None, "missing")
+    assert builds == ONE_BUILD and degradations.current() == []
+    assert src.reads_loom_calls == 0
 
 
 @pytest.mark.parametrize("request_of", REFUSED)

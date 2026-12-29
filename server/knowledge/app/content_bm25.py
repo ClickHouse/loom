@@ -4,24 +4,30 @@
 A search scope's term statistics come from the cell's rollup
 (docs/architecture/content-shards.md#term-statistics) in one statement before the shard
 statements: the corpus rows of the scope's slices and the rows of the query's terms. A
-process keeps each scope's merged statistics with the stamp it read, the write times of the
-slices' corpus rows, and serves them for `knowledge_bm25_corpus_ttl_s` after that read,
-whatever the rollup wrote since: an entry is at most that much older than the rollup. A
-read that finds the same stamp adds its terms to the entry; one that finds another replaces
-it. The cache only spares reads: a miss reads the rollup. ClickHouse-only and Loom Lite
-never call this module: only content shards feed the rollup."""
+process keeps each scope's statistics, each term's merged over each namespace's slices,
+with the stamp it read, the write times of the slices' corpus rows, and serves them for
+`knowledge_bm25_corpus_ttl_s` after that read, whatever the rollup wrote since: an entry is
+at most that much older than the rollup. A read that finds the same stamp adds its terms to
+the entry while the entry stays within the cache's bound, and otherwise, or when it finds
+another stamp, replaces it; an entry past the bound alone is not kept. The cache only spares
+reads: a miss reads the rollup, and the misses of one scope and terms share that read while
+it is younger than the bound each names; it runs to its end and fills the entry even when
+every search waiting for it stopped, and counts on no search's scan slots. ClickHouse-only
+and Loom Lite never call this module: only content shards feed the rollup."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import bm25
+from server.core import background, bm25
 from server.core.content_directory import Entry
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import (
@@ -30,7 +36,6 @@ from server.knowledge.domain.content_postings import (
     ScopeStats,
     TermStats,
 )
-from server.knowledge.store import content_postings as store
 from server.knowledge.store import content_term_stats as rollup
 from server.settings import settings
 
@@ -47,14 +52,15 @@ class _Scope:
     stamp: frozenset[tuple[int, int, int]]
     chunks: int
     length: int
-    # Each term read, merged over the slices; None for one no slice holds.
-    terms: Mapping[int, TermStats | None]
+    # Each term read, by namespace, merged over the namespace's slices; empty for a term no
+    # slice holds.
+    terms: Mapping[int, Mapping[int, TermStats]]
 
 
 def _weight(entry: _Scope) -> int:
     """In units of about 150 bytes: a merged level takes one, a slice two, for its place in
     the key and in the stamp."""
-    terms = sum(1 + len(t.crossings) for t in entry.terms.values() if t is not None)
+    terms = sum(1 + len(s.crossings) for held in entry.terms.values() for s in held.values())
     return 1 + 2 * len(entry.stamp) + terms
 
 
@@ -70,6 +76,9 @@ _SCOPES: TtlCache[tuple[int, tuple[Slice, ...]], _Scope] = TtlCache(
     weigh=_weight,
     maxweight=_UNITS_KEPT,
 )
+# The rollup reads running, by (the cache's generation, org_id, the scope's slices, the
+# terms read). A read started before a clear fills nothing, so later misses start another.
+_READS: SingleFlight[tuple[int, int, tuple[Slice, ...], frozenset[int]], _Scope] = SingleFlight()
 
 
 def query_terms(text: str) -> list[int]:
@@ -89,7 +98,7 @@ def _read(
     """A scope's statistics from its rollup rows."""
     written: dict[Slice, int] = {}
     chunks = length = 0
-    by_term: dict[int, list[TermStats]] = {t: [] for t in terms}
+    by_term: dict[int, dict[int, list[TermStats]]] = {t: {} for t in terms}
     for r in rows:
         term = int(r["term"])
         if term == CORPUS_TERM:
@@ -97,17 +106,22 @@ def _read(
             chunks += max(int(r["chunks"]), 0)
             length += max(int(r["postings"]), 0)
         elif term in by_term:
-            by_term[term].append(postings.term_stats(r["chunks"], r["crossings"]))
+            stats = postings.term_stats(r["chunks"], r["crossings"])
+            by_term[term].setdefault(int(r["ns_id"]), []).append(stats)
     stamp = frozenset((ns, shard, written.get((ns, shard), 0)) for ns, shard in scope)
-    merged = {t: postings.merged(found) for t, found in by_term.items()}
+    merged = {
+        t: {ns: postings.merged(found) for ns, found in held.items()} for t, held in by_term.items()
+    }
     return _Scope(checked, stamp, chunks, length, merged)
 
 
-async def scope_stats(org_id: int, scope: Sequence[Slice], terms: Sequence[int]) -> ScopeStats:
-    """The statistics of the slices `scope` of org `org_id` for `terms`: the process's
-    entry while it is younger than `knowledge_bm25_corpus_ttl_s` and holds every term, and
-    otherwise one read of the rollup. The merge runs off the event loop: a whole org's
-    slices take it tens of milliseconds a term."""
+async def scope_stats(
+    org_id: int, scope: Sequence[Slice], terms: Sequence[int], *, max_age_s: float
+) -> ScopeStats:
+    """The statistics of the slices `scope` of org `org_id` for `terms`: the process's entry
+    while it is younger than `knowledge_bm25_corpus_ttl_s` and holds every term, and
+    otherwise one read of the rollup, shared with the other misses of the same scope and
+    terms while it runs and started less than `max_age_s` ago."""
     key = (org_id, tuple(sorted(set(scope))))
     terms = list(dict.fromkeys(t for t in terms if t != CORPUS_TERM))
     kept = _SCOPES.get(key)
@@ -115,48 +129,47 @@ async def scope_stats(org_id: int, scope: Sequence[Slice], terms: Sequence[int])
         kept is not None and time.monotonic() - kept.checked < settings.knowledge_bm25_corpus_ttl_s
     )
     if kept is None or not fresh or any(t not in kept.terms for t in terms):
-        started, generation = time.monotonic(), _SCOPES.generation
-        rows = await rollup.scope_rows(org_id, key[1], [CORPUS_TERM, *terms])
-        read = await asyncio.to_thread(_read, rows, key[1], terms, started)
-        if kept is not None and kept.stamp == read.stamp:
-            read = dataclasses.replace(read, terms={**kept.terms, **read.terms})
+        reading = (_SCOPES.generation, *key, frozenset(terms))
+        fill = functools.partial(_fill, key, terms)
+        kept = await _READS.run(
+            reading, fill, context=background.shared_load_context(), max_age_s=max_age_s
+        )
+    found = {t: held for t in terms if (held := kept.terms.get(t))}
+    return ScopeStats(kept.chunks, kept.length, found, tuple(sorted({ns for ns, _ in key[1]})))
+
+
+async def _fill(key: tuple[int, tuple[Slice, ...]], terms: Sequence[int]) -> _Scope:
+    """One read of the rollup for the scope `key` and `terms`, kept as its entry. The merge
+    runs off the event loop: a whole org's slices take it tens of milliseconds a term."""
+    started, generation = time.monotonic(), _SCOPES.generation
+    rows = await rollup.scope_rows(key[0], key[1], [CORPUS_TERM, *terms])
+    read = await asyncio.to_thread(_read, rows, key[1], terms, started)
+    kept = _SCOPES.get(key)
+    if kept is not None and kept.stamp == read.stamp:
+        both = dataclasses.replace(read, terms={**kept.terms, **read.terms})
+        # A whole org's entry weighs its namespaces times its terms: it stops growing at the
+        # cache's bound.
+        if _weight(both) <= _UNITS_KEPT:
+            read = both
+    if _weight(read) <= _UNITS_KEPT:
         _SCOPES.put(key, read, started=started, generation=generation)
-        kept = read
-    found = {t: s for t in terms if (s := kept.terms.get(t)) is not None}
-    return ScopeStats(kept.chunks, kept.length, found)
+    return read
 
 
-def lexical_plan(scope: ScopeStats, terms: Sequence[int], share: float | None) -> LexicalPlan:
-    """The leg's plan for a reader of `share` of the scope (None: not estimated)."""
+def lexical_plan(
+    scope: ScopeStats, terms: Sequence[int], shares: Mapping[int, float]
+) -> LexicalPlan:
+    """The leg's plan for a reader of `shares[ns]` of each namespace `ns` (missing: not
+    estimated)."""
     return postings.plan(
         scope,
         terms,
-        share,
+        shares,
         budget=settings.knowledge_content_lexical_postings_per_term,
         margin=settings.knowledge_content_lexical_read_margin,
         cap=settings.knowledge_content_lexical_df_share_cap,
         widen_below=settings.knowledge_content_lexical_widen_below_share,
         widen_max=settings.knowledge_content_lexical_widen_max,
-    )
-
-
-def leg_statement(
-    org_id: int,
-    ns_ids: Sequence[int],
-    plan: LexicalPlan,
-    readable: tuple[str, Mapping[str, Any]],
-) -> tuple[str, dict[str, Any]]:
-    """The leg's statement for one shard, the same plan on each: the scope's namespaces
-    `ns_ids` there, scored with the scope's statistics, the shard's best
-    `knowledge_content_lexical_candidates` kept."""
-    return store.leg_sql(
-        org_id,
-        ns_ids,
-        plan.reads,
-        plan.summed.idfs,
-        plan.summed.avgdl,
-        readable,
-        settings.knowledge_content_lexical_candidates,
     )
 
 
@@ -166,7 +179,6 @@ def reset_cache() -> None:
 
 __all__ = [
     "Slice",
-    "leg_statement",
     "lexical_plan",
     "query_terms",
     "reset_cache",

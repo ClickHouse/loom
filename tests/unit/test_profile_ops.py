@@ -362,3 +362,24 @@ def test_profile_set_refuses_the_delete_version_marker() -> None:
             value="v",
             source_trace="memory.delete_version:1",
         )
+
+
+def test_profile_render_takes_format_as_xml_or_markdown() -> None:
+    """Fails when `profile.render` takes another `format` than `xml` or `markdown`, when a
+    call that names none is read as another format than `xml`, when the refusal of another
+    format is not the one error of the input model at `format`, or when the op's JSON
+    schema does not list the two words."""
+    import pydantic
+
+    from server.memory.api.models_profile import ProfileRenderInput
+
+    scope = {"org": "org-a", "namespace": "a", "agent": "ci"}
+    assert ProfileRenderInput.model_validate(scope).format == "xml"
+    for word in ("xml", "markdown"):
+        assert ProfileRenderInput.model_validate({**scope, "format": word}).format == word
+    with pytest.raises(pydantic.ValidationError) as refused:
+        ProfileRenderInput.model_validate({**scope, "format": "doc://made-up/one"})
+    errors = [(error["loc"], error["type"]) for error in refused.value.errors()]
+    assert errors == [(("format",), "literal_error")]
+    listed = ProfileRenderInput.model_json_schema()["properties"]["format"]
+    assert listed["enum"] == ["xml", "markdown"] and listed["default"] == "xml"
