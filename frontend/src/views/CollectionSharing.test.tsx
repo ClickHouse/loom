@@ -68,7 +68,7 @@ describe("who can see a collection, in words", () => {
 
   it("says no one is named, without repeating it, when no grant names anyone", () => {
     expect(words([{ namespace: "col-a", rows: [] }])).toEqual({
-      who: "No one is named on it",
+      who: "No members listed",
       how: "",
       onlyYou: false,
     });
@@ -702,7 +702,15 @@ describe("the collection header", () => {
         "approval",
         async (dialog) => {
           fireEvent.click(within(dialog).getByRole("button", { name: /^Approve as/ }));
-          await waitFor(() => expect(api.approveGrant).toHaveBeenCalledWith(expect.anything(), "carol", "approve"));
+          await waitFor(() =>
+            expect(api.approveGrant).toHaveBeenCalledWith(
+              { org: "acme", namespace: "col-a" },
+              "carol",
+              "approve",
+              undefined,
+              {},
+            ),
+          );
         },
       ],
       [

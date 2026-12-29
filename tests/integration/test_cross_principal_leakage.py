@@ -29483,7 +29483,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
     monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
     scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf)
-    plan = content_bm25.lexical_plan(scope, terms, 1.0)
+    plan = content_bm25.lexical_plan(scope, terms, {a.ns_id: 1.0})
     assert plan.summed == after
     # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
     params: dict[str, Any] = {"org_id": a.org_id, "rg": [0]}

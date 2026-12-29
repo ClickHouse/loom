@@ -1167,6 +1167,23 @@ async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store
     assert fast_env.inserts == []
 
 
+@pytest.mark.asyncio
+async def test_two_asks_that_send_recent_turns_are_both_synthesized_and_store_nothing(
+    fast_env,
+) -> None:
+    """Two identical asks that send the same recent turns (`recent_messages`) each
+    retrieve and each make their LLM call, and neither stores a precedent: the turns are
+    part of the ask's key and of no stored window, so a delete by key would not find an
+    answer written from them. Fails when the second is served a stored answer or either
+    ask stores one."""
+    turns = [{"role": "user", "content": "we were talking about the teal room"}]
+    first = await _ask(recent_messages=turns)
+    second = await _ask(recent_messages=turns)
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
+
+
 def _record_hit(key: str = "ticket/7") -> Any:
     """A typed record's hit, as the record leg serves one its pool keeps."""
     from tests.unit.test_memory_ask import _hit

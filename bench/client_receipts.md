@@ -110,7 +110,14 @@ counts deliver no source. Check numbered definitions, related bodies and flow
 windows against the exact Git lines. Signatures and omitted lines alone earn
 no credit. A repeated line can be necessary for editing.
 
-An ordinary symbol or edit reply can omit the index head. In this localization
+For direct caller, callee and impact reads and for call, reachability and
+unused checks, a location alone delivers no source. A dynamic dispatch
+snippet counts only when it matches the entire Git line, including indentation.
+A flow can show this line outside its numbered windows. Its owner must match
+a definition or frontier entry at the pinned revision. A clipped snippet,
+an unrecognized graph reply or an ambiguous source scope leaves overlap unknown.
+
+An ordinary symbol, edit or graph reply can omit the index head. In this localization
 mode, `checkout_only` marks a comparison based on exact source text and
 coordinates in the pinned checkout. This checks overlap without certifying
 the index revision. A conflicting stamp still invalidates coverage. The
