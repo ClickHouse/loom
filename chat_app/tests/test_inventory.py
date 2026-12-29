@@ -396,6 +396,30 @@ def test_the_command_lines_read_as_written(entry: str, vars: dict[str, str], tex
     assert inventory.text(entry, vars) == text
 
 
+# The page of Loom where a person revokes a bot's reading as them.
+REVOKE_PLACE = "Settings → Connected accounts → Bots that read as you"
+CONSENT = "https://loom.example.com/consent?request=1"
+
+
+@pytest.mark.parametrize(
+    ("entry", "text"),
+    [
+        (
+            "consent_line",
+            "To include documents only you can open, let the app read as you here: "
+            f"{CONSENT}. The link works for a short time. The app reads as you only in "
+            f"this conversation, and you can revoke this in Loom under {REVOKE_PLACE}.",
+        ),
+        (
+            "renewal_line",
+            f"Your permission for the app to read as you ends soon. Renew it: {CONSENT}",
+        ),
+    ],
+)
+def test_the_consent_and_renewal_lines_read_as_written(entry: str, text: str) -> None:
+    assert inventory.text(entry, {"link": CONSENT}) == text
+
+
 IMAGE = """
 - id: drawn
   trigger: a test

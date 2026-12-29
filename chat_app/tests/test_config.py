@@ -78,6 +78,12 @@ def test_a_repeated_key_is_refused_by_its_path(tmp_path: Path, files: dict[str, 
         # Sent as a header: printable ASCII with no space at either end, as the SDK sends.
         ({"loom": {"namespace": "handbook "}}, "invalid_value", "loom.namespace"),
         ({"loom": {"namespaces": ["eng", "h\u00e9"]}}, "invalid_value", "loom.namespaces.1"),
+        # The capsule's directory: a relative one would follow the working directory.
+        (
+            {"loom": {"session_protection_dir": "run/session-protection"}},
+            "invalid_value",
+            "loom.session_protection_dir",
+        ),
     ],
 )
 def test_a_wrong_value_is_refused_by_its_code_and_path(
@@ -148,6 +154,8 @@ def test_identity_and_limits_load_with_their_defaults(
     assert cfg.ui.marks.limited == "hourglass"
     assert (cfg.threads.history_messages, cfg.threads.dm_message_cap) == (50, 50)
     assert (cfg.ui.late_reply_after_s, cfg.ui.edit_window_s) == (60, 240)
+    # The capsule lives in the chart's private emptyDir.
+    assert cfg.loom.session_protection_dir == Path("/run/chat-app/session-protection/v1")
     # Asking for the unmapped as the app needs no domain list.
     data = {**valid(files), "identity": {"unmapped": "service"}}
     assert load(write(tmp_path, data)).identity.email_domains == []

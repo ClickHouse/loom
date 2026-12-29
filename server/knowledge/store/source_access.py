@@ -24,11 +24,9 @@ from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
 from server.settings import settings
 
-# not a setting: the distinct lists one conversation's copies may hold mid-turn, and the
-# rows of its key range one read of them takes, past which the conversation's members
-# read as unknown
-CONVERSATION_LISTS_MAX = 2
-CONVERSATION_ROWS_MAX = 200_000
+# Past either bound a conversation's members read as unknown.
+CONVERSATION_LISTS_MAX = 2  # not a setting: the lists one conversation's copies hold mid-turn
+CONVERSATION_ROWS_MAX = 200_000  # not a setting: the rows of its key range one read takes
 
 # Content and arbitrary metadata are read only after admission, at the checked version.
 _METADATA = (
@@ -410,7 +408,8 @@ async def conversation_lists(
     None when they hold more than CONVERSATION_LISTS_MAX, or the conversation's key range
     more than CONVERSATION_ROWS_MAX rows, which ClickHouse refuses from the parts' index
     before it reads. One decision statement on the key's prefix, for the read-time check
-    of a binding's conversation: the list never leaves the private work it is read in."""
+    of a binding's conversation: the caller keeps the list's addresses in the process and
+    serves neither them nor the list."""
     if pg.enabled():
         return await _pg_conversation_lists(org, mirror, source_id, prefix)
     try:
