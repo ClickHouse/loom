@@ -67,7 +67,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import is_platform
+from server.core.principals import is_platform, subject_in
 from server.identity.api.models_delegation import (
     AdminConsent,
     AdminConsentListInput,
@@ -491,7 +491,7 @@ async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRe
     revoked = not found.revoked and await consent.revoke(
         input.org,
         consent.ConsentKey(found.bot, found.person, found.consent_id),
-        by=auth.subject if auth is not None else "-",
+        by=subject_in(auth, input.org) if auth is not None else "-",
         reason="delegation_revoked",
     )
     if revoked:
@@ -579,7 +579,9 @@ _GROUP_ADMIN = "an org admin of this org manages its group consents"
 def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
     """The org admin of `org` managing its group consents, on a token they use themselves:
     no bot reading as a person, no token another minted for them, no impersonation and no
-    service account. 403 otherwise. With auth off there is no caller to check."""
+    service account. 403 otherwise. With auth off there is no caller to check. Named as
+    they are in `org` (`subject_in`), so an operator from another org records its consents
+    as `platform:<subject>`, never as the member who shares its handle."""
     org_admin.one_org(org)
     if auth is None:
         if settings.auth_actually_required():
@@ -589,7 +591,7 @@ def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
         raise AuthInsufficientError(_IN_OWN_NAME, reason="person_required")
     if not authz.org_wide_admin(auth, org):
         raise AuthInsufficientError(_GROUP_ADMIN)
-    return auth.subject
+    return subject_in(auth, org)
 
 
 def _admin_consent(c: consent.Consent, view: org_view.OrgWideView | None) -> AdminConsent:

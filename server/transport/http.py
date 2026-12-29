@@ -1032,7 +1032,7 @@ async def _finish_success(
         namespace=identity["namespace"],
         # The ledger row's agent, read once the gate admitted the call.
         agent=ledger_identity(op.name, raw_body)["agent"],
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, identity["org"]),
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,

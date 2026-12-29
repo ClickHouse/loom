@@ -7,8 +7,9 @@ no grant and never reads as the operator, nor the operator as the member.
 The census fails on a grant or alias read passed a token's `.subject` straight, on an
 `actor_for` call fed one outside `server/core/principals.py`, on a
 `getattr(<token>, "subject")` not listed below with why it is no grant read and no actor,
-and on a call of `person_behind`, `token_person` or `reader_subject` not listed below with
-what its person is for."""
+and on a call of a person helper (`person_behind`, `token_person`, `reader_subject`,
+`signed_in_subject`, `live_accounts_subject`) not listed below with what its person is
+for."""
 
 from __future__ import annotations
 
@@ -95,6 +96,39 @@ def test_the_rows_an_operator_writes_in_another_org_name_it() -> None:
             assert provenance.writer_actor() == f"{PLATFORM}kim@example.com"
         with reach.bound(reach.for_token(OPERATOR, OPS)):
             assert provenance.writer_actor() == "human:kim@example.com"
+
+
+async def test_the_audit_rows_a_handler_writes_name_the_operator_in_another_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the audit row of a grant revoked under another spelling, or of a
+    `memory.delete_version` left deferred, names the member who shares an operator's
+    handle in another org; in its own org the operator is itself."""
+    from server.identity.app import grants
+    from server.memory.api.models_crud import MemoryDeleteVersionInput
+    from server.memory.app import handlers
+    from server.observability import audit
+
+    actors: list[tuple[str, str, str]] = []
+
+    async def emit(op: str, **kw: Any) -> None:
+        actors.append((op, kw["org"], kw["actor"]))
+
+    monkeypatch.setattr(audit, "emit", emit)
+    with acting_as(OPERATOR):
+        for org in (ORG, OPS):
+            await grants.audit_stored_row("grants.revoke", org, "team", "ada", named="Ada")
+            await handlers._audit_deferred(
+                MemoryDeleteVersionInput(
+                    org=org, namespace="team", agent="a", memory_key="k", version=1
+                )
+            )
+    assert actors == [
+        ("grants.revoke", ORG, AWAY),
+        ("memory.delete_version", ORG, AWAY),
+        ("grants.revoke", OPS, "kim@example.com"),
+        ("memory.delete_version", OPS, "kim@example.com"),
+    ]
 
 
 def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() -> None:
@@ -474,11 +508,20 @@ SUBJECT_GETATTRS: dict[str, tuple[int, str]] = {
 }
 # The person helpers. `person_behind` and `token_person` take the org, where an operator
 # from another org is its `platform:` spelling (`principals.in_org`, `subject_in`);
-# `reader_subject` takes none, and `reader_in` is its spelling in an org.
-PERSON_HELPERS = frozenset({"person_behind", "token_person", "reader_subject"})
+# `reader_subject`, `signed_in_subject` and `live_accounts_subject` take none, and
+# `reader_in` and `in_org` are their spelling in an org.
+PERSON_HELPERS = frozenset(
+    {
+        "person_behind",
+        "token_person",
+        "reader_subject",
+        "signed_in_subject",
+        "live_accounts_subject",
+    }
+)
 # Each call of a person helper under server/, by file and enclosing function, with how many
-# it holds and what the person it reads is for; for `reader_subject`, why the person needs
-# no spelling in an org.
+# it holds and what the person it reads is for; for a helper that takes no org, why the
+# person needs no spelling in one.
 PERSON_CALLS: dict[str, tuple[int, str]] = {
     "server/assistant/app/feedback.py::_person_of": (
         1,
@@ -490,8 +533,9 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "token's own org alone (`claims_org`)",
     ),
     "server/auth/context.py::principal_of": (
-        1,
-        "a claim of the token's principal-set digest, which a store keys by org too",
+        2,
+        "claims of the token's principal-set digest, which a store keys by org too: its "
+        "reader, and only whether it carries `live_accounts`",
     ),
     "server/auth/namespace_labels.py::_person_context": (
         1,
@@ -512,14 +556,12 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
     ),
     "server/auth/reader_identity.py::live_accounts_subject": (
         1,
-        "a personal token's creator, whose connected accounts are read in the token's own "
-        "org (`connected_accounts.reading_subject`)",
+        "the person `live_accounts_subject` gives, whose own calls are listed here",
     ),
     "server/auth/reader_identity.py::reader_in": (1, "spelled in the org by `in_org`"),
     "server/auth/reader_identity.py::signed_in_subject": (
         1,
-        "a sign-in session's person, whose connected accounts are driven in the session's "
-        "own org (`connected_accounts.own_subject`) and read by a live reach of that org",
+        "the person `signed_in_subject` gives, whose own calls are listed here",
     ),
     "server/code/app/call_identity.py::own_principals": (
         1,
@@ -541,10 +583,30 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         1,
         "a decision label's labeller; `folded_person` keeps a `platform:` spelling",
     ),
+    "server/knowledge/app/connected_accounts.py::own_subject": (
+        1,
+        "the person whose connected accounts the session drives, in the token's own org "
+        "(`_subject_in_standing` answers `auth.org`)",
+    ),
+    "server/knowledge/app/connected_accounts.py::reading_subject": (
+        1,
+        "the creator whose connected accounts a live read reads, in the token's own org "
+        "(`_subject_in_standing` answers `auth.org`)",
+    ),
     "server/knowledge/app/gaps.py::record_miss": (1, "a gap's asker"),
+    "server/knowledge/app/live_search.py::_refusal": (
+        2,
+        "only whether the token names a person; a live search serves the token's own org "
+        "alone (`auth.org != org` refuses)",
+    ),
     "server/knowledge/app/record_writes.py::person": (
         1,
         "the writer of a report, correction or removal request",
+    ),
+    "server/knowledge/app/source_access.py::_reader_reading_subject": (
+        1,
+        "only whether the token carries `live_accounts`; `reading_subject` answers its own "
+        "org, which must be the plan's",
     ),
     "server/knowledge/app/source_access.py::could_present": (
         1,
@@ -555,9 +617,14 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "only whether a person stands behind the writer",
     ),
     "server/live/app/broker.py::request_reach": (
+        3,
+        "whom a live leg checks a mirrored list for and reads connected accounts as; a live "
+        "reach serves the token's own org alone (`_classify`, `fresh.verify`)",
+    ),
+    "server/live/app/sources.py::handle_approve": (
         1,
-        "whom a live leg checks a mirrored list for; a live reach serves the token's own "
-        "org alone (`_classify`, `fresh.verify`)",
+        "the approver whose connected account a golden check reads in the source's org, "
+        "spelled there by `in_org`",
     ),
     "server/memory/app/labels.py::_person_writer": (
         1,
@@ -696,10 +763,11 @@ def test_every_getattr_of_a_tokens_subject_is_listed() -> None:
 
 
 def test_every_call_of_a_person_helper_is_listed() -> None:
-    """Fails on an unlisted call of `person_behind`, `token_person` or `reader_subject`, and
-    on a listed site that is gone or changed count: each is read for what its person is for
-    in the org it is passed, an operator's `platform:` spelling included. A new read of
-    `reader_subject` in an org takes `reader_in`, or says here why it need not."""
+    """Fails on an unlisted call of a person helper (`PERSON_HELPERS`), and on a listed site
+    that is gone or changed count: each is read for what its person is for in the org it is
+    passed, an operator's `platform:` spelling included. A new read in an org of a helper
+    that takes no org is spelled there (`reader_in`, `in_org`), or says here why it need
+    not."""
     _, _, found = _census()
     _assert_listed(found, PERSON_CALLS)
 

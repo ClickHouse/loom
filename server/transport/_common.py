@@ -23,6 +23,7 @@ from server.core.errors import (
 from server.core.leases import LeaseBusy
 from server.core.log_every import LogEvery
 from server.core.logging_config import log_value
+from server.core.principals import subject_in
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
@@ -41,13 +42,17 @@ log = logging.getLogger(__name__)
 ANONYMOUS_ACTOR = "anonymous"
 
 
-def op_audit_actor(auth: AuthInfo | None) -> str:
-    """The actor of an op's own audit row: the token's subject; with no token, the one
-    user of a single-user server only this machine reaches (`you`,
+def op_audit_actor(auth: AuthInfo | None, org: str) -> str:
+    """The actor of an op's own audit row in `org`: who the token is there (`subject_in`,
+    so an operator from another org is `platform:<subject>`, never the member who shares
+    its handle), its own subject on a row of no org (`-`); with no token, the one user of
+    a single-user server only this machine reaches (`you`,
     `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
     and copies name it; else `ANONYMOUS_ACTOR`."""
+    from server.core.naming import SENTINEL
+
     if auth is not None:
-        return auth.subject
+        return auth.subject if org == SENTINEL else subject_in(auth, org)
     return single_user_subject() or ANONYMOUS_ACTOR
 
 

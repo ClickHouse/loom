@@ -666,24 +666,27 @@ gave it, audited in the org.
   read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
   member and no publication request naming it (`run_reads.person_read_as`,
   `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`),
-  no consent of the member's to revoke or opt out of (`delegation.revoke`) and no namespace
-  to own (`own_namespace.caller_owns`). The person behind its token there
+  no consent of the member's to revoke or opt out of as the member (`delegation.revoke`), no
+  connected account of the member's for a live source's golden check (`live.source.approve`)
+  and no namespace to own (`own_namespace.caller_owns`). The person behind its token there
   (`own_namespace.person_behind`, `knowledge.people.token_person`, both of which take the
   org) is that subject too: its knowledge reports, corrections, gap misses and decision
   labels name it, never the member, and it keeps no private notes in that org, where no home
   is made for it (`private_notes.why_not`). The rows it writes, the sources it registers,
-  its attestations and locks, its read receipts and exposure ledger and its audit rows name
-  it as their actor or person. The self-service ops act as it (`namespace.resolve_subject`),
-  and an op that matches its caller against a subject a row names, such as a task's poster
-  or the subject that assigned a source, matches it, never the member
-  (`tasks.common._caller_subject`). It creates nothing there: the creator of a namespace, a
-  collection, a repository or a tracker source administers it, so `namespace.register` of a
-  new name, `namespace.restore`, `collection.create`, `code.repo.add` and
-  `tracker.source.add` refuse it before any write, and `code.repo.add` before it reads the
-  remote (`registration.refuse_platform_creator`). `tests/unit/test_subject_in_census.py`
-  fails on a grant read passed a token's subject straight, an `actor_for` call fed one
-  outside `server/core/principals.py`, and an unlisted `getattr(auth, "subject")` or call of
-  `person_behind`, `token_person` or `reader_subject`.
+  its attestations and locks, its read receipts and exposure ledger, the consents it ends or
+  sets there as an org-wide admin, and its audit rows, an op's own row on either transport
+  included (`transport._common.op_audit_actor`), name it as their actor or person. The
+  self-service ops act as it (`namespace.resolve_subject`), and an op that matches its
+  caller against a subject a row names, such as a task's poster or the subject that assigned
+  a source, matches it, never the member (`tasks.common._caller_subject`). It creates
+  nothing there: the creator of a namespace, a collection, a repository or a tracker source
+  administers it, so `namespace.register` of a new name, `namespace.restore`,
+  `collection.create`, `code.repo.add` and `tracker.source.add` refuse it before any write,
+  and `code.repo.add` before it reads the remote (`registration.refuse_platform_creator`).
+  `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
+  straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
+  `getattr(auth, "subject")` or call of a person helper (`person_behind`, `token_person`,
+  `reader_subject`, `signed_in_subject`, `live_accounts_subject`).
 
 **Why.** An org admin can see which operator reads which namespace and until when, and end
 it, from the org's own audit log and grant list. A member's grants are the member's: the

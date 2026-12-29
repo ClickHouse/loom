@@ -498,7 +498,7 @@ async def _success_response(
         # the connection's agent, whatever the op; on a connection with no defaults it
         # writes "-".
         agent=ledger_identity(op.name, arguments)["agent"] or "-",
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, rl_org or "-"),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=result_dict,

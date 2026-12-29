@@ -1058,7 +1058,7 @@ async def audit_stored_row(
         op,
         org=org,
         namespace=namespace,
-        actor=auth.subject if auth is not None and auth.subject else "anonymous",
+        actor=subject_in(auth, org) if auth is not None and auth.subject else "anonymous",
         subject=taken,
         request_id=request_id_var.get() or "",
     )
