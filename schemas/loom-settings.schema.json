@@ -7724,6 +7724,11 @@
           "type": "integer",
           "description": "Existing memories (fact rows only) an extraction in the compact-prompt tier (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an extraction eval); 0 lets it see the caller's full limit. A longer transcript sees none: shown the namespace's facts, the extractor links later details to them instead of writing them."
         },
+        "memory_extract_model": {
+          "default": "",
+          "type": "string",
+          "description": "Model for extracting facts from messages. \"\" uses llm_model."
+        },
         "memory_extract_observation_date_default": {
           "default": "request_time",
           "enum": [

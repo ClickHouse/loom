@@ -7343,6 +7343,8 @@ class ModelSettings(BaseModel):
     # reason is in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging
     # mid answer escalates to strong once.
     memory_ask_mid_model: str = ""
+    # Model for extracting facts from messages. "" uses llm_model.
+    memory_extract_model: str = ""
     # The durability check on a coding capture: one batched call per capture per
     # listed model (CSV) judges each fact durable or not, folds same-claim
     # paraphrases and replaced states, and names the facts a stored memory already

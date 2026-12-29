@@ -469,6 +469,9 @@ settings:
   # escalates to strong once. [restart]
   # memory_ask_mid_model: ""
 
+  # Model for extracting facts from messages. "" uses llm_model. [restart]
+  # memory_extract_model: ""
+
   # The durability check on a coding capture: one batched call per capture per listed
   # model (CSV) judges each fact durable or not, folds same-claim paraphrases and
   # replaced states, and names the facts a stored memory already states. A fact is
