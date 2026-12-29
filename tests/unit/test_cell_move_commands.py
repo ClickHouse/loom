@@ -27,15 +27,13 @@ from server.cli import cell_move_remove as remove
 from server.cli import cell_restore_moves as restore_moves
 from server.router import moves
 from server.settings import settings
-from tests.unit.cli_commands import command_words
+from tests.unit.cli_commands import CONTINUED, command_words
 from tests.unit.sql_strings import literals
 
 ROOT = Path(server.__file__).parent.parent
 _SPAN = re.compile(r"`([^`]+)`")
 # A code block, one in a list item included.
 _FENCE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1", re.MULTILINE | re.DOTALL)
-# The end of a code block's line that goes on with the next, as `page_text` joins it.
-_CONTINUED = re.compile(r"\\\n[ \t]*")
 _MOVE = ["loom", "cell", "move"]
 _WORD_CELL, _WORD_MOVE = re.compile(r"\bcell\b"), re.compile(r"\bmove\b")
 
@@ -43,7 +41,7 @@ _WORD_CELL, _WORD_MOVE = re.compile(r"\bcell\b"), re.compile(r"\bmove\b")
 _PARSER = argparse.ArgumentParser(prog="loom cell")
 _CELL = _PARSER.add_subparsers(dest="cmd", required=True)
 cell_move.add_move_parser(_CELL)
-_STEPS = set(
+_SUBCOMMANDS = set(
     next(
         a for a in _CELL.choices["move"]._actions if isinstance(a, argparse._SubParsersAction)
     ).choices
@@ -61,7 +59,7 @@ def _fault(words: list[str]) -> str:
     """Why `words`, a `loom cell move` command, is not one the move takes ('' when it is)."""
     rest = words[len(_MOVE) :]
     if not any(word.startswith("-") for word in rest):
-        return "" if rest == [] or (len(rest) == 1 and rest[0] in _STEPS) else "no subcommand"
+        return "" if rest == [] or (len(rest) == 1 and rest[0] in _SUBCOMMANDS) else "no subcommand"
     try:
         _parsed(words)
     except SystemExit:
@@ -161,14 +159,15 @@ def test_every_cell_move_command_on_a_docs_page_parses() -> None:
         # Each code block left as its line breaks, so every span keeps its line.
         prose = _FENCE.sub(lambda block: "\n" * block.group(0).count("\n"), text)
         for span in _SPAN.finditer(prose):
-            where = f"{name}:{_line(prose, span.start())}"
-            faults.extend(_faults(where, _commands(span.group(0))))
+            # Counting lines is slow on a long page, so only a command's span counts them.
+            if commands := _commands(span.group(0)):
+                faults.extend(_faults(f"{name}:{_line(prose, span.start())}", commands))
         for block in _FENCE.finditer(text):
             lines = block.group(0).splitlines()
             for n, line in enumerate(lines):
                 if line.strip().removeprefix("$ ").split()[:3] != _MOVE:
                     continue
-                command = _CONTINUED.sub("", "\n".join(lines[n:])).split("\n", 1)[0]
+                command = CONTINUED.sub("", "\n".join(lines[n:])).split("\n", 1)[0]
                 where = f"{name}:{_line(text, block.start()) + n}"
                 faults.extend(_faults(where, [command.strip().removeprefix("$ ")]))
     assert faults == []
