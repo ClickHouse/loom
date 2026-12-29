@@ -257,6 +257,11 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 # last part, or until the bound drops it: a write stored under a version below the one of
 # the three it would move (a write draws its version before its insert), and a delete that
 # writes no version (an erasure, the retention window).
+# The total a list counts again under a scope serving every per-item row its caller's check
+# admits (`_counts_noting_left_out`) is an entry too, under that scope's label scope and
+# the request's own two versions: a per-item row the request leaves out is a shadow row it
+# does not read, so one stored under a version below the whole shadow's newest moves no
+# part of that key, and the count of the rows left out stays short for the rest of the day.
 # The scopes and the filters are one digest in the key, so a key does not follow the filters
 # and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
