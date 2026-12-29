@@ -423,13 +423,13 @@ async def hybrid_search(
     `label`, which settles their shadows (`coverage_tally.labels_counted`), in a count of
     its own. Each count starts only when the ClickHouse pool has a free slot for each
     statement it sends at once (`_cut_slots`; one for the label scan), and the page waits
-    for each `coverage_tally.COUNT_WAIT_S` at most once it is read. A count not sent, or
-    one that fails or runs past that wait, which stops it, leaves the page and the other
-    counts served, is noted `knowledge: audience_uncounted` and marks the tally
-    (`coverage_tally.count_beside`). The namespaces of an assistant answer's cut
+    at most `coverage_tally.COUNT_WAIT_S` for each count once it is read. A count not
+    sent, or one that fails or runs past that wait, which stops it, leaves the page served
+    and the other counts standing, is noted `knowledge: audience_uncounted` and marks the
+    tally (`coverage_tally.count_beside`). The namespaces of an assistant answer's cut
     (`q.answer_cut`) are ranked beside the same way, in a count of their own kept apart
-    from the request's reply, whose chunks at or nearer than the page's last hit go to the
-    answer's cut alone (`_count_cut` with `carried`); that count, not sent, failed or
+    from the request's reply, whose chunks at or nearer than the page's last hit go to
+    the answer's cut alone (`_count_cut` with `carried`); that count, not sent, failed or
     stopped, notes and marks nothing.
     """
     # Imported here: the index read's module reads this one's query, hit and filters.
