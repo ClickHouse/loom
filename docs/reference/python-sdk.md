@@ -1033,6 +1033,11 @@ SDK's, which writes such numbers differently. The blocking twin is
   extra. The package
   [`pipecat-clickhouse-loom`](../../integrations/pipecat-clickhouse-loom/README.md)
   publishes those same classes.
+- `loom.integrations.semantic_kernel.loom_plugin(agent, user_id=..., code_namespace=...)`
+  is a Semantic Kernel `KernelPlugin` named `Loom`: the memory verbs, a document search,
+  and the code index tool when `code_namespace` is set. Pass it as `plugins` on a
+  `ChatCompletionAgent`, or add it with `kernel.add_plugin`. Install the
+  `[semantic-kernel]` extra.
 
 The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
 CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read

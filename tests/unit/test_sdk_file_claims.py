@@ -81,9 +81,7 @@ def _longer(query: str) -> str:
 
 
 # A named class or a strict pair of operations is recognized after a longer report too.
-_LONGER = [
-    _longer(q) for q in _REFUSED if "Ledger" in q or "stream length" in q or "form encoder" in q
-]
+_LONGER = [_longer(q) for q in _REFUSED if file_passages.actions(q)]
 
 
 @pytest.mark.parametrize("query", _REFUSED + _LONGER)
@@ -167,6 +165,10 @@ def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
         ("The receipts don't include the coupon.", False),
         ("The receipts do not show the coupon.", False),
         ("The answer does not need the wallet.", True),
+        ("The answers don't need the wallet.", True),
+        ("The results do not include the wallet.", True),
+        ("In all cases don't include the wallet.", True),
+        ("As you answer this do not open the wallet.", True),
         ("Don't include the receipt.", True),
         ("Do not open the receipt.", True),
         ("Never include the receipt.", True),
@@ -226,6 +228,33 @@ def test_a_copy_of_something_else_is_not_an_inherited_field() -> None:
     )
     assert file_passages.actions(query)
     assert not file_claims.claimed(_catalog(_GO), query, _terms)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which converter rejects null values after scaling the input to grams? Where does the "
+        "wallet record the total?",
+        "Which converter, after scaling the input to grams, rejects null values?",
+        "Which converter rejects null values before converting the weight to grams?",
+    ],
+)
+def test_a_guard_around_a_unit_conversion_is_claimed_in_any_order(question: str) -> None:
+    query = f"A coupon import fails on the first row of the batch. {question}"
+    assert file_claims.claimed(_catalog(_FILES), query, _terms)
+
+
+@pytest.mark.parametrize(
+    "marked",
+    [
+        "The @lru_cache decorator keeps",
+        "The @cached decorator keeps",
+        "A field marked with @once has",
+    ],
+)
+def test_a_decorator_in_lowercase_names_code(marked: str) -> None:
+    query = f"{marked} an old loyalty credit. {_VALIDATE}, and {_CREDIT}"
+    assert file_claims.claimed(_catalog(_FILES), query, _terms)
 
 
 @pytest.mark.parametrize("name", ["A", "I", "JSON", "CSV"])

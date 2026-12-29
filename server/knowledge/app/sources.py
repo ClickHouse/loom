@@ -3031,7 +3031,10 @@ async def handle_knowledge_source_inspect(
 
     plan = await _inspect_plan(input)
     with private_work() if plan.marked else contextlib.nullcontext():
-        src = await _source_or_404(input.org, input.namespace, input.name)
+        # The caller may have just updated the source: a replica behind that write would
+        # answer its previous mining switch (in the row) or options (in the controls, below).
+        with sequential_reads():
+            src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
         viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
@@ -3041,13 +3044,14 @@ async def handle_knowledge_source_inspect(
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
-        views, mining_raw = await _governed(
-            src.org,
-            src.namespace,
-            [src],
-            states if _inspect_reads_state(src, details) else None,
-            op="knowledge.source.inspect",
-        )
+        with sequential_reads():
+            views, mining_raw = await _governed(
+                src.org,
+                src.namespace,
+                [src],
+                states if _inspect_reads_state(src, details) else None,
+                op="knowledge.source.inspect",
+            )
         seen = await source_items_view.read(
             src.org,
             src.namespace,

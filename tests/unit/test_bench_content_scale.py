@@ -1,10 +1,12 @@
 """bench/content_scale.py and bench/content_scale_run.py: the plan of each rung, a hosted
-rung refused before anything is created, rung L refused on a generator its rig did not
-check, its results saved after each row and kept by a resumed run of the same draw, the
-vector-growth leg on small real and generated vectors, the judge's exit codes on merged
-results files, and rung L's share grants, truth chunks, result rows from stubbed searches,
-and its scheduled writer, the rate it reached and the process it runs in. No server and no
-spend."""
+rung refused before anything is created, rung L refused without a rig and on a generator
+its rig did not check, its results saved after each row and kept by a resumed run of the
+same draw, the vector-growth leg on small real and generated vectors, rung H1's results and
+points saved as it measures them, kept services dropped with their hours in the spend, the
+growth fit over every file's points, the judge's exit codes on merged results files and
+sections read whole, and rung L's share grants, truth chunks, result rows from stubbed
+searches, and its scheduled writer, the rate it reached and the process it runs in. No
+server and no spend."""
 
 from __future__ import annotations
 
@@ -20,11 +22,14 @@ import pytest
 
 from bench import content_scale as cli
 from bench import content_scale_corpus as corpus
+from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
+from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_run as run
+from server.core import pg
 from server.knowledge.domain.content_seal import doc_address
-from tests.unit.test_bench_content_scale_gates import passing_model, passing_results
+from tests.unit.test_bench_content_scale_gates import passing_h1, passing_model, passing_results
 
 
 def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
@@ -49,7 +54,8 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
     [
         ([], "name their endpoints"),
         (["--writer", "w:1", "--search", "s:1"], "the spend's approval"),
-        (["--writer", "w:1", "--search", "s:1", "--approve-spend"], "not in this harness yet"),
+        (["--writer", "w:1", "--search", "s:1", "--approve-spend"], "--cloud-org and --service"),
+        (["--rung", "H2", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "not in this"),
     ],
 )
 def test_a_hosted_rung_is_refused_before_anything_is_created(
@@ -59,11 +65,28 @@ def test_a_hosted_rung_is_refused_before_anything_is_created(
         raise AssertionError("a refused rung runs nothing")
 
     monkeypatch.setattr(run, "rung_l", no_run)
+    monkeypatch.setattr(hosted, "rung_h1", no_run)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     out = tmp_path / "h1.json"
 
-    assert cli.main(["run", "--rung", "H1", "--rig", "none", "--out", str(out), *extra]) == 2
+    assert cli.main(["run", "--rung", "H1", "--out", str(out), *extra]) == 2
 
     assert why in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_rung_l_is_refused_without_a_rig(tmp_path, capsys, monkeypatch) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+    out = tmp_path / "l.json"
+
+    assert cli.main(["run", "--out", str(out)]) == 2
+
+    assert "rung L draws its corpus from the generator a rig checked: --rig" in (
+        capsys.readouterr().err
+    )
     assert not out.exists()
 
 
@@ -193,6 +216,150 @@ def test_judge_merges_results_files_and_exits_on_the_rungs_verdict(tmp_path, mon
     assert cli.main(["judge", *paths, "--model", str(model)]) == 0
     assert cli.main(["judge", "--results", str(empty), "--model", str(model)]) == 1
     assert cli.main(["judge", *paths]) == 1  # no model: the lines it gives fail
+
+
+def test_rung_h1_saves_its_results_and_its_points_as_it_measures_them(
+    tmp_path, monkeypatch
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    records = np.zeros((2, 2, 3), dtype=np.float32)
+    out = tmp_path / "h1.json"
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps({"narrowest_draws": 40}))
+
+    async def rung_h1(args: Any, save: Any, keep: Any) -> dict[str, Any]:
+        assert hosted.model_of(args).narrowest_draws == 40
+        save({"rung": "H1", "loaded": {"documents": 10}})
+        assert json.loads(out.read_text())["loaded"] == {"documents": 10}
+        keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
+        results = {"rung": "H1", "spend": [{"what": "rung H1", "hours": 1.0, "dollars": 9.0}]}
+        save(results)
+        return results
+
+    monkeypatch.setattr(hosted, "rung_h1", rung_h1)
+    argv = [
+        *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
+        *("--texts", "c.jsonl", "--model", str(model)),
+    ]
+
+    assert cli.main(argv) == 0
+
+    assert json.loads(out.read_text())["spend"] == [
+        {"what": "rung H1", "hours": 1.0, "dollars": 9.0}
+    ]
+    [(point, meta)] = cli.load_points(tmp_path / "h1.npz")
+    assert (point.source, point.n, meta) == (
+        fits.SELF_HOSTED,
+        1e5,
+        {"rows": 99, "source": fits.SELF_HOSTED, "n": 1e5},
+    )
+    assert np.array_equal(point.records, records)
+
+
+def test_drop_stops_the_kept_services_and_adds_their_hours_to_the_spend(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    dropped: list[tuple[str, list[str]]] = []
+    left: list[str] = ["svc-s"]
+
+    async def drop_services(org: str, services: list[str]) -> list[str]:
+        dropped.append((org, list(services)))
+        return list(left)
+
+    monkeypatch.setattr(hosted, "drop_services", drop_services)
+    out = tmp_path / "h1.json"
+    kept = {"cloud_org": "o", "services": ["svc-w", "svc-s"], "hourly_usd": 9.0, "at": 0.0}
+    out.write_text(json.dumps({"rung": "H1", "spend": [{"hours": 1.0, "dollars": 9.0}]}))
+
+    assert cli.main(["drop", "--results", str(out)]) == 2
+    assert "the run kept no services" in capsys.readouterr().err
+
+    out.write_text(json.dumps({"rung": "H1", "spend": [], "kept": kept}))
+    assert cli.main(["drop", "--results", str(out)]) == 1
+    assert "drop them by hand: svc-s" in capsys.readouterr().err
+    found = json.loads(out.read_text())
+    assert found["kept"]["services"] == ["svc-s"]
+    assert [s["what"] for s in found["spend"]] == ["services kept for the rung's suites"]
+
+    left.clear()
+    assert cli.main(["drop", "--results", str(out)]) == 0
+    found = json.loads(out.read_text())
+    assert "kept" not in found and len(found["spend"]) == 2
+    assert dropped == [("o", ["svc-w", "svc-s"]), ("o", ["svc-s"])]
+
+
+def _points(source: str, sizes: tuple[float, ...], slope: float, rung: str) -> list[Any]:
+    """Points whose rows for recall 0.95 grow as n ** slope, each query alike."""
+    out = []
+    for n in sizes:
+        rows = 10 * n**slope
+        records = np.asarray([[[0.5, 1.0], [rows / 2, rows]]] * 6, dtype=np.float32)
+        meta: dict[str, Any] = {"rung": rung}
+        if rung != "rig":
+            meta["parts"] = int(n) % 7
+        out.append((fits.Point(source, n, records), meta))
+    return out
+
+
+def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_runs(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
+    checkpoints = (1e5, 1e6, 1e7, 1e8)
+    real = tmp_path / "real.npz"
+    generated = tmp_path / "generated.npz"
+    rig_points = tmp_path / "rig.npz"
+    cli.save_points(real, _points(fits.SELF_HOSTED, checkpoints, 0.5, "H1"))
+    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.52, "H1"))
+    cli.save_points(rig_points, _points(fits.GENERATOR, (1e6, 3e6, 8.6e6), 0.7, "rig"))
+    rig = tmp_path / "rig.json"
+    rig.write_text(json.dumps({"generator_check": [{"verdict": "pass"}]}))
+    out = tmp_path / "growth.json"
+
+    argv = [
+        *("growth", "--points", str(real), "--points", str(generated)),
+        *("--points", str(rig_points), "--rig", str(rig), "--out", str(out)),
+    ]
+    assert cli.main(argv) == 0
+
+    section = json.loads(out.read_text())["vector_growth"]
+    assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED, fits.GENERATOR}
+    assert section["generator_slope"]["verdict"] == "pass"
+    # Each hosted checkpoint's parts, recorded beside the slope; the rig's points have none.
+    assert section["parts"] == [
+        {"source": source, "n": n, "parts": int(n) % 7}
+        for source in sorted((fits.GENERATOR, fits.SELF_HOSTED))
+        for n in checkpoints
+    ]
+
+    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.7, "H1"))
+    assert cli.main([*argv[:-4], "--out", str(out)]) == 0
+    section = json.loads(out.read_text())["vector_growth"]
+    assert section["generator_slope"]["verdict"] == "fail"
+    assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED}  # no rig check
+    assert cli.main(["growth", "--points", str(real), "--out", str(out)]) == 0
+    assert "generator_slope" not in json.loads(out.read_text())["vector_growth"]
+
+
+def test_judge_reads_a_section_whole_from_its_own_file(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    results = passing_h1()
+    embedder = results.pop("embedder")
+    paths = {"results": tmp_path / "h1.json", "embedder": tmp_path / "cost.json"}
+    paths["results"].write_text(json.dumps(results))
+    paths["embedder"].write_text(json.dumps(embedder))
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(passing_model()))
+    argv = ["judge", "--rung", "H1", "--results", str(paths["results"]), "--model", str(model)]
+
+    assert cli.main(argv) == 1
+    assert cli.main([*argv, "--section", f"embedder={paths['embedder']}"]) == 0
+    assert "spend: recorded" in capsys.readouterr().out
 
 
 def test_merged_joins_list_sections_and_takes_the_last_of_any_other(tmp_path) -> None:

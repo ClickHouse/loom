@@ -124,8 +124,8 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
 # "Before converting the cart to an order" changes an object, not the unit of a value.
 _SCALED = re.compile(
     r"\b(?:before|after) (?:rescaling|scaling|conversion|converting)"
-    r"(?: (?:the |its )?(?:inputs?|values?|arguments?|it))?"
-    r"(?: (?:to|into) [a-z]+)?[\s,;]*(?:and )?[?.]*$",
+    r"(?:(?: (?:the |its )?(?:inputs?|values?|arguments?|it))?(?: (?:to|into) [a-z]+)?|"
+    r" (?:the |its )?[a-z]+ (?:to|into) [a-z]*(?:grams?|meters?|seconds?))(?= *(?:[,;?.]|and\b|$))",
     re.I,
 )
 

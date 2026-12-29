@@ -89,6 +89,7 @@ NOT_AUTOMATIC: dict[tuple[str, str], str] = {
     ("claude_memory", "AsyncLoomMemoryTool._text"): TOOL,
     ("claude_memory", "AsyncLoomMemoryTool._under"): TOOL,
     ("crewai", "LoomSearchCodeTool._run"): TOOL,
+    ("semantic_kernel", "_Searches.search_documents"): TOOL,
     ("haystack", "LoomDocumentStore._get"): (
         "a get of the store's own document by its URI: the SDK raises when a server a "
         "release behind leaves include_per_item of a knowledge.get unapplied"

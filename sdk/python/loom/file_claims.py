@@ -83,7 +83,7 @@ _Terms = Callable[[str], Iterator[bytes]]
 _WORD = re.compile(r"[A-Za-z_$][\w$]*", re.ASCII)
 _MARK = re.compile(
     r"(?<!\S)(?:((?:marked|annotated|decorated) (?:with|by)|decorator|annotation) )?"
-    r"@([A-Za-z_]\w*)",
+    r"@([A-Za-z_]\w*)( (?:decorator|annotation)\b)?",
     re.ASCII | re.I,
 )
 _SENTENCE = re.compile(r"(?:^|[.?!:] +)$")
@@ -208,7 +208,8 @@ def _names_target(catalog: FileCatalog, query: str) -> bool:
     """A named target asks about its own declaration, which a word match cannot check."""
     for mark in _MARK.finditer(query):
         # A lowercase word after "@" can be the handle of a person or a team.
-        if mark[1] or mark[2][0].isupper() or mark[2] in catalog._owners:
+        named = mark[1] or mark[3] or "_" in mark[2] or mark[2][0].isupper()
+        if named or mark[2] in catalog._owners:
             return True
     if pair := paired_locations(_questions(query)):
         # A class missing from the index cannot hand its question to another file.

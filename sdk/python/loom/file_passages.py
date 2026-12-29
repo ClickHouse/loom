@@ -147,12 +147,11 @@ _LIMITED = re.compile(
     r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b|"
     # "The record does not include a stamp" reports a result. It limits nothing.
     # The same words about the answer or the search itself do limit it.
-    r"\b(?:answer|repl(?:y|ies)|result|search) does(?: not|n['’]t) (?:open|search|check|include|"
-    r"want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
+    r"\b(?:answers?|repl(?:y|ies)|results?|search(?:es)?) do(?:es)?(?: not|n['’]t) "
+    r"(?:open|search|check|include|want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
     r"\b(?:make sure|be sure|ensure)\b[^.?!]* do(?:es)?(?: not|n['’]t) "
     r"(?:open|search|check|include|want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
-    r"(?:(?<!\bdoes )(?<!\bdid )(?<!s do )\b(?:not|never)|"
-    r"(?<!\bdoes)(?<!\bdid)(?<!s do)n['’]t) "
+    r"(?:(?<!\bdoes )(?<!\bdid )\b(?:not|never)|(?<!\bdoes)(?<!\bdid)n['’]t) "
     r"(?:open|search|check|include|want|need|show|list|"
     r"look|mention|consider|access|inspect|touch|use)\b",
     re.I,
@@ -180,19 +179,32 @@ _SEARCH_SCOPE = re.compile(
 )
 
 
+# "The receipts do not include a stamp" reports a result as "does not" does. The plural noun
+# opens its sentence, so "In all cases do not include it" stays a limit.
+_PLURAL_RESULT = re.compile(
+    r"(?:^|(?<=[.!?;] ))(?:the|my|our|some) (?:[a-z]+ )?"
+    r"(?!(?:answers|replies|results|searches) )[a-z]+s do(?: not|n['’]t) ",
+    re.I,
+)
+
+
+def _limited(context: str) -> bool:
+    return _LIMITED.search(_PLURAL_RESULT.sub("It does not ", context)) is not None
+
+
 def restricted_report(query: str) -> bool:
     """A live preview must honor the same explicit limits as local ranking."""
     asks = list(_ASK.finditer(query))
     if not asks:
         return False
     context = query[: asks[0].start(1)].strip()
-    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _LIMITED.search(context)))
+    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _limited(context)))
 
 
 def _observed(context: str) -> bool:
     if not context:
         return True
-    if len(context.split()) < 4 or _DIRECTIVE.search(context) or _LIMITED.search(context):
+    if len(context.split()) < 4 or _DIRECTIVE.search(context) or _limited(context):
         return False
     # Keep first-person symptom descriptions. An arbitrary gerund may
     # instead narrow the search ("without opening the second file").

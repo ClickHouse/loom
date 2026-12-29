@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_passages
 from loom.file_intent import LocationPair, paired_locations
 from loom.file_links import Link
 from loom.file_options import (
@@ -194,9 +195,9 @@ def requested(catalog: FileCatalog, query: str) -> bool:
         return False
     if _request(query):
         return True
-    if not (pair := paired_locations(query)):
+    if not (parts := file_passages.actions(query) or paired_locations(query)):
         return False
-    report, first, second = (part.lower() for part in pair)
+    report, first, second = (part.lower() for part in parts)
     return bool(_INHERITED.search(report) and _ATTACHED.search(first) and _COPIED.search(second))
 
 

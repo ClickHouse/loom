@@ -38,6 +38,7 @@ or needs another database, vector store or cache.
 | Agno                           | `LoomMemoryDb`                                  | Python, `loom.integrations.agno`                          | `BaseDb` user-memory methods                                             |
 | Langflow                       | Loom                                            | `integrations/langflow` custom component                  | Langflow `Component`                                                     |
 | DSPy                           | `LoomKnowledgeRetriever`, `LoomMemoryRetriever` | Python, `loom.integrations.dspy`                          | a retriever callable returning `dspy.Prediction`, `dspy.Tool`            |
+| Semantic Kernel                | `loom_plugin`                                   | Python, `loom.integrations.semantic_kernel`               | `KernelPlugin` of `kernel_function` tools                                |
 
 A bot's write that declares nothing after its run read nothing in Loom is refused 422
 `derivation_required` ([labels](../../architecture/labels.md#writer-rules)). An adapter
@@ -1988,6 +1989,69 @@ fleet support or initialize a capsule during restore.
 | `top_k`                      | 5        | memories per turn, from 1 to 500                                                                                                                                                            |
 | `honour_abstain`             | `True`   | leave out memories below Loom's floor; nothing when Loom abstains                                                                                                                           |
 | `defer`                      | `True`   | queue the extraction on the server instead of waiting                                                                                                                                       |
+
+## Semantic Kernel
+
+Semantic Kernel gives an agent tools through a kernel plugin. `loom_plugin` returns
+ClickHouse Loom's memory verbs, document search and, with `code_namespace`, the code
+index as a `KernelPlugin` named `Loom`. Install with
+`pip install 'clickhouse-loom[semantic-kernel]'`.
+
+Semantic Kernel's vector store keeps records the caller writes and searches them by a
+vector the caller computed. ClickHouse Loom embeds on the server and answers memory,
+documents and the code index through its own operations, so the adapter is the plugin
+the agent calls as tools.
+
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace. `code_namespace` is
+the namespace of the indexed repository. Await `recall_seat` with your configured chat
+completion service and the authenticated user's ID. The example offers recall, document
+search and the code index. It does not give the model a memory write tool.
+
+```python
+from semantic_kernel.agents import ChatCompletionAgent
+from semantic_kernel.connectors.ai.chat_completion_client_base import (
+    ChatCompletionClientBase,
+)
+
+from loom import Agent
+from loom.integrations.semantic_kernel import loom_plugin
+
+
+async def recall_seat(service: ChatCompletionClientBase, user_id: str) -> str:
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
+        raise ValueError("Recall needs an authenticated user ID")
+
+    async with Agent(org="acme", namespace="support") as loom_agent:
+        plugin = loom_plugin(
+            loom_agent,
+            user_id=user_id,
+            code_namespace="repo",
+            only=["loom_recall", "loom_search_documents", "loom_code_lookup"],
+        )
+        assistant = ChatCompletionAgent(
+            service=service,
+            name="helper",
+            instructions=(
+                "Search memory and documents before answering, and look up "
+                "indexed code before describing how it behaves."
+            ),
+            plugins=[plugin],
+        )
+        response = await assistant.get_response("Which seat do I usually choose?")
+        return response.message.content
+```
+
+The plugin's functions are `loom_recall`, `loom_search_documents` and `loom_code_lookup`.
+Semantic Kernel calls them by the fully qualified names `Loom-loom_recall`,
+`Loom-loom_search_documents` and `Loom-loom_code_lookup`. The same plugin can be added
+to a kernel with `kernel.add_plugin(plugin)` and invoked with
+`await kernel.invoke(plugin["loom_recall"], query="seat preference")`.
+
+`user_id`, `session_id` and `run_id` bind every call to one scope. `only=[...]` keeps a
+subset. `max_result_chars` (8,000 by default) caps what a call returns. Omit
+`code_namespace` when the agent does not need the code index. A `SyncAgent` is refused,
+because the functions await the agent.
 
 ## Langflow
 
