@@ -690,6 +690,10 @@ def test_missing_path_boundaries_do_not_depend_on_frontier_choice(capture: Captu
         (70, 20, False),
         (50, 0, False),
         (35, 1, False),
+        (50.5, 0.25, False),
+        (70.5, 20.25, False),
+        (70.5, 19.99, True),
+        (49.5, 75, False),
     ],
 )
 def test_replay_honors_both_walk_deadlines(
@@ -704,8 +708,9 @@ def test_replay_honors_both_walk_deadlines(
     capture.latency_ms = capture.search_ms + available
     capture.graph_ms = read
     row = evaluate(capture, arm, 400)
-    assert row["graph_attempted"]
-    assert row["recorded_ms"] == capture.search_ms + read
+    attempted = int(available) > 50
+    assert row["graph_attempted"] is attempted
+    assert row["recorded_ms"] == capture.search_ms + (read if attempted else 0)
     assert row["graph_used"] is fits
     assert bool(row.get("deadline")) is not fits
     if not fits:
@@ -750,3 +755,30 @@ def test_local_setup_reduces_the_time_left_for_the_walk(
     capture.graph_ms = 15
     row = evaluate(capture, "connections", 400)
     assert row["deadline"] and not row["graph_used"] and row["ids"] == capture.ranked
+
+
+@pytest.mark.parametrize("read_ms", [72, 95])
+def test_timed_out_walk_renders_the_search_order_once(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch, read_ms: int
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+    original = code_graph_replay.pack
+    renders = []
+
+    def slow(
+        nodes: dict[str, Definition], order: list[str], budget: int
+    ) -> tuple[list[dict[str, object]], int]:
+        clock.advance(0.012)
+        renders.append(order)
+        return original(nodes, order, budget)
+
+    monkeypatch.setattr(code_graph_replay, "pack", slow)
+    capture.latency_ms = 200
+    capture.search_ms = 120
+    capture.graph_ms = read_ms
+    row = evaluate(capture, "connections", 400)
+    assert row["graph_attempted"] and not row["graph_used"]
+    assert row["deadline"] and row["recorded_ms"] == 120 + read_ms
+    assert row["replay_ms"] == pytest.approx(12)
+    assert renders == [capture.ranked]

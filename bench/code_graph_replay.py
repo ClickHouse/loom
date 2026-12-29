@@ -23,7 +23,8 @@ Use kind delivered only for confirmed client-visible lines. The collector must f
 input by the current grant and stamp the scope accordingly. Predictions contain identifiers
 and paths, so keep them with the capture. Times combine recorded reads and local replay.
 The graph walk uses the live time cap and page reserve. A walk that misses either
-limit keeps the search order. Each attempt still counts its full recorded read time.
+limit keeps the search order. Charge the full recorded read time for each attempted walk.
+A walk with no time left never starts a read.
 """
 
 from __future__ import annotations
@@ -206,11 +207,11 @@ def rank(
     exact = {u for u in base if nodes[u].exact}
     helpers = []
     walk_started = perf_counter()
-    allowed = connectivity.walk_budget_ms(
-        c.latency_ms - c.search_ms - 1000 * (walk_started - started)
-    )
+    # Budget.left_ms gives live ranking whole milliseconds.
+    remaining = c.latency_ms - c.search_ms - 1000 * (walk_started - started)
+    allowed = connectivity.walk_budget_ms(max(0, int(remaining)))
     if arm != "baseline_delivery" and len({nodes[u].concept for u in base} - {""}) >= 2:
-        info["graph_attempted"] = True
+        info["graph_attempted"] = allowed > 0
         if c.graph_ms >= allowed:
             return base, info | dict(partial=True, deadline=True)
         walk_inputs = _search_graph(c, base)
@@ -309,8 +310,11 @@ def evaluate(c: Capture, arm: str, budget: int) -> Row:
     elapsed = 1000 * (perf_counter() - started)
     if recorded + elapsed > c.latency_ms:
         info.update(partial=True, deadline=True, graph_used=False, discounted=0)
-        kept, spent = pack(nodes, base, budget) if c.search_ms <= c.latency_ms else ([], 0)
-        elapsed = 1000 * (perf_counter() - started)
+        if c.search_ms > c.latency_ms:
+            kept, spent = [], 0
+        elif order != base:
+            kept, spent = pack(nodes, base, budget)
+            elapsed = 1000 * (perf_counter() - started)
     return dict(
         id=c.id,
         language=c.language,

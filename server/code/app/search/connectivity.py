@@ -718,7 +718,7 @@ async def _stable_walk(repo: CodeRepo, org: str, ns: str, build: _Build) -> _Ord
     return order
 
 
-def walk_budget_ms(remaining_ms: float | None) -> float:
+def walk_budget_ms(remaining_ms: int | None) -> float:
     """Time for graph ranking after leaving room to render the search page."""
     limit = _MAX_SECONDS * 1000
     if remaining_ms is None:
