@@ -34,10 +34,10 @@ from server.knowledge.domain.source_contract import Terms, tighter_terms
 # The migration whose build reads mail sources: no mail field is taken until every live
 # process runs it, so an older build never holds a mail source it would sync unguarded.
 MAIL_SOURCES_MIGRATION: Final = 437
-# schemas/migrations/521_mail_terms_gate.sql: the sender fields and the terms field
+# schemas/migrations/522_mail_terms_gate.sql: the sender fields and the terms field
 # `outside_bodies` are taken, and the member report checked, only once every live process
 # runs it.
-MAIL_TERMS_MIGRATION: Final = 521
+MAIL_TERMS_MIGRATION: Final = 522
 SHAPE: Final = "email_thread"
 # How a mail source treats a sender outside the org's verified domains: as any sender,
 # with no body stored, or left out.
