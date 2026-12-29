@@ -541,7 +541,8 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
 
 # --- the Postgres-mode mutation inventory --------------------------------------------------
 
-# A ClickHouse UPDATE whose table is a conversation table or a variable.
+# A ClickHouse UPDATE whose table is a conversation table or the variable `table`, or a
+# text handed over as `mutation=`.
 _UPDATE = re.compile(
     r"ALTER\s+TABLE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+UPDATE\b"
     r"|\bUPDATE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+SET\b"
@@ -660,8 +661,9 @@ def _other_tables_joined(source: str) -> str:
 
 def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
     """A literal that follows `ALTER TABLE` and another table of `loom`, over a line end
-    or a comment, is no mutation's text of its own. One that follows a conversation
-    table, a table in a replacement field or a comma stays a mutation's text."""
+    or a comment, is no mutation's text of its own. One that follows either conversation
+    table, a table in a replacement field, a table whose name ends in a replacement
+    field, or a comma stays a mutation's text."""
     source = (
         "run(\n"
         '    "ALTER TABLE loom.blacklist "  # the table\n'
@@ -669,10 +671,14 @@ def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
         "    'WHERE a = 1',\n"
         '    "ALTER TABLE loom.conversations "  # the turns\n'
         '    "UPDATE is_saved = 0",\n'
+        '    "ALTER TABLE loom.conversation_embeddings "\n'
+        '    "UPDATE vector = 0",\n'
         '    f"ALTER TABLE {name} " \\\n'
         '    "UPDATE saved_at = 0",\n'
         '    f"ALTER TABLE loom.{name} "\n'
         '    "UPDATE user_id = 0",\n'
+        '    f"ALTER TABLE loom.conversation{rest}"\n'
+        '    "UPDATE kind = 0",\n'
         "    f'''ALTER TABLE loom.tasks''' 'UPDATE answer = 0',\n"
         '    "UPDATE b = 2",\n'
         ")\n"
@@ -685,10 +691,14 @@ def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
         "    'WHERE a = 1',\n"
         '    "ALTER TABLE loom.conversations "  # the turns\n'
         '    "UPDATE is_saved = 0",\n'
+        '    "ALTER TABLE loom.conversation_embeddings "\n'
+        '    "UPDATE vector = 0",\n'
         '    f"ALTER TABLE {name} " \\\n'
         '    "UPDATE saved_at = 0",\n'
         '    f"ALTER TABLE loom.{name} "\n'
         '    "UPDATE user_id = 0",\n'
+        '    f"ALTER TABLE loom.conversation{rest}"\n'
+        '    "UPDATE kind = 0",\n'
         "    f'''ALTER TABLE loom.tasks UPDATE answer = 0',\n"
         '    "UPDATE b = 2",\n'
         ")\n"
@@ -696,8 +706,10 @@ def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
     assert len(text.splitlines()) == len(source.splitlines())
     assert _MUTATION_TEXT.findall(text) == [
         '"UPDATE is_saved =',
+        '"UPDATE vector =',
         '"UPDATE saved_at =',
         '"UPDATE user_id =',
+        '"UPDATE kind =',
         '"UPDATE b =',
     ]
     assert not _UPDATE.search(text)
@@ -714,7 +726,10 @@ def _update_senders() -> set[str]:
     server/erasure/store/steps_memory.py); a constant imported from another module; in a
     class method, a constant's name, or a mutation's text that no `mutation=` precedes; a
     mutation's text whose first column is interpolated, unless `mutation=` precedes it;
-    and a statement written as one text whose table is a variable not named `table`."""
+    a statement written as one text whose table is a variable not named `table`; a
+    conversation statement split anywhere but right before its `UPDATE` (after `ALTER
+    TABLE`, inside the table's name, or between the table and `SET`); and a mutation's
+    text in single quotes."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         source = path.read_text()
