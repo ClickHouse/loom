@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from server.core.ch_names import database
@@ -111,15 +111,17 @@ def statement(table: str, changes: list[str]) -> str:
     return f"ALTER TABLE {table} {', '.join(f'({c})' for c in changes)}"
 
 
+def lacking(rows: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
+    """What each table (`loom.<name>`) of `KEEPING_SQL`'s `rows` that still removes empty
+    parts, or has another setting after this one, is to change."""
+    changes = {f"loom.{name}": _changes(_settings(full), _KEEPING) for name, full in rows}
+    return {table: c for table, c in changes.items() if c}
+
+
 def pending(ch: Any) -> list[str]:
-    """The `ALTER` of each replicated table of `TABLES` that still removes empty parts, or
-    has another setting after this one."""
+    """The `ALTER` of each table that is `lacking`."""
     rows = ch.query(KEEPING_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
-    return [
-        statement(f"loom.{name}", changes)
-        for name, full in rows
-        if (changes := _changes(_settings(str(full)), _KEEPING))
-    ]
+    return [statement(table, c) for table, c in lacking(rows).items()]
 
 
 def apply(ch: Any, alter_settings: Callable[[str], dict[str, int]], *, dry: bool = False) -> int:

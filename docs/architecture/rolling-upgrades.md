@@ -26808,9 +26808,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`server/core/schema/quorum_parts.py`). N-1 runs no such step and reads and writes the
       tables as before. A rollback leaves the setting, which N-1 serves with and which needs
       no step. N restores a backup taken with or without the setting. `RESTORE` under N-1
-      refuses one taken with it, which N restores. `tests/unit/test_quorum_parts.py` and
-      `tests/integration/test_quorum_parts_replicas.py` check N's side; the mixed-version
-      gate does not check this rule.
+      refuses one taken with it. `tests/unit/test_quorum_parts.py` and
+      `tests/integration/test_quorum_parts_replicas.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
