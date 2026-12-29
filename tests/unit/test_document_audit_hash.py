@@ -80,6 +80,8 @@ def test_the_keyed_hash_binds_the_org_and_the_namespace() -> None:
 def test_a_rotated_root_secret_gives_every_address_another_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when the keyed hash of an address stays the same after the root secret
+    changes: the key is then not derived from the secret."""
     before = removal_audit.address_hmac(ORG, NS, ADDRESS)
     monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-rotated")
     assert removal_audit.address_hmac(ORG, NS, ADDRESS) != before

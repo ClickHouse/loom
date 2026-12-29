@@ -713,8 +713,9 @@ names ([the mirror](../../architecture/document-sources.md#the-mirror)), so no o
 with `namespace` set to the namespace named and `mirror: true`, never with the mirror's
 name. Every row carries `mirror`, `false` on the namespace's own, unless a `fields`
 projection leaves it out; a call that sends `mirror_purges` keeps it whatever the
-projection. Those rows say which documents an erasure purged in a mirror, by the sha256
-of each address and the erasure's id as `pass_id`. Any other caller, and every caller
+projection. Those rows say which documents an erasure purged in a mirror, each by a hash
+of its address keyed by the root secret and bound to the mirror's namespace
+(`address_hmac`), with the erasure's id as `pass_id`. Any other caller, and every caller
 with auth off, is refused the field with the same 403 whatever the namespace, and a call
 that names no namespace is refused with 422 `mirror_purges_without_namespace`. A server
 that does not know the field answers the namespace's rows alone and names

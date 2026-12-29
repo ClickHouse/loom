@@ -54,10 +54,11 @@ def address_hmac(org: str, namespace: str, source_uri: str) -> str:
     server hash an address they choose and read the value back, so the value binds the
     scope the row is read in, the org and the namespace the row is filed under: a guess
     hashed in one namespace matches no row of another, and none of another org. A rotated
-    root secret, or an absorb under another org name, gives every address another value,
-    so a check matches no keyed row written before it."""
-    scoped = json.dumps([org, namespace, source_uri], separators=(",", ":"), ensure_ascii=False)
-    return audit.keyed(DOCUMENT_AUDIT_LABEL, scoped)
+    root secret gives every address another value, so a check matches no keyed row written
+    before it. An absorb from another installation copies the team's rows as stored, keyed
+    under the team's root secret (and its org name, under `--as-org`), so no check here
+    matches them: the team runs the checks it needs on its own deployment first."""
+    return _scoped_hmac(DOCUMENT_AUDIT_LABEL, org, namespace, source_uri)
 
 
 def requester_hmac(org: str, namespace: str, address: str) -> str:
@@ -72,8 +73,14 @@ def requester_hmac(org: str, namespace: str, address: str) -> str:
     and a namespace admin, by a `knowledge.source.set_rules` dry run, each writing a row
     that names them. A guess hashed in one namespace matches no row of another, so one
     requester's rows in two namespaces hold two values."""
-    scoped = json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)
-    return audit.keyed(REQUESTER_AUDIT_LABEL, scoped)
+    return _scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
+
+
+def _scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
+    """The hex HMAC-SHA-256 of the compact JSON `[org, namespace, value]` under the key
+    `audit.keyed` derives from the root secret and `label`."""
+    scoped = json.dumps([org, namespace, value], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(label, scoped)
 
 
 def audit_requester(org: str, namespace: str, given: str) -> dict[str, Any]:

@@ -59,8 +59,8 @@ class AuditListInput(ReplyResume):
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
     fields: list[str] | None = Field(default=None, fail_fast=True)
-    # The server answers the keyed hash of each address it names
-    # (`removal_audit.address_hmac`), so the ledger keeps nothing of it.
+    # Hidden from the ledger: its digest would be an unkeyed hash of the address, which
+    # audit rows hold only keyed (`removal_audit.address_hmac`).
     document: Annotated[str | None, LEDGER_HIDDEN] = Field(
         None,
         min_length=1,

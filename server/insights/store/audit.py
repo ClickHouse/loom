@@ -101,8 +101,8 @@ def _ts_sql(ts: datetime) -> str:
 # `released_hmacs`, a sync's listed retirement and the delete a released hold lets run in
 # `address_hmacs`. The same rows an earlier build wrote name it by the sha256 of the
 # address in `address_sha256`, `address_sha256s` or `released_sha256s`. A person's
-# deletes, moves and restores, and a sync retirement written before the hash lists, name
-# the address itself in `source_uri` or `source_uris`.
+# deletes, moves and restores, and a sync's retirement of one document
+# (`source_sync.retire`), name the address itself in `source_uri` or `source_uris`.
 DOCUMENT_EVENTS = (
     "knowledge.delete",
     "knowledge.bulk_delete",

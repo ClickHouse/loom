@@ -285,7 +285,6 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
     the requester sent (`audit_requester`), and the keyed hash (`address_hmac`) of each
     address excluded or let back in (what a document check matches), never an address, an
     unkeyed hash of one, an upstream id or a title. The caller is the row's actor."""
-    org, namespace = input.org, input.namespace
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -296,8 +295,12 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
         "remove": len(set(input.remove)),
         "excluded": response["excluded"],
         "retired": len(response["retired"]),
-        "address_hmacs": sorted(address_hmac(org, namespace, a) for a in set(input.add)),
-        "released_hmacs": sorted(address_hmac(org, namespace, a) for a in set(input.remove)),
+        "address_hmacs": sorted(
+            address_hmac(input.org, input.namespace, a) for a in set(input.add)
+        ),
+        "released_hmacs": sorted(
+            address_hmac(input.org, input.namespace, a) for a in set(input.remove)
+        ),
     }
 
 

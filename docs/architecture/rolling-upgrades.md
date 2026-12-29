@@ -27705,8 +27705,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 does not find N's rows. N-1's dashboard and `loom audit document` read only the
       sha256 fields and ignore `document_hmacs`: on N's rows a day's check draws no group, a
       purge row takes no source, and an exclusion row that let the document back in reads as
-      its exclusion. Both builds share the root secret; a rotation of it, or an absorb under
-      another org name, leaves the keyed rows written before it unmatched by a check. N also
+      its exclusion. Both builds share the root secret; a rotation of it leaves the keyed
+      rows written before it unmatched by a check. So does an absorb from another
+      installation, which copies the team's rows as stored, keyed under the team's root
+      secret: the team runs the document checks it needs on its own deployment before the
+      absorb, and N's absorb plan says so. N also
       marks the `add` and `remove` of `knowledge.source.exclude` and the `document` of
       `audit.list` `LEDGER_HIDDEN`, as rule 712 marks its fields, so the `args` of N's
       ledger row of such a call and their digest keep none of them, and those of an

@@ -2095,19 +2095,22 @@ are not held: those that quote the person go at once, even from a held document.
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
 purge leaves a `knowledge.document.purged` audit row naming the document by
-`address_hmac`, a hash of its address keyed by the root secret, with `purge_cause` and
-`pass_id`, the erasure id; a row with `older_versions: true` purged the versions below a
-head that stays. Read them with `audit.list` naming each namespace, `event_type` set to
-`knowledge.document.purged`, and match an address you hold by giving it as `document`,
-which hashes it on the server; an operator who holds the root secret computes the same
-value offline ([audit rows and pass
-ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A row an earlier
-build wrote holds the address's sha256 (`address_sha256`) instead. The documents of an
-included mirror line live only in the mirror, so the namespace's rows do not name them: a
-platform admin adds `mirror_purges: true`, which answers the mirror's purge rows under the
-namespace with `mirror: true`, and with `document` also hashes the address in each of
-those mirrors
-([reading the trail](../observability/audit.md#reading-the-trail)).
+`address_hmac`, a hash of its address keyed by the root secret and bound to the row's org
+and namespace, with `purge_cause` and `pass_id`, the erasure id; a row with
+`older_versions: true` purged the versions below a head that stays. To learn which of the
+documents a backup holds were purged, check each address with one `audit.list` call: name
+the namespace, set `event_type` to `knowledge.document.purged` and give the address as
+`document`, which hashes it on the server. An operator who holds the root secret computes
+the same value offline, the HMAC of `[org, namespace, address]` ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A join on the
+sha256 of each address finds only the rows an earlier build wrote, which hold it as
+`address_sha256`. The documents of an included mirror line live only in the mirror, so the
+namespace's rows do not name them: a platform admin adds `mirror_purges: true`, which
+answers the mirror's purge rows under the namespace with `mirror: true`, and with
+`document` also hashes the address in each of those mirrors
+([reading the trail](../observability/audit.md#reading-the-trail)). A mirror's row is
+keyed with the mirror's reserved name, which no answer gives, so check those documents
+with `document` rather than offline.
 
 In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
 user-erasure sentence, as `erasure.list` serves it in `user_erasure_sentence`, in its
@@ -2370,9 +2373,12 @@ store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reade
 digest when the source has one. A source's retirement of a document its store no longer
 lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
 and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
-`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
-an upstream id, and no row holds a hash a reader can compute from a guessed address, so
-the trail outlives the document without keeping what was removed.
+`privacy_exclusion`, `source_removed` or `revocation`. No removal, deferral or purge row,
+and no retirement row that lists its documents (`address_hmacs`), holds a title, an
+address, an upstream id or a hash a reader can compute from a guessed address, so the
+trail outlives the document without keeping what was removed. A sync's retirement of one
+document outside a mirror is the exception: its `knowledge.delete` row names the address
+in `source_uri`, as a person's delete does.
 
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its

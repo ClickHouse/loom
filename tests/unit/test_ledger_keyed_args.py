@@ -285,6 +285,7 @@ _KEYED_HASHES = frozenset(
         "server.observability.audit.keyed",
         "server.knowledge.app.suites.keyed_hash",
         "server.knowledge.app.crawl_sources.audit_hash",
+        "server.knowledge.app.removal_audit._scoped_hmac",
     }
 )
 # Each function that calls one of `_KEYED_HASHES`: the arguments, as (op, field), whose
@@ -309,6 +310,8 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.exclude", "requester"),
         ("knowledge.source.set_rules", "add"),
     ],
+    "server.knowledge.app.removal_audit:_scoped_hmac": "the hash `address_hmac` and "
+    "`requester_hmac` share, whose callers this list names",
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [
         ("knowledge.suites.add_draft", "case")
@@ -392,11 +395,11 @@ def _keyed_hash_callers() -> Iterator[str]:
 
 
 def test_every_argument_an_audit_row_keys_is_ledger_hidden() -> None:
-    """Fails when a function under `server/` calls `audit.keyed`, `suites.keyed_hash` or
-    `crawl_sources.audit_hash` and this file does not say whose argument it hashes, when
-    such an argument is not marked `LEDGER_HIDDEN`, or when an op whose argument is keyed
-    unmarked writes a ledger row that keeps arguments: the ledger row of the call would
-    hold an unkeyed digest of the value the audit row keys."""
+    """Fails when a function under `server/` calls `audit.keyed`, `suites.keyed_hash`,
+    `crawl_sources.audit_hash` or `removal_audit._scoped_hmac` and this file does not say
+    whose argument it hashes, when such an argument is not marked `LEDGER_HIDDEN`, or when
+    an op whose argument is keyed unmarked writes a ledger row that keeps arguments: the
+    ledger row of the call would hold an unkeyed digest of the value the audit row keys."""
     assert sorted(_keyed_hash_callers()) == sorted({**_KEYED_CALLERS, **_KEYED_PAYLOAD_FREE})
     for op_name in _KEYED_PAYLOAD_FREE.values():
         assert OPERATIONS_BY_NAME[op_name].retains_no_payload, op_name

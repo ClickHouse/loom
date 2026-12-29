@@ -1230,11 +1230,13 @@ and the purge's own pass id. The opt-out leg's purge of the versions below a rew
 map's head writes the same row with `older_versions: true`, since the map stays. No row
 holds a title, an address, an upstream id or an unkeyed hash of an address. The release
 leg's `knowledge.delete` row names its documents by their keyed hashes in
-`address_hmacs`, with reason `legal_hold_released` and its pass id, and so do a source
-retirement's `knowledge.delete` row and a `knowledge.source.exclude` row (`address_hmacs`
-for the addresses excluded, `released_hmacs` for those let back in), a
-`knowledge.document.rewritten` row and an `erasure.hold_wait.finished` row
-(`address_hmac`).
+`address_hmacs`, with reason `legal_hold_released` and its pass id, and so do the
+`knowledge.delete` row of a source retirement that lists its documents and a
+`knowledge.source.exclude` row (`address_hmacs` for the addresses excluded,
+`released_hmacs` for those let back in), a `knowledge.document.rewritten` row and an
+`erasure.hold_wait.finished` row (`address_hmac`). A sync's retirement of one document
+outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
+address in `source_uri`, as a person's delete does.
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
 `["<org>","<namespace>","<address>"]`, the address as stored and the namespace the row is
@@ -1244,9 +1246,14 @@ slugged email address among them, and `loom.audit_log` outlives every erasure, s
 of the log cannot confirm a guessed address without the secret. A namespace admin's
 document check and whoever may change a source's exclusion list make the server hash an
 address they choose, so the value binds the org and the namespace: a guess hashed in one
-namespace matches no row of another. A rotated root secret, or an absorb under another
-org name, gives every address another value, and a check matches no row written before
-it. A row an earlier build wrote names the address by its sha256 (`address_sha256`,
+namespace matches no row of another. A rotated root secret gives every address another
+value, and a check matches no row written before it. An absorb from another installation
+copies the team's audit rows as stored, keyed under the team's root secret (and under the
+team's org name when `--as-org` renames it), so on this deployment a document check
+matches none of them: run the document checks the team needs on its own deployment before
+the absorb ([absorb a whole
+installation](../operations/consolidation.md#absorb-a-whole-installation)). A row an
+earlier build wrote names the address by its sha256 (`address_sha256`,
 `address_sha256s`, `released_sha256s`), and the check and the dashboard still read it
 ([rolling upgrades](rolling-upgrades.md), rule 1087).
 
