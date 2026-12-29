@@ -6,14 +6,15 @@ presenter held; and `loom.knowledge_presenter_sets`, the distinct presenter sets
 observed copies name.
 
 `presenter_row` builds every column of a row, the one builder a write goes through. A
-read takes a person's own rows (`own_rows`), every row of one source (`source_rows`),
-counts the people who present to one source (`joined_count`), or tallies them by state in
-one row (`tally`); each decides what a person may do or read, so they run as decision
-reads with sequential consistency, which finds a row a write committed a moment ago on
-another replica. A listing is written a page at a time under its pass id
-(`write_listing`); the source's current listings, the `complete_pass` of each presenting
-row, are read back whole, grouped by address, off one streamed response
-(`current_addresses`), and the addresses one listing held that a later one did not
+read takes a person's own rows (`own_rows`), every row of one source (`source_rows`) or
+the rows of some people on it (`people_rows`), counts the people who present to one source
+(`joined_count`), or tallies them by state in one row (`tally`); each decides what a
+person may do or read, so they run as decision reads with sequential consistency, which
+finds a row a write committed a moment ago on another replica. A listing is written a page
+at a time under its pass id (`write_listing`); the source's current listings, the
+`complete_pass` of each presenting row, are read back whole, grouped by address, off one
+streamed response (`current_addresses`), the presenters whose current listing holds one
+address (`listing_holders`), and the addresses one listing held that a later one did not
 (`dropped_addresses`). A read of a page of observed copies asks which of their sets name
 the reader (`sets_naming`). A listing no presenter row names any more is deleted once a
 pass has moved past it (`delete_superseded`). A source's presenter and listing rows leave
@@ -206,6 +207,25 @@ async def source_rows(
     return [_row(org, r) for r in found]
 
 
+async def people_rows(
+    org: str, source_id: str, persons: Collection[str], *, ch: _CHClient | None = None
+) -> list[PresenterRow]:
+    """The latest row on the source of each of `persons` who ever presented to it, stopped
+    ones included, by person, read on the sort key: one row a person at most. None of
+    `persons` reads nothing."""
+    wanted = sorted(set(persons))
+    if not wanted:
+        return []
+    with query_tag("knowledge.presenters.people"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND source_id = {id:String} AND person IN {persons:Array(String)} "
+            "ORDER BY person LIMIT {limit:UInt32}",
+            params={"org": org, "id": source_id, "persons": wanted, "limit": len(wanted)},
+        )
+    return [_row(org, r) for r in found]
+
+
 async def joined_count(
     org: str, source_id: str, *, besides: str, ch: _CHClient | None = None
 ) -> int:
@@ -374,6 +394,29 @@ async def current_addresses(
                 )
             )
     return found
+
+
+async def listing_holders(
+    org: str, source_id: str, address: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The presenters, sorted, whose current listing holds `address`, read on the sort
+    key: a presenter's current listing is the `complete_pass` of their row while they
+    present, read in the same statement with sequential consistency, as
+    `current_addresses` reads it."""
+    with query_tag("knowledge.presenters.holders"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT presenter FROM {LISTING_TABLE} WHERE org = {{org:String}} "
+            "AND source_id = {id:String} "
+            f"AND (presenter, pass_id) IN ({_CURRENT_PASSES}) "
+            "AND address = {address:String} ORDER BY presenter",
+            params={
+                "org": org,
+                "id": source_id,
+                "presenting": str(PresenterState.PRESENTING),
+                "address": address,
+            },
+        )
+    return [str(r["presenter"]) for r in found]
 
 
 async def dropped_addresses(
@@ -599,8 +642,10 @@ __all__ = [
     "dropped_addresses",
     "joined_count",
     "known_sets",
+    "listing_holders",
     "next_version",
     "own_rows",
+    "people_rows",
     "presenter_row",
     "sets_naming",
     "source_rows",

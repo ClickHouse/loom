@@ -85,6 +85,9 @@ CHANNEL_PROPOSED = "channel_proposed"
 # The kind of the observed sources whose rate cannot list everyone who presented at their
 # cadence, so people wait, listed by the knowledge plane: one entry a source.
 OBSERVED_WAITING = "observed_waiting"
+# The kind of the audience bindings of a source whose accountable person is no active
+# person of the org, listed by the knowledge plane: one entry a source, bot and group.
+ACCOUNTABLE_PERSON_NEEDED = "accountable_person_needed"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
@@ -518,6 +521,20 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=ACCOUNTABLE_PERSON_NEEDED,
+        reason=(
+            "A bot enrolled on the source is bound to a group audience whose accountable "
+            "person is no longer an active person of the org, so the bot reads none of the "
+            "source's items under that audience. A namespace admin names a new accountable "
+            "person for the binding with knowledge.source.update audience_admission, after "
+            "its dry run, or removes the binding."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
@@ -783,7 +800,8 @@ class Entry:
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # `correction`, `task`, `channel` (its key is the Slack source), `binding` (a bot's
+    # audience binding; its key is the source, its ref the bot), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
     # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;

@@ -1,9 +1,9 @@
 """A memory.pin that restates the live value keeps each source field of the row its
 request does not change: the trace, the class and the resource id, and the grade and the
-evidence that go with the trace and the resource id. A field sent back as the row holds
-it is kept, not named, and so is the class a read of a decision row names with the
-people of its record. A pin of another value and a memory.set store what their request
-says."""
+evidence that go with the trace and the resource id. A field a request may carry, sent
+back as the row holds it, is kept, not named, and so is the class a read of a decision
+row names with the people of its record. A pin of another value and a memory.set store
+what their request says."""
 
 from __future__ import annotations
 

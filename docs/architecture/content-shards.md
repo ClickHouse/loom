@@ -653,38 +653,51 @@ settle time after its end.
 A namespace's sweep walks its steps in term order and may span passes. A walk that held
 steps is followed by one through the term ranges of the steps it held, adjacent ones joined;
 past a few separate ranges they are joined into one from the first held term to the last.
-The sweep ends with a walk that holds nothing: the pass clears the mark with a row of the
-same key and `ins_time`, which hides the mark it read and leaves a later mark standing. The
-pass's cursor keeps each unfinished sweep's mark, its ranges still to read and the ranges
-its walk held, or only the mark for a walk through held steps over the whole term space; a
-mark written since starts the sweep over. A full cursor drops the walks through held steps
-first and the namespace the pass ended on last, and a dropped sweep starts over as a first
-walk. A pass killed between its last insert and the clear leaves the mark, and the next
-sweep finds nothing to correct. While writes land in every step's window, the namespace
-keeps its mark, each walk reads the steps again, and a key a written document holds stays
-uncorrected until the writes stop; the other keys' corrections are written at every walk.
+The sweep ends with a walk that holds nothing: the check of its last step clears the mark
+with a row of the same key and `ins_time`, which hides the mark it read and leaves a later
+mark standing. The pass's cursor keeps each unfinished sweep's mark, its ranges still to
+read and the ranges its walk held, or only the mark for a walk through held steps over the
+whole term space; a mark written since starts the sweep over. A full cursor drops the walks
+through held steps first and the namespace the pass ended on last, and a dropped sweep
+starts over as a first walk. A pass killed between its last insert and the clear leaves the
+mark, and the next sweep finds nothing to correct. While writes land in every step's window,
+the namespace keeps its mark, each walk reads the steps again, and a key a written document
+holds stays uncorrected until the writes stop; the other keys' corrections are written at
+every walk.
 
 Each pass starts after the namespace the previous pass ended on, so a namespace too large
 for one pass does not keep the others waiting. A step starts only while the time left after
-the settle wait covers twice the longest step so far, and its statements end within half of
-that time; a heavy term is read within its step, so the pass's length bounds the largest
-one. A namespace's plan, the read of its `term_df` sums and corpus postings that cuts its
-ranges, is sent under the same rule and gets the same half, and each statement of a step's
-check gets half of what the pass has left when it is sent; neither gets less than the read
-class's `ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows
-with a namespace is not cut at that bound in every pass, one that overruns its half fails
-its namespace and leaves the pass time for the others, and one sent late in a pass ends no
-sooner than it would outside one. A statement that fails stops that namespace's sweep for
-the pass, and the pass goes on with the next namespace. A pass that runs out of time in a
-first walk is followed by the next no later than
-`knowledge_content_recount_behind_interval_seconds` after it, even when a statement in it
-failed, as long as it moved a walk past a step. A walk through held steps does not bring the
-next pass sooner, and a pass reads such walks only after every first walk, since under
-steady writes a sooner read would hold their steps again. Any other pass with a failed
-statement, such as one whose every read or insert failed, is retried after
-`worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
-interval. Each pass reports the corrections it held back (`held`), the steps it held
-(`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
+the settle wait and the checks still to run covers twice the longest step so far, and twice
+the read class's `ch_timeout_read_s`, and its statements end within half of that time; a
+heavy term is read within its step, so the pass's length bounds the largest one. A
+namespace's plan, the read of its `term_df` sums and corpus postings that cuts its ranges,
+is sent under the same rule and gets the same half, and each statement of a step's check
+gets half of what the pass has left when it is sent; neither gets less than the read class's
+`ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows with a
+namespace is not cut at that bound in every pass, one that overruns its half fails its
+namespace and leaves the pass time for the others, and one sent late in a pass ends no
+sooner than it would outside one. The checks still to run are those of the steps waiting for
+theirs in a namespace that goes on and of the step about to start, each counted as long as
+the longest check the pass has run, its clear included; until the pass has run one, they
+count as nothing. A check starts only while the pass has as much time left as that longest
+check: one it has no time for is not run, its namespace stops, and a later pass reads that
+step again. Before a namespace's plan, the pass runs the checks that are due. So no step or
+plan is sent with less time than it has outside a supervised pass, a pass that runs out of
+time after it has run a check stops reading with time left for its checks and clears, only a
+check that runs longer than every check before it ends past the pass, and a namespace the
+pass stops at before its first step keeps its turn: the next pass starts at it. A pass with
+no time for its first namespace's first step, under twice `ch_timeout_read_s` after the
+settle wait, reads nothing and notes a failure. A statement that fails stops that
+namespace's sweep for the pass, and the pass goes on with the next namespace. A pass that
+runs out of time in a first walk, before one of its steps or one of their checks, is
+followed by the next no later than `knowledge_content_recount_behind_interval_seconds` after
+it, even when a statement in it failed, as long as it moved a walk past a step. A walk
+through held steps does not bring the next pass sooner, and a pass reads such walks only
+after every first walk, since under steady writes a sooner read would hold their steps
+again. Any other pass that notes a failure, such as one whose every read or insert failed,
+is retried after `worker_partial_retry_s`, doubled for each further failing pass in a row,
+up to the interval. Each pass reports the corrections it held back (`held`), the steps it
+held (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's
