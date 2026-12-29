@@ -134,7 +134,7 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "012_cell_retired.sql",
             "013_org_moves.sql",
             "014_org_move_removal.sql",
-            "012_org_owner_email.sql",
+            "015_org_owner_email.sql",
         ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)

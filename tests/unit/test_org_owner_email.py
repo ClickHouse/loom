@@ -428,7 +428,7 @@ async def test_with_no_router_the_row_keeps_the_address_until_its_tombstone(
     [(event, kw)] = [(e, kw) for e, kw in tables.audited if e == "org.owner_set"]
     assert "new@x.com" not in str(kw)
     # A sign-up stores its verified email as the owner address.
-    monkeypatch.setattr(local_orgs, "in_use", AsyncMock(return_value=False))
+    monkeypatch.setattr(local_orgs, "directory", _InUse)
     await org_claims.create("beta", "Beta", "self_service", "sign-up", email="Bo@x.com", nonce="n")
     assert (await local_orgs.get("beta"))["owner_email"] == "bo@x.com"
     # The deletion's tombstone keeps no address.

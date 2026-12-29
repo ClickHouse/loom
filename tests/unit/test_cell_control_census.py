@@ -1019,7 +1019,7 @@ MIGRATION_WRITERS = {
     # of each target store's copy again.
     "schemas/router_migrations/014_org_move_removal.sql": {("ALTER TABLE", "loom_router.moves"): 1},
     # An org's owner address.
-    "schemas/router_migrations/012_org_owner_email.sql": {
+    "schemas/router_migrations/015_org_owner_email.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 1,
     },
 }

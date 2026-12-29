@@ -672,7 +672,7 @@ async def set_owner(
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        row = await conn.fetchrow(f"{ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
         if row is None or row["cell"] != cell_name:
             raise _not_found(name)
         if row["state"] not in (ACTIVE, SUSPENDED):
@@ -695,7 +695,7 @@ async def set_owner(
         )
         detail = {"org": name, "version": row["version"] + 1}
         await _audit(conn, actor, "org_owner_set", detail)
-        return {**answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)), "changed": True}
+        return {**answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name)), "changed": True}
 
 
 async def changes(cell_name: str, presented: str, after: int) -> dict[str, Any]:

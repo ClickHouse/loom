@@ -2661,7 +2661,7 @@ org created before owner claims: a platform admin issues one with
   created orgs whose claim expired unredeemed before it; deleting one is `org.delete`'s, a
   release later.
 - **The owner address.** The directory row keeps the org's `owner_email` (migration
-  `403_org_owner_email.sql`, router migration `012_org_owner_email.sql`): the address
+  `521_org_owner_email.sql`, router migration `015_org_owner_email.sql`): the address
   `org.create` named or a sign-up verified, trimmed and lowercased, empty for an org created
   without one. The create's request hash covers it, so a create of the name with another
   address answers `ORG_EXISTS`. A create that names one refuses with 409
