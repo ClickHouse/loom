@@ -336,3 +336,39 @@ def test_repeated_calls_share_hashed_terms_without_revisiting_the_source(
     assert visits == sorted(sources)
     assert calls == ["emit_record"]
     assert "emit_record" not in repr(links)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "configure(\n    RETRY_LIMIT=3,\n)",
+        "def fetch(\n    RETRY_LIMIT: int = 3,\n): pass",
+        "options = [configure(\n    RETRY_LIMIT=3,\n)]",
+    ],
+)
+def test_a_wrapped_argument_is_not_a_write(source: str) -> None:
+    text = {"a.py": source, "b.py": "delay = RETRY_LIMIT"}
+    assert not _links(_catalog(text, ("save", "read")), text)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import {\n RETRY_LIMIT,\n} from "./a"',
+        'import { "field" as item,\n RETRY_LIMIT,\n} from "./a";',
+        'import type {\n RETRY_LIMIT,\n} from "./a";',
+        'import\n{ RETRY_LIMIT } from "./a";',
+        'import { // tune delays\n RETRY_LIMIT\n} from "./a"',
+    ],
+)
+def test_a_wrapped_import_is_not_a_shared_read(source: str) -> None:
+    text = {"a.ts": "const RETRY_LIMIT = 3;", "b.ts": source}
+    assert not _links(_catalog(text, ("save", "read")), text)
+
+
+def test_a_wrapped_import_ends_before_the_first_read() -> None:
+    text = {
+        "a.ts": "const RETRY_LIMIT = 3;",
+        "b.ts": 'import {\n RETRY_LIMIT\n} from "./a"\nlet delay = RETRY_LIMIT',
+    }
+    assert _links(_catalog(text, ("save", "read")), text)

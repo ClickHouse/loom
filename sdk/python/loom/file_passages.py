@@ -91,7 +91,9 @@ _DIFFERENT_REQUEST = re.compile(
 )
 _DIRECTIVE = re.compile(
     r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:could|can|will|would) you )?"
-    r"(?:open|show|list|explain|search|read|inspect|check|give|include|print|return|"
+    r"(?:(?:just|only|first|then|also|now) )*"
+    r"(?:limit|restrict|confine|narrow|stick|stay|leave out|rule out|disregard|"
+    r"open|show|list|explain|search|read|inspect|check|give|include|print|return|"
     r"look|use|tell|focus|provide|name|summarize|describe|compare|point|consider)\b",
     re.I,
 )
@@ -100,7 +102,14 @@ _DIRECTIVE = re.compile(
 def _observed(context: str) -> bool:
     if not context:
         return True
-    if len(context.split()) < 4 or _DIRECTIVE.search(context):
+    if (
+        len(context.split()) < 4
+        or _DIRECTIVE.search(context)
+        or re.search(r"\b\w+\.(?:py|java|go|rs|[cm]?[jt]sx?)\b", context, re.I)
+        or re.search(
+            r"\b(?:leave out|restrict (?:the )?search|only (?:search|inspect))\b", context, re.I
+        )
+    ):
         return False
     # "Without calling the writer" describes the failure. "Without
     # the writer" can exclude the second file.

@@ -2514,14 +2514,21 @@ class SourceCatalog:
         def ranked(*text: str) -> list[file_passages.Match]:
             return file_passage_terms.ranked(self._passage_docs, text, _digest)
 
+        first = file_passage_terms.terms(left, _digest)
+        second = file_passage_terms.terms(right, _digest)
         selected = file_passage_pairs.select(
             ranked(*actions),
             ranked(left),
             ranked(right),
             ranked(context) if context else [],
-            (file_passage_terms.terms(left, _digest), file_passage_terms.terms(right, _digest)),
+            (first, second),
             self._passage_links,
         )
+        # A repeated subject may be the only reason both questions score.
+        docs = [d for d in self._passage_docs if d.path in selected]
+        for distinct in (first - second, second - first):
+            if not any(not distinct.isdisjoint(d.positions) for d in docs):
+                return ()
         return _locations(left + " and " + right, selected)
 
     def _report_paths(self, query: str) -> tuple[str, ...]:

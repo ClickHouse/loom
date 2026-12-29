@@ -28,7 +28,7 @@ _MAX_LINKS = 8_192
 _MAX_PAIR = 96
 _MAX_OCCURRENCES = 24
 _WORD = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$]{2,62}")
-_TOKEN = re.compile(r'''//|/\*|"""|(?<!\w)b?r\#{0,255}"|["'`/;\n]|[\w$]+''')
+_TOKEN = re.compile(r'''//|/\*|"""|(?<!\w)b?r\#{0,255}"|[{}]|["'`/;\n]|[\w$]+''')
 _BLOCK = re.compile(r"/\*|\*/")
 _LIFETIME = re.compile(r"'[A-Za-z_]\w*\b(?!')")
 _ESCAPED = re.compile(r"""\\[\s\S]|["'`]""")
@@ -91,6 +91,7 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
     literal = 0
     importing = False
     statement = True
+    depth = 0
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
         kind = tokenize.tok_name[tok.type]
         if tok.type == tokenize.COMMENT:
@@ -114,6 +115,10 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
             raise tokenize.TokenError("incomplete token", tok.start)
         elif strings:
             continue
+        elif tok.string in ("(", "[", "{"):
+            depth += 1
+        elif tok.string in (")", "]", "}"):
+            depth -= 1
         elif tok.type == tokenize.NEWLINE or tok.string == ";":
             importing = False
         elif tok.string == "import":
@@ -123,7 +128,7 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
             tail = tok.line[tok.end[1] : tok.end[1] + 64]
             # Neither a keyword argument nor a conditional suite writes the field.
             if _WRITE.match(tail) or _ANNOTATED.match(tail):
-                if col > 80 or not _DOTTED.fullmatch(tok.line[:col]):
+                if depth or col > 80 or not _DOTTED.fullmatch(tok.line[:col]):
                     continue
                 tail = "="
             yield line, tok.string, tok.line[max(0, col - 16) : col], tail
@@ -164,14 +169,25 @@ def _words(path: str, text: str, regions: _Regions) -> Iterator[tuple[int, str, 
         return
     pos, line = 0, 1
     importing = False
+    module_path = False
+    named_import = False
     while match := _TOKEN.search(text, pos):
         token = match[0]
         pos = match.end()
         if token in ("\n", ";"):
-            importing = False
+            # A script import can span several lines before its module specifier.
+            if token == ";" or not module_path:
+                named_import = module_path = importing = False
             line += token == "\n"
         elif token in ("import", "use", "package"):
             importing = True
+            module_path = (
+                token == "import"
+                and suffix == "script"
+                and not re.match(r"\s*[.(]", text[pos : pos + 64])
+            )
+        elif module_path and token in ("{", "}"):
+            named_import = token == "{"
         elif token == "/":
             # A script slash can begin a regular expression.
             if suffix == "script":
@@ -184,6 +200,8 @@ def _words(path: str, text: str, regions: _Regions) -> Iterator[tuple[int, str, 
         elif suffix == "rs" and token == "'" and _LIFETIME.match(text, match.start()):
             continue
         elif token.endswith(('"', "'", "`", "/", "*")):
+            if not named_import and token in ('"', "'"):
+                module_path = False
             old = pos
             pos = _end(text, pos, token, suffix)
             regions.mask[match.start() : pos] = bytes([0 if token in ("//", "/*") else 2]) * (

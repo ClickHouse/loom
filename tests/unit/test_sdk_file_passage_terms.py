@@ -154,3 +154,58 @@ def test_an_unsupported_competitor_blocks_the_comparison() -> None:
     sources = {**_TEXT, "src/another.rb": "refund()\n"}
     docs, links = file_passage_terms.build(_catalog(_TEXT), sources, _digest)
     assert not docs and not links
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "Only search ledger.py.",
+        "Restrict the search to ledger.py.",
+        "Leave out the checkout layer.",
+        "Limit the review to the wallet.",
+        "Just inspect the wallet.",
+        "Stay within the ledger.",
+        "Search the wallet alone.",
+        "Please omit payments.",
+        "Use just the wallet.",
+    ],
+)
+def test_a_directive_cannot_be_dropped_from_the_report(directive: str) -> None:
+    question = directive + " " + _REPORT
+    cat = _catalog(_TEXT, links=[[0, 1, 0, "calls"]])
+    view = cat.with_sources(_TEXT, expected_commit=_COMMIT)
+    assert view
+    assert not view.shortlist(question, expected_commit=_COMMIT)
+    assert not file_passages.actions(question)
+
+
+@pytest.mark.parametrize(
+    "questions",
+    [
+        "Where does checkout validate an order for coupon expiration, and where is the order shipped?",
+        "Where does checkout validate the coupon before the credit, and where is the credit encrypted before mailing?",
+        "Where is the order shipped, and where does checkout validate an order for coupon expiration?",
+    ],
+)
+def test_a_shared_word_cannot_support_an_unrelated_action(questions: str) -> None:
+    view = _catalog(_TEXT, links=[[0, 1, 0, "calls"]]).with_sources(_TEXT, expected_commit=_COMMIT)
+    query = _REPORT.partition("Where")[0] + questions
+    assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_wrapping_an_argument_cannot_create_a_second_location() -> None:
+    text = {
+        **_TEXT,
+        "src/payments.py": (
+            "def process(order, coupon):\n    configure(\n        RETRY_LIMIT=3,\n    )\n"
+            "    if not checkout.validate(coupon.expiration):\n        raise ExpiredCoupon()\n"
+            "    return coupon.credit\n"
+        ),
+        "src/ledger.py": _WALLET.replace(
+            "if loyalty_credit:", "if loyalty_credit and RETRY_LIMIT:"
+        ),
+    }
+    local = _catalog(text).with_sources(text, expected_commit=_COMMIT)
+    assert local and not local.shortlist(
+        "Where" + _REPORT.partition("Where")[2], expected_commit=_COMMIT
+    )
