@@ -46,7 +46,7 @@ _DERIVED = {
     "term_df",
     "chunk_terms",
 }
-# The engines that fold rows when parts merge: a count without FINAL depends on which parts
+# The engines that fold rows when parts merge: a read without FINAL depends on which parts
 # merged yet, and the shard and its restored copy merge theirs at their own times.
 _FOLDING = re.compile(r"(Replacing|Summing|Aggregating|Collapsing|Coalescing)MergeTree$")
 
@@ -89,18 +89,29 @@ async def _ended(c: ch.ContentShardClient, backup_id: str) -> dict[str, Any]:
     raise AssertionError(f"backup {backup_id} still running after 120 s")
 
 
-async def _counts(c: ch.ContentShardClient, database: str) -> dict[str, int]:
+async def _contents(c: ch.ContentShardClient, database: str) -> dict[str, tuple[int, int]]:
+    """Each table's row count and a hash of its rows: a count alone misses a lost row that
+    folds onto another row's key, or a lost increment to a summed one. A row is hashed as a
+    tuple, since `cityHash64(*)` is NULL for a row with a NULL column and sum skips it. A
+    view is (0, 0): it reads its target table, which is compared under its own name."""
     rows = await c.query_all(
         "SELECT name, engine FROM system.tables WHERE database = {d:String} AND NOT is_temporary",
         {"d": database},
     )
-    counts = {}
+    contents = {}
     for row in rows:
+        engine = str(row["engine"])
+        if engine.endswith("View"):
+            contents[str(row["name"])] = (0, 0)
+            continue
         table = f"{quote_identifier(database)}.{quote_identifier(row['name'])}"
-        final = " FINAL" if _FOLDING.search(str(row["engine"])) else ""
-        found = await c.query_one(f"SELECT count() AS n FROM {table}{final}")
-        counts[str(row["name"])] = int((found or {})["n"])
-    return counts
+        final = " FINAL" if _FOLDING.search(engine) else ""
+        found = await c.query_one(
+            f"SELECT count() AS n, sum(cityHash64(tuple(*))) AS h FROM {table}{final}"
+        )
+        assert found is not None
+        contents[str(row["name"])] = (int(found["n"]), int(found["h"]))
+    return contents
 
 
 async def test_an_increment_restores_every_table_of_the_shard(shards: Shards) -> None:
@@ -127,11 +138,11 @@ async def test_an_increment_restores_every_table_of_the_shard(shards: Shards) ->
     restored = f"{database}_restored_{run}"
     await c.execute(f"RESTORE DATABASE {database} AS {restored} FROM {disk(increment)}")
     try:
-        before, after = await _counts(c, database), await _counts(c, restored)
+        before, after = await _contents(c, database), await _contents(c, restored)
         assert _DERIVED <= set(before)
         assert after == before
         # Both documents' rows, the one only the full backup holds too.
-        assert after["heads"] >= 2 and after["segments"] >= 2
+        assert after["heads"][0] >= 2 and after["segments"][0] >= 2
     finally:
         await c.execute(f"DROP DATABASE IF EXISTS {restored} SYNC")
 
