@@ -72,6 +72,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         # graph minimum, which write it before the queued build row, and the reset of
         # every `ivf` build
         "request_reset": {
+            # a pin, whose copy of a branchs chunk rows goes past the class graphs hook
+            "server/code/app/index/store_pin.py",
             "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
             "server/erasure/app/saga_steps.py",
