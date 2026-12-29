@@ -2013,10 +2013,9 @@ run of a shard works on the namespaces the masking pass does:
 5. Each user erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
    key, `content_hold_release_page` keys a read, every row of the wait written before then
    ([holds on content shards](legal-holds.md#holds-on-content-shards)).
-6. Once the shard's [compaction bound](#the-compaction-bound) is due since its last
-   rewrite, each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but
-   `segments`, `document_blobs` and `held_keys`, whose masked rows are sealed and leave
-   with merges. A
+6. Once the shard's [compaction bound](#the-compaction-bound) is due since its last rewrite,
+   each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
+   `document_blobs` and `held_keys`, whose masked rows are sealed and leave with merges. A
    part a patch part masks has no mask of its own, so on `heads`, `vectors` and
    `chunk_terms` the pass sends
    `ALTER TABLE … DELETE WHERE _row_exists = 0 AND _part IN (…)` over the parts written
@@ -2062,11 +2061,10 @@ and the masking pass deletes them within the hour.
 ### The space pass
 
 Step 7 rewrites the sealed table `segments` by partition (`ns_id % 64`), at most once a
-`content_space_pass_days` (30) a shard, recorded by its `space` mark. It reads each
-partition with masked parts, the masked rows through the deleted mask
-(`apply_deleted_mask = 0`), and sends
-`ALTER TABLE segments APPLY DELETED MASK IN PARTITION ID` for each whose masked share
-passed `content_space_pass_masked_share` (20% by default, an estimate), waited for. The
+`content_space_pass_days` (30) a shard, recorded by its `space` mark. It counts the masked
+rows of each partition with masked parts, read with `apply_deleted_mask = 0`, and each
+partition whose masked share passed `content_space_pass_masked_share` (20% by default, an
+estimate) takes `ALTER TABLE segments APPLY DELETED MASK IN PARTITION ID`, waited for. The
 rows it removes have no key left: it frees their space, and no erasure waits for it.
 
 ## The retired-version purge
@@ -2107,22 +2105,26 @@ and Loom Lite have no content shard:
    wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
    org's `dropping` namespaces whole and turns their `placement` rows `dropped`, ids only,
-   which the step waits for. Each dedicated shard's namespaces get `dropped` rows, ids only
-   and naming the cell, on the cell's first pooled shard, read back, so a Postgres restore's
-   reconcile still finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and,
-   where Loom backs it up rather than a ClickHouse Cloud service, its backups deleted once
-   no backup of it runs. Each service of each dedicated warehouse then drops its filesystem
-   cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`), read back empty from each
-   (`clusterAllReplicas`). A replica that does not answer, or a cluster name the service
-   does not know, fails the read, and the step waits rather than read one replica alone; a
-   ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint
-   balances over its replicas. The deletion records the dedicated warehouses, `dropped_at`,
-   and `backups_expire_at`, by when every backup that held the org's rows has expired: the
-   longest of two `content_backup_window_days` where Loom backs shards up and, for each
-   ClickHouse Cloud warehouse of the cell, its service's backup period and retention
-   together, read from its backup configuration. Then `content_directory.forget_org`
-   deletes the org's lease rows, `content_namespaces` rows, dedicated `content_shards`
-   rows, the warehouses left with no shard, and `content_orgs` last.
+   which the step waits for. Before any database drops, the step reads what depends on the
+   cell's configuration, so a cell that cannot read it waits with every database in place:
+   the backup configuration of each ClickHouse Cloud service that may have held the org's
+   rows, those of the pooled warehouses and the org's own (another org's dedicated warehouse
+   never did), and each dedicated warehouse's caches. Each service of a dedicated warehouse
+   drops its filesystem cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`) and reads
+   it back from each (`clusterAllReplicas`). A replica that does not answer, or a cluster
+   name the service does not know, fails the read, and the step waits rather than read one
+   replica alone; a ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since
+   its endpoint balances over its replicas. Then each dedicated shard's namespaces get
+   `dropped` rows, ids only and naming the cell, on the cell's first pooled shard, read
+   back, so a Postgres restore's reconcile still finds the ids; then its database is dropped
+   (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
+   service, its backups deleted once no backup of it runs. The caches are dropped again and
+   must read back empty. The deletion records the dedicated warehouses, `dropped_at`, and
+   `backups_expire_at`, by when every backup that held the org's rows has expired: the
+   longest of two `content_backup_window_days` where Loom backs shards up and each of those
+   Cloud services' backup period and retention together. Then `content_directory.forget_org`
+   deletes the org's lease rows, `content_namespaces` rows, dedicated `content_shards` rows,
+   the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps repeat from the start when run again, so a

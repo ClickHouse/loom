@@ -4,7 +4,8 @@ databases registered as two pooled shards and a dedicated one in a Postgres of t
 own. The content key step deletes the org's keys after stopping its namespaces; the masking
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
 keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
-from its key step. Skips without LOOM_CH_HOST."""
+from its key step; a cluster name no service knows holds the step before that drop. Skips
+without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -171,3 +172,32 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     steps = (*org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT, "loom.leases")
     found = await org_scope.pg_counts(org)
     assert not set(found) & {f"pg:{t}" for t in steps}, found
+
+
+async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_drop(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cluster name is configuration. Fails when the shard step drops the dedicated
+    database before it finds it cannot read the warehouse's caches: the org would then wait
+    with its shard registered and its database gone, failing every pass on that shard."""
+    org = shards.dedicated_org
+    await _place(org, "ops", shards.dedicated)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    await org_delete_content.key_step(record)
+    record.step = CONTENT_SHARDS
+    known = settings.ch_cluster
+    monkeypatch.setattr(settings, "ch_cluster", "loom_no_such_cluster")
+    assert await org_delete_content.shard_step(record) is False
+    assert set(shards.databases) <= await _databases(shards)
+    assert record.dropped_at is None
+    assert {e.namespace for e in await content_directory.org_entries(org)} == {"ops"}
+    # With the cluster the services know, the same step finishes.
+    monkeypatch.setattr(settings, "ch_cluster", known)
+    assert await org_delete_content.shard_step(record) is True
+    assert shards.databases[2] not in await _databases(shards)

@@ -1207,36 +1207,35 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_on_a_cell_an_org_the_content_shard_step_waits_for_counts_as_waiting(
-    monkeypatch: pytest.MonkeyPatch,
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an org whose content shard step waits (the masking pass, a backup, a
-    cache) counts a round, which would leave it stuck, or is left out of the waiting gauge,
-    which is then its only sign; a failure still counts one."""
+    cache) counts a round, which would leave it stuck, or is left out of the waiting gauge
+    the pass records, which is then its only sign; a failure still counts one, and an org
+    the step is done with goes on."""
+    store, _ = job
     outcomes: dict[str, bool | Exception] = {"acme": False, "beta": True, "gamma": OSError("x")}
-    saved: list[tuple[str, str, int]] = []
+    store.states = dict.fromkeys(outcomes, "deleting")
+    _on_a_cell(monkeypatch, {})
+
+    seen: list[str] = []
 
     async def _shards(record: Deletion) -> bool:
+        seen.append(record.org)
         found = outcomes[record.org]
         if isinstance(found, Exception):
             raise found
         return found
 
-    async def _save(record: Deletion, conn: Any = None) -> None:
-        saved.append((record.org, record.step, record.rounds))
-
+    gauges: list[dict[str, int]] = []
     monkeypatch.setattr(org_delete_content, "shard_step", _shards)
-    monkeypatch.setattr(org_deletions, "save", _save)
-    records = [
-        Deletion(org=o, stop_from=NOW, d_s=0.0, step="content_shards") for o in sorted(outcomes)
-    ]
-    waiting = await org_delete._content_shards(org_delete._Pass(records, 60, NOW))
-    assert waiting == 1
-    assert [(r.org, r.step, r.rounds) for r in records] == [
-        ("acme", "content_shards", 0),
-        ("beta", "erase", 0),
-        ("gamma", "content_shards", 1),
-    ]
-    assert saved == [("beta", "erase", 0), ("gamma", "content_shards", 1)]
+    monkeypatch.setattr(org_delete.metrics, "record_org_delete", lambda **kw: gauges.append(kw))
+    await _passes(store, 0, 4200)
+    assert seen == ["acme", "beta", "gamma"]
+    assert gauges == [{"waiting": 0, "stuck": 0}, {"waiting": 1, "stuck": 0}]
+    assert store.records["acme"].rounds == 0  # left as read, for a later pass
+    assert store.records["beta"].step not in ("content_keys", "content_shards")
+    assert (store.records["gamma"].step, store.records["gamma"].rounds) == ("content_shards", 1)
 
 
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
