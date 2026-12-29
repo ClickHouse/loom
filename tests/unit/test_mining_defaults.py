@@ -32,6 +32,7 @@ from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import collection_wide_ack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import mining
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.kinds import Exposure
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.mining_defaults import (
@@ -48,12 +49,7 @@ from server.knowledge.domain.mining_defaults import (
     source_origin,
     stored_reason,
 )
-from server.knowledge.domain.source_controls import (
-    Controls,
-    ControlsUnreadable,
-    StoredControls,
-    defaults,
-)
+from server.knowledge.domain.source_controls import Controls, StoredControls, defaults
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import Settings, settings
 from server.settings._live import coerce, is_live
@@ -455,7 +451,7 @@ def test_a_later_switch_over_controls_this_build_cannot_read_is_refused(
     written = len(registry.written)
 
     async def unreadable(src: KnowledgeSource) -> Any:
-        raise ControlsUnreadable("a later build's value")
+        raise controls_domain.ControlsUnreadable("a later build's value")
 
     monkeypatch.setattr(assigned.source_controls, "stored_controls", unreadable)
     for call in (_preview, _assign):

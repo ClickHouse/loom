@@ -749,6 +749,7 @@ async def handle_knowledge_source_worker_assign(
         # writes nothing.
         mail = await _mail(plan, stored, sent, write=True)
         mined = await _mining_of(input, plan)
+        await _require_switch_writable(plan, mined)
         held_mail = await _held_mail(plan, stored)
         plan, ack = await _acknowledged(
             plan, input, mail=_carries_mail(held_mail, mail.changes), held_mail=held_mail
@@ -865,15 +866,13 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     last saw every live one do so (`fleet_at_cached`, false too when the fleet is unread)
     and before then stores nothing, so the source reads off, and the answer names
     `mining_default_unset` in `degraded`. A source whose documents are never mined stores
-    none. A later call's switch over controls this build cannot read is refused here
-    (`source_ops.merged_mining`), as its write would be after the call's first writes."""
+    none."""
     _require_minable(input, plan)
     sent = input.mine_decisions
     if not plan.created or mining.refusal(plan.row):
         later = _later_switch(input, plan)
         if later is not None:
             await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
-            await source_ops.merged_mining(plan.row, None, later)
         return _Mining(switch=later)
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
     if sent is not None:
@@ -907,6 +906,14 @@ async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
         )
         return True
     return mined.switch is not None and await source_ops.write_mining(row, None, mined.switch)
+
+
+async def _require_switch_writable(plan: _Plan, mined: _Mining) -> None:
+    """Refuse a later call's switch over controls this build cannot read
+    (`source_ops.merged_mining`) before the assignment's first write: `_write_mining` runs
+    after the retirement an access change queues."""
+    if mined.keys is None and mined.switch is not None:
+        await source_ops.merged_mining(plan.row, None, mined.switch)
 
 
 async def _held_mail(plan: _Plan, stored: CardRow | None) -> bool:
