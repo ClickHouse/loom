@@ -360,8 +360,8 @@ def printed_chunks(chunks: Sequence[CorpusChunk]) -> dict[tuple[str, int], tuple
     an address that cannot stand in one could only be served in its printed form, and a
     document can be stored at that text. Either citation is read as naming a chunk the
     passes did not read, and never as naming one document's text by another's address.
-    The handler passes every chunk of the call, and keeps of the answer the chunks its
-    windows read: the chunks a cut read leaves decide nothing again."""
+    The handler passes every chunk of the call, and keeps of what this returns the
+    chunks its windows read: the chunks a cut read keeps are not decided over again."""
     cite = cited_addresses({c.source_uri: c.printed for c in chunks})
     return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if c.source_uri in cite}
 

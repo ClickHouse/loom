@@ -849,9 +849,9 @@ async def test_a_list_the_answer_writes_over_two_parts_keeps_the_item_that_can_b
 async def test_a_cut_read_keeps_what_a_citation_can_name_as_the_whole_call_decides_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`notes=v2` and `notes?v2` print alike, so neither is cited, and they share a
-    window with `notes v2`, which cannot be cited. `max_windows` cuts the read after the
-    first window, which leaves out every chunk of `notes?v2`. Which chunks a citation can
+    """`notes=v2` and `notes?v2` print alike, so neither is cited, and `notes=v2` shares
+    a window with `notes v2`, which cannot be cited. `max_windows` cuts the read after
+    that window, which leaves out every chunk of `notes?v2`. Which chunks a citation can
     name is decided over every document of the call, so `notes=v2` stays uncited and the
     list its window is cited by is removed whole. Fails when the cut read decides again
     over the documents it kept, where the answer would cite `notes=v2` alone for text

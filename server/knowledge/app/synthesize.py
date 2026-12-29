@@ -152,7 +152,7 @@ async def _synthesize(
     truncated = len(wins) > input.max_windows
     # Which chunks a citation can name is decided over every document of the call, as the
     # windows were, so a read that `max_windows` cuts leaves it as it was.
-    citable_chunks = cs.printed_chunks([c for w in wins for c in w.chunks])
+    nameable_chunks = cs.printed_chunks([c for w in wins for c in w.chunks])
     wins = wins[: input.max_windows]
     note_tokens = max(256, min(2000, input.window_chars // 12))
 
@@ -167,7 +167,9 @@ async def _synthesize(
         await proofs.check()
     # A citation is read against the addresses as the prompts printed them (`_grounded`).
     by_key = {(c.source_uri, c.idx): c for w in wins for c in w.chunks}
-    read = {shown: at for shown, at in citable_chunks.items() if at in by_key}
+    read: dict[tuple[str, int], tuple[str, int] | None] = {
+        shown: at for shown, at in nameable_chunks.items() if at in by_key
+    }
     if calculation is not None:
         read[(ap.CALCULATION_SOURCE, 1)] = None
     answer, cited, unsupported, named = _grounded(answer, read, input.max_answer_chars)

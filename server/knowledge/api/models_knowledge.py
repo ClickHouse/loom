@@ -1997,11 +1997,12 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
     # Citations removed from `answer`: of a chunk the passes did not read, an address two of
-    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a
-    # character a reader does not see, or a calculation not run. An address whose
-    # compatibility form holds one of those characters counts as holding it. Each as the
-    # model wrote it, which is text and no address to open; of a list that keeps some of
-    # its items, the items removed, and a list that keeps none as one entry.
+    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or
+    # a character a reader does not see, or a calculation not run. An address whose
+    # compatibility form holds one of those characters counts as holding it, and two
+    # documents print alike only where each serves the call a chunk. Each as the model
+    # wrote it, which is text and no address to open; of a list that keeps some of its
+    # items, the items removed, and a list that keeps none as one entry.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False
