@@ -387,14 +387,15 @@ passages are in different files or are too close to call, this check
 leaves the question open.
 
 These comparisons match words. They skip a report that names an indexed
-class or another declaration with a distinctive spelling, and a report
-that fits one of the narrower checks on this page. With two questions,
-they also skip a capitalized name as the subject of either one, as in
-“where does Ledger apply the credit,” even when it is not indexed. A
-word in capitals such as JSON does not count as a name, and neither
-does a single capitalized word at the start of a sentence. A question
-without a report, or one whose words single out one file, can still get
-a suggestion from the whole-file match after a narrower check declines.
+class, an annotation or another declaration with a distinctive spelling,
+and a report that fits one of the narrower checks on this page. With two
+questions, they also skip a capitalized name that a question gives as
+the one who acts, as in “where does Ledger apply the credit,” even when
+it is not indexed. A word in capitals such as JSON does not count as a
+name, and neither does a single capitalized word at the start of a
+sentence. A question without a report, or one whose words single out one
+file, can still get a suggestion from the whole-file match after a
+narrower check declines.
 
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags

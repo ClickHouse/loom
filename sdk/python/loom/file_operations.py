@@ -183,7 +183,8 @@ _INHERITED = re.compile(rf"\b(?:shares|uses the same)\b|\b{_READ} {_OWNER}'s ")
 _ATTACHED = re.compile(
     r"\bis .*\b(?:attached|stored|added|registered|appended|set up|established|made|created)\b"
 )
-_COPIED = re.compile(r"\b(?:copied|cloned|duplicated)\b")
+# The field that is copied belongs to the item that was attached.
+_COPIED = re.compile(rf"\b(?:its|their|{_OWNER}['’]s) .*\b(?:copied|cloned|duplicated)\b")
 
 
 def requested(catalog: FileCatalog, query: str) -> bool:

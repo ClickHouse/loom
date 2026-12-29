@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import cached_filter, sentences, simple_report
+from loom.file_intent import WITHIN_QUESTION, cached_filter, sentences, simple_report
 from loom.file_lookups import _body, _function
 from loom.file_selection import _ordered_anchors, _separate_request
 from loom.file_validators import _bindings, _digest
@@ -112,9 +112,10 @@ def request(query: str, terms: _Terms) -> Request | None:
 
 
 _KEPT_THEN_FILTERED = re.compile(
-    r"\bwhere (?:is|are) .+ (?:(?:cached|stored|saved|kept|retained)|for (?:later )?reuse)\b"
-    r".* (?:before|after) .*\b(?:filter (?:runs|is applied|[a-z]+s (?:the )?"
-    r"(?:results?|output|list|collection))|"
+    rf"\bwhere (?:is|are) {WITHIN_QUESTION}+ "
+    r"(?:(?:cached|stored|saved|kept|retained)|for (?:later )?reuse)\b"
+    rf"{WITHIN_QUESTION}* (?:before|after) {WITHIN_QUESTION}*"
+    r"\b(?:filter (?:runs|is applied|[a-z]+s (?:the )?(?:results?|output|list|collection))|"
     r"filtering (?:[\w ]+ )?by)\b",
     re.I,
 )

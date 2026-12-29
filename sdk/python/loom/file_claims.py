@@ -52,6 +52,7 @@ from loom import (
     file_ownership,
     file_paired_columns,
     file_paired_inputs,
+    file_passages,
     file_path_builders,
     file_predicates,
     file_query_values,
@@ -80,27 +81,29 @@ if TYPE_CHECKING:
 
 _Terms = Callable[[str], Iterator[bytes]]
 _WORD = re.compile(r"[A-Za-z_$][\w$]*", re.ASCII)
+_MARK = re.compile(
+    r"(?<!\S)(?:((?:marked|annotated|decorated) (?:with|by)|decorator|annotation) )?"
+    r"@([A-Za-z_]\w*)",
+    re.ASCII | re.I,
+)
 _SENTENCE = re.compile(r"(?:^|[.?!:] +)$")
 
 # A parser recognizes the wording. Whether its check can run (the grammar, the links and
-# the file types it needs) does not change who owns the request.
+# the file types it needs) does not change who owns the request. The one exception is
+# file_operations: sharing and copying are ordinary words unless the catalog has Go files.
 _BY_QUERY: tuple[Callable[[str], object], ...] = (
     file_aggregate_errors._request,
     file_branches.copy_setting,
     file_call_defaults.request,
     file_call_values.request,
-    file_checked_arguments.requested,
     file_class_operands._questions,
     file_cached_filters.requested,
     file_converters.requested,
     file_conflicts.request,
     file_defaults._request,
     file_diagnostics._request,
-    file_encoded_fields.requested,
     file_escapes.escape_request,
-    file_flow_roles.requested,
     file_intervals.names_boundary,
-    file_keyed_records.requested,
     file_omissions._request,
     file_operators._request,
     file_options._request,
@@ -110,9 +113,16 @@ _BY_QUERY: tuple[Callable[[str], object], ...] = (
     file_sequences._request,
     file_slices.slice_request,
     file_stage_links._request,
-    file_stream_sizes.requested,
     file_tail.tail_request,
     file_traversals.walk_request,
+)
+# These read the two questions alone, so a report of any length leaves them as they are.
+_BY_QUESTIONS: tuple[Callable[[str], bool], ...] = (
+    file_checked_arguments.requested,
+    file_encoded_fields.requested,
+    file_flow_roles.requested,
+    file_keyed_records.requested,
+    file_stream_sizes.requested,
     file_version_aliases.requested,
 )
 _BY_TERMS: tuple[Callable[[str, _Terms], object], ...] = (
@@ -181,6 +191,14 @@ ENDS_SEARCH = frozenset(
 )
 
 
+def _questions(query: str) -> str:
+    """The two questions without their report, which `paired_locations` takes only when it is
+    one sentence."""
+    if found := file_passages.actions(query):
+        return f"{found[1]}, and {found[2]}?"
+    return query
+
+
 def _is_prose(name: str, *, opening: bool) -> bool:
     """A, I, JSON and the first word of a sentence are capitals without naming a class."""
     return (name.isupper() and "_" not in name) or (opening and name[1:].islower())
@@ -188,9 +206,11 @@ def _is_prose(name: str, *, opening: bool) -> bool:
 
 def _names_target(catalog: FileCatalog, query: str) -> bool:
     """A named target asks about its own declaration, which a word match cannot check."""
-    if re.search(r"(?<!\S)@[A-Za-z_]", query):
-        return True
-    if pair := paired_locations(query):
+    for mark in _MARK.finditer(query):
+        # A lowercase word after "@" can be the handle of a person or a team.
+        if mark[1] or mark[2][0].isupper() or mark[2] in catalog._owners:
+            return True
+    if pair := paired_locations(_questions(query)):
         # A class missing from the index cannot hand its question to another file.
         for role in map(class_subject, (pair.first, pair.second)):
             if role and not _is_prose(role.name, opening=False):
@@ -211,8 +231,10 @@ def _recognized(result: object) -> bool:
 
 def recognized(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
     """Whether the parser of a strict check accepts the wording."""
+    questions = _questions(query)
     return (
         any(_recognized(parse(query)) for parse in _BY_QUERY)
+        or any(parse(questions) for parse in _BY_QUESTIONS)
         or any(_recognized(parse(query, terms)) for parse in _BY_TERMS)
         or any(_recognized(parse(catalog, query)) for parse in _BY_CATALOG)
         or any(_recognized(parse(catalog, query, terms)) for parse in _BY_CATALOG_TERMS)

@@ -148,10 +148,11 @@ _LIMITED = re.compile(
     # "The record does not include a stamp" reports a result. It limits nothing.
     # The same words about the answer or the search itself do limit it.
     r"\b(?:answer|repl(?:y|ies)|result|search) does(?: not|n['’]t) (?:open|search|check|include|"
-    r"show|list|look|mention|consider|access|inspect|touch|use)\b|"
-    r"\b(?:make sure|be sure|ensure)\b[^.?!]* does(?: not|n['’]t) (?:open|search|check|include|"
-    r"show|list|look|mention|consider|access|inspect|touch|use)\b|"
-    r"(?:(?<!\bdoes )(?<!\bdid )\b(?:not|never)|(?<!\bdoes)(?<!\bdid)n['’]t) "
+    r"want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
+    r"\b(?:make sure|be sure|ensure)\b[^.?!]* do(?:es)?(?: not|n['’]t) "
+    r"(?:open|search|check|include|want|need|show|list|look|mention|consider|access|inspect|touch|use)\b|"
+    r"(?:(?<!\bdoes )(?<!\bdid )(?<!s do )\b(?:not|never)|"
+    r"(?<!\bdoes)(?<!\bdid)(?<!s do)n['’]t) "
     r"(?:open|search|check|include|want|need|show|list|"
     r"look|mention|consider|access|inspect|touch|use)\b",
     re.I,

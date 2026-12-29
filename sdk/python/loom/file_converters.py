@@ -121,7 +121,13 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
     return Request(owner, literal, required, frozenset(words), guard, scale)
 
 
-_SCALED = re.compile(r"\b(?:before|after) (?:rescaling|scaling|conversion|converting)\b", re.I)
+# "Before converting the cart to an order" changes an object, not the unit of a value.
+_SCALED = re.compile(
+    r"\b(?:before|after) (?:rescaling|scaling|conversion|converting)"
+    r"(?: (?:the |its )?(?:inputs?|values?|arguments?|it))?"
+    r"(?: (?:to|into) [a-z]+)?[\s,;]*(?:and )?[?.]*$",
+    re.I,
+)
 
 
 def requested(query: str) -> bool:

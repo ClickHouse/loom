@@ -74,7 +74,19 @@ def test_a_recognized_request_gets_no_ranked_answer(
     assert not local.shortlist(query, expected_commit=_COMMIT)
 
 
-@pytest.mark.parametrize("query", _REFUSED)
+def _longer(query: str) -> str:
+    """The same request after a report of two sentences."""
+    report, _, questions = query.partition(". ")
+    return f"{report}. It started after the last release. {questions}"
+
+
+# A named class or a strict pair of operations is recognized after a longer report too.
+_LONGER = [
+    _longer(q) for q in _REFUSED if "Ledger" in q or "stream length" in q or "form encoder" in q
+]
+
+
+@pytest.mark.parametrize("query", _REFUSED + _LONGER)
 def test_a_recognized_request_never_reaches_the_ranking(query: str) -> None:
     assert file_passages.actions(query) or _report_question(query)
     catalog = _catalog(_FILES)
@@ -111,6 +123,17 @@ def test_a_recognized_request_never_reaches_the_ranking(query: str) -> None:
         "the saved settings with the new ones?",
         "The dashboard forgets my choices when I come back the next day. Where are the choices "
         "saved after I change a filter?",
+        # The words of a strict form, split between two questions.
+        "Shoppers see removed products after a price change. Where are the results cached, and "
+        "where is the index refreshed before the price filter narrows the list?",
+        "Exports land in the wrong place after an upgrade. Where does the app merge the saved "
+        "settings with the new ones for each user, and where is the default export folder created?",
+        # A conversion of an object, not of a unit.
+        "Empty carts still reach the warehouse on busy days. Which check rejects zero quantities "
+        "before converting the cart to an order?",
+        # The handle of a team.
+        "A comment that mentions @support sends two emails. Where does the notifier collect the "
+        "recipients, and where does the mailer send the message?",
     ],
 )
 def test_an_ordinary_report_stays_with_the_ranking(query: str) -> None:
@@ -141,6 +164,9 @@ def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
         ("The receipt doesn't include the coupon.", False),
         ("The receipt doesn’t show the coupon.", False),
         ("The receipt did not include the coupon.", False),
+        ("The receipts don't include the coupon.", False),
+        ("The receipts do not show the coupon.", False),
+        ("The answer does not need the wallet.", True),
         ("Don't include the receipt.", True),
         ("Do not open the receipt.", True),
         ("Never include the receipt.", True),
@@ -188,6 +214,15 @@ def test_a_shared_key_that_nothing_copies_is_not_an_inherited_field(relative: st
     query = (
         f"{relative} uses the same cache key as the paid build. Where is the key created, and "
         "where is the cached page refreshed?"
+    )
+    assert file_passages.actions(query)
+    assert not file_claims.claimed(_catalog(_GO), query, _terms)
+
+
+def test_a_copy_of_something_else_is_not_an_inherited_field() -> None:
+    query = (
+        "Backups overwrite each other because staging shares a bucket with production. Where is "
+        "the archive stored, and where are the snapshots copied?"
     )
     assert file_passages.actions(query)
     assert not file_claims.claimed(_catalog(_GO), query, _terms)
@@ -289,7 +324,6 @@ def test_a_question_without_a_report_can_still_find_its_words() -> None:
     assert local and local.shortlist(query, expected_commit=_COMMIT) == ("src/grams.py",)
 
 
-_SEARCH = ("shortlist", "_specific_paths", "_class_paths", "_rank_sources", "_report_paths")
 # Text helpers and the rankings themselves. file_handoffs sends a query to other parsers, which
 # are followed. Its own parser takes any two operations with an object each, so it cannot tell
 # a request of its own from an ordinary report.
@@ -318,6 +352,8 @@ def _asked(function: Callable[..., Any], seen: set[Callable[..., Any]]) -> None:
         match call.func:
             case ast.Name(name):
                 target = names.get(name)
+            case ast.Attribute(ast.Name("self"), name):
+                target = inspect.unwrap(getattr(SourceCatalog, name))
             case ast.Attribute(ast.Name(module), name):
                 target = getattr(names.get(module), name, None)
             case _:
@@ -334,11 +370,11 @@ def _asked(function: Callable[..., Any], seen: set[Callable[..., Any]]) -> None:
 
 def test_every_check_of_the_search_is_listed_or_ends_it() -> None:
     seen: set[Callable[..., Any]] = set()
-    for name in _SEARCH:
-        _asked(getattr(SourceCatalog, name), seen)
+    _asked(SourceCatalog.shortlist, seen)
     checks = {f.__module__.removeprefix("loom.") for f in seen} - _NOT_CHECKS
     groups = (
         file_claims._BY_QUERY,
+        file_claims._BY_QUESTIONS,
         file_claims._BY_TERMS,
         file_claims._BY_CATALOG,
         file_claims._BY_CATALOG_TERMS,
@@ -352,8 +388,10 @@ def test_every_check_of_the_search_is_listed_or_ends_it() -> None:
     assert not file_claims.ENDS_SEARCH & listed
     # These are inside file_sources: the limit check, which _claimed asks itself, and wrappers
     # and text helpers that lead to a check above.
-    own = {f.__name__ for f in seen if f.__module__ == file_sources.__name__}
-    assert own == {
+    own = {f.__qualname__ for f in seen if f.__module__ == file_sources.__name__}
+    methods = {name for name in own if name.startswith("SourceCatalog.")}
+    assert "SourceCatalog._report_paths" in methods
+    assert own - methods == {
         "_aligned_question",
         "_claimed",
         "_clauses",
