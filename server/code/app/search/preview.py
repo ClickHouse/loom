@@ -82,17 +82,26 @@ def _two_operations(query: str) -> bool:
     """Only two distinct questions can displace a second test beside an implementation."""
     if len(query) > 512 or not re.fullmatch(r"[A-Za-z][A-Za-z ,?.-]*\?", query):
         return False
+    query = " ".join(query.split())
     report, _, request = query.rpartition(". ")
     if (
         "?" in report
         or any(_TRACE_EXCLUSION.search(part) for part in re.split(r"\band\b", report, flags=re.I))
         or re.search(
-            r"(?:^|\. )(?:please )?(?:only|show|list|focus|search|consider|include)\b",
+            r"(?:^|\. )(?:only|show|list|focus|search|consider|include|look|use|find|"
+            r"scan|keep|select|read|inspect|check|give|return|pick|prefer)\b|"
+            r"\b(?:please|only(?:$|[.,]| (?:in|at|on|from|for|the|inside|within|under)\b))",
             report,
             re.I,
         )
         or re.search(r"\bonly\b", request, re.I)
         or _EXCLUSION_OR_EXERCISE.search(query)
+        or re.search(
+            r"\b(?:verif(?:ied|ying)|(?:assert|exercis|fak|stubb|mock|simulat|validat|expect|"
+            r"cover|reproduc|check|skipp|ignor|exclud|avoid|omitt)(?:ed|ing))\b",
+            query,
+            re.I,
+        )
         or re.search(
             r"\b(?:files?|paths?|folders?|director(?:y|ies)|locations?|lines?|scope|"
             r"limit(?:ed)?|restrict(?:ed)?|just|solely|either|cannot)\b",
