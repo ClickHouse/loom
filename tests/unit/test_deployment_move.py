@@ -3158,44 +3158,9 @@ def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
 
 
 @pytest.mark.parametrize("failing", ["create", "start"])
+@pytest.mark.parametrize("store", ["clickhouse", "postgres", "s3"])
 def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
-    monkeypatch: pytest.MonkeyPatch, failing: str
-) -> None:
-    import subprocess
-
-    from scripts.gates import deployment_moves
-
-    calls: list[list[str]] = []
-
-    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        calls.append(cmd)
-        if cmd[:2] == ["docker", failing]:
-            raise subprocess.CalledProcessError(125, cmd)
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
-    monkeypatch.setattr(deployment_moves, "_free_port", lambda: 18123)
-    stores = deployment_moves.Stores(keep=False)
-    with pytest.raises(subprocess.CalledProcessError):
-        stores.clickhouse("a")
-    stores.close()
-    name = f"loom-moves-{os.getpid()}-ch-a"
-    create = calls[0]
-    assert create[:2] == ["docker", "create"] and create[-1] == deployment_moves.CH_IMAGE
-    assert create[create.index("--name") + 1] == name
-    if failing == "create":
-        # The name is another container's: it is left alone.
-        assert calls == [create]
-    else:
-        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
-        # container, removed with the others.
-        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
-
-
-@pytest.mark.parametrize("failing", ["create", "start"])
-@pytest.mark.parametrize("kind", ["ch-a", "pg-1", "s3-18123"])
-def test_a_store_that_fails_to_start_shows_docker_s_message(
-    monkeypatch: pytest.MonkeyPatch, kind: str, failing: str
+    monkeypatch: pytest.MonkeyPatch, store: str, failing: str
 ) -> None:
     import subprocess
 
@@ -3210,21 +3175,31 @@ def test_a_store_that_fails_to_start_shows_docker_s_message(
             raise subprocess.CalledProcessError(125, cmd, stderr=says + "\n")
         return subprocess.CompletedProcess(cmd, 0)
 
+    port = 18123
     monkeypatch.setattr(deployment_moves.subprocess, "run", run)
-    monkeypatch.setattr(deployment_moves, "_free_port", lambda: 18123)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: port)
     stores = deployment_moves.Stores(keep=False)
-    start = {
-        "ch-a": lambda: stores.clickhouse("a"),
-        "pg-1": lambda: stores.postgres("1", deployment_moves.PG_OLD),
-        "s3-18123": stores.s3,
-    }[kind]
+    start, suffix = {
+        "clickhouse": (lambda: stores.clickhouse("a"), "ch-a"),
+        "postgres": (lambda: stores.postgres("1", deployment_moves.PG_OLD), "pg-1"),
+        # An S3 store is named for its port.
+        "s3": (stores.s3, f"s3-{port}"),
+    }[store]
     with pytest.raises(subprocess.CalledProcessError) as raised:
         start()
     stores.close()
+    # `CalledProcessError` names the command and its status alone; the note carries why.
     assert raised.value.__notes__ == [says]
-    name = f"loom-moves-{os.getpid()}-{kind}"
-    removed = [] if failing == "create" else [["docker", "rm", "-f", "-v", name]]
-    assert calls[1 if failing == "create" else 2 :] == removed
+    name = f"loom-moves-{os.getpid()}-{suffix}"
+    create = calls[0]
+    assert create[:2] == ["docker", "create"] and create[create.index("--name") + 1] == name
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert len(calls) == 1
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once, and `close` does not remove it again.
+        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
 
 
 @pytest.mark.parametrize("keep", [False, True])

@@ -899,8 +899,8 @@ def wait_clickhouse(port: int) -> None:
 
 
 def run_docker(*args: str) -> None:
-    """`docker *args`; a failure carries docker's own message, which
-    `CalledProcessError` leaves out of its text."""
+    """`docker *args`; a failure carries docker's own message, which `CalledProcessError`
+    leaves out of its text."""
     try:
         subprocess.run(["docker", *args], check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as e:
@@ -911,8 +911,8 @@ def run_docker(*args: str) -> None:
 
 @contextlib.contextmanager
 def container(name: str, create_args: list[str], keep: bool) -> Iterator[None]:
-    """The container `docker create *create_args` makes, started and, unless `keep`, removed
-    by its exact name `name` however the block ends.
+    """Create a container from `create_args`, start it, and remove it by `name` when the
+    block exits, unless `keep`.
 
     Created, then started: a name another container holds fails the create and leaves that
     container alone, and a failed start (a host port taken since `_free_port`) removes this

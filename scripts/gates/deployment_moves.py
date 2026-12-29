@@ -180,7 +180,8 @@ class Stores:
         self._stack = contextlib.ExitStack()
 
     def start(self, name: str, options: list[str]) -> None:
-        """`docker create` with `options`, then `docker start`; `close` removes it unless `keep`."""
+        """`docker create` with `options`, then `docker start`. Unless `keep`, a failed
+        start removes the container at once; otherwise `close` does."""
         self._stack.enter_context(container(name, options, self.keep))
         self.names.append(name)
 

@@ -110,31 +110,6 @@ def test_postgres_keeps_its_data_in_memory_and_goes_by_its_name(
 def test_postgres_is_removed_only_once_this_run_created_it(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    calls: list[list[str]] = []
-
-    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        calls.append(cmd)
-        if cmd[:2] == ["docker", failing]:
-            raise subprocess.CalledProcessError(125, cmd)
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(gate.subprocess, "run", run)
-    monkeypatch.setattr(gate, "_free_port", lambda: 15432)
-    with pytest.raises(subprocess.CalledProcessError), gate.postgres(False, "pg"):
-        pytest.fail("a failed container start must not yield a store")
-    if failing == "create":
-        # The name is another container's: it is left alone.
-        assert [cmd[:2] for cmd in calls] == [["docker", "create"]]
-    else:
-        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
-        # container, removed with it.
-        assert calls[1:] == [["docker", "start", "pg"], ["docker", "rm", "-f", "-v", "pg"]]
-
-
-@pytest.mark.parametrize("failing", ["create", "start"])
-def test_a_failed_docker_step_shows_docker_s_message(
-    monkeypatch: pytest.MonkeyPatch, failing: str
-) -> None:
     says = "Error response from daemon: Bind for 127.0.0.1:15432 failed: port is already allocated"
     calls: list[list[str]] = []
 
@@ -148,9 +123,15 @@ def test_a_failed_docker_step_shows_docker_s_message(
     monkeypatch.setattr(gate, "_free_port", lambda: 15432)
     with pytest.raises(subprocess.CalledProcessError) as raised, gate.postgres(False, "pg"):
         pytest.fail("a failed container start must not yield a store")
+    # `CalledProcessError` names the command and its status alone; the note carries why.
     assert raised.value.__notes__ == [says]
-    removed = [] if failing == "create" else [["docker", "rm", "-f", "-v", "pg"]]
-    assert calls[1 if failing == "create" else 2 :] == removed
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert [cmd[:2] for cmd in calls] == [["docker", "create"]]
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once.
+        assert calls[1:] == [["docker", "start", "pg"], ["docker", "rm", "-f", "-v", "pg"]]
 
 
 def test_a_postgres_that_never_answers_stops_the_run_and_is_removed(
