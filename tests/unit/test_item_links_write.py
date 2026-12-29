@@ -85,6 +85,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
 from server.settings import settings
 from tests.fixtures.links.relation_seed_world import world
+from tests.unit._fleet import lowest_live
 
 ORG, NS = "acme", "pub"
 NOW = datetime(2026, 12, 1, 12, 0)
@@ -879,13 +880,7 @@ async def test_the_served_text_gate_is_its_marker(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_gate_read_error_counts_as_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import instances
-
-    async def unread(ch: Any, migration: int) -> None:
-        return None  # what `fleet_state` answers when the heartbeats cannot be read
-
-    instances._fleet.clear()
-    monkeypatch.setattr(instances, "fleet_state", unread)
+    lowest_live(monkeypatch, None)  # heartbeats that cannot be read
     assert await gate_of_the_build() is False
 
 

@@ -32,6 +32,7 @@ from tests.fixtures.tracker_store_corpus import Corpus
 from tests.fixtures.tracker_store_corpus import store_loom_corpus as store_loom_corpus
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = [pytest.mark.usefixtures("ch_target_required")]
 
@@ -91,10 +92,7 @@ async def bound(store_loom_corpus: Corpus, monkeypatch: pytest.MonkeyPatch) -> A
     from server.tracker.app.sources import handle_tracker_source_add
     from server.tracker.store.source import reset_cache_for_tests
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "tracker_live_serve", True)
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)

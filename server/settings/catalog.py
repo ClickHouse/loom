@@ -11029,6 +11029,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # person's standing and their own row, then under the lease the source again
     # (sequential), their row again, and one insert. Not measured.
     "knowledge.source.presenter_set": 6000,
+    # A dry run: the registrations and the mirrors they read; the survivor's readiness: one
+    # count per other registration of the tenant kept without a reason, every one, eight at
+    # a time until the ratio passes the bound, and its newest clocks row; per retiring
+    # registration two counts over its copies and the survivor's, the first 2,000 of its
+    # copies split by whether the survivor holds them, the item check of those only it
+    # holds and the label sets carrying them (or, into a collection-wide survivor, the
+    # shared ones), and its decision tally; the readers of every namespace named in one
+    # read, the lineage grants, the group members, and per offered grant (at most 50) its
+    # renewal's dry run. Not measured.
+    "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
@@ -12075,6 +12085,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies for good before it answers: up to 20 s of pages of privacy removals, then the
     # page in hand, one count and the namespace administrators' notice. Not measured.
     "knowledge.source.remove": {"assigned": 25000, "for_good": 26000},
+    # "confirm": a dry run's reads under the tenant's lease, then per retiring registration
+    # (at most 10) its re-point in pages of 1,000 shared items (their edges, document
+    # heads and label sets) and a removal with its documents, each up to the 26 s of
+    # knowledge.source.remove's "for_good". Not measured.
+    "knowledge.source.consolidate": {"confirm": 300000},
     # "revoked": a last commit that reports revoked access, which retires the source's
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.

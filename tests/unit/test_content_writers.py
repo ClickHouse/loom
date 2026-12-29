@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import logging
 import os
 import time
 import uuid
@@ -1627,6 +1628,10 @@ def _as_holder(holder: cw._Writers) -> Any:
     return other_process
 
 
+def _listener_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == writer_listener.log.name]
+
+
 async def test_the_listener_refuses_a_request_without_its_secret_and_a_bucket_it_does_not_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1727,16 +1732,23 @@ async def test_a_forward_reads_a_holders_unexpected_failure_as_an_outcome_unknow
     cw._writers, sender = holder, cw._writers
     _bucket()
     cw._writers = sender
+    error = KeyError("a driver failed")
 
     async def broken(*_a: Any, **_k: Any) -> Any:
-        raise KeyError("a driver failed")
+        raise error
 
     monkeypatch.setattr(cw, "write", broken)
     _through(monkeypatch, _as_holder(holder))
     with pytest.raises(cw.OutcomeUnknown):
         await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
-    line = "the writer listener could not answer a forward: KeyError: 'a driver failed'"
-    assert line in caplog.text
+    # At ERROR with its traceback, as the transport logs a local write's bug: no other log
+    # of either process has one.
+    [record] = _listener_records(caplog)
+    line = "the writer listener could not answer a forward: org=acme ns=team bucket=0"
+    assert record.levelno == logging.ERROR and record.getMessage() == line
+    assert record.exc_info is not None and record.exc_info[1] is error
+    assert "Traceback (most recent call last)" in caplog.text and ", in broken" in caplog.text
+    assert "KeyError: 'a driver failed'" in caplog.text
     # A plain-text server error, which no listener answer is, reads the same.
     _through(monkeypatch, handler=lambda _r: httpx.Response(500, text="Internal Server Error"))
     with pytest.raises(cw.OutcomeUnknown):
@@ -2703,15 +2715,36 @@ def _bug_in_the_start(monkeypatch: pytest.MonkeyPatch, fakes: _Fakes, b: cw.Buck
     return [_write()]
 
 
-@pytest.mark.parametrize(
+def _no_directory_row(monkeypatch: pytest.MonkeyPatch, _f: _Fakes, _b: cw.Bucket) -> list[Entry]:
+    async def unplaced(*_a: Any) -> Any:
+        raise content_directory.NamespaceNotPlaced("a content namespace has no directory row")
+
+    monkeypatch.setattr(content_directory, "resolve", unplaced)
+    return [_write()]
+
+
+def _no_model(_m: pytest.MonkeyPatch, _f: _Fakes, b: cw.Bucket) -> list[Entry]:
+    b.entry = Directory(**{**DIRECTORY.__dict__, "models": ()})
+    return [_write()]
+
+
+# A failure before the batch's log that is neither a store failure nor one of the writer's
+# own answers, which a retry would meet again: new groups past the bucket's indexes, a
+# stored key that does not open, a missing directory row or model, or another bug.
+_NOT_A_STORE = pytest.mark.parametrize(
     ("cause", "error"),
     [
         (_no_index_left, IndexesExhausted),
         (_key_does_not_open, SealBroken),
         (_bug_in_the_start, KeyError),
+        (_no_directory_row, content_directory.NamespaceNotPlaced),
+        (_no_model, content_directory.NamespaceNotPlaced),
     ],
-    ids=["indexes exhausted", "key does not open", "bug in the start"],
+    ids=["indexes exhausted", "key does not open", "bug in the start", "no row", "no model"],
 )
+
+
+@_NOT_A_STORE
 async def test_a_failure_no_store_caused_raises_as_it_is_and_sends_no_batch(
     fakes: _Fakes,
     monkeypatch: pytest.MonkeyPatch,
@@ -2732,12 +2765,14 @@ async def test_a_failure_no_store_caused_raises_as_it_is_and_sends_no_batch(
 
 
 @pytest.mark.parametrize("step", ["epochs", "heads_of"], ids=["start", "batch"])
-async def test_a_failure_before_the_batch_log_on_the_holder_answers_its_sender_writer_starting(
+async def test_a_store_failure_before_the_batch_log_on_the_holder_answers_its_sender_writer_starting(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
-    """Through the listener, a start or a batch that fails before the batch's log answers
-    503 writer_starting, never a server error the sender would read as an outcome it
-    cannot know: nothing of the write was sent."""
+    """Through the listener, a start or a batch whose store fails before the batch's log
+    answers 503 writer_starting, never a server error the sender would read as an outcome
+    it cannot know: nothing of the write was sent. An unexpected failure there answers
+    outcome_unknown:
+    test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_outcome_unknown."""
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
     _starts(monkeypatch, fakes)
     _fail_once(monkeypatch, shard_writes, step, BackendTimeoutError("the read timed out"))
@@ -2751,6 +2786,35 @@ async def test_a_failure_before_the_batch_log_on_the_holder_answers_its_sender_w
         await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
     assert type(e.value) is cw.WriterStarting and e.value.extra["retry_after_s"] == 1
     assert "batch" not in [log.kind for log in _logs(fakes)] and "segments" not in _tables(fakes)
+
+
+@_NOT_A_STORE
+async def test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_outcome_unknown(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cause: Callable[[pytest.MonkeyPatch, _Fakes, cw.Bucket], list[Entry]],
+    error: type[Exception],
+) -> None:
+    """Through the listener, a failure before the batch's log that is neither a store
+    failure nor one of the writer's own answers (`_NOT_A_STORE`) answers a server error,
+    which the sender reads as outcome_unknown though nothing was sent: the answer does not
+    say how far the holder's writer got, and a retry would meet the same failure. The
+    holder logs the error at ERROR with its traceback."""
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    holder = cw._Writers(pod_address=HOLDER_ADDRESS)
+    cw._writers, sender = holder, cw._writers
+    b = _bucket()
+    cw._writers = sender
+    entries = cause(monkeypatch, fakes, b)
+    _through(monkeypatch, _as_holder(holder))
+    with pytest.raises(cw.OutcomeUnknown):
+        await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, entries, sync=True)
+    assert "batch" not in [log.kind for log in _logs(fakes)] and "segments" not in _tables(fakes)
+    assert not any(" failed: " in r.getMessage() for r in caplog.records) and b.batch == 0
+    [record] = _listener_records(caplog)
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None and record.exc_info[0] is error
 
 
 @pytest.mark.parametrize(

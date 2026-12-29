@@ -6428,6 +6428,17 @@ type ConsolidateApplyResult struct {
 	RetiredKeys  *[]string `json:"retired_keys,omitempty"`
 }
 
+// ConsolidateGrantOffer is a model used by Loom operations.
+type ConsolidateGrantOffer struct {
+	Namespace      string               `json:"namespace"`
+	Subject        string               `json:"subject"`
+	Role           *string              `json:"role,omitempty"`
+	Keeps          *int64               `json:"keeps,omitempty"`
+	Opens          *[]ConsolidateOpened `json:"opens,omitempty"`
+	OpensTruncated *bool                `json:"opens_truncated,omitempty"`
+	Renewal        *GrantRenewalPreview `json:"renewal,omitempty"`
+}
+
 // ConsolidateMember is a model used by Loom operations.
 type ConsolidateMember struct {
 	MemoryKey      string  `json:"memory_key"`
@@ -6436,6 +6447,31 @@ type ConsolidateMember struct {
 	Value          string  `json:"value"`
 	ValueTruncated *bool   `json:"value_truncated,omitempty"`
 	SourceClass    *string `json:"source_class,omitempty"`
+}
+
+// ConsolidateOpened is a model used by Loom operations.
+type ConsolidateOpened struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Items     *int64 `json:"items,omitempty"`
+}
+
+// ConsolidateRetiring is a model used by Loom operations.
+type ConsolidateRetiring struct {
+	Namespace              string    `json:"namespace"`
+	Name                   string    `json:"name"`
+	Items                  *int64    `json:"items,omitempty"`
+	Shared                 *int64    `json:"shared,omitempty"`
+	OnlyHere               *int64    `json:"only_here,omitempty"`
+	OnlyHereNamed          *[]string `json:"only_here_named,omitempty"`
+	OnlyHereNamedTruncated *bool     `json:"only_here_named_truncated,omitempty"`
+	LabelledRows           *int64    `json:"labelled_rows,omitempty"`
+	LabelledRowsTruncated  *bool     `json:"labelled_rows_truncated,omitempty"`
+	Decisions              *int64    `json:"decisions,omitempty"`
+	DecisionsKept          *int64    `json:"decisions_kept,omitempty"`
+	Extendable             *bool     `json:"extendable,omitempty"`
+	Outcome                *string   `json:"outcome,omitempty"`
+	Done                   *bool     `json:"done,omitempty"`
 }
 
 // ConsolidationRunRow is a model used by Loom operations.
@@ -8777,6 +8813,11 @@ type DecisionStage struct {
 	ProcessChecked *int64 `json:"process_checked,omitempty"`
 	SourceChanged  int64  `json:"source_changed"`
 	OutcomeKnown   int64  `json:"outcome_known"`
+}
+
+// DecisionSwitchPreview is a model used by Loom operations.
+type DecisionSwitchPreview struct {
+	Move *int64 `json:"move,omitempty"`
 }
 
 // DecisionTotals is a model used by Loom operations.
@@ -14785,6 +14826,34 @@ type KnowledgeSourceCheckOutput struct {
 	TranscriptionUnread *bool                                  `json:"transcription_unread,omitempty"`
 }
 
+// KnowledgeSourceConsolidateInput is the request to knowledge.source.consolidate.
+type KnowledgeSourceConsolidateInput struct {
+	Org           string                        `json:"org"`
+	Survivor      KnowledgeSourceRegistration   `json:"survivor"`
+	Retiring      []KnowledgeSourceRegistration `json:"retiring"`
+	DryRun        *bool                         `json:"dry_run,omitempty"`
+	PreviewSHA256 *string                       `json:"preview_sha256,omitempty"`
+	Extend        *bool                         `json:"extend,omitempty"`
+	KeepReason    *string                       `json:"keep_reason,omitempty"`
+}
+
+// KnowledgeSourceConsolidateOutput is the response from knowledge.source.consolidate.
+type KnowledgeSourceConsolidateOutput struct {
+	IgnoredArgs          *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                       `json:"mirrored,omitempty"`
+	Degraded             *[]string                   `json:"degraded,omitempty"`
+	Org                  string                      `json:"org"`
+	Survivor             KnowledgeSourceRegistration `json:"survivor"`
+	DryRun               bool                        `json:"dry_run"`
+	Retiring             *[]ConsolidateRetiring      `json:"retiring,omitempty"`
+	LosingReach          *[]string                   `json:"losing_reach,omitempty"`
+	LosingReachTruncated *bool                       `json:"losing_reach_truncated,omitempty"`
+	LosingReachCount     *int64                      `json:"losing_reach_count,omitempty"`
+	Offers               *[]ConsolidateGrantOffer    `json:"offers,omitempty"`
+	PreviewSHA256        *string                     `json:"preview_sha256,omitempty"`
+}
+
 // KnowledgeSourceContainer is a model used by Loom operations.
 type KnowledgeSourceContainer struct {
 	ID             string    `json:"id"`
@@ -16383,6 +16452,9 @@ type KnowledgeSourceWorkerAssignPreviewOutput struct {
 	Copies                     *int64                             `json:"copies,omitempty"`
 	AccessStale                *int64                             `json:"access_stale,omitempty"`
 	Readers                    *int64                             `json:"readers,omitempty"`
+	LosingReach                *[]string                          `json:"losing_reach,omitempty"`
+	LosingReachTruncated       *bool                              `json:"losing_reach_truncated,omitempty"`
+	Decisions                  Optional[DecisionSwitchPreview]    `json:"decisions,omitempty"`
 	Mailboxes                  Optional[[]KnowledgeSourceMailbox] `json:"mailboxes,omitempty"`
 	PreviewSHA256              *string                            `json:"preview_sha256,omitempty"`
 	Paths                      *[]KnowledgeSourcePathOffer        `json:"paths,omitempty"`
@@ -25210,6 +25282,25 @@ type OrgDomainVerifyOutput struct {
 	VerifiedAt  string             `json:"verified_at"`
 }
 
+// OrgDuplicateOther is a model used by Loom operations.
+type OrgDuplicateOther struct {
+	Namespace       string  `json:"namespace"`
+	Name            string  `json:"name"`
+	DuplicateReason *string `json:"duplicate_reason,omitempty"`
+}
+
+// OrgDuplicateRow is a model used by Loom operations.
+type OrgDuplicateRow struct {
+	Namespace       string               `json:"namespace"`
+	Name            string               `json:"name"`
+	Kind            string               `json:"kind"`
+	Tenant          string               `json:"tenant"`
+	Access          string               `json:"access"`
+	DuplicateReason *string              `json:"duplicate_reason,omitempty"`
+	Others          *[]OrgDuplicateOther `json:"others,omitempty"`
+	Hidden          *int64               `json:"hidden,omitempty"`
+}
+
 // OrgExportOntologyInput is the request to org.export_ontology.
 type OrgExportOntologyInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -31100,6 +31191,7 @@ type SourceListOrgOutput struct {
 	SetChanged            Optional[bool]            `json:"set_changed,omitempty"`
 	Sources               *[]OrgSourceRow           `json:"sources,omitempty"`
 	Live                  *[]OrgLiveRow             `json:"live,omitempty"`
+	Duplicates            *[]OrgDuplicateRow        `json:"duplicates,omitempty"`
 	Next                  Optional[NextCall]        `json:"next,omitempty"`
 	Totals                Optional[OrgSourceTotals] `json:"totals,omitempty"`
 	SyncConcurrency       Optional[int64]           `json:"sync_concurrency,omitempty"`

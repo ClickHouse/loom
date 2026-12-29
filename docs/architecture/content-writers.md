@@ -382,6 +382,15 @@ lease's expiry, and the sender answers `writer_starting`, since nothing was sent
 that was sent and not answered, or that the holder failed with an error it did not expect,
 answers `outcome_unknown`. The sending side is `writer_client`.
 
+A failure the holder's writer meets before the batch's log that is neither a store failure
+nor an answer with a code of its own (`writer_starting`, `namespace_moved`,
+`ERASURE_RUNNING`, `namespace_restoring`) also answers `outcome_unknown`, though nothing was
+sent: new access groups past the bucket's indexes, a stored key that does not open, a
+missing directory row or model, which only a bug leaves, or another bug. The holder's 500
+does not say how far its writer got, and a retry meets the same failure: like a local
+write's 500 `INTERNAL_ERROR`, `outcome_unknown` names no retry. The holder logs the error at
+ERROR with its traceback and the forward's org, namespace and bucket.
+
 ## Settings
 
 | Setting                               | Default | What it does                                                       |
