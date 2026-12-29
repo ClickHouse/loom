@@ -161,6 +161,7 @@ const FLOW = new RegExp(
   "i",
 );
 const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
+const INDIRECT_NAME = /^(?:a|an|the|this|that|these|those|it|my|our|your)$/i;
 const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
@@ -235,6 +236,29 @@ function definitionPath(query, token) {
 
 export const bareEdit = (text) => /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(text);
 
+const DISPATCH_FILES =
+  /^(?:(?:which|what) (?:three )?(?:source )?files (?:define|contain)|(?:list|show|give)(?: me)? (?:the )?(?:three )?(?:source )?files (?:for|defining|containing)) the (?:immediate|direct) caller of ([^\s,]+), (?:the dispatcher|([^\s,]+))(?: itself)?,? and (?:(?:its|the) selected handler|the handler (?:it|the dispatcher) (?:actually )?(?:selects|chooses))(?:,? in (?:that|call) order)?[.?!]?$/i;
+const DISPATCH_ORDER =
+  /^(?:show|list|give)(?: me)? (?:them|the files) in (?:that|call) order(?:,? and (?:leave out|omit|exclude|skip) (?:(?:unused|other|unselected) handlers|handlers that (?:never run|are never called)(?: on this route)?))?[.!]?$/i;
+
+// A partial match could ask for a different order or exclude a file.
+function dispatchLookup(text, token) {
+  if (
+    !/\bfiles (?:for|define|contain|defining|containing) the (?:direct|immediate) caller of \S+,/iu.test(text) ||
+    !/\band (?:the |its |all )?(?:possible |selected )?handlers?\b/iu.test(text)
+  )
+    return undefined;
+  if (text.length > 768) return null;
+  const [question, order, extra] = text.split(/(?<=[.?!]) /u);
+  if (extra || (order && !DISPATCH_ORDER.test(order))) return null;
+  const match = DISPATCH_FILES.exec(question);
+  if (!match) return null;
+  const clean = (word) => word.replace(/^`(.+)`$/, "$1");
+  const name = clean(match[1]);
+  if (INDIRECT_NAME.test(name) || !validName(name, token) || (match[2] && clean(match[2]) !== name)) return null;
+  return { op: "code.callers", compact: true, name, dispatch: true };
+}
+
 // Rechecks keep the ordinary ranking even when the question doesn't name a file.
 export function requestsRecheck(text) {
   // A file named check.py is still an edit target.
@@ -257,6 +281,8 @@ function compactLookup(prompt, query, token) {
   if (traceback !== undefined) return traceback;
   const chain = definitionPath(oneLine(question), token);
   if (chain !== undefined) return chain;
+  const selected = dispatchLookup(oneLine(question), token);
+  if (selected !== undefined) return selected;
   const flow = FLOW.exec(query);
   if (flow) {
     const [, name, flowTo] = flow;
@@ -312,7 +338,7 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
       if (!match) continue;
       const name = match[1];
       if (name.length > 256 || redactSecrets(name, token) !== name) return null;
-      if (/^(?:a|an|the|this|that|these|those|it|my|our|your)$/i.test(name)) continue;
+      if (INDIRECT_NAME.test(name)) continue;
       if (op === "code.symbol") {
         const includeBody =
           pattern === DEFINITION_RES[1] || /\b(?:what does|how does|explain)\b/i.test(query.slice(match[0].length));
@@ -1319,10 +1345,141 @@ export function definitionPathPointer(lookup, response, token) {
       )
         return "";
     }
-    const site = i < hops.length ? " (calls at " + hops[i].line + ")" : "";
-    locations.push(label + " " + s.path + ":" + s.start_line + site);
+    const location = { name: label, path: s.path, line: s.start_line };
+    if (i < hops.length) location.calls_at = hops[i].line;
+    locations.push(location);
   }
-  return "Loom static call path in order. Each location is a candidate definition.\n- " + locations.join(" -> ");
+  // Keep definition lines distinct from call sites. One path never
+  // proves that the index found every route between the endpoints.
+  const detail = JSON.stringify({ static_call_path: locations, epistemic: "lower_bound" });
+  const summary = "Loom indexed definitions in call order. Static evidence only.\n" + detail;
+  if (Buffer.byteLength(summary) <= 480) return summary;
+  const steps = locations.map(
+    ({ name, path, line, calls_at }) =>
+      name + " " + path + ":" + line + (calls_at ? " (calls at " + calls_at + ")" : ""),
+  );
+  return "Loom static call path in order. Each location is a candidate definition.\n- " + steps.join(" -> ");
+}
+
+function dispatchSymbol(name, path, token, requested) {
+  const forms = flowNames({ name, path }, token);
+  const [module, ...parts] = forms[0]?.split("::") ?? [];
+  if (module !== path.slice(0, -3).replaceAll("/", ".") || !parts.every((s) => /^[A-Za-z_]\w*$/.test(s))) return "";
+  const label = parts.at(-1);
+  if (requested && requested !== label && !forms.includes(requested)) return "";
+  return label;
+}
+
+// A parser-only index can show a specific call without establishing a
+// complete caller count. A cut walk or another cause cannot support the list.
+function singleDispatch(reply) {
+  const { causes, epistemic, by_hop_counts: counts } = reply;
+  if (!Array.isArray(causes)) return false;
+  if (epistemic === "lower_bound") {
+    if (reply.counts_floor !== true || causes.length !== 1 || causes[0] !== "treesitter_only_files") return false;
+  } else if (epistemic !== "exact" || causes.length) return false;
+  return (
+    reply.ambiguous === false &&
+    reply.truncated === false &&
+    reply.unresolved_calls === 0 &&
+    reply.ambiguous_calls === 0 &&
+    counts?.[1] === 1 &&
+    Object.keys(counts).length === 1 &&
+    [reply.seed_symbols, reply.edges, reply.boundaries].every((list) => Array.isArray(list) && list.length === 1) &&
+    !reply.boundaries_more &&
+    [reply.candidates, reply.dispatch_seeds].every((list) => Array.isArray(list) && !list.length) &&
+    !reply.candidate_sites &&
+    !reply.cross_repo &&
+    !reply.note &&
+    !reply.registrations?.length &&
+    !reply.registrations_more &&
+    (!reply.resolved_by || reply.resolved_by === "python_module")
+  );
+}
+
+// Never infer a handler path from a selected name or copy a source snippet.
+// Only the server can join the dispatch key to its imported definition.
+export function dispatchPointer(lookup, reply, repo, token) {
+  if (
+    !reply ||
+    !singleDispatch(reply) ||
+    reply.abstain ||
+    reply.partial ||
+    reply.degraded ||
+    reply.overlay ||
+    reply.cut ||
+    reply.ignored_args?.length ||
+    reply.coverage?.complete === false ||
+    (reply.applied &&
+      (!Array.isArray(reply.applied) || reply.applied.some((a) => a?.field !== "include_per_item" || a.left_out))) ||
+    reply.as_of?.stale ||
+    (reply.as_of?.status && reply.as_of.status !== "fresh") ||
+    (reply.as_of?.commit && reply.as_of.commit !== repo.asOf) ||
+    repo.status?.fetch_overdue ||
+    (repo.status?.git_head && repo.status.git_head !== repo.asOf)
+  )
+    return "";
+  const [edge] = reply.edges;
+  const [site] = reply.boundaries;
+  const selection = site?.selection;
+  const target = selection?.candidate;
+  const line = (n) => Number.isSafeInteger(n) && n > 0 && n < 1e9;
+  if (
+    edge?.edge_kind !== "calls" ||
+    edge.via ||
+    edge.via_override ||
+    (edge.resolved !== undefined && edge.resolved !== true) ||
+    !["treesitter", "scip"].includes(edge.tier) ||
+    edge.confidence !== 1 ||
+    edge.to_symbol !== reply.seed_symbols[0] ||
+    edge.from_symbol_id === edge.to_symbol_id ||
+    ![edge.from_symbol_id, edge.to_symbol_id].every((id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id)) ||
+    site?.form !== "keyed_dispatch" ||
+    site.owner !== edge.to_symbol_id ||
+    typeof site.key !== "string" ||
+    !/^[A-Za-z0-9_][\w-]{0,63}$/.test(site.key) ||
+    redactSecrets(site.key, token) !== site.key ||
+    !target ||
+    typeof target.head !== "string" ||
+    !/^[a-f0-9]{40}$/.test(target.head) ||
+    target.head !== repo.asOf ||
+    !line(target.import_line) ||
+    !line(selection.line) ||
+    !validName(selection.name, token) ||
+    !/^[A-Za-z_]\w{0,127}$/.test(selection.name)
+  )
+    return "";
+  const sites = [edge, site, target];
+  for (const point of sites) {
+    const path = point.path;
+    if (
+      typeof path !== "string" ||
+      path.length > 256 ||
+      !path.endsWith(".py") ||
+      !line(point.line) ||
+      !LOCATION.test(path + ":" + point.line) ||
+      redactSecrets(path, token) !== path
+    )
+      return "";
+  }
+  if (new Set(sites.map((s) => s.path)).size !== 3) return "";
+  const caller = dispatchSymbol(edge.from_symbol, edge.path, token);
+  const dispatcher = dispatchSymbol(edge.to_symbol, site.path, token, lookup.name);
+  if (!caller || !dispatcher) return "";
+  const files = {
+    immediate_caller: { name: caller, path: edge.path, call_line: edge.line },
+    dispatcher: {
+      name: dispatcher,
+      path: site.path,
+      key: site.key,
+      dispatch_line: site.line,
+      selection_line: selection.line,
+      import_line: target.import_line,
+    },
+    selected_handler: { name: selection.name, path: target.path, definition_line: target.line },
+  };
+  const floor = reply.epistemic === "lower_bound" ? " Other callers may exist." : "";
+  return "Loom indexed files in call order. Static candidates only." + floor + "\n" + JSON.stringify(files);
 }
 
 // Only a local-read card can supply a range. An older server might

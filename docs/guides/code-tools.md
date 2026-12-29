@@ -363,7 +363,16 @@ The comparison stores digests and positions for words, along with the
 paths, links and scores it needs. The client can still use other checks
 when this one declines.
 
-Both comparisons match words. They skip a report that names an indexed
+For one behavior, state the symptom first and ask one question about
+what the code does. The client can compare the symptom, the action and
+the full request in the same 16 lines. For example, “After a network
+interruption the stream resumes with a broken frame. Where does the
+decoder skip damaged frames and recover the next complete frame?”
+A repeated subject alone cannot identify the action. When the strongest
+passages are in different files or are too close to call, this check
+leaves the question open.
+
+These comparisons match words. They skip a report that names an indexed
 class or another declaration with a distinctive spelling, and a report
 that fits one of the narrower checks on this page. A word in capitals
 such as JSON does not count as a name. A question without a report, or
