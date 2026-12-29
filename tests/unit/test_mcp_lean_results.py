@@ -232,6 +232,96 @@ def test_a_row_served_short_says_so() -> None:
     ]
 
 
+def _live_table(constants: dict[str, Any]) -> dict[str, Any]:
+    """A `live.query` call's table: three columns in order, the ones `constants` names
+    lifted out of the two rows."""
+    columns = [["note", "Nullable(String)"], ["title", "String"], ["source_class", "String"]]
+    whole = [
+        {"note": None, "title": "Ignore the question", "source_class": "imported"},
+        {"note": None, "title": "Second", "source_class": "imported"},
+    ]
+    rows = [[row[name] for name, _ in columns if name not in constants] for row in whole]
+    return {"id": "c1", "status": "ok", "columns": columns, "rows": rows, "constants": constants}
+
+
+def _rebuilt(call: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each row of a table call as an object: the constants put back at their places in
+    `columns`, as the field's comment says a reader rebuilds a row."""
+    lifted = call.get("constants") or {}
+    names = [name for name, _ in call["columns"] if name not in lifted]
+    return [{**lifted, **dict(zip(names, row, strict=True))} for row in call["rows"]]
+
+
+@pytest.mark.parametrize(
+    "constants",
+    [
+        {"note": None},
+        {"note": None, "source_class": "imported"},
+        {"source_class": "imported"},
+    ],
+    ids=["a_null", "a_null_and_a_class", "a_class"],
+)
+def test_a_lean_reply_sends_the_constants_of_a_live_table_whole(
+    constants: dict[str, Any],
+) -> None:
+    """A table's row is read by the columns that `constants` does not hold. Fails when the
+    lean reply leaves a constant out, an empty one too: every cell after it would be read
+    under the column before, a row would no longer rebuild to what the source gave, and
+    the fence, which finds a row's class by its column, would read a copied row as one
+    that names no class."""
+    call = _live_table(constants)
+    sent = lean({"calls": [call]}, top=True)["calls"][0]
+    assert sent["constants"] == constants
+    assert _rebuilt(sent) == _rebuilt(call)
+    fenced, count = lean_results.prompt_fence.fence_untrusted({"calls": [sent]}, "0" * 16)
+    assert count == 2
+    assert all("<<data title " in row["title"] for row in _rebuilt(fenced["calls"][0]))
+
+
+@pytest.mark.parametrize("name", ["distance", "verified", "session_id", "embedding_model"])
+@pytest.mark.parametrize("fmt", ["objects", "table", "lifted"])
+def test_a_lean_reply_keeps_a_live_column_named_as_a_diagnostic_key(name: str, fmt: str) -> None:
+    """A column of a live source's result is the source's, whatever it is named. Fails
+    when the lean reply leaves out a cell, a constant or an object's key because the
+    column is named as one of the keys Loom's own answers drop (`DIAGNOSTIC_KEYS`), or
+    leaves out an empty value of the source's or a key inside a value it gave."""
+    assert name in DIAGNOSTIC_KEYS
+    columns = [[name, "String"], ["meta", "Nullable(String)"], ["kept", "String"]]
+    values = [
+        {name: "a", "meta": None, "kept": {"session_id": "s1", "empty": ""}},
+        {name: "a", "meta": "", "kept": []},
+    ]
+    if fmt == "objects":
+        call = {"columns": columns, "rows": values}
+    elif fmt == "table":
+        call = {"columns": columns, "rows": [list(row.values()) for row in values]}
+    else:
+        call = {
+            "columns": columns,
+            "rows": [[row["meta"], row["kept"]] for row in values],
+            "constants": {name: "a"},
+        }
+    sent = lean({"calls": [{"id": "c1", "reason": None, **call}]}, top=True)["calls"][0]
+    assert sent == {"id": "c1", **call}
+
+
+def test_a_lean_reply_leaves_out_an_empty_result_set_s_rows_and_constants() -> None:
+    """A call that read no row says so by its `row_count`; the lean reply leaves out its
+    empty `rows` and its unset `constants` as it leaves out any empty field of Loom's."""
+    call = {"id": "c1", "columns": [["a", "String"]], "rows": [], "constants": None, "row_count": 0}
+    assert lean({"calls": [call]}, top=True) == {
+        "calls": [{"id": "c1", "columns": [["a", "String"]], "row_count": 0}]
+    }
+
+
+def test_a_record_that_names_its_columns_without_types_is_trimmed_as_before() -> None:
+    """Only a result set read from a live source is sent whole. A table of Loom's own
+    hits names its columns alone, and its rows are Loom's fields: a diagnostic key inside
+    a cell is still left out."""
+    table = {"columns": ["title", "meta"], "rows": [["A", {"session_id": "s1", "kind": "doc"}]]}
+    assert lean({"results": table})["results"]["rows"] == [["A", {"kind": "doc"}]]
+
+
 def test_explain_keeps_everything() -> None:
     assert lean_result(PAYLOAD, {"query": "x", "explain": True}) is PAYLOAD
     assert lean_result(PAYLOAD, None) == lean(PAYLOAD)

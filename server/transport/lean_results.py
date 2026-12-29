@@ -142,6 +142,26 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
 
+# The values of a result set a call read from a live source (`LiveQueryCall`): its rows,
+# and a table's columns that every row shares.
+_RESULT_VALUES = frozenset({"rows", "constants"})
+
+
+def _is_result_set(payload: dict[str, Any]) -> bool:
+    """Whether `payload` holds a result set as a `live.query` call writes it, in any of
+    its formats: `columns` names each column with its type. Its rows and constants are
+    the source's values, under the source's column names."""
+    columns = payload.get("columns")
+    return (
+        isinstance(columns, list)
+        and bool(columns)
+        and all(
+            isinstance(pair, list | tuple) and len(pair) == 2 and isinstance(pair[0], str)
+            for pair in columns
+        )
+    )
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -156,7 +176,10 @@ def _has_memory_address(row: dict[str, Any]) -> bool:
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
-    collections), order kept.
+    collections), order kept. The rows and constants of a result set read from a live
+    source (`_is_result_set`) are sent as they are: a column the source names as a
+    diagnostic key is the source's, and a table's row is read by the columns that
+    `constants` does not hold, so a constant left out would shift every cell after it.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -164,6 +187,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         drop_stage = _drops_stage(payload)
+        whole = _RESULT_VALUES if _is_result_set(payload) else frozenset()
         for k, v in payload.items():
             if (
                 k in DIAGNOSTIC_KEYS
@@ -175,7 +199,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
             if k == "agent" and v == "" and _has_memory_address(payload):
                 out[k] = v
                 continue
-            lv = lean(v)
+            lv = v if k in whole else lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
                 continue
             out[k] = lv
