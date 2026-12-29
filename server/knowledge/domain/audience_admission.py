@@ -22,9 +22,9 @@ from typing import Any, Final
 from server.core.principals import GROUP
 
 AUDIENCE_ADMISSION: Final = "audience_admission"
-# schemas/migrations/516_audience_admission_gate.sql: a source's enrolments are stored only
+# schemas/migrations/517_audience_admission_gate.sql: a source's enrolments are stored only
 # once every live process runs it (`machines.fleet_at`).
-AUDIENCE_ADMISSION_MIGRATION: Final = 516
+AUDIENCE_ADMISSION_MIGRATION: Final = 517
 # not a setting: the update op's wire contract, the bots one source enrols and the
 # bindings one bot holds on it
 MAX_BOTS: Final = 20

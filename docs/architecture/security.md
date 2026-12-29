@@ -4514,7 +4514,7 @@ per-item item.
   whole, never a person.
 - **The enrolments live in the source's options.** A binding is added only once every
   live process keeps the key, since an older build's rewrite of the source would drop it
-  ([rolling upgrades](rolling-upgrades.md), rule 1050); a removal, which such a rewrite
+  ([rolling upgrades](rolling-upgrades.md), rule 1053); a removal, which such a rewrite
   only narrows further, waits for none. A namespace erasure that retires the source
   clears them with its `reads_as` mapping.
 - **A user erasure takes the accountable person's name.** It writes `<erased>` in place

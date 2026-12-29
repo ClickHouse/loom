@@ -180,9 +180,9 @@ _SOURCE_TIER_SINCE: Final = 424
 # schemas/migrations/514_collection_wide_ack_gate.sql, from which a source's acknowledgement,
 # upstream rights declaration and due stamp are stored.
 _SOURCE_ACK_SINCE: Final = 514
-# schemas/migrations/516_audience_admission_gate.sql, from which a source's audience
+# schemas/migrations/517_audience_admission_gate.sql, from which a source's audience
 # admission is stored.
-_SOURCE_ADMISSION_SINCE: Final = 516
+_SOURCE_ADMISSION_SINCE: Final = 517
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}

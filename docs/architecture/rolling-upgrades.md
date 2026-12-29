@@ -26369,7 +26369,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
       check N's side, and the mixed-version gate does not check this rule.
 
-1050. **A source's audience admission** (`516_audience_admission_gate.sql`,
+1053. **A source's audience admission** (`517_audience_admission_gate.sql`,
       statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
       item keeps, in its options, the bots a namespace admin enrolled on it and the group
       audiences each is bound to (`audience_admission`), each binding naming a conversation
