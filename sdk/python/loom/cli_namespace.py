@@ -187,12 +187,12 @@ _ASSIST_NOTE = (
     "provider; `loom curator mode --help` lists what is sent."
 )
 # `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): with a
-# count of 0 the policy changes nothing.
+# count of 0 it rejects nothing. Publication has its own rule.
 _AUTO_NOTE = (
     "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
     "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
-    "No mode accepts a proposal: a person who administers the namespace does, with "
-    "`loom proposals accept`."
+    "An admin can accept a proposal with `loom proposals accept`. A separate "
+    "proposal_policy.promotion rule can publish eligible team copies."
 )
 # `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
@@ -321,7 +321,8 @@ What the settings `loom namespace show` prints first take:
   proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,
                     `.max_fails` and `.reject_after_fails`; `auto` rejects a
                     proposal at `.reject_after_fails` failed graded runs, so it
-                    needs a count above 0, and no mode accepts one
+                    needs a count above 0. A separate .promotion rule can publish
+                    eligible team copies after passing grades
   user_corrections  `user_corrections=false` counts no user correction from the
                     namespace's sessions
   link_suggestions  `link_suggestions=false` makes no link or kind suggestion from

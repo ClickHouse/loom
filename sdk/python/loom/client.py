@@ -4863,6 +4863,15 @@ class OrgOps:
             await self._agent.call("org.platform_grants", body, **options),
         )
 
+    async def public_grants(
+        self, body: _ops.OrgPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.public_grants", body, **options),
+        )
+
     async def register_ontology(
         self, body: _ops.OrgRegisterOntologyBody | None = None, /, **options: Any
     ) -> _ops.OrgRegisterOntologyOutput:
@@ -4921,6 +4930,15 @@ class OrgOps:
         return cast(
             "_ops.OrgModelCallsOutput",
             await self._agent.call("org.set_model_calls", body, **options),
+        )
+
+    async def set_public_grants(
+        self, body: _ops.OrgSetPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.set_public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.set_public_grants", body, **options),
         )
 
     async def set_retention(

@@ -4967,10 +4967,13 @@ NO_ROUTE = (
     "each {item} is counted no_extractor. An operator enables one (the chart's "
     "transcriber.enabled, or audio and video routes in document_extractors_json)."
 )
-# On `none` before every process transcribes a source's media, when no kind is named.
+# On `none` before every process transcribes a source's media, when no kind is named: no
+# route is read then, so the warning says nothing is transcribed for now, never that every
+# item will be once every process is upgraded.
 ROLLOUT = (
     "Not every Loom process on this deployment transcribes a source's audio and video yet, so "
-    "nothing is transcribed until every one runs the build that does."
+    "nothing is transcribed for now; a later dry run or check names any kind no transcriber "
+    "takes."
 )
 # A remote route with no price leaves the files it takes untranscribed, never all of them.
 UNPRICED = (
@@ -5160,6 +5163,65 @@ UNSERVED = _projection(
                 MEETING_TRANSCRIPTS,
             ],
         ),
+        # Some of the hours go to a local route, which costs nothing: each cost says it
+        # prices only the hours the remote route takes.
+        (
+            RECORDING_PROJECTION | {"partly_local": True},
+            [
+                "About 1,234.5 h of audio to transcribe every 30 days, about $444.42 for the "
+                "hours the remote transcriber takes; this namespace transcribes up to 24.0 h a "
+                "day.",
+                "First backfill: about 3,703.5 h of audio over the last 90 days, about 155 days "
+                "at the daily quota, about $1,333.26 for the hours the remote transcriber takes.",
+                RECORDING_LINES[2],
+            ],
+        ),
+        (
+            _projection(
+                audio_hours_per_window=None,
+                window_days=None,
+                backfill_hours=30.0,
+                backfill_days_at_quota=None,
+                backfill_cost_usd=10.8,
+                route="remote",
+                partly_local=True,
+                daily_quota_hours=0.0,
+            ),
+            [
+                "Each audio or video file is transcribed once, as it is new or changed; this "
+                "namespace transcribes up to 0.0 h a day.",
+                "First sync: about 30.0 h of audio, about $10.80 for the hours the remote "
+                "transcriber takes, and this namespace transcribes nothing until "
+                "knowledge_stt_daily_audio_seconds is raised.",
+            ],
+        ),
+        # A recording source at a daily quota of 0, as a Drive source is told.
+        (
+            RECORDING_PROJECTION | {"daily_quota_hours": 0.0, "backfill_days_at_quota": None},
+            [
+                "About 1,234.5 h of audio to transcribe every 30 days, about $444.42; this "
+                "namespace transcribes up to 0.0 h a day.",
+                "First backfill: about 3,703.5 h of audio over the last 90 days, about "
+                "$1,333.26, and this namespace transcribes nothing until "
+                "knowledge_stt_daily_audio_seconds is raised.",
+                RECORDING_LINES[2],
+            ],
+        ),
+        # With no meeting counted, the warning alone stands in place of the hours.
+        (
+            RECORDING_PROJECTION
+            | {
+                "audio_hours_per_window": 0.0,
+                "files_counted": 0,
+                "backfill_hours": 0.0,
+                "daily_quota_hours": 0.0,
+                "fits": True,
+                "backfill_days_at_quota": None,
+                "cost_usd_per_window": 0.0,
+                "backfill_cost_usd": 0.0,
+            },
+            [NO_QUOTA],
+        ),
         (None, []),
     ],
     ids=[
@@ -5187,6 +5249,10 @@ UNSERVED = _projection(
         "meeting-transcripts-cut",
         "cut-estimated",
         "meeting-transcripts-estimated",
+        "partly-local",
+        "partly-local-once-no-quota",
+        "no-quota-recording",
+        "no-quota-recording-uncounted",
         "absent",
     ],
 )

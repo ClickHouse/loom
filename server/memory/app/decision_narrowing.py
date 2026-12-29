@@ -1,0 +1,1056 @@
+"""A source's kept decisions split when the source stops being read by the whole collection,
+as the sync worker. The rules are in docs/architecture/decision-lineage.md, Narrowing a
+source.
+
+`narrow` retires the source's unreviewed decisions and splits each kept decision its
+documents support by its versions' live lineage; `preview` counts and lists what it would
+split, from the same read. A split copies each part that leaves into the mirror first,
+then changes the collection's side under the decision's review lease, with the decision
+read again there and unchanged since the copies were made. A decision a run leaves
+(`Narrowed.left`) keeps the source's edges, so a later run finds it again."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Final, Literal
+
+from server.core import label_scope, leases
+from server.core.background import bounded_gather
+from server.core.ch import decision_reads, own_write_reads
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.hashing import served_content_sha256, served_row_value
+from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
+from server.memory.app import (
+    decision_gates,
+    decision_lineage_links,
+    decision_moves,
+    decision_purge,
+    decision_rederive,
+    decision_review,
+    decision_versions_read,
+)
+from server.memory.app.decision import copy_version, kept_class
+from server.memory.app.decision_lineage import served
+from server.memory.app.decision_moves import Found, MoveCounts
+from server.memory.app.decision_scope_keys import recorded_key
+from server.memory.app.decision_versions_read import record_texts
+from server.memory.app.decisions import parse_record_json
+from server.memory.app.kind_records import ensure_kind_schema
+from server.memory.app.provenance import acting_as, carried_pin
+from server.memory.app.write import served_sha256
+from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_removal import DocRef, moves_row, narrowing_plan
+from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.decision_scope import disambiguated, item_scope, under_origin
+from server.memory.domain.decision_split import Part, SplitPlan, split
+from server.memory.domain.decision_versions import (
+    VersionRead,
+    VersionStamp,
+    active_version,
+    oldest_first,
+    stamp_of,
+    tagged,
+)
+from server.memory.domain.labels import row_label, stored_label
+from server.memory.domain.lineage import (
+    EXTRACTOR_WRITER,
+    SUPPORTING_STATES,
+    LineageEdge,
+    MemoryKey,
+    extractor_key,
+    own_edges,
+)
+from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.redaction_lineage import statement_hashes, versions_of_records
+from server.memory.domain.trust import row_content_sha256
+from server.memory.store import (
+    MemoryRow,
+    decision_sources,
+    kind_records,
+    memory_rows_by_identity_keys,
+    records,
+)
+from server.memory.store import decision_moves as store
+from server.memory.store import decision_purge as purge_store
+from server.memory.store.records import KindRecord
+
+log = logging.getLogger(__name__)
+
+# The cause a narrowing names on the versions it purges and the rows it queues.
+CAUSE: Final = "narrowed"
+# not a setting: how long a run's hold on its source outlives a holder that stopped
+# renewing it; a live run renews it
+LEASE_TTL_S: Final = 60.0
+# The reasons a decision is left that no later run changes, since each waits for a
+# person: a writer's own edit the split would lose, a copy's key the mirror holds
+# otherwise, and a decision a person stands behind whose versions read none, the
+# extractor holding no active record of it, which no run splits until one is written.
+FINAL_REASONS: Final = frozenset({"edited", "refused", "unread"})
+
+Outcome = Literal["moved", "split", "none"]
+# A decision's head version and review count, as its copies were made from it.
+_Seen = tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class Affected:
+    """A kept decision a narrowing splits that has a version that moves or is stated
+    again: its key, its scenario ('' for a sensitive one, whose text a list never shows,
+    and for one the caller's label condition leaves out), and the record ids of its
+    versions that move, that stay and that are stated again from the collection's other
+    sources."""
+
+    memory_key: str
+    scenario: str
+    moving: tuple[str, ...]
+    staying: tuple[str, ...]
+    rederive: tuple[str, ...]
+
+
+@dataclass(slots=True)
+class Narrowed:
+    """What a narrowing did with a source's decisions: the keys retired, moved whole into
+    the mirror, split, and the keys left with the reason; `unasked`, how many other
+    sources' documents it took off a decision and left unasked to be mined again, those
+    an ask did not reach (`decision_moves.mine_again`) and those of a decision whose purge
+    was not confirmed (`_asks_skipped`); `running` when another run of the source held its
+    lease, and `waiting` when not every live server reads a scoped decision key yet
+    (`decision_gates.scope_ready`) while a decision holds an edge from the source's
+    documents, so this run split nothing and each such decision waits for a later one."""
+
+    retired: list[str] = field(default_factory=list)
+    moved: list[str] = field(default_factory=list)
+    split: list[str] = field(default_factory=list)
+    left: dict[str, str] = field(default_factory=dict)
+    unasked: int = 0
+    running: bool = False
+    waiting: bool = False
+
+    @property
+    def final(self) -> bool:
+        """Whether this run left decisions, each for a reason no later run changes
+        (`FINAL_REASONS`)."""
+        return bool(self.left) and FINAL_REASONS.issuperset(self.left.values())
+
+    @property
+    def rerun_may_split(self) -> bool:
+        """Whether this run left a decision a later run may split: one left for a reason a
+        rerun changes, or every one while not every live server reads a scoped key."""
+        return self.waiting or (bool(self.left) and not self.final)
+
+    @property
+    def settled(self) -> bool:
+        """Whether this run left nothing for a later one: no decision left, for any
+        reason, none waiting and no other run holding the lease."""
+        return not (self.running or self.waiting or self.left)
+
+
+@dataclass(frozen=True, slots=True)
+class _Change:
+    org: str
+    collection: str
+    mirror: str
+    source_name: str
+    source_id: str
+    change_id: str
+    # Held from the read of the change's cap to the write of its rows, so the decisions
+    # one run splits at once never queue past it together; the source's lease keeps
+    # every other run out.
+    queueing: asyncio.Lock = field(default_factory=asyncio.Lock, compare=False, repr=False)
+    # The other sources' documents the run left unasked to be mined again: an ask did not
+    # reach them (`decision_moves.mine_again`), or a purge was not confirmed (`_asks_skipped`).
+    unasked: set[DocRef] = field(default_factory=set, compare=False, repr=False)
+
+    def copy_address(self, address: str) -> str:
+        """The address the copy of the source's document at `address` in the collection
+        takes in the mirror (`mirror_uri`), whose list a per-item read checks."""
+        return mirror_uri(address, self.source_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """One kept decision as read: its served head, its versions, its own edges in every
+    state, the source's documents among their addresses, and the plan over them."""
+
+    memory_key: str
+    head: MemoryRow
+    versions: list[VersionRead]
+    edges: list[LineageEdge]
+    items: frozenset[DocRef]
+    plan: SplitPlan
+
+
+async def _read(
+    org: str, collection: str, source_name: str, found: Mapping[str, Found]
+) -> dict[str, _Read]:
+    """The decisions of `found`, read with their own edges, as a narrowing of
+    `source_name` splits them: their versions are read here, with no edge, since the
+    split reads the edges of `found`. A decision whose versions read none, the extractor
+    holding no active record of it, is absent."""
+    keys = sorted(found)
+    with own_write_reads():
+        versions = await decision_versions_read.versions(
+            org, collection, keys, with_proposals=True, with_edges=False, writer=EXTRACTOR_WRITER
+        )
+    out: dict[str, _Read] = {}
+    for k in keys:
+        held = versions.get(extractor_key(collection, k))
+        if not held:
+            continue
+        head, own = found[k].row, found[k].edges
+        items = decision_moves.source_items(collection, source_name, own)
+        out[k] = _Read(k, head, held, own, items, split(held, own, items))
+    return out
+
+
+def _scenario(versions: Sequence[VersionRead]) -> str:
+    """The scenario the active version of `versions` states; '' for none active."""
+    active = active_version(versions)
+    held = next((v for v in versions if v.version_id == active), None)
+    return "" if held is None else str(held.texts.get("scenario") or "")
+
+
+def _retires(found: Found, read: _Read | None) -> bool:
+    """Whether a narrowing retires the unreviewed decision `found` another source supports
+    too, whose item's words would otherwise stay readable to every reader of the
+    collection: a version only the source's documents support (`move`), or one a document
+    of the source wrote that the other source keeps live (`rederive`); or its versions read
+    none (`read` None), so which of them a document of the source gave is not known."""
+    if found.frozen:
+        return False
+    return read is None or bool(read.plan.moving or read.plan.rederived)
+
+
+async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCounts, list[Affected]]:
+    """What a narrowing of `source_name` does with the decisions of `collection`, from one
+    read of their lineage (`decision_moves.narrowing_preview`): how many move whole and
+    how many retire, the unreviewed ones another source supports that it retires
+    (`_retires`) among them, and the kept decisions it splits that have a version that
+    moves or is stated again, by key: one whose every version stays as it is reads the
+    same to every reader of the collection after the split, so it is not listed. The
+    heads are read whatever the caller may read (`decision_moves._heads`), so a decision
+    whose head the caller's label condition leaves out is listed and counted with no
+    scenario. A preview of this moment: mining changes it."""
+    counts, found = await decision_moves.narrowing_preview(org, collection, source_name)
+    reads = await _read(org, collection, source_name, found) if found else {}
+    retiring = sum(1 for k, f in found.items() if _retires(f, reads.get(k)))
+    held = await label_scope.scope(org, [collection])
+    affected = [
+        Affected(
+            k,
+            _scenario(r.versions)
+            if r.head.sensitivity != "high" and label_scope.admits(r.head, held)
+            else "",
+            r.plan.moving,
+            r.plan.staying,
+            r.plan.rederived,
+        )
+        for k, r in sorted(reads.items())
+        if found[k].frozen and (r.plan.moving or r.plan.rederived)
+    ]
+    return MoveCounts(counts.move, counts.retire + retiring), affected
+
+
+async def narrow(
+    org: str,
+    *,
+    collection: str,
+    mirror_of: Callable[[], Awaitable[str]],
+    source_name: str,
+    source_id: str,
+    change_id: str,
+    spent: Callable[[], bool],
+) -> Narrowed:
+    """A source of `collection` read by the whole collection is now read per item: its
+    unreviewed decisions retire, and so does each unreviewed one another source supports
+    that holds words only a document of it gave (`_retires`), and each kept decision an
+    item of it supports is split (`_narrow_one`) into the collection's mirror, which
+    `mirror_of` answers (made when the collection has none and a decision is split), as the
+    sync worker. `source_id` names the source's copies in the mirror
+    (`_Change.copy_address`). `change_id` names the change the versions stated again are
+    queued under, the same on every run of one switch. No decision's retire or split starts
+    once `spent` answers True: each one not started is left `later`, for the next run. One
+    run of the source at a time, under its lease: a run that finds another holding it does
+    nothing (`running`). Nothing is split before every live server reads a scoped decision
+    key (`decision_gates.scope_ready`): such a run answers `waiting`, which its callers
+    hold the source's copies for as for a decision left, unless no decision holds an edge
+    from the source's documents (`_supported`), when there is nothing to wait for."""
+    if not await decision_gates.scope_ready():
+        return Narrowed(waiting=await _supported(org, collection, source_name))
+    lease = await leases.take(
+        f"decision_narrowing:{org}:{collection}:{source_name}", ttl_s=LEASE_TTL_S
+    )
+    if lease is None:
+        return Narrowed(running=True)
+    async with lease.renewed():
+        return await _narrow(org, collection, mirror_of, source_name, source_id, change_id, spent)
+
+
+async def _supported(org: str, collection: str, source_name: str) -> bool:
+    """Whether a decision of `collection` holds a live or kept edge from `source_name`'s
+    documents there: one keyed read of the edges, which reads no scoped key."""
+    with decision_reads(), own_write_reads():
+        keys = await store.source_keys(org, collection, source_name, SUPPORTING_STATES, limit=1)
+    return bool(keys)
+
+
+async def _narrow(
+    org: str,
+    collection: str,
+    mirror_of: Callable[[], Awaitable[str]],
+    source_name: str,
+    source_id: str,
+    change_id: str,
+    spent: Callable[[], bool],
+) -> Narrowed:
+    """`narrow`'s run, under the source's lease, from one read of the source's lineage
+    (`decision_moves.narrowing_of`). An unreviewed decision that a person stood behind
+    since that read is left `kept`, for the next run to split, and one a person stands
+    behind whose versions read none (`_read`) is left `unread`, keeping the source's
+    edges, until a run reads them; an unreviewed one retires (`_retires`)."""
+    out = Narrowed()
+    unasked: set[DocRef] = set()  # `_Change.unasked`, which the run's retires add to too
+    with acting_as(SYNC_WORKER_ACTOR):
+        unreviewed, found = await decision_moves.narrowing_of(org, collection, source_name)
+        out.retired, out.left = await decision_moves.retire_unreviewed(
+            org, collection, source_name, unreviewed, spent=spent
+        )
+        reads = await _read(org, collection, source_name, found) if found else {}
+        unread = sorted(k for k, f in found.items() if f.frozen and k not in reads)
+        out.left |= dict.fromkeys(unread, "unread")
+        shared = {k: str(f.row.memory_id) for k, f in found.items() if _retires(f, reads.get(k))}
+        if shared:
+            retired, held = await decision_moves.retire_shared(
+                org, collection, source_name, shared, spent=spent, unasked=unasked
+            )
+            out.retired += retired
+            out.left |= held
+        keys = sorted(k for k, r in reads.items() if found[k].frozen and r.plan.affected)
+        if not keys:
+            out.unasked = len(unasked)
+            return out
+        mirror = await mirror_of()
+        change = _Change(
+            org, collection, mirror, source_name, source_id, change_id, unasked=unasked
+        )
+        await ensure_kind_schema(org, change.mirror, KINDS[SCHEMA_NAME])
+        got = await bounded_gather(
+            decision_moves.MOVES_AT_ONCE,
+            (_started(change, reads[k], spent) for k in keys),
+            return_exceptions=True,
+        )
+    out.unasked = len(unasked)
+    for k, outcome in zip(keys, got, strict=True):
+        if isinstance(outcome, BaseException):
+            log.warning("decision %s/%s not split: %s", collection, k, outcome)
+            out.left[k] = "failed"
+            continue
+        done, left = outcome
+        if left:
+            out.left[k] = left
+        elif done == "moved":
+            out.moved.append(k)
+        elif done == "split":
+            out.split.append(k)
+    return out
+
+
+async def _started(change: _Change, read: _Read, spent: Callable[[], bool]) -> tuple[Outcome, str]:
+    """`_narrow_one`, unless the run's time is spent before it starts (`later`): a split
+    once started runs to its end, its settle never cut by the run's time."""
+    if spent():
+        return "none", "later"
+    return await _narrow_one(change, read)
+
+
+async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
+    """Split one kept decision: the mirror's copies of the parts that leave first, then
+    the collection's side. What was done, and '' or why the decision was left (`busy`,
+    `refused`, `changed`, `purging`, `edited`, or a move's reason). The part that would
+    keep the decision's id when nothing stays is copied like the others when an earlier
+    run left a copy of it already (`_copied_before`), which is then reused, never made
+    twice. A split that would lose a writer's own edit (`_edit_lost`) copies nothing."""
+    plan = read.plan
+    seen = await decision_review.reviewed_state(
+        change.org, change.collection, str(read.head.memory_id)
+    )
+    if seen[0] != int(read.head.version):
+        return "none", "changed"
+    q = await _queueing(change, read)
+    leaving = _leaving(plan, q)
+    stays = len(leaving) < len(plan.versions)
+    if stays and await decision_purge.mutations_behind():
+        return "none", "busy"
+    keeper = None if stays else plan.keeper
+    held = await _records(change.org, change.collection, read.memory_key)
+    earlier: dict[str, _Target] = {}
+    if keeper is not None:
+        target = await _copied_before(change, read, _part(plan, keeper), held)
+        if target is not None:
+            earlier[keeper] = target
+            keeper = None
+    try:
+        lost = keeper is None and await _edit_lost(change, read, leaving, q, whole=not stays)
+    except OverloadedError:
+        return "none", "busy"
+    if lost:
+        return "none", "edited"
+    forks: dict[str, str] = {}
+    for part in plan.parts:
+        if part.origin == keeper:
+            continue
+        left, fork_key = await _fork(change, read, part, held, earlier.get(part.origin))
+        if left:
+            return "none", left
+        forks[part.origin] = fork_key
+    if keeper is not None:
+        left = await _move_keeper(change, read, keeper, seen)
+        return ("none", left) if left else ("moved", "")
+    if not stays:
+        left = await _purge_whole(change, read, seen)
+        return ("none", left) if left else ("moved", "")
+    left, staying = await _settle(change, read, seen)
+    if left:
+        return "none", left
+    for part in plan.parts:
+        await _join(change, read, part, forks[part.origin], staying)
+    return "split", ""
+
+
+async def _queueing(change: _Change, read: _Read) -> decision_rederive.Queueing | None:
+    """How the versions of `read` that the collection's other sources may state again are
+    queued under the change (`decision_rederive.for_change`); reads only."""
+    wide = {v.record_id: v.wide for v in read.plan.versions if v.action == "rederive"}
+    return await decision_rederive.for_change(
+        change.org,
+        extractor_key(change.collection, read.memory_key),
+        wide,
+        read.edges,
+        change.change_id,
+        purging=read.plan.moving,
+    )
+
+
+def _leaving(plan: SplitPlan, q: decision_rederive.Queueing | None) -> frozenset[str]:
+    """The versions that leave the collection's decision: those that move, and those to
+    state again that `q` neither queues nor finds stated again already."""
+    kept = {*q.sources, *q.restated} if q is not None else set()
+    return frozenset({*plan.moving, *(r for r in plan.rederived if r not in kept)})
+
+
+async def _edit_lost(
+    change: _Change,
+    read: _Read,
+    leaving: Collection[str],
+    q: decision_rederive.Queueing | None,
+    *,
+    whole: bool,
+) -> bool:
+    """Whether a split of `read` that does not move it whole would lose a writer's own
+    edit (`_edits`), which no copy holds, the copies being built from the records: a purge
+    of the `whole` decision loses every one, so it always reads them, and a settle the
+    head's when its row moves off the version it serves (`moves_row`, with the versions
+    that leave and those `q` strips to be stated again), so it reads them only then."""
+    restating = q.sources if q is not None else ()
+    if not whole and not moves_row(active_version(read.versions), leaving, restating):
+        return False
+    head, any_version = await _edits(change, read)
+    return head or (whole and any_version)
+
+
+async def _edits(change: _Change, read: _Read) -> tuple[bool, bool]:
+    """Whether the decision's head, and whether any of its memory versions whose text a
+    redaction has not replaced, holds a writer's own edit through `memory.update_by_id`,
+    which wrote the row and no record, so the row and its memory versions alone hold it:
+    text no record of the key states, in any state, read where a redaction reads them
+    (`kind_records`, with each record's fields as they stand). The head is judged by its
+    content hash, one that cannot be read counting as an edit, and a memory version as
+    `versions_of_records` matches the records to it. A version the extractor retired is
+    no edit: its record stays, tombstoned, and its memory versions keep its text
+    (`decision_current.retire_versions`). OverloadedError while the Postgres authority's
+    journal holds a memory version ClickHouse, which the versions are read from, lacks:
+    that version would go unjudged."""
+    org, namespace, key = change.org, change.collection, read.memory_key
+    with decision_reads(), own_write_reads():
+        history, stamps = await asyncio.gather(
+            store.key_history(org, namespace, key),
+            kind_records((org, namespace, *EXTRACTOR_WRITER, key), [SCHEMA_NAME], current=True),
+        )
+    await decision_moves.require_delivered(
+        org,
+        namespace,
+        key,
+        {*history.memory_ids, str(read.head.memory_id)},
+        [v.version for v in history.versions],
+    )
+    stated = {h for s in stamps for h in statement_hashes(s.record_json, s.schema)}
+    matched = versions_of_records(history.versions, stamps)
+    held = {n for versions in matched.values() for n in versions}
+    head = row_content_sha256(read.head) not in stated
+    return head, any(
+        v.version not in held and v.version not in history.redacted for v in history.versions
+    )
+
+
+async def _records(org: str, namespace: str, memory_key: str) -> dict[str, KindRecord]:
+    """The extractor's records of the decision, active and superseded, by record id."""
+    with own_write_reads():
+        held = await records.kind_record_history(
+            org, namespace, SCHEMA_NAME, [(memory_key, *EXTRACTOR_WRITER)]
+        )
+    return {r.record_id: r for r in held}
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    """The mirror's decision a part is copied into, as read: its key, the extractor's
+    records there oldest first, its served head (None for none) and the edges that are not
+    deleted, by document, of that head, or of every row the key held while it holds
+    records and serves none."""
+
+    key: str
+    copies: list[KindRecord]
+    head: MemoryRow | None
+    edges: dict[DocRef, LineageEdge]
+
+    @property
+    def empty(self) -> bool:
+        """Whether the key holds no record of the extractor's and serves no row."""
+        return not self.copies and self.head is None
+
+
+def _part(plan: SplitPlan, origin: str) -> Part:
+    return next(p for p in plan.parts if p.origin == origin)
+
+
+def _wanted(part: Part, held: Mapping[str, KindRecord]) -> list[KindRecord] | None:
+    """The records of `part`'s versions, oldest first; None when one is no longer held."""
+    wanted = [held[rid] for rid in part.record_ids if rid in held]
+    return wanted if len(wanted) == len(part.record_ids) else None
+
+
+async def _target(
+    change: _Change, read: _Read, part: Part, wanted: Sequence[KindRecord]
+) -> _Target:
+    """The mirror's decision of `part`, whose versions' records are `wanted`: at the
+    decision's key under the part's list origin (`under_origin`, then `recorded_key`),
+    which no version's text changes, so a version a settle stripped or a source stated
+    again since names the same key. A mining of the item's copy derives that key too, so
+    a split run after the copies retired (an owed one) can find there the decision the
+    mirror mined from the copy, with its edge and no copy of the part (`_copy_of`), served
+    or retired by the cascade, which keeps its records and turns its edges `retired`: the
+    part's decision then goes at that key disambiguated by the part's scope
+    (`disambiguated`), beside the mined one, which the item's list alone reads as well.
+    While the key under the list origin holds no copy of the part, the disambiguated key
+    is the part's once it holds anything, so a later run finds the copy there whatever
+    mining did to the mined decision since: withdrew it or dropped its edge."""
+    org, mirror = change.org, change.mirror
+    # The copy of the part's item in the mirror is its own list origin.
+    copy_address = change.copy_address(part.origin)
+    scope = item_scope(change.collection, mirror, copy_address, copy_address)
+    key = under_origin(read.memory_key, scope.list_origin)
+    fork_key, _ = await recorded_key(org, key, scope)
+    target = await _read_target(org, mirror, fork_key)
+    # `recorded_key` chose the disambiguated key: a live record is there, or the
+    # collection holds `key`.
+    if fork_key != key or (not target.empty and _copy_of(part, wanted, target)):
+        return target
+    beside = await _read_target(org, mirror, disambiguated(key, scope))
+    if not beside.empty or (mirror, copy_address) in target.edges:
+        return beside
+    return target
+
+
+async def _read_target(org: str, mirror: str, fork_key: str) -> _Target:
+    """The mirror's decision at `fork_key` as `_Target` holds it."""
+    key = extractor_key(mirror, fork_key)
+    copies = _oldest_first(await _records(org, mirror, fork_key))
+    head = await _served_head(org, key)
+    edges: dict[DocRef, LineageEdge] = {}
+    if copies or head is not None:
+        with decision_reads(), own_write_reads():
+            there = (await decision_sources.edges_of_decisions(org, [key])).get(key, [])
+        own = own_edges(None if head is None else str(head.memory_id), there)
+        edges = {e.address: e for e in own if e.state != "deleted"}
+    return _Target(fork_key, copies, head, edges)
+
+
+async def _copied_before(
+    change: _Change, read: _Read, part: Part, held: Mapping[str, KindRecord]
+) -> _Target | None:
+    """The mirror's decision of `part` (`_target`) when an earlier run left a copy of the
+    part there (`_copy_of`); None for none."""
+    wanted = _wanted(part, held)
+    if wanted is None:
+        return None
+    target = await _target(change, read, part, wanted)
+    return target if target.copies and _copy_of(part, wanted, target) else None
+
+
+async def _fork(
+    change: _Change,
+    read: _Read,
+    part: Part,
+    held: Mapping[str, KindRecord],
+    target: _Target | None = None,
+) -> tuple[str, str]:
+    """Copy `part` into its decision of the mirror (`_target`, unless the caller read it
+    as `target`): each version oldest first, then the decision's review records, then,
+    last, the part's edges (`_copy_part`). A repeat goes on from the copy an earlier run
+    left, cut off or outgrown by its part since (`_copied`), and takes a whole one
+    (`_whole`) as it is, copying only review records it lacks. ('', the key), or (why,
+    '')."""
+    wanted = _wanted(part, held)
+    if wanted is None:
+        return "changed", ""
+    if target is None:
+        target = await _target(change, read, part, wanted)
+    if target.copies and target.head is None:
+        return "refused", ""
+    if target.head is not None and _whole(part, wanted, target):
+        await _copy_reviews(change, read, wanted, target.key, str(target.head.memory_id))
+        return "", target.key
+    left = await _copy_part(change, read, part, wanted, target)
+    return (left, "") if left else ("", target.key)
+
+
+def _whole(part: Part, wanted: Sequence[KindRecord], target: _Target) -> bool:
+    """Whether `target` holds a whole copy of `part` as the part stands now: the part's
+    edges, which a copy writes last, and a version said when each of the part's versions
+    `wanted` was. A settle of the change cut before it dropped the source's edges leaves
+    such a copy: it purges versions whose copies stay and strips versions whose copies
+    keep their words, and the next run settles from it."""
+    if not any(e.address in target.edges for e in part.edges):
+        return False
+    return not Counter(r.valid_at for r in wanted) - Counter(c.valid_at for c in target.copies)
+
+
+def _copy_of(part: Part, wanted: Sequence[KindRecord], target: _Target) -> bool:
+    """Whether `target` holds a copy of `part`, whose versions' records are `wanted`: whole
+    (`_whole`) or the start of one (`_copied`), which an empty key is."""
+    return _whole(part, wanted, target) or _copied(wanted, target.copies) is not None
+
+
+async def _copy_part(
+    change: _Change, read: _Read, part: Part, wanted: Sequence[KindRecord], target: _Target
+) -> str:
+    """The versions of `part` that `target` lacks (`_copied`), oldest first, each with
+    `scope` and `origin_item` the address of its item's copy in the mirror
+    (`_Change.copy_address`), through the extractor's write, the first under a key the
+    mirror does not hold and each next over the copy's served hash, keeping the decision's
+    pin; then the decision's review records (`_copy_reviews`); then the part's edges with
+    the copies' record ids (`_copy_edges`).
+    '' or why it stopped (`refused`: the key holds anything else, or moved since)."""
+    org, mirror = change.org, change.mirror
+    copy_address = change.copy_address(part.origin)
+    done = _copied(wanted, target.copies)
+    if done is None:
+        return "refused"
+    head = target.head
+    # A row with no record yet is a first copy cut off before its record: written over.
+    over, memory_id = ("absent", "") if head is None else (served_sha256(head), str(head.memory_id))
+    ids = {rid: c.record_id for rid, c in zip(part.record_ids, target.copies, strict=False)}
+    label = stored_label(row_label(read.head), None)
+    pin = await carried_pin(read.head)
+    for rid, rec in zip(part.record_ids[done:], wanted[done:], strict=True):
+        record = {
+            **parse_record_json(rec.record_json),
+            "scope": copy_address,
+            "origin_item": copy_address,
+        }
+        try:
+            written = await copy_version(
+                org,
+                mirror,
+                target.key,
+                record,
+                tags=list(read.head.tags or ()),
+                said_at=as_aware_utc(rec.valid_at) if rec.valid_at else None,
+                source_class=kept_class(None, read.head, rec),
+                source_resource_id=read.head.source_resource_id or "",
+                if_match_sha256=over,
+                label=label,
+                carried_pin=pin,
+            )
+        except PreconditionFailedError:
+            return "refused"
+        ids[rid] = written.record_id
+        over = served_content_sha256(served_row_value(written.row))
+        memory_id = memory_id or str(written.row["memory_id"])
+    await _copy_reviews(change, read, wanted, target.key, memory_id)
+    key = extractor_key(mirror, target.key)
+    await _copy_edges(org, part, copy_address, key, memory_id, ids, target.edges)
+    return ""
+
+
+async def _copy_reviews(
+    change: _Change, read: _Read, wanted: Sequence[KindRecord], fork_key: str, memory_id: str
+) -> None:
+    """The decision's review records on its copy `memory_id` at `fork_key` of the versions
+    `wanted`, each review id once, a reason or note only on a record about their text
+    alone (`store.copy_reviews`), and the attestation they project. RuntimeError when the
+    copy wrote fewer records than it read, so no edge marks the copy whole and the next
+    run copies them again."""
+    copied = await store.copy_reviews(
+        change.org,
+        str(read.head.memory_id),
+        from_namespace=change.collection,
+        to_namespace=change.mirror,
+        to_memory_id=memory_id,
+        to_key=fork_key,
+        hashes={h for r in wanted for h in statement_hashes(r.record_json, SCHEMA_NAME)},
+    )
+    if not copied:
+        raise RuntimeError("review records written short")
+    await decision_review.project_copied(
+        change.org, change.mirror, memory_id, actor=SYNC_WORKER_ACTOR
+    )
+
+
+def _oldest_first(held: Mapping[str, KindRecord]) -> list[KindRecord]:
+    return [held[s.record_id] for s in oldest_first([stamp_of(r) for r in held.values()])]
+
+
+def _copied(wanted: Sequence[KindRecord], copies: Sequence[KindRecord]) -> int | None:
+    """How many of the part's versions `wanted` the mirror's records `copies` at its key
+    hold, both oldest first: a leading run of them, each copy said when its version was
+    and stating its texts. None when the key holds anything else: another decision, or a
+    copy of versions the part no longer holds in that order."""
+    if len(copies) > len(wanted):
+        return None
+    for version, copy in zip(wanted, copies, strict=False):
+        if version.valid_at is not None and version.valid_at != copy.valid_at:
+            return None
+        texts = record_texts(parse_record_json(version.record_json))
+        if texts != record_texts(parse_record_json(copy.record_json)):
+            return None
+    return len(copies)
+
+
+async def _served_head(org: str, key: MemoryKey) -> MemoryRow | None:
+    """The extractor's served row of `key`, read where its last write went; None for none
+    and for a tombstone."""
+    ident = (org, *key)
+    with decision_reads(), own_write_reads():
+        rows = await memory_rows_by_identity_keys([ident], sequential=True)
+    row = rows.get(ident)
+    return row if row is not None and served(row) else None
+
+
+async def _copy_edges(
+    org: str,
+    part: Part,
+    scope: str,
+    key: MemoryKey,
+    memory_id: str,
+    ids: Mapping[str, str],
+    stored: Mapping[DocRef, LineageEdge],
+) -> None:
+    """The edges of `part` on the mirror's copy at `key` (`_copied_edge`) under `scope`,
+    whose own edges are `stored`: each written where the copy holds no edge at its
+    document, or holds one naming other versions, which is dropped first, as a copy the
+    part outgrew holds."""
+    copied = (_copied_edge(e, key, memory_id, scope, ids) for e in part.edges)
+    stale = [
+        c
+        for c in copied
+        if c is not None and ((e := stored.get(c.address)) is None or tagged(e) != tagged(c))
+    ]
+    replaced = [stored[c.address] for c in stale if c.address in stored]
+    if replaced:
+        await decision_sources.drop_edges(org, replaced, wait=True, any_state=True)
+    await decision_sources.write_edges(stale)
+
+
+def _copied_edge(
+    edge: LineageEdge, key: MemoryKey, memory_id: str, scope: str, ids: Mapping[str, str]
+) -> LineageEdge | None:
+    """`edge` on the mirror's copy: its decision, scope and record ids the copy's, and
+    only the quotes of versions the copy holds, besides the untagged ones. None for an
+    edge that names versions the copy holds none of (one that names only a proposal):
+    untagged, it, like such a quote, would read as supporting the copy's active
+    version."""
+    named = tagged(edge)
+    if named and named.isdisjoint(ids):
+        return None
+    quotes = tuple(
+        dataclasses.replace(q, record_id=ids[q.record_id]) if q.record_id else q
+        for q in edge.quotes
+        if not q.record_id or q.record_id in ids
+    )
+    return dataclasses.replace(
+        edge,
+        key=key,
+        memory_id=memory_id,
+        scope=scope,
+        record_ids=tuple(ids[r] for r in edge.record_ids if r in ids),
+        quotes=quotes,
+        version=0,
+        changed_at=None,
+    )
+
+
+async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -> str:
+    """The decision moved whole into the mirror as the part of `keeper`
+    (`decision_moves.move`), everything another document gave it taken off first under
+    the review lease the move's copy holds (`_strip_others`), so nothing mining writes
+    meanwhile goes with it. The other sources' documents among them, whose edges are
+    gone, are then asked to be mined again (`decision_moves.mine_again`), whether the move
+    is done or stopped at its copy, but not while its purge is unconfirmed, which would
+    run beside what that mining places: those are counted (`_asks_skipped`), as are those
+    an ask did not reach. '' or why it stopped (`busy`, `changed`, or the move's
+    reason)."""
+    theirs: list[LineageEdge] = []
+    copy_address = change.copy_address(keeper)
+
+    async def before_copy() -> str:
+        left, dropped = await _strip_others(change, read, keeper, seen)
+        theirs.extend(dropped)
+        return left
+
+    moved = await decision_moves.move(
+        change.org,
+        read.memory_key,
+        from_store=change.collection,
+        to_store=change.mirror,
+        set_keys={"scope": copy_address, "origin_item": copy_address},
+        before_copy=before_copy,
+    )
+    if moved.left == "purging":
+        _asks_skipped(change, theirs)
+    else:
+        missed = await decision_moves.mine_again(
+            change.org, change.collection, read.memory_key, theirs
+        )
+        change.unasked.update(missed)
+    return moved.left
+
+
+def _asks_skipped(change: _Change, edges: Sequence[LineageEdge]) -> None:
+    """Count into the run (`Narrowed.unasked`) the documents of the live edges of `edges`,
+    the other sources' that a narrowing took off a decision, left unasked to be mined
+    again since its purge is not confirmed: a mining beside that purge could write over
+    the row it deletes, and a later run may hold their edges no more (the keeper's move
+    dropped them, or the purge landed since and took them), so the decision may come back
+    only at each one's next change, as for an ask not sent (`decision_moves.mine_again`).
+    Counted, not logged: the run is private work, whose log lines are dropped, and a line
+    would name the documents."""
+    change.unasked.update(e.address for e in edges if e.state == "live")
+
+
+async def _strip_others(
+    change: _Change, read: _Read, keeper: str, seen: _Seen
+) -> tuple[str, list[LineageEdge]]:
+    """Under the decision's review lease, the decision read again unchanged (`_unchanged`)
+    with still no version to stay, and, from that read, every proposal a document outside
+    the part of `keeper` stated deleted, then every own edge at such a document dropped,
+    in any state (the other parts', whose copies went to their own decisions, another
+    source's, and one of the source's documents that supports no version). The drop is
+    the last write: a delete that fails leaves every edge for the next run, and edges once
+    dropped always reach the caller, which asks their documents to be mined again. ('',
+    the other sources' edges dropped), or (`changed`, [])."""
+    org, key = change.org, extractor_key(change.collection, read.memory_key)
+    fresh = await _unchanged(change, read, seen)
+    if fresh is None:
+        return "changed", []
+    q = await _queueing(change, fresh)
+    if len(_leaving(fresh.plan, q)) < len(fresh.plan.versions):
+        return "changed", []
+    held = {e.address for e in _part(fresh.plan, keeper).edges}
+    others = [e for e in fresh.edges if e.address not in held and e.state != "deleted"]
+    stated = [
+        v.version_id
+        for v in fresh.versions
+        if v.proposal and any(e.address not in held for e in v.edges)
+    ]
+    if stated:
+        await purge_store.delete_proposals(org, key, stated)
+    if others:
+        await decision_sources.drop_edges(org, others, wait=True, any_state=True)
+    return "", [e for e in others if e.address not in fresh.items]
+
+
+async def _unchanged(change: _Change, read: _Read, seen: _Seen) -> _Read | None:
+    """`read` read again, under the decision's review lease, or None when the decision
+    changed since its copies were made: its head version or review records (`seen`), or
+    its split."""
+    now = await decision_review.reviewed_state(
+        change.org, change.collection, str(read.head.memory_id)
+    )
+    if now != seen:
+        return None
+    key = extractor_key(change.collection, read.memory_key)
+    with decision_reads(), own_write_reads():
+        edges = (await decision_sources.edges_of_decisions(change.org, [key])).get(key, [])
+    found = Found(read.head, own_edges(str(read.head.memory_id), edges))
+    fresh = (
+        await _read(change.org, change.collection, change.source_name, {read.memory_key: found})
+    ).get(read.memory_key)
+    if fresh is None or (fresh.plan.versions, fresh.plan.parts) != (
+        read.plan.versions,
+        read.plan.parts,
+    ):
+        return None
+    return fresh
+
+
+async def _purge_whole(change: _Change, read: _Read, seen: _Seen) -> str:
+    """The collection's decision purged once every part is copied, under its review lease,
+    read again there unchanged (`_unchanged`) with still no version to stay, and the
+    documents of the other sources whose edges the purge took asked to be mined again
+    (`decision_moves.mine_again`) as soon as it is confirmed, before the rows the change
+    queued end, so no later raise skips the ask, each one it did not reach counted;
+    counted instead for a purge not confirmed (`_asks_skipped`). '' or why it was left
+    (`busy`, `changed`, or `purging` for a purge that was not confirmed)."""
+    org, key = change.org, extractor_key(change.collection, read.memory_key)
+    try:
+        async with decision_review.review_lease(org, str(read.head.memory_id)):
+            fresh = await _unchanged(change, read, seen)
+            if fresh is None:
+                return "changed"
+            q = await _queueing(change, fresh)
+            if len(_leaving(fresh.plan, q)) < len(fresh.plan.versions):
+                return "changed"
+            confirmed = await decision_moves.purge_moved(
+                org, change.collection, {read.memory_key: read.head}
+            )
+            theirs = [e for e in fresh.edges if e.address not in fresh.items]
+            if read.memory_key not in confirmed:
+                _asks_skipped(change, theirs)
+                return "purging"
+            missed = await decision_moves.mine_again(
+                org, change.collection, read.memory_key, theirs
+            )
+            change.unasked.update(missed)
+            if q is not None:
+                await decision_rederive.purged_whole(org, key, q, CAUSE)
+    except OverloadedError:
+        return "busy"
+    return ""
+
+
+async def _settle(change: _Change, read: _Read, seen: _Seen) -> tuple[str, frozenset[str]]:
+    """The collection's side of a split, under the decision's review lease, read again
+    there unchanged (`_unchanged`): each version a source of the collection states again is
+    queued for it (`decision_rederive.queue`, its room under the change's cap judged one
+    decision at a time, `_Change.queueing`), each other version that leaves is purged,
+    the mirror holding its copy, and the items' edges are dropped (`narrowing_plan`), with
+    another source's edge that supports only versions that leave, whose document is then
+    asked to be mined again (`decision_moves.mine_again`), as a whole purge asks, each one
+    an ask did not reach counted. ('', the versions that stay), else (why it was left,
+    ()): `busy`, or `changed`, which a decision none of whose versions would stay any more
+    is too."""
+    org, key = change.org, extractor_key(change.collection, read.memory_key)
+    try:
+        async with decision_review.review_lease(org, str(read.head.memory_id)):
+            fresh = await _unchanged(change, read, seen)
+            if fresh is None:
+                return "changed", frozenset()
+            async with change.queueing:
+                q = await _queueing(change, fresh)
+                leaving_ids = _leaving(fresh.plan, q)
+                staying = frozenset(v.record_id for v in fresh.plan.versions) - leaving_ids
+                if not staying:
+                    return "changed", frozenset()
+                plan = narrowing_plan(
+                    fresh.versions,
+                    fresh.edges,
+                    fresh.items,
+                    moved=leaving_ids,
+                    rederived=dict(q.sources) if q is not None else {},
+                    cause=CAUSE,
+                    row_tags=fresh.head.tags or (),
+                )
+                if q is not None and plan.rederived:
+                    held = {v.version_id: v.memory_versions for v in fresh.versions}
+                    await decision_rederive.queue(org, key, plan, q, CAUSE, held=held)
+            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.purge_versions(org, key, plan)
+            if q is not None:
+                await decision_rederive.after_purge(org, key, q, CAUSE, utc_now())
+            if plan.dropped:
+                await decision_sources.drop_edges(
+                    org, list(plan.dropped), wait=True, any_state=True
+                )
+                theirs = [e for e in plan.dropped if e.address not in fresh.items]
+                missed = await decision_moves.mine_again(
+                    org, change.collection, read.memory_key, theirs
+                )
+                change.unasked.update(missed)
+    except OverloadedError:
+        return "busy", frozenset()
+    except PreconditionFailedError:
+        return "changed", frozenset()
+    await _links(org, change.collection, read.memory_key)
+    return "", staying
+
+
+async def _links(org: str, namespace: str, memory_key: str) -> None:
+    """The decision's lineage link set sent again without the links of the edges it
+    dropped."""
+    try:
+        await decision_lineage_links.assert_set(org, namespace, memory_key, erase=True)
+    except Exception as e:  # noqa: BLE001 — the links follow the decision's next lineage event
+        log.warning(
+            "decision %s/%s: lineage links left to its next event: %s", namespace, memory_key, e
+        )
+
+
+async def _join(
+    change: _Change, read: _Read, part: Part, fork_key: str, staying: Collection[str]
+) -> None:
+    """Join the mirror's copy of `part` and the collection's decision, whose versions
+    `staying` stay: the copy `restates` the collection's when its latest version stays
+    there, else the later-said of the two `revises` the other."""
+    by_id = {v.version_id: v for v in read.versions if not v.proposal}
+    latest = part.record_ids[-1]
+    try:
+        if latest in staying:
+            await decision_lineage_links.link_scope(
+                change.org,
+                change.mirror,
+                fork_key,
+                ScopeLink("restates", decision_address(change.collection, read.memory_key)),
+            )
+        elif _latest(by_id, {latest, *staying}) == latest:
+            await decision_lineage_links.link_scope(
+                change.org,
+                change.mirror,
+                fork_key,
+                ScopeLink("revises", decision_address(change.collection, read.memory_key)),
+            )
+        else:
+            await decision_lineage_links.link_scope(
+                change.org,
+                change.collection,
+                read.memory_key,
+                ScopeLink("revises", decision_address(change.mirror, fork_key)),
+            )
+    except Exception as e:  # noqa: BLE001 — the link follows the decisions' next lineage event
+        log.warning("decision %s/%s: link left: %s", change.mirror, fork_key, e)
+
+
+def _latest(by_id: Mapping[str, VersionRead], ids: Collection[str]) -> str | None:
+    """Of `ids`, the version said last, as the version order reads it."""
+    order = oldest_first(
+        [VersionStamp(r, by_id[r].said_at, by_id[r].ingested_at) for r in ids if r in by_id]
+    )
+    return order[-1].record_id if order else None
+
+
+__all__ = [
+    "CAUSE",
+    "FINAL_REASONS",
+    "LEASE_TTL_S",
+    "Affected",
+    "Narrowed",
+    "narrow",
+    "preview",
+]

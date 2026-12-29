@@ -9,9 +9,10 @@ in-process pass over the mirror (`search_repo_decisions`), which writes no trace
 or credit of its own, and takes its decisions whatever that search's own verdict, which
 weighs decisions the caller may not read. It admits them before the section's `top_k`,
 widening the mirror's ranking while too few are admitted (`decision_mirror.first_admitted`),
-and serves each under the home namespace's name with `access: per_item`, recorded as
-exposed under that name with no recall credit and noted as read from the item it governs
-from, so what its reader writes from it reaches only the people that item's list admits.
+and serves each under the home namespace's name with `access: per_item`. Each is credited
+no recall and recorded in no exposure row, whose counts the namespace's admins read, and is
+noted as read from the item it governs from, so what its reader writes from it reaches only
+the people that item's list admits.
 The mirror is never named: a hit cites its governing item under the address the namespace
 serves the copy at, keeps its outcome quote, and its check flags with it, only when said in
 that item, then read through the namespace's per-item check, and names no `memory.get`
@@ -43,11 +44,9 @@ async def with_item_decisions(
     """`base`, the memory section of `mem_input`'s home namespace, with the per-item
     decisions of that namespace the caller is admitted to merged in by similarity, read
     beside it (`admitted_hits`), and answering it when it abstained (`_answered_by`); the
-    section itself when none joins. Those merged are recorded as exposed under the
-    namespace, in the section's window, as the repository's decisions are, and credited
-    no recall. A failure of `base` stops the per-item pass and propagates."""
+    section itself when none joins. Those merged are recorded in no exposure row and
+    credited no recall. A failure of `base` stops the per-item pass and propagates."""
     from server.memory.app.search.request import apply_explain_default
-    from server.memory.app.search.telemetry import credit_merged_hits
 
     found, admitted = await read_beside(
         base, admitted_hits(mem_input), name="memory.search.item_decisions.cleanup"
@@ -55,9 +54,7 @@ async def with_item_decisions(
     merged, added = merge_memory_hits(found.results, admitted, mem_input.namespace)
     if not added:
         return found
-    home = found._settled_input or mem_input
-    await credit_merged_hits(home.model_copy(update={"auto_touch": False}), added)
-    apply_explain_default(added, home)
+    apply_explain_default(added, found._settled_input or mem_input)
     update: dict[str, Any] = {
         "results": merged,
         "candidates_total": found.candidates_total + len(added),

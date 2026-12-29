@@ -90,18 +90,16 @@ async def test_the_cache_row_carries_the_window_keys_the_call_rendered() -> None
         assert len(ch.inserts) == 1
         row = ch.inserts[0][1][0]
         assert row["window_keys"] == ["k1", "k2"]  # ordered, de-duplicated, no blanks
-        # a narrowed scope is what one call stores; the enclosing window returns
-        with lc.window_keys_scope(["k9"]):
-            assert lc.current_window_keys() == ("k9",)
-            await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
-                "sys", "v", max_tokens=100
-            )
+        # the published keys stay: a later call stores the same list
+        await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
+            "sys", "v", max_tokens=100
+        )
         assert lc.current_window_keys() == ("k1", "k2")
         await _settle()
-        assert ch.inserts[1][1][0]["window_keys"] == ["k9"]
+        assert ch.inserts[1][1][0]["window_keys"] == ["k1", "k2"]
     finally:
         lc.set_window_keys([])
-    # outside an ask there is no window: the row has no key axis
+    # with no keys published there is no window: the row has no key axis
     await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
         "sys", "w", max_tokens=100
     )
@@ -120,20 +118,23 @@ def test_the_cache_key_does_not_change_with_the_window_keys() -> None:
     assert k1 == k2 == cache_key("s", "u", 100)
 
 
-async def test_synthesize_publishes_exactly_the_keys_it_rendered() -> None:
+async def test_a_synthesis_stores_the_keys_the_ask_published() -> None:
+    """A synthesis sets no keys of its own: its row lists what the ask published once its
+    window was settled, the pool's keys and those of the ranked rows outside it, and the
+    list stays for the calls that follow (the judge). Fails when a synthesis stores the
+    keys of its window alone."""
     from server.memory.app.ask import synthesis
 
     ch = _CH()
-    lc.set_window_keys(["pool-only", "k1", "k2"])  # what ask() would publish for the pool
+    window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
+    synthesis._publish_window_keys(window, [_mem("past-window", "Refilled monthly.")])
     try:
-        window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
         await synthesis._synthesize(
             CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t"), "dose?", list(window)
         )
         await _settle()
-        assert ch.inserts[0][1][0]["window_keys"] == ["k1", "k2"]
-        # the pool is back once the synthesis call returns (the judge runs under it)
-        assert lc.current_window_keys() == ("pool-only", "k1", "k2")
+        assert ch.inserts[0][1][0]["window_keys"] == ["k1", "k2", "past-window"]
+        assert lc.current_window_keys() == ("k1", "k2", "past-window")
     finally:
         lc.set_window_keys([])
 

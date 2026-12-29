@@ -160,7 +160,9 @@ describe("NamespaceSettingsDialog curator mode", () => {
     const control = screen.getByLabelText("Curator");
     expect(control).toHaveTextContent(label);
     expect(control).toBeEnabled();
-    expect(control).toHaveAccessibleDescription(/It calls no model and changes no fact\./);
+    expect(control).toHaveAccessibleDescription(
+      /It calls no model\..*Either mode resumes any saved publication rule\./,
+    );
     expect(control).toHaveAccessibleDescription(/only where the operator of this deployment has turned the curator on/);
   });
 

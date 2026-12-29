@@ -298,6 +298,7 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "workspace packages, package exports, barrels), the TypeScript lane's own; applied by "
         "the same targeted backfill as lang_typescript.py"
     ),
+    "rust_calls.py": "Rust module call binding follows the lane's targeted backfill",
     "lang_rust.py": (
         "Rust parser: crate-path symbols, impl blocks as skeletons, use / mod "
         "targets resolved against live paths; applied by a targeted backfill, never a heal"

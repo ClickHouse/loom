@@ -579,6 +579,7 @@ OpName = Literal[
     "org.owner.set",
     "org.plan_ontology",
     "org.platform_grants",
+    "org.public_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -586,6 +587,7 @@ OpName = Literal[
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.set_retention",
     "org.sso.delete",
     "org.sso.get",
@@ -1227,6 +1229,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.owner.set",
     "org.plan_ontology",
     "org.platform_grants",
+    "org.public_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -1234,6 +1237,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.set_identity_source",
     "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.set_retention",
     "org.sso.delete",
     "org.sso.get",
@@ -7672,6 +7676,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.public_grants": OpSpec(
+        "org.public_grants",
+        "OrgPublicGrantsInput",
+        "OrgPublicGrantsBody",
+        "OrgPublicGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
     "org.register_ontology": OpSpec(
         "org.register_ontology",
         "OrgRegisterOntologyInput",
@@ -7754,6 +7770,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_public_grants": OpSpec(
+        "org.set_public_grants",
+        "OrgSetPublicGrantsInput",
+        "OrgSetPublicGrantsBody",
+        "OrgPublicGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
         True,
         False,
     ),
@@ -10229,9 +10257,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "org.list_ontology": {"reply_offset": "", "audience": "audience"},
     "org.model_calls": {"audience": "audience"},
     "org.plan_ontology": {"audience": "audience"},
+    "org.public_grants": {"audience": "audience"},
     "org.register_ontology": {"audience": "audience"},
     "org.set_inherited_ontology": {"audience": "audience"},
     "org.set_model_calls": {"audience": "audience"},
+    "org.set_public_grants": {"audience": "audience"},
     "policy.check": {"reply_offset": ""},
     "policy.decisions": {"reply_offset": ""},
     "policy.list": {"reply_offset": "", "audience": "audience"},
@@ -10678,6 +10708,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_org_list_ontology": "org.list_ontology",
     "loom_org_model_calls": "org.model_calls",
     "loom_org_plan_ontology": "org.plan_ontology",
+    "loom_org_public_grants": "org.public_grants",
     "loom_org_register_ontology": "org.register_ontology",
     "loom_org_retention": "org.retention",
     "loom_org_set_inherited_ontology": "org.set_inherited_ontology",
@@ -20803,7 +20834,9 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     namespace: Required[str]
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
-        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+        Optional[
+            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+        ]
     ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
@@ -20829,7 +20862,9 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     namespace: NotRequired[str]
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
-        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+        Optional[
+            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+        ]
     ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
@@ -20892,6 +20927,7 @@ class QueueRow(TypedDict, total=False):
     kind: NotRequired[str]
     kinds: NotRequired[list[str]]
     proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
+    returned: NotRequired[Optional["ReturnedOut"]]
 
 
 class QueueItem(TypedDict, total=False):
@@ -20952,6 +20988,13 @@ class RevisionChange(TypedDict, total=False):
     ]
     current: NotRequired[str]
     proposed: NotRequired[str]
+
+
+class ReturnedOut(TypedDict, total=False):
+    "A version a narrowing stated again from the collection's other sources: its kept"
+
+    confirmed_by: NotRequired[str]
+    by_you: NotRequired[bool]
 
 
 class DelegationAdminConsentListInput(TypedDict, total=False):
@@ -30476,6 +30519,7 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     backfill_days_at_quota: NotRequired[Optional[int]]
     cost_usd_per_window: NotRequired[Optional[float]]
     backfill_cost_usd: NotRequired[Optional[float]]
+    partly_local: NotRequired[bool]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
     untranscribed: NotRequired[list["KnowledgeSourceUntranscribed"]]
     meeting_transcripts: NotRequired[bool]
@@ -34018,6 +34062,18 @@ class DecisionSwitchPreview(TypedDict, total=False):
 
     move: NotRequired[int]
     retire: NotRequired[int]
+    affected: NotRequired[list["AffectedDecision"]]
+    affected_total: NotRequired[int]
+
+
+class AffectedDecision(TypedDict, total=False):
+    "A kept decision with a version a narrowing moves or states again, with its versions."
+
+    memory_key: Required[str]
+    scenario: NotRequired[str]
+    moving: NotRequired[list[str]]
+    staying: NotRequired[list[str]]
+    rederive: NotRequired[list[str]]
 
 
 class WorkerSpecSummary(TypedDict, total=False):
@@ -34545,6 +34601,7 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     by_source: NotRequired[dict[str, "SourceFigures"]]
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
+    per_item_counted: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 
@@ -41724,6 +41781,16 @@ class ProposalPolicy(TypedDict, total=False):
     min_passes: NotRequired[int]
     max_fails: NotRequired[int]
     reject_after_fails: NotRequired[int]
+    promotion: NotRequired[Optional["TeamPromotion"]]
+
+
+class TeamPromotion(TypedDict, total=False):
+    "Publish eligible team copies on a passing grade. Omit to keep review manual."
+
+    key_prefix: Required[str]
+    topic: Required[str]
+    min_passes: NotRequired[int]
+    min_contributors: NotRequired[int]
 
 
 class MemoryProvenanceInput(TypedDict, total=False):
@@ -48130,6 +48197,29 @@ class PlatformGrantEntry(TypedDict, total=False):
     reason: NotRequired[str]
 
 
+class OrgPublicGrantsInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgPublicGrantsBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgPublicGrantsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    enabled: Required[bool]
+    reason: NotRequired[str]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+    collections: NotRequired[Optional[int]]
+    repositories: NotRequired[Optional[int]]
+
+
 class OrgRegisterOntologyInput(TypedDict, total=False):
     "Register an org term every namespace of the org inherits, or change one (status"
 
@@ -48337,6 +48427,22 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetPublicGrantsInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    enabled: Required[bool]
+    reason: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetPublicGrantsBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    enabled: Required[bool]
+    reason: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

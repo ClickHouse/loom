@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -21,6 +22,7 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
+import { CuratorMaintenance } from "../../flows/CuratorMaintenance";
 import { CopyButton } from "../../components/CopyButton";
 import { isOwnPlace } from "../../lib/namespace";
 import { shellWord } from "../../lib/shellWord";
@@ -1069,6 +1071,7 @@ function CurrentFindings({
   onShow: (title: ActionTitle) => void;
 }) {
   const { org, namespace } = useIdentity();
+  const navigate = useStore((s) => s.navigate);
   const command = `loom curator run --org=${shellWord(org)} --namespace=${shellWord(namespace)}`;
   const actions: { title: ActionTitle; count?: string }[] = [];
   const add = (title: ActionTitle, n: number, capped = false) => {
@@ -1147,6 +1150,32 @@ function CurrentFindings({
       </nav>
       {!isOwnPlace(namespace) && selected === "overview" && (
         <Panel>
+          <SectionHeading label="Team rules" level={2} />
+          <div className="mb-4 grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Choose what I share</h3>
+              <Line>
+                Keep personal notes private. Preview tagged lessons from a source you choose, then schedule proposals.
+              </Line>
+              <Button htmlType="button" type="secondary" onClick={() => navigate("copy-rules")}>
+                Manage contributions
+              </Button>
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Decide what goes live</h3>
+              <Line>
+                Admins can require review or publish matching copies after passing grades. Open Automatic publication
+                under General.
+              </Line>
+              <Button
+                htmlType="button"
+                type="secondary"
+                onClick={() => navigate("browse", { query: { settings: "open", settings_tab: "general" } })}
+              >
+                Team settings
+              </Button>
+            </div>
+          </div>
           <SectionHeading label="Preview a team review" level={2} />
           <Line>
             Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
@@ -1156,6 +1185,12 @@ function CurrentFindings({
             <code className="break-all text-sm">{command}</code>
             <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" className="shrink-0" />
           </div>
+          <CuratorMaintenance
+            key={JSON.stringify([org, namespace])}
+            org={org}
+            namespace={namespace}
+            command={command}
+          />
         </Panel>
       )}
       <div className="flex flex-wrap items-center gap-2">

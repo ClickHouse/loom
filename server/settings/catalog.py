@@ -6628,7 +6628,8 @@ class MemoryAskSettings(BaseModel):
     # trusted fact and corrects the premise (premise_conflict / premise_note on the wire).
     # One read per ask; an LLM call only with trusted rows in the window. A trusted row the
     # window shows as its source passage (`bodies: "source"`) is not checked, and neither
-    # is a raw session turn that joined the window as a hit.
+    # is a raw session turn that joined the window as a hit, a chunk, a current-state
+    # observation or a governed definition.
     memory_ask_premise_check: Annotated[bool, LIVE] = False
     # Synthesis window for a set question ("what books has she read"), like a count's, since
     # its items sit one per session. 0 = off. MemoryAskInput.set_window overrides.
@@ -11992,6 +11993,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.owner.set": 400,
     "org.update": 300,
     "org.model_calls": 50,
+    # A keyed read of the switch; the counts come from the grant cache.
+    "org.public_grants": 100,
+    # The switch's journalled insert, the watermark row and the counts.
+    "org.set_public_grants": 200,
     # The org layer's vocabulary: the namespace ops' cores over `_org`. A dry run, a plan
     # and the list's with_reach add the reach reads over the whole org's vocabulary.
     "org.apply_ontology": 4000,

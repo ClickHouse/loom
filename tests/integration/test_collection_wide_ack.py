@@ -345,7 +345,9 @@ async def test_the_same_grant_over_mcp_is_refused_with_its_hash(wide: Wide) -> N
 
 
 async def _opened(w: Wide, namespace: str) -> None:
-    """`namespace` granted to `public` through its dry run and confirm, renewing nothing."""
+    """`namespace` granted to `public` through its dry run and confirm, renewing nothing,
+    once the org's public grants are on."""
+    await w.ok(w.admin, "org.set_public_grants", {"enabled": True, "reason": "test"})
     public = {"namespace": namespace, "subject": "public", "role": "viewer"}
     preview = (await w.ok(w.admin, "grants.create", {**public, "dry_run": True}))["preview"]
     sent = {**public, "preview_sha256": preview["preview_sha256"]}
