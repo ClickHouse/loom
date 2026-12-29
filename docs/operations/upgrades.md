@@ -1580,15 +1580,15 @@ under the sealing root.
 ### Deployments with a sealing root
 
 The offline import is for ClickHouse alone. A deployment already using a separate
-root keeps that root across upgrades. Complete a rotation with
-`loom secrets reseal --to-sealing-root` and run `loom secrets reseal --check-open`
-before changing images. Under the Postgres authority the check includes SSO refresh
-grants. A grant issued before the reseal can hold a token under the old root until
-it expires, up to 30 days after it was issued.
+root keeps that root across upgrades. During a rotation, run
+`loom secrets reseal --to-sealing-root` and keep `LOOM_SEALING_SECRET_PREVIOUS`
+until `loom secrets reseal --check` exits 0. Under the Postgres authority a sign-in
+can still need the old root for up to 30 days, until its SSO refresh grant expires.
 
-For upgrades past 1.5.0 the installer runs the check on the installed release before
-replacing its files. The chart runs it in a `pre-upgrade` Job ahead of the other
-hooks. Argo CD skips that Job, so run the check yourself.
+Before changing images, run `loom secrets reseal --check-open`. This check accepts
+either configured root. For upgrades past 1.5.0 the installer runs it on the
+installed release before replacing its files. The chart runs it in a `pre-upgrade`
+Job ahead of the other hooks. Argo CD skips that Job, so run the check yourself.
 
 ## Derived namespace names and labels
 

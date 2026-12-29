@@ -1191,6 +1191,28 @@ def test_14_upgrade_rejects_the_wrong_configuration_before_stopping(
     assert "stop loom" not in log.read_text()
 
 
+@pytest.mark.parametrize("profile", [None, ""])
+def test_14_upgrade_starts_only_the_installed_bundled_clickhouse(
+    install, installer_env: dict[str, str], profile: str | None
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    env = target / ".env"
+    lines = [
+        line for line in env.read_text().splitlines() if not line.startswith("COMPOSE_PROFILES=")
+    ]
+    if profile is not None:
+        lines.extend(["COMPOSE_PROFILES=", "LOOM_CH_HOST=ch.example"])
+    env.write_text("\n".join(lines) + "\n")
+    _, log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    before_import = log.read_text().split("secrets reseal --from-1-4 --dry-run")[0]
+    assert ("up -d --wait clickhouse" in before_import) == (profile is None)
+    assert _env(target)["COMPOSE_PROFILES"] == ("bundled" if profile is None else "")
+
+
 def test_14_upgrade_keeps_version_until_the_image_pin_is_saved(
     install, installer_env: dict[str, str]
 ) -> None:

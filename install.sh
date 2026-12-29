@@ -371,6 +371,20 @@ main() {
     mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
   }
 
+  # Before profiles, Compose pinned the bundled connection and ignored these
+  # settings. Keep the same store for both the offline import and the next boot.
+  keep_installed_profile() (
+    if ! grep -q '^COMPOSE_PROFILES=' "$INSTALL_DIR/.env"; then
+      umask 077
+      awk '
+        /^LOOM_CH_(HOST|PORT|USER|PASSWORD|READER_USER|DATABASE|SECURE)=/ { print "# ignored before profiles: " $0; next }
+        { print }
+        END { print "COMPOSE_PROFILES=bundled" }
+      ' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
+      mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
+    fi
+  )
+
   # Use the destination image with the installed stack's stores and project name.
   upgrade_image() (
     export LOOM_VERSION="$version"
@@ -387,6 +401,13 @@ main() {
   upgrade_14() {
     [ "$SKIP_START" != 1 ] || fail "the 1.4 upgrade needs Docker to move stored credentials before startup. Run again without LOOM_SKIP_START=1. Nothing was changed."
     [ -z "$CH_URL" ] || fail "Upgrade 1.4 on its installed ClickHouse first, without --clickhouse."
+    [ -n "$(get_env LOOM_JWT_SECRET)" ] || fail "Restore the installed 1.4 LOOM_JWT_SECRET in .env before upgrading."
+    [ -z "$(get_env LOOM_JWT_SECRET_PREVIOUS)" ] || fail "Finish the signing key rotation on 1.4 before upgrading."
+    [ -z "$(get_env LOOM_SEALING_SECRET_PREVIOUS)" ] || fail "Finish the sealing key rotation before importing 1.4 credentials."
+    [ "$(get_env LOOM_SEALING_SECRET)" != "$(get_env LOOM_JWT_SECRET)" ] || fail "The sealing root for the upgrade must differ from the signing root."
+    [ "$(get_env LOOM_STORAGE_AUTHORITY)" != postgres ] || fail "The 1.4 installer upgrade requires ClickHouse alone."
+    upgrade_image pull loom || fail "Could not pull the upgrade image. Nothing was changed."
+    keep_installed_profile
     case ",$(get_env COMPOSE_PROFILES)," in
       *,bundled,*) bundled_14=1 ;;
       *)
@@ -394,12 +415,6 @@ main() {
         [ "$BUNDLED" = 0 ] || fail "Upgrade 1.4 on its installed ClickHouse first, without --bundled."
         ;;
     esac
-    [ -n "$(get_env LOOM_JWT_SECRET)" ] || fail "Restore the installed 1.4 LOOM_JWT_SECRET in .env before upgrading."
-    [ -z "$(get_env LOOM_JWT_SECRET_PREVIOUS)" ] || fail "Finish the signing key rotation on 1.4 before upgrading."
-    [ -z "$(get_env LOOM_SEALING_SECRET_PREVIOUS)" ] || fail "Finish the sealing key rotation before importing 1.4 credentials."
-    [ "$(get_env LOOM_SEALING_SECRET)" != "$(get_env LOOM_JWT_SECRET)" ] || fail "The sealing root for the upgrade must differ from the signing root."
-    [ "$(get_env LOOM_STORAGE_AUTHORITY)" != postgres ] || fail "The 1.4 installer upgrade requires ClickHouse alone."
-    upgrade_image pull loom || fail "Could not pull the upgrade image. Nothing was changed."
     if [ -z "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ]; then
       sealing=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
       [ "${#sealing}" = 64 ] || fail "Could not generate a sealing root."
@@ -495,15 +510,7 @@ main() {
         || set_env LOOM_DOCUMENT_EXTRACTOR_URL http://extractor:8790
       set_env LOOM_DOCUMENT_EXTRACTOR_TOKEN "$(LC_ALL=C od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
     fi
-    # An install from before profiles always ran the bundled ClickHouse, and its
-    # compose file pinned the connection settings, ignoring those lines in .env:
-    # keep it that way. Other LOOM_CH_* settings it honoured stay as they are.
-    if ! grep -q '^COMPOSE_PROFILES=' "$INSTALL_DIR/.env"; then
-      set_env COMPOSE_PROFILES bundled
-      awk '/^LOOM_CH_(HOST|PORT|USER|PASSWORD|READER_USER|DATABASE|SECURE)=/ { print "# ignored before profiles: " $0; next } { print }' \
-        "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
-      mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
-    fi
+    keep_installed_profile
   fi
   if [ -n "$CH_URL" ]; then
     case "${had_env:-0},$(get_env COMPOSE_PROFILES)," in
