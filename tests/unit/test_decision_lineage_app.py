@@ -802,6 +802,45 @@ async def test_mark_source_leaves_a_page_whose_reader_answers_none(
     assert (out.complete, out.after) == (True, ("decision:2", "2.md"))
 
 
+async def test_mark_source_answers_no_address_of_a_page_whose_reader_answers_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page the reader of the holds leaves answers none of its addresses, as held or as
+    left to the cascade: the next call reads the page again and answers them then."""
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1"),
+            _cited("decision:2", "marked.md", cause="optout", kept_by="pinned"),
+        ],
+    )
+
+    async def reader(uris: Sequence[str]) -> None:
+        return None
+
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=reader,
+        due=lambda e: True,
+    )
+    assert (out.held, out.pending, out.complete, out.after) == ([], [], False, ("", ""))
+    assert marks.sets == []
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=_holding(),
+        due=lambda e: True,
+    )
+    assert (out.marked, out.pending, out.complete) == (1, ["marked.md"], True)
+
+
 async def test_mark_source_in_a_mirror_takes_the_copies_its_suffix_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

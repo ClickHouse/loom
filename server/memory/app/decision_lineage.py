@@ -562,7 +562,8 @@ async def mark_source(
     written short or `stop` answers true between two pages, or with `uris` those of these
     addresses alone. `held` is asked once a page, beside its writes, with the sorted
     distinct addresses of the edges the page would write, and answers the held ones of
-    them, or None to leave the page unwritten and end the pages there.
+    them, or None to leave the page unwritten, none of its addresses answered in `Marked`,
+    and end the pages there.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
     and the judged version stay, and the cascade then decides each decision by its rules.
     With `due`, which needs a provider's terms (`TERMS_CAUSES`) as `cause`, a `kept` edge
@@ -591,13 +592,15 @@ async def mark_source(
         return due is not None and privacy_marked(e) and e.cause not in TERMS_CAUSES and due(e)
 
     async def stamp(edges: Sequence[LineageEdge]) -> None:
-        pending.update(e.source_uri for e in edges if awaited(e))
         todo = [e for e in edges if stamped(e) or restated(e)]
         # Asked once, beside the page's writes, and not at all for a page with none.
         covered = await held(sorted({e.source_uri for e in todo})) if todo else ()
         if covered is None:
-            out.complete = False  # the page is left whole: the next call reads it again
+            # The page is left whole, none of its addresses answered: the next call
+            # reads it again.
+            out.complete = False
             return
+        pending.update(e.source_uri for e in edges if awaited(e))
         groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
         turned: dict[str, list[LineageEdge]] = defaultdict(list)
         for e in todo:

@@ -1446,6 +1446,32 @@ async def test_a_hold_on_the_source_read_beside_a_later_page_keeps_the_pages_bef
     assert world.failures == []
 
 
+async def test_a_page_left_for_a_hold_on_the_source_stores_none_of_its_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page a hold on the source leaves stores none of its addresses, one whose due edge
+    is left to the cascade included: the first sweep after the release reads the page
+    again and keeps that address then."""
+    world, src, uris = _stamping(monkeypatch, "due")
+    # A due edge that carries another removal's mark is left to the cascade.
+    world.edges[1] = replace(world.edges[1], cause="optout", kept_by="pinned")
+    _before_page(world, monkeypatch, lambda: setattr(world, "held", HeldSet({src.name: (1,)}, {})))
+    await world.sweep()
+    state = world.state(src)
+    assert world.calls["set_edge_state"] == []
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["", ""]
+    assert state[rolling.DECISIONS_HELD_KEY] == []
+    world.held = HeldSet({}, {})
+    monkeypatch.setattr(decision_sources, "edges_of_source", world._edges_of_source)
+    world.calls.clear()
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [uris[1]]
+    assert tally.decisions_held == 0
+    assert world.failures == []
+
+
 async def test_a_source_that_rolls_again_is_stamped_again(monkeypatch: pytest.MonkeyPatch) -> None:
     attested = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
     world = World(monkeypatch, _src(**attested))
