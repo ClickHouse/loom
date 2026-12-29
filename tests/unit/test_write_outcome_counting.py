@@ -65,6 +65,7 @@ from server.memory.store import protection_gate, review_gate, suite_gate
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+from tests.unit.tracked_files import tracked
 
 
 def _input() -> MemorySetInput:
@@ -663,6 +664,10 @@ def _counted_outcomes() -> set[str]:
 
 # The two functions an outcome is handed to: the counter and the wrapper the handlers call.
 _COUNTERS = ("record_memory_write", "count_write")
+# The two functions that pick the outcome a caller counts from a variable.
+_DECIDERS = (set_commit._set_write_outcome, bulk_rows.entry_outcomes)
+# What binds or returns a value: the statements of a function that can name an outcome.
+_BINDS = ast.Return | ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr
 
 
 def _strings(*nodes: ast.AST | None) -> set[str]:
@@ -671,32 +676,69 @@ def _strings(*nodes: ast.AST | None) -> set[str]:
     return {n.value for n in under if isinstance(n, ast.Constant) and isinstance(n.value, str)}
 
 
-def _counts(called: ast.expr) -> bool:
-    """Whether a call of `called` counts its argument: one of `_COUNTERS`, or a handler's
-    own `count`."""
+def _handed(call: ast.Call) -> list[ast.expr]:
+    """What `call` is handed, by place and by name."""
+    return [*call.args, *(k.value for k in call.keywords)]
+
+
+def _decided(decides: Any) -> set[str]:
+    """The literals the function `decides` returns, binds to a name or hands to a call
+    (a list's `append`, a map's default). A literal it compares a verdict with is none."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(decides))):
+        if isinstance(node, _BINDS):
+            found |= _strings(node.value)
+        elif isinstance(node, ast.Call):
+            found |= _strings(*_handed(node))
+    return found
+
+
+def _counts(called: ast.expr, wrappers: set[str]) -> bool:
+    """Whether a call of `called` counts what it is handed: one of `_COUNTERS`, or one of
+    its module's `wrappers` under its bare name."""
     if isinstance(called, ast.Name):
-        return called.id in (*_COUNTERS, "count")
+        return called.id in _COUNTERS or called.id in wrappers
     return isinstance(called, ast.Attribute) and called.attr in _COUNTERS
 
 
+def _wrappers(module: ast.Module) -> set[str]:
+    """The functions of `module` that hand one of their own parameters to a counter, as
+    the handler's `count` does: a call of one counts what it is handed, whatever its
+    name."""
+    found = set()
+    for node in ast.walk(module):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            own = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
+            calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)]
+            handed = [v for c in calls if _counts(c.func, set()) for v in _handed(c)]
+            if any(isinstance(v, ast.Name) and v.id in own for v in handed):
+                found.add(node.name)
+    return found
+
+
 @functools.cache
-def _literal_outcomes() -> frozenset[str]:
-    """Every outcome the server names as a literal where one is counted: an argument of
-    `count_write`, of `record_memory_write` or of a handler's own `count`, in any module
-    that names one of the two; a value of the batch path's two maps; and what
-    `_set_write_outcome` returns and `entry_outcomes` assigns. An outcome a variable
-    carries from another function is out of its reach."""
-    found = {*bulk_rows._VERDICT_OUTCOMES.values(), *bulk_rows._REFUSAL_OUTCOMES.values()}
-    for decides in (set_commit._set_write_outcome, bulk_rows.entry_outcomes):
-        body = ast.walk(ast.parse(inspect.getsource(decides)))
-        found |= _strings(*(n.value for n in body if isinstance(n, ast.Return | ast.Assign)))
-    for path in (_ROOT / "server").rglob("*.py"):
-        source = path.read_text(encoding="utf-8")
+def _handed_to_a_counter() -> dict[str, frozenset[str]]:
+    """By module of `server/` that git tracks and that names a counter: the literals it
+    hands to one, or to a wrapper of one (`_wrappers`)."""
+    found: dict[str, frozenset[str]] = {}
+    for rel in tracked("server"):
+        source = (_ROOT / rel).read_text(encoding="utf-8") if rel.endswith(".py") else ""
         if any(name in source for name in _COUNTERS):
-            for node in ast.walk(ast.parse(source)):
-                if isinstance(node, ast.Call) and _counts(node.func):
-                    found |= _strings(*node.args, *(k.value for k in node.keywords))
-    return frozenset(found)
+            module = ast.parse(source)
+            wrappers = _wrappers(module)
+            calls = [n for n in ast.walk(module) if isinstance(n, ast.Call)]
+            handed = [v for c in calls if _counts(c.func, wrappers) for v in _handed(c)]
+            found[rel] = frozenset(_strings(*handed))
+    return found
+
+
+def _literal_outcomes() -> set[str]:
+    """Every outcome the server names as a literal where one is counted: handed to a
+    counter (`_handed_to_a_counter`), named by a function that picks one (`_decided` of
+    `_DECIDERS`), or a value of the batch path's two maps. An outcome a variable carries
+    to a counter from any other function is out of its reach."""
+    maps = {*bulk_rows._VERDICT_OUTCOMES.values(), *bulk_rows._REFUSAL_OUTCOMES.values()}
+    return maps.union(*_handed_to_a_counter().values(), *map(_decided, _DECIDERS))
 
 
 def _instrument_description(name: str) -> str:
@@ -746,6 +788,18 @@ def test_each_list_of_the_outcomes_names_what_the_code_counts(where: str) -> Non
     counted = _counted_outcomes()
     assert _literal_outcomes() <= counted
     assert sorted(_listed_outcomes(where)) == sorted(counted)
+
+
+def test_the_outcome_scan_reads_the_sites_it_is_known_to_hold() -> None:
+    """A scan that reads nothing names no literal outside the lists. Each of its walks,
+    apart from the maps' values, finds an outcome known to stand at a site of its kind:
+    one handed to the handler's wrapper, one handed to `count_write`, and one each of the
+    functions that pick an outcome names."""
+    handed = _handed_to_a_counter()
+    assert "protected" in handed.get("server/memory/app/write.py", ())
+    assert "error" in handed.get("server/memory/app/kind_records.py", ())
+    assert "conflicted" in _decided(set_commit._set_write_outcome)
+    assert {"rejected", "deduplicated"} <= _decided(bulk_rows.entry_outcomes)
 
 
 def test_the_page_names_each_refusal_code_the_write_paths_map() -> None:
