@@ -4338,11 +4338,15 @@ In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print t
 and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
 declares the upstream (`per_item` or `none`). On a stored source,
 `loom knowledge source update --namespace <ns> --name <source> --dry-run` prints the hash
-and `--collection-wide-ack <hash>` renews it. In the dashboard, Add a source shows Who
-reads after **Check**, with the acknowledgement for a pick that needs it. Its
-worker-subject form, and Edit the assignment on a switch to everyone in the namespace, ask
-for the upstream's rights, and after the review for the acknowledgement when the
-declaration or the source's mail needs one. A member add, a grant or an approval that
+and `--collection-wide-ack <hash>` renews it; beside `--private-repositories-attested` and
+the items, the two flags preview and send the acknowledgement that statement takes. In
+the dashboard, Add a source shows Who reads after **Check**, with the acknowledgement for
+a pick that needs it, a code host source's when its check found private repositories.
+Its worker-subject form, and Edit the assignment on a switch to everyone in the
+namespace, ask for the upstream's rights, and after the review for the acknowledgement
+when the declaration, the source's mail or its mapped spec needs one. Edit items of a
+code host source asks, after the statement for private repositories, for the
+acknowledgement they take (**Acknowledge and save**). A member add, a grant or an approval that
 needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
 **Renew and approve**). A recording source's Who reads is in its form and sets its
 audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets

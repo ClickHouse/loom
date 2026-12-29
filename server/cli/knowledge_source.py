@@ -5096,10 +5096,18 @@ def _tier_update(args: argparse.Namespace) -> int:
 def _cmd_update(args: argparse.Namespace) -> int:
     if (alone := _routed_first(args)) is not None:
         return alone
-    acking = args.collection_wide_ack is not None or args.upstream_rights is not None
-    if acking or (args.dry_run and args.profile_file is None and not args.json):
+    # A statement for a github source's private repositories takes its acknowledgement in
+    # its own call: `--dry-run` prints the hash, `--collection-wide-ack` sends it.
+    attesting = bool(args.private_repositories_attested) and (
+        args.dry_run or args.collection_wide_ack is not None
+    )
+    acking = args.upstream_rights is not None or (
+        args.collection_wide_ack is not None and not attesting
+    )
+    dry = args.dry_run and not attesting
+    if acking or (dry and args.profile_file is None and not args.json):
         return _ack_update(args)
-    if args.profile_file is not None or args.dry_run or args.apply or args.json:
+    if args.profile_file is not None or dry or args.apply or args.json:
         return _profile_update(args)
     if _card_asked(args):
         return _card_update(args)
@@ -5158,6 +5166,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return 2
     if options:
         body["kind_options"] = options
+    if args.private_repositories_attested:
+        if args.dry_run:
+            body["dry_run"] = True
+        if args.collection_wide_ack is not None:
+            body["collection_wide_ack"] = args.collection_wide_ack
     if args.config is not None or args.participants_notified:
         config = _update_config(args)
         if config is None:

@@ -2445,8 +2445,9 @@ export function readerPolicyShort(rule: AccessRule | null | undefined): string {
   return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
 }
 
-/** The source card's Renew confirm: what the source exposes and who reads it now. */
-export function renewMessage(readers: number, exposure: SourceExposure | null): string {
+/** The source card's Renew confirm, and another confirm of an acknowledgement whose
+ *  `act` stores it: what the source exposes and who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null, act = "Renewing"): string {
   const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
   const named = exposure?.roots
     .slice(0, 5)
@@ -2455,7 +2456,7 @@ export function renewMessage(readers: number, exposure: SourceExposure | null): 
   return [
     `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
     roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
-    "Renewing records you as acknowledging it at this count.",
+    `${act} records you as acknowledging it at this count.`,
   ]
     .filter(Boolean)
     .join(" ");

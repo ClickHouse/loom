@@ -5429,6 +5429,8 @@ worker (its reader a worker, a push or a table) that runs a mapped spec
 says it carries mail or reads a table past its access columns
 (`exposure.card_needs_ack`). A mapped spec's source declares nothing
 (`needs_declaration`), since its spec, not the upstream, decides what each item exposes.
+A code host add's dry run is judged as the add stores it once its probe finds a private
+repository (`sources._as_attested`), attested, since that add must carry the statement.
 A dry run answers what it exposes (read through the source's credential for a kind
 `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots its items
 name and the copies it stores, `exposure.stored_exposure`), its readers

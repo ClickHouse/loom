@@ -968,6 +968,18 @@ def _attestation(options: dict[str, Any], probe: KnowledgeSourceProbe) -> dict[s
     }
 
 
+def _as_attested(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSource:
+    """`src`, a source an add's dry run answers, as its add stores it: a github source whose
+    probe found private repositories with the attestation that add must carry, so the
+    dry run answers the acknowledgement such an add needs (`exposure.needs_ack`) whether or
+    not the person has given the statement yet. Any other source as it is."""
+    if src.kind != "github" or github.attested(src.kind_options) or not _private(probe):
+        return src
+    key = github.PRIVATE_REPOSITORIES_ATTESTED.key
+    given = {**src.kind_options, key: github.parse_attested(True)}
+    return dataclasses.replace(src, kind_options=_attestation(given, probe))
+
+
 def _options_probed(
     input: KnowledgeSourceAddInput, kind: str, options: dict[str, Any], probe: KnowledgeSourceProbe
 ) -> dict[str, Any]:
@@ -3981,7 +3993,12 @@ async def _add_shared(
         # A source whose options keep its copies for their members takes no Who reads
         # pick, and neither does a recording source, whose audience is its pick.
         return await _dry_run_answer(
-            out, src, input.credential, found, governance, not (members or kind == "recording")
+            out,
+            _as_attested(src, probe),
+            input.credential,
+            found,
+            governance,
+            not (members or kind == "recording"),
         )
     src = await _acknowledged_add(src, input, out)
     controls = _with_mining(src, controls, await _added_mining_json(input, src, choice, not_mined))

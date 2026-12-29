@@ -1550,6 +1550,34 @@ def test_a_code_host_source_needs_one_only_once_it_reads_private_repositories() 
     assert cwa.withheld(replace(attested, ack_due_at=_PAST))
 
 
+def test_an_add_dry_run_answers_the_acknowledgement_its_private_repositories_take() -> None:
+    """Fails when a code-host add's dry run whose probe found a private repository, which
+    the add must attest, is judged as a source of public repositories, so the person who
+    gives the statement after the check has no hash to send; or when one that found none,
+    or already carries the statement, is judged otherwise than as it stands."""
+    from server.knowledge.api.models_sources import (
+        KnowledgeSourceProbe,
+        KnowledgeSourceRepository,
+    )
+    from server.knowledge.app import sources as source_ops
+
+    caps = exposure.caps_of("github")
+    public = _code_host()
+    found = KnowledgeSourceProbe(
+        repositories=[
+            KnowledgeSourceRepository(repository="acme/widgets", id=7),
+            KnowledgeSourceRepository(repository="acme/secret", id=9, private=True),
+        ]
+    )
+    judged = source_ops._as_attested(public, found)
+    assert exposure.needs_ack(judged, caps)
+    assert judged.kind_options["private_repositories_attested"]["repository_ids"] == [9]
+    none_private = KnowledgeSourceProbe(repositories=found.repositories[:1])
+    assert source_ops._as_attested(public, none_private) is public
+    attested = _code_host(kind_options=_ATTESTED)
+    assert source_ops._as_attested(attested, found) is attested
+
+
 async def test_an_update_attesting_private_repositories_takes_the_acknowledgement(
     monkeypatch: pytest.MonkeyPatch, readers: list[int]
 ) -> None:
