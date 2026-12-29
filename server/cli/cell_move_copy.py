@@ -751,10 +751,17 @@ async def drop_staging(target: Any, physical: str) -> None:
     )
 
 
-async def clear_ch(target: Any, table: ChTarget, org: str, partition: str = "") -> bool:
-    """Delete the org's rows of `table` at C2, of one partition when one is named, done
-    before it returns, where a read finds one; whether it found one. A table that carries
-    a projection takes a mutation."""
+async def clear_ch(
+    target: Any,
+    table: ChTarget,
+    org: str,
+    partition: str = "",
+    *,
+    before: Callable[[], Awaitable[None]] | None = None,
+) -> bool:
+    """Delete the org's rows of `table` at a cell (C2, or C1 at removal), of one partition
+    when one is named, after `before()` when given, done before it returns, where a read
+    finds one; whether it found one. A table that carries a projection takes a mutation."""
     where, params = "WHERE org = {org:String}", {"org": org}
     if partition:
         where, params = where + " AND _partition_id = {p:String}", {**params, "p": partition}
@@ -765,6 +772,8 @@ async def clear_ch(target: Any, table: ChTarget, org: str, partition: str = "") 
     )
     if found is None or not int(found["n"]):
         return False
+    if before is not None:
+        await before()
     if table.projected:
         await target.execute(
             f"ALTER TABLE {table.physical} DELETE {where}", params, settings={"mutations_sync": 2}
