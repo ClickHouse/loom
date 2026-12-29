@@ -212,6 +212,7 @@ DATABASE: Final = "loom"  # the database every statement here names its tables i
 # naming them, on a server without them.
 PUBLIC_GRANT: Final = {
     "grants.create": ("dry_run", "preview_sha256"),
+    "org.public_grants": (),
     "org.set_public_grants": (),
 }
 VECTOR_REPORT: Final = {"knowledge.vector_search_report": ()}
@@ -1346,7 +1347,7 @@ def grant_public(api: Api, collection: str, rid: str) -> dict[str, Any]:
     """A grant to `public` on `collection`, confirmed with its dry run's hash, once the
     org's public grants are on: the confirm's answer. Its journal record's `change_id` is
     `rid`. A switch already on is left as it is."""
-    if not api.ok("org.public_grants", {"org": ds.ORG}).get("enabled"):
+    if not api.ok("org.public_grants", {"org": ds.ORG})["enabled"]:
         api.ok("org.set_public_grants", {"org": ds.ORG, "enabled": True, "reason": "benchmark"})
     dry = {
         "org": ds.ORG,

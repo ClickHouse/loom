@@ -502,8 +502,8 @@ def test_a_grant_to_public_serves_only_while_the_org_turns_public_grants_on(
     admin is still refused `public_grant_admin`. Once on, P is granted and served to the
     audience `public`; turned off, the grant stays stored and counted by
     `org.public_grants` but serves nothing to that audience on any process after its next
-    watermark poll: a read of P for that audience is refused as one of C, never granted,
-    is; turned on again, it serves P again. Fails when any answer differs."""
+    watermark poll: a read of P for that audience answers as a read of C, never granted,
+    does; turned on again, it serves P again. Fails when any answer differs."""
     world = Org(base=control_plane_url, org=unique_org("public-switch"), mint=mint_test_token)
     owner = world.token("ana", "org_admin", "admin", "writer")
     case = _case(world, owner)
