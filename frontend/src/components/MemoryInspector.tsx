@@ -506,8 +506,8 @@ export function MemoryInspector({
   const target = shownAs(identity, memoryKey, expectedId);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [loaded, setDetail] = useState<MemoryDetail | null>(null);
-  // A new link can have the same key as the previous memory.
-  const detail = expectedId && loadedFor !== target ? null : loaded;
+  // A search can change writers without changing the key or carrying an ID.
+  const detail = loadedFor === target ? loaded : null;
   const [history, setHistory] = useState<MemoryHistoryEntry[] | null>(null);
   // A decision's versions by said time, from the first page of the history read.
   const [decisionVersions, setDecisionVersions] = useState<DecisionVersionsRead>(null);
@@ -882,8 +882,8 @@ export function MemoryInspector({
     setTicked((cur) => (cur.includes(version) ? cur.filter((v) => v !== version) : [...cur, version].slice(-2)));
   // The History section reads the key at the times its control holds in the address.
   const [pastTime, setPastTime] = usePastTime();
-  // Reads by key can serve and audit another memory if the key was reused.
-  const sectionsReady = !expectedId || (!!detail?.found && detail.memory_id === expectedId);
+  // Wait for the ID or writer check before serving and auditing secondary reads.
+  const sectionsReady = (!expectedId && !verifyWriter) || !!detail?.found;
   const pastRead = usePastRead(identity, memoryKey, pastTime, sectionsReady && sections.history, expectedId);
   useEffect(() => {
     if (!sectionsReady) return;

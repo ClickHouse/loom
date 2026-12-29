@@ -449,6 +449,89 @@ for (const scenario of [
   });
 }
 
+test("Graph keeps a hit with no writer separate from the unnamed writer", async ({ page }) => {
+  await installApi(page);
+  const hit = { memory_key: "dock", memory_type: "semantic", agent: "", user_id: "", session_id: "" };
+  await page.route("**/v1/memory.search", (r) =>
+    r.fulfill({
+      json: {
+        embedding_model: "e2e",
+        results: [
+          { ...hit, content_excerpt: "Writer unavailable" },
+          { ...hit, user_id: "-", session_id: "-", content_excerpt: "Departure time" },
+        ],
+      },
+    }),
+  );
+  const reads: unknown[] = [];
+  await page.route("**/v1/memory.get", (r) => {
+    reads.push(r.request().postDataJSON());
+    return r.fulfill({
+      json: memoryDetail("dock", { agent: "", user_id: "-", session_id: "-", value: "Load at noon" }),
+    });
+  });
+  await page.goto(`/graph?seed=${SMALL_SEED}`);
+  const tree = page.getByRole("tree", { name: "Walk outline" });
+  await tree.getByText(`${SMALL_SEED}-h1-0`, { exact: true }).click();
+  const panel = page.getByRole("complementary", { name: "Inspector" });
+  await panel.getByText("Writer unavailable", { exact: true }).click();
+  await expect(panel.getByRole("button", { name: /Open in Memories/ })).toBeDisabled({ timeout: 2200 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(reads).toHaveLength(0);
+  await panel.getByText("Departure time", { exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("Load at noon", { exact: true })).toBeVisible();
+  expect(reads).toEqual([expect.objectContaining({ agent: "", user_id: "-", session_id: "-", memory_key: "dock" })]);
+});
+
+test("Graph shows the session passage in place and leaves the memory drawer closed", async ({ page }) => {
+  await installApi(page);
+  const key = "chunk:handoff:evening:0";
+  const session_id = "handoff:evening";
+  const content = "Find the last departure in the depot manifest.";
+  await page.route("**/v1/memory.search", (r) =>
+    r.fulfill({
+      json: {
+        embedding_model: "e2e",
+        results: [
+          {
+            memory_key: key,
+            agent: "dispatch",
+            memory_type: "episodic",
+            session_id,
+            source: "chunk",
+            content_excerpt: content,
+          },
+        ],
+      },
+    }),
+  );
+  let reads = 0;
+  await page.route("**/v1/memory.get", (r) => {
+    reads++;
+    return r.fulfill({
+      json: {
+        found: true,
+        agent: "",
+        user_id: "",
+        session_id: "",
+        memory_type: "episodic",
+        version: 0,
+        value: { session_id, chunk_index: 0, content, neighbor_count: 0, parent_memory_key: "" },
+      },
+    });
+  });
+  await page.goto(`/graph?seed=${SMALL_SEED}`);
+  const tree = page.getByRole("tree", { name: "Walk outline" });
+  await tree.getByText(`${SMALL_SEED}-h1-0`, { exact: true }).click();
+  const inspector = page.getByRole("complementary", { name: "Inspector" });
+  await inspector.getByText(content, { exact: true }).click();
+  await expect(inspector.getByText("Passage preview", { exact: true })).toBeVisible({ timeout: 2500 });
+  await expect(inspector.getByText(key, { exact: true })).toBeVisible();
+  await expect(inspector.getByRole("button", { name: "Open in Memories (passage preview only)" })).toBeDisabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(reads).toBe(0);
+});
+
 test("Graph leaves an empty search key closed when it has no memory ID", async ({ page }) => {
   await installApi(page);
   let emptyReads = 0;

@@ -293,7 +293,14 @@ describe("Inspector sources", () => {
       embedding_model: "test",
       results: [
         { ...row, memory_key: "", content_excerpt: "Keep receipts" },
-        { ...row, memory_key: "team/terms", content_excerpt: "Read the terms" },
+        {
+          ...row,
+          memory_key: "team/terms",
+          agent: "ops",
+          user_id: "-",
+          session_id: "-",
+          content_excerpt: "Read the terms",
+        },
       ],
     });
     const onOpenMemory = vi.fn();
@@ -310,9 +317,162 @@ describe("Inspector sources", () => {
     await user.click(screen.getByText("Read the terms"));
     expect(onOpenMemory.mock.calls).toEqual([
       ["notes/kept"],
-      ["team/terms", { identity: { ...identity, user_id: "-", session_id: "-" } }],
+      ["team/terms", { identity: { ...identity, agent: "ops", user_id: "-", session_id: "-" } }],
     ]);
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a passage preview without opening it as a memory, even when it has a writer", async () => {
+    const passage = "chunk:handoff:evening:0";
+    vi.mocked(listFacts).mockResolvedValueOnce({
+      rows: [fact([{ memory_key: passage, status: "active" }], false)],
+      truncated: false,
+    });
+    const row = {
+      memory_type: "episodic",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+      agent: "dispatch",
+      user_id: "u",
+      session_id: "handoff:evening",
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        {
+          ...row,
+          source: "chunk",
+          namespace: "field",
+          memory_key: passage,
+          content_excerpt: "The truck has left the gate",
+        },
+        { ...row, source: "fact", memory_key: "yard/truck", content_excerpt: "Check the next truck" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    const { container } = mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("The truck has left the gate");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(screen.getByText("Passage preview")).toBeVisible();
+    expect(screen.getByText("field")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open " + passage + " (active)" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open in Memories (passage preview only)" })).toBeDisabled();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Check the next truck"));
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["yard/truck", { identity: { ...identity, agent: "dispatch", user_id: "u", session_id: "handoff:evening" } }],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it.each([
+    ["summary", "Session summary"],
+    ["entity_summary", "Entity summary"],
+    ["observation", "Observation preview"],
+    ["record", "Record preview"],
+    ["computed", "Calculated result"],
+    ["derived", "Calculated result"],
+  ])("keeps the %s excerpt separate from a saved memory with the same key", async (source, label) => {
+    const row = {
+      memory_key: "summary:s1",
+      memory_type: "semantic",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, source, content_excerpt: "Combined results" },
+        { ...row, source: "fact", agent: "notes", user_id: "-", session_id: "-", content_excerpt: "Meeting plan" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Combined results");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(screen.getByText(label)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Open in Memories/ })).toBeDisabled();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Meeting plan"));
+    expect(onOpenMemory).toHaveBeenCalledExactlyOnceWith("summary:s1", {
+      identity: { ...identity, agent: "notes", user_id: "-", session_id: "-" },
+    });
+  });
+
+  it.each([
+    { agent: "", user_id: "", session_id: "" },
+    { agent: "*", user_id: "-", session_id: "-" },
+    { agent: "ops", user_id: "owner", session_id: "" },
+    { agent: "_shared", user_id: "-", session_id: "-" },
+  ])("keeps an unverified writer in preview for $agent and $user_id", async (writer) => {
+    const row = {
+      memory_key: "shared",
+      memory_type: "semantic",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, ...writer, content_excerpt: "Writer missing" },
+        { ...row, agent: "", user_id: "-", session_id: "-", content_excerpt: "Known unnamed writer" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Writer missing");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(
+      screen.getByText(writer.agent === "_shared" ? "Shared memory preview" : /Couldn’t verify the writer/),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /Open in Memories/ })).toBeDisabled();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Known unnamed writer"));
+    expect(onOpenMemory).toHaveBeenCalledExactlyOnceWith("shared", {
+      identity: { ...identity, agent: "", user_id: "-", session_id: "-" },
+    });
+  });
+
+  it("opens a team-wide result under the recorded namespace identity", async () => {
+    const writer = { agent: "-", user_id: "-", session_id: "-" };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        {
+          ...writer,
+          memory_key: "tips/queues",
+          memory_type: "semantic",
+          distance: 0,
+          similarity: 1,
+          rank_score: 1,
+          confidence: 1,
+          content_excerpt: "Check the queue before a rollout",
+        },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Check the queue before a rollout");
+    await user.click(excerpt);
+    await user.click(screen.getByRole("button", { name: /Open in Memories/ }));
+    const target = { identity: { ...identity, ...writer } };
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["tips/queues", target],
+      ["tips/queues", target],
+    ]);
   });
 
   it("opens each Graph search result with its writer, including the first result", async () => {
@@ -328,7 +488,14 @@ describe("Inspector sources", () => {
       embedding_model: "test",
       results: [
         { ...row, agent: "ops", user_id: "owner", session_id: "week", content_excerpt: "Call the carrier" },
-        { ...row, namespace: "planning", agent: "", content_excerpt: "Check the calendar" },
+        {
+          ...row,
+          namespace: "planning",
+          agent: "",
+          user_id: "-",
+          session_id: "-",
+          content_excerpt: "Check the calendar",
+        },
       ],
     });
     const onOpenMemory = vi.fn();

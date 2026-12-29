@@ -19,6 +19,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { NOT_CURRENT } from "../../lib/entityIdentity";
 import { useAbortableEffect } from "../../lib/hooks";
+import { hasWriterTuple } from "../../lib/memoriesSearch";
 import { colorFor, HOP_COLORS, HOP_EMPHASIS } from "./Canvas";
 import { IdentitySection } from "./IdentitySection";
 import {
@@ -191,6 +192,30 @@ function isSearchMemoryType(t: string): t is "semantic" | "procedural" | "prefer
   return t === "semantic" || t === "procedural" || t === "preference";
 }
 
+// A search can return a passage, summary or calculation with a display key.
+// Reading it as a memory can open an unrelated row with that key.
+function previewLabel(hit: SearchHit): string {
+  if (!hit.memory_key) return "No key to open";
+  if (hit.memory_key.startsWith("chunk:")) return "Passage preview";
+  switch (hit.source) {
+    case "summary":
+      return "Session summary";
+    case "entity_summary":
+      return "Entity summary";
+    case "record":
+      return "Record preview";
+    case "observation":
+      return "Observation preview";
+    case "computed":
+    case "derived":
+      return "Calculated result";
+    default:
+      // A promoted copy belongs to the shared store. A namespace's own -/-/- is an exact memory.
+      if (hit.agent === "_shared") return "Shared memory preview";
+      return hasWriterTuple(hit) ? "" : "Preview only. Couldn’t verify the writer.";
+  }
+}
+
 /** What a fact list's bracketed word after an entity is, said by both panes' hints. */
 const BRACKETED_TYPE = "An entity with an accepted entity type has it after its name, in brackets.";
 
@@ -287,7 +312,9 @@ function FactList({
                   <span className="flex items-center gap-1 min-w-0">
                     {f.sources.slice(0, 2).map((sref) => (
                       <Fragment key={sref.memory_key}>
-                        {sref.memory_key ? (
+                        {sref.memory_key?.startsWith("chunk:") ? (
+                          <span className="min-w-0 [overflow-wrap:anywhere]">Passage {sref.memory_key}</span>
+                        ) : sref.memory_key ? (
                           <Chip
                             label={sref.memory_key}
                             mono
@@ -656,9 +683,10 @@ export function Inspector({
   const isPinned = pinned.has(n.entity);
   const isCollapsed = collapsed.has(n.entity);
   const firstHit = hits && hits.length ? hits[0] : null;
+  const firstPreview = firstHit && previewLabel(firstHit);
   const openHit = (hit: SearchHit) => {
-    if (!hit.memory_key) return;
-    const scope = { ...identity, namespace: hit.namespace || identity.namespace, agent: "*" };
+    if (previewLabel(hit)) return;
+    const scope = { ...identity, namespace: hit.namespace || identity.namespace };
     onOpenMemory(hit.memory_key, { identity: rowIdentity(scope, hit) });
   };
   const reachedBy =
@@ -778,11 +806,15 @@ export function Inspector({
           label={
             !firstHit
               ? "Open in Memories (no memory row names it yet)"
-              : firstHit.memory_key
-                ? `Open in Memories: ${firstHit.memory_key}`
-                : "Open in Memories (no memory key)"
+              : !firstHit.memory_key
+                ? "Open in Memories (no memory key)"
+                : firstPreview
+                  ? firstHit.memory_key.startsWith("chunk:")
+                    ? "Open in Memories (passage preview only)"
+                    : "Open in Memories (preview only)"
+                  : `Open in Memories: ${firstHit.memory_key}`
           }
-          disabled={!firstHit?.memory_key}
+          disabled={!firstHit || !!firstPreview}
           onClick={() => firstHit && openHit(firstHit)}
           icon="book"
           size="sm"
@@ -888,8 +920,8 @@ export function Inspector({
           caption={memoryTypes.size || tags.size ? "filtered" : undefined}
           hint={
             isSeed
-              ? "Memories that best match the seed, ranked higher when they name it; click one to open it."
-              : "Memories that best match the seed and this entity, ranked higher when they name either; click one to open it."
+              ? "Results that match the seed, ranked higher when they name it. Open a saved memory or read a preview here."
+              : "Results that match the seed and this entity, ranked higher when they name either. Open a saved memory or read a preview here."
           }
         />
         {hitsError !== null && <ListState kind="error" things="the memories" error={hitsError} onRetry={retry} />}
@@ -903,11 +935,14 @@ export function Inspector({
         )}
         <ul className="space-y-1">
           {(hits || []).map((h, i) => {
-            if (!h.memory_key) {
+            const preview = previewLabel(h);
+            if (preview) {
               return (
-                <li key={`unkeyed-${i}`} className="pane-card text-xs">
-                  {h.content_excerpt && <div className="break-words">{h.content_excerpt}</div>}
-                  <span className="text-text-muted">No key to open</span>
+                <li key={`preview-${i}`} className="pane-card text-xs [overflow-wrap:anywhere]">
+                  <div className="text-text-muted">{preview}</div>
+                  {h.content_excerpt && <div>{h.content_excerpt}</div>}
+                  {h.memory_key && <div className="mt-1 font-mono text-text-muted">{h.memory_key}</div>}
+                  {h.namespace && h.namespace !== identity.namespace && <Chip label={h.namespace} mono />}
                 </li>
               );
             }

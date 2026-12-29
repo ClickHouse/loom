@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -141,6 +142,41 @@ const compareBox = (version: string) => screen.getByRole("checkbox", { name: `Co
 const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
 describe("MemoryInspector compares two versions", () => {
+  it("hides the previous writer before paint when the search hit has no ID", async () => {
+    const snapshots: string[] = [];
+    function Drawer({ agent }: { agent: string }) {
+      useLayoutEffect(() => {
+        snapshots.push(document.body.textContent ?? "");
+      }, [agent]);
+      return (
+        <MemoryInspector
+          identity={{ ...identity, agent }}
+          memoryKey="k"
+          verifyWriter
+          onClose={() => {}}
+          onChanged={() => {}}
+        />
+      );
+    }
+    vi.mocked(getMemory).mockResolvedValueOnce(LIVE);
+    const view = render(<Drawer agent="a" />);
+    await screen.findByText("ship on friday");
+    vi.mocked(getMemory).mockResolvedValueOnce({ ...LIVE, agent: "b", value: "call on tuesday" });
+    view.rerender(<Drawer agent="b" />);
+    await screen.findByText("call on tuesday");
+    expect(snapshots.at(-1)).not.toContain("ship on friday");
+  });
+
+  it("waits for the listed writer before reading History or Evidence without an ID", async () => {
+    writeSession("loom_inspector_sections_v1", { history: true, evidence: true });
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, agent: "unrelated" });
+    render(<MemoryInspector identity={identity} memoryKey="k" verifyWriter onClose={() => {}} onChanged={() => {}} />);
+    await screen.findByText(/Memory not found/);
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    expect(memoryHistory).not.toHaveBeenCalled();
+    expect(memoryEvidence).not.toHaveBeenCalled();
+  });
+
   it("waits for the linked ID before reading History or Evidence", async () => {
     const url = window.location.href;
     try {
