@@ -9,11 +9,14 @@ backlogs of their orgs (`pauses`), once. An org's sync pauses while its embeddin
 passes `content_embed_backlog_pause_hours` of its share of the drain, or its oldest open
 extraction job has waited `content_extract_backlog_pause_hours`:
 
-- the embedding backlog is the org's queue rows on its shards over the rows the drain
-  settled for it per hour (the `embed_queue_settled` measure the drain meters by the
-  minute), on each shard in the minutes since its oldest queued row there was queued, over
-  the last hour at most, and leaving out a shard read over less than a drain pass
-  (`content_embed_drain_pass_seconds`, `content_backpressure.backlog_hours`). An org whose
+- the embedding backlog is the org's queue rows on its shards under each namespace's
+  serving model over the rows the drain settled for it per hour (the `embed_queue_settled`
+  measure the drain meters by the minute), on each shard in the minutes since its oldest
+  such row there was queued, over the last hour at most, and leaving out a shard read over
+  less than a drain pass (`content_embed_drain_pass_seconds`,
+  `content_backpressure.backlog_hours`). A switch's backfill, queued under the new model
+  alone, is not counted: new writes drain ahead of it and its chunks have serving vectors,
+  so a pause for it would hold back the org's sync and protect nothing. An org whose
   daily token budget is spent (`embed_drain.budget_spent`) is not paused for it: its chunks
   wait for the budget and stay lexical;
 - the extraction backlog is the age of the org's oldest open job of the ingest and
@@ -72,14 +75,14 @@ async def placed(sources: Iterable[KnowledgeSource]) -> set[tuple[str, str]]:
 async def _embedding_backlog(org: str) -> float:
     """`org`'s embedding backlog in hours of its share, one statement on each shard of its
     namespaces."""
-    org_id, places = await content_directory.org_places(org)
+    org_id, places = await content_directory.org_serving(org)
     if org_id is None:
         return 0.0
     now = to_naive_utc(utc_now())
     shards: list[tuple[int, int, datetime]] = []
-    for shard, ns_ids in places.items():
+    for shard, served in places.items():
         client = await content_directory.writer_client(shard)
-        found = await embed_queue.backlog(client, org_id, ns_ids, read_from(now))
+        found = await embed_queue.backlog(client, org_id, served, read_from(now))
         if found.oldest is not None:
             shards.append((found.queued, found.settled, found.oldest))
     return backlog_hours(shards, now, float(settings.content_embed_drain_pass_seconds))

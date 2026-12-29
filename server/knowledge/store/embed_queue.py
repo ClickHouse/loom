@@ -137,19 +137,27 @@ WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
   AND hour >= {since:DateTime('UTC')} AND startsWith(metric, {prefix:String})
 """
 _TOKENS_PREFIX = "embedding_tokens:"
-# The queue rows a batch settled per namespace: landed, dropped, ended or of a retired
-# model, metered by the minute: at most a row a namespace for each minute the drain settled
-# any of its rows in. An org's rows settled since its backlog began are its share of the
-# drain over that time.
+# The queue rows a batch settled per namespace under its serving model: landed, dropped or
+# ended, metered by the minute: at most a row a namespace for each minute the drain settled
+# any such row in. An org's rows settled since its backlog began are its share of the drain
+# over that time. A switch's rows under the model it moves to are not metered: the writer
+# queues every chunk it writes under the serving model, and the switch's backfill, queued
+# under the new model alone, is no backlog of the org's (`backlog`). Kept a day
+# (`016_settled_metering_ttl.sql`): a backlog read sums the last hour.
 SETTLED_METRIC = "embed_queue_settled"
 
-# An org's queue rows on the shard with when its oldest was queued, and the rows the drain
-# settled for its namespaces there in the minutes that began since then, from `since` at the
-# earliest (`backlog`). Both are read by their key's first columns; a row inserted twice and
-# not merged yet counts twice, which errs towards a pause.
+# An org's queue rows on the shard under each namespace's serving model, parked rows left
+# out, with when its oldest was queued, and the rows the drain settled for its namespaces
+# there in the minutes that began since then, from `since` at the earliest (`backlog`). Both
+# are read by their key's first columns; a row inserted twice and not merged yet counts
+# twice, which errs towards a pause.
 _BACKLOG = """
 /* content:embed_backlog */
-WITH (SELECT (count(), min(ins_time)) FROM embed_queue WHERE org_id = {org_id:UInt64}) AS q
+WITH (
+    SELECT (count(), min(ins_time)) FROM embed_queue
+    WHERE org_id = {org_id:UInt64} AND ins_time > toDateTime64(0, 3)
+      AND (ns_id, model) IN {served:Array(Tuple(UInt64, String))}
+) AS q
 SELECT q.1 AS queued, q.2 AS oldest, sumIf(value, hour >= q.2) AS settled
 FROM metering
 WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
@@ -344,9 +352,10 @@ async def spent(
 
 @dataclass(frozen=True)
 class Backlog:
-    """An org's queue rows on a shard and when the oldest of them was queued (naive UTC,
-    None with none queued), and the rows the drain settled for it there in the minutes that
-    began since then, from a given minute at the earliest."""
+    """An org's queue rows on a shard under its namespaces' serving models and when the
+    oldest of them was queued (naive UTC, None with none queued), and the rows the drain
+    settled for it there in the minutes that began since then, from a given minute at the
+    earliest."""
 
     queued: int
     settled: int
@@ -354,13 +363,18 @@ class Backlog:
 
 
 async def backlog(
-    client: ch.ContentShardClient, org_id: int, ns_ids: Collection[int], since: datetime
+    client: ch.ContentShardClient,
+    org_id: int,
+    served: Collection[tuple[int, str]],
+    since: datetime,
 ) -> Backlog:
-    """The org's `Backlog` on the shard, whose namespaces there are `ns_ids`, its settled
-    rows from the minute `since` at the earliest (`_BACKLOG`)."""
+    """The org's `Backlog` on the shard, whose namespaces there are `served`, each its id
+    and serving model, its settled rows from the minute `since` at the earliest
+    (`_BACKLOG`)."""
     params = {
         "org_id": org_id,
-        "ns_ids": sorted(ns_ids),
+        "served": sorted(served),
+        "ns_ids": sorted({ns_id for ns_id, _ in served}),
         "since": since.replace(tzinfo=None),
         "metric": SETTLED_METRIC,
     }

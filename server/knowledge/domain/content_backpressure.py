@@ -1,11 +1,12 @@
 """The pause an org's backlog puts on the sync turns of its sources in content namespaces
 (docs/architecture/content-shards.md#backpressure). Pure: no I/O.
 
-The embedding backlog is in hours of the org's share of the drain: its queued rows over the
-rows the drain settled for it per hour since its backlog began (`backlog_hours`). The
-extraction backlog is the age of its oldest open extraction job. A pause names the first
-bound its org's backlog passed, or that its backlog could not be read (`Pause`), and the
-source's sync state keeps it under PAUSE_KEY until a turn runs.
+The embedding backlog is in hours of the org's share of the drain: its rows queued under
+its namespaces' serving models over the rows the drain settled for it there per hour since
+its backlog began (`backlog_hours`); a switch's backfill under a new model is not counted.
+The extraction backlog is the age of its oldest open extraction job. A pause names the
+first bound its org's backlog passed, or that its backlog could not be read (`Pause`), and
+the source's sync state keeps it under PAUSE_KEY until a turn runs.
 """
 
 from __future__ import annotations
@@ -61,10 +62,11 @@ def backlog_hours(
     shards: Collection[tuple[int, int, datetime]], now: datetime, judged_after_s: float
 ) -> float:
     """Hours the drain takes for an org's queued rows at its share. Each of `shards` holds
-    the org's rows queued on a shard, the rows the drain settled for it there from
-    `counted_from` and when its oldest queued row there was queued. The drain takes an org's
-    newest rows first, so its rows there have waited since then, and rows settled before
-    then belong to a backlog that had drained. A shard's rate is its settled rows over the
+    the org's rows queued on a shard under its namespaces' serving models, the rows the
+    drain settled for it there from `counted_from` and when its oldest such row there was
+    queued. Every such row is the writer's, which the drain takes newest first, so its rows
+    there have waited since then, and rows settled before then belong to a backlog that had
+    drained. A shard's rate is its settled rows over the
     time since `counted_from`; one read over less than `judged_after_s` is left out, as its
     rows may wait for the drain's next turn there. The queued rows over the rows settled
     per hour, summed over the shards; infinite when they settled none."""

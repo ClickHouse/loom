@@ -3215,16 +3215,18 @@ def valid_stamp(stamp: str) -> bool:
     return gdrive.valid_stamp(stamp)
 
 
-def _visibility_checks(
-    items: list[dict[str, Any]],
-) -> Iterator[tuple[Callable[[Credential, str], Awaitable[Any]], str]]:
-    for item in items:
-        if item["type"] == "folder":
-            yield gdrive.require_folder, item["id"]
-        elif item["type"] == "shared_drive":
-            yield gdrive.require_drive, item["id"]
-        elif item["type"] == "filter" and "in" in item:
-            yield gdrive.require_folder, item["in"]
+def _visibility_check(
+    item: dict[str, Any],
+) -> tuple[Callable[[Credential, str], Awaitable[Any]], str] | None:
+    """The check that the account still sees `item`'s folder or shared drive, and its id;
+    None for an item that names neither."""
+    if item["type"] == "folder":
+        return gdrive.require_folder, item["id"]
+    if item["type"] == "shared_drive":
+        return gdrive.require_drive, item["id"]
+    if item["type"] == "filter" and "in" in item:
+        return gdrive.require_folder, item["in"]
+    return None
 
 
 async def _check_items(
@@ -3235,7 +3237,7 @@ async def _check_items(
     checked once, `_CHECKS_AT_ONCE` at a time, up to the first batch in which one fails.
     None when the pass runs out first. A check that met mirror readiness not green raises
     its `mirror_readiness.NotServing`."""
-    named = {n: check for n, item in enumerate(items) for check in _visibility_checks([item])}
+    named = {n: c for n, item in enumerate(items) if (c := _visibility_check(item))}
     checks = list(dict.fromkeys(named.values()))  # each folder once
     answers: dict[tuple[Any, str], Any] = {}
     for start in range(0, len(checks), _CHECKS_AT_ONCE):

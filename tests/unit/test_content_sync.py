@@ -43,6 +43,7 @@ REV1 = "2026-01-01T00:00:00.000Z"
 # The backlog reads' clock, and a drain pass: the least time a shard's rate is read over.
 NOW = datetime(2026, 3, 4, 10, 0, tzinfo=UTC)
 PASS_S = 300
+MODEL = "prefix:4:m"
 EMBEDDING = bp.Pause(bp.EMBEDDING, math.inf, 6.0)
 EXTRACTION = bp.Pause(bp.EXTRACTION, 3.5, 1.0)
 
@@ -121,21 +122,28 @@ class _Backlogs:
         self.lane_orgs.append(sorted(orgs))
         return {("pdf", org): at for org, at in self.oldest[lane].items() if org in orgs}
 
-    async def org_places(self, org: str) -> tuple[int | None, dict[int, list[int]]]:
-        self.reads.append(org)
+    def _shards(self, org: str) -> tuple[int | None, list[int]]:
         if org in self.failing:
             raise TimeoutError("a shard of the org did not answer")
-        org_id, shards = self.shards.get(org, (None, []))
+        return self.shards.get(org, (None, []))
+
+    async def org_places(self, org: str) -> tuple[int | None, dict[int, list[int]]]:
         # One namespace on each shard, its id the shard's.
+        org_id, shards = self._shards(org)
         return org_id, {shard: [shard] for shard in shards}
+
+    async def org_serving(self, org: str) -> tuple[int | None, dict[int, list[tuple[int, str]]]]:
+        self.reads.append(org)
+        org_id, shards = self._shards(org)
+        return org_id, {shard: [(shard, MODEL)] for shard in shards}
 
     async def writer_client(self, shard: int) -> int:
         return shard
 
     async def backlog(
-        self, client: int, org_id: int, ns_ids: Collection[int], since: datetime
+        self, client: int, org_id: int, served: Collection[tuple[int, str]], since: datetime
     ) -> embed_queue.Backlog:
-        assert list(ns_ids) == [client]
+        assert list(served) == [(client, MODEL)]
         self.queues.append((org_id, since))
         return self.counts.get((client, org_id), embed_queue.Backlog(0, 0))
 
@@ -150,6 +158,7 @@ def backlogs(monkeypatch: pytest.MonkeyPatch) -> _Backlogs:
     b = _Backlogs()
     monkeypatch.setattr(pg_jobs, "oldest_open", b.oldest_open)
     monkeypatch.setattr(content_directory, "org_places", b.org_places)
+    monkeypatch.setattr(content_directory, "org_serving", b.org_serving)
     monkeypatch.setattr(content_directory, "writer_client", b.writer_client)
     monkeypatch.setattr(embed_queue, "backlog", b.backlog)
     monkeypatch.setattr(embed_queue, "spent", b.spent)

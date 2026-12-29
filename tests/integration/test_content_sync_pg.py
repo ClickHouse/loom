@@ -1,11 +1,12 @@
 """The sync of sources in content namespaces on a Postgres database and content shards of
 the test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#backpressure):
 which namespaces are content namespaces; the backlog read sums the rows the drain settled
-from the minute after its oldest queued row; with the embedder down, an org's queued chunks
-are an unbounded backlog that pauses its turns once the drain had a pass to reach them, and
-stay queued, then drain once it answers, and the rows settled before a new backlog count
-for none of it; an org's turn slots, held by a killed holder, free when their leases lapse,
-while another org's turns go on."""
+from the minute after its oldest queued row, and counts only the rows under each
+namespace's serving model, not a switch's backfill or a parked row; with the embedder down,
+an org's queued chunks are an unbounded backlog that pauses its turns once the drain had a
+pass to reach them, and stay queued, then drain once it answers, and the rows settled
+before a new backlog count for none of it; an org's turn slots, held by a killed holder,
+free when their leases lapse, while another org's turns go on."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import asyncio
 import hashlib
 import math
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -28,7 +29,7 @@ from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_backpressure as bp
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op
-from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_metering
 from server.knowledge.store import embed_queue as store
@@ -123,10 +124,11 @@ async def test_an_org_whose_embedder_is_down_pauses_and_keeps_every_queued_chunk
     assert await _queued(entry) == len(TEXTS)
     # The backlog read names when its oldest row was queued, in naive UTC, and sums the rows
     # settled in the minutes that began since then, from its first minute: here the rows of
-    # a namespace of its own, metered around them.
+    # another namespace of the org's, metered around them.
     now = to_naive_utc(utc_now())
     client = await content_directory.writer_client(shard)
-    backlog = await store.backlog(client, entry.org_id, [entry.ns_id], bp.read_from(now))
+    served = [(entry.ns_id, model)]
+    backlog = await store.backlog(client, entry.org_id, served, bp.read_from(now))
     assert (backlog.queued, backlog.settled) == (len(TEXTS), 0) and backlog.oldest is not None
     assert backlog.oldest.tzinfo is None and abs((now - backlog.oldest).total_seconds()) < 300
     first = bp.counted_from(backlog.oldest, now)
@@ -142,10 +144,11 @@ async def test_an_org_whose_embedder_is_down_pauses_and_keeps_every_queued_chunk
             for at, n in minutes.items()
         ],
     )
+    both = [*served, (other, model)]
     since = first - timedelta(minutes=2)
-    assert (await store.backlog(client, entry.org_id, [other], since)).settled == 11
+    assert (await store.backlog(client, entry.org_id, both, since)).settled == 11
     since = first + timedelta(minutes=1)
-    assert (await store.backlog(client, entry.org_id, [other], since)).settled == 1
+    assert (await store.backlog(client, entry.org_id, both, since)).settled == 1
 
     # Not judged while its rows may wait for the drain's next turn; unbounded once the drain
     # had a pass and settled none of them (two passes on, for the new backlog below too).
@@ -172,6 +175,59 @@ async def test_an_org_whose_embedder_is_down_pauses_and_keeps_every_queued_chunk
     await _write(entry, "doc://expenses")
     assert await _queued(entry) == len(TEXTS)
     assert math.isinf((await content_sync.pauses({entry.org}))[entry.org].hours)
+
+
+async def test_the_backlog_counts_the_rows_under_each_namespaces_serving_model_alone(
+    shards: Shards,
+) -> None:
+    """A switch's backfill, queued under the new model alone at its version's old time, and
+    a parked row are no backlog's: the read leaves them out of its queued rows and of when
+    its oldest was queued, so the rows settled before the writer's row count for none of
+    it."""
+    entry = await directory_cases.place(unique_org("sync-serving"), "docs", shards.pooled[0])
+    [model] = entry.models
+    shard = entry.shard_of_bucket(0)
+    org_id, places = await content_directory.org_serving(entry.org)
+    assert (org_id, places) == (entry.org_id, {shard: [(entry.ns_id, model)]})
+    assert await content_directory.org_serving(unique_org("sync-serving")) == (None, {})
+    client = await content_directory.writer_client(shard)
+    now = to_naive_utc(utc_now()).replace(microsecond=0)
+    written, backfilled = now - timedelta(minutes=5), now - timedelta(minutes=50)
+    doc_key = doc_address("doc://handbook")
+
+    def row(chunk: int, chunk_model: str, at: datetime) -> dict[str, Any]:
+        return {
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "doc_key": doc_key,
+            "content_version": 1,
+            "chunk": chunk,
+            "model": chunk_model,
+            "org": entry.org,
+            "namespace": entry.namespace,
+            "ins_time": at,
+        }
+
+    await client.insert(
+        "embed_queue",
+        [row(0, model, written), row(1, "prefix:2:next", backfilled), row(2, model, backfilled)],
+    )
+    at_ms = int(backfilled.replace(tzinfo=UTC).timestamp() * 1000)
+    await store.park(client, entry.org_id, entry.ns_id, [(at_ms, doc_key, 1, 2, model)])
+    # Settled in the minute after the backfill's time, and since the writer's row.
+    minute = now.replace(second=0)
+    settled = {minute - timedelta(minutes=49): 1000, minute - timedelta(minutes=3): 7}
+    names = (entry.org_id, entry.ns_id, entry.org, entry.namespace)
+    metered = [
+        content_metering.row(*names, store.SETTLED_METRIC, n, hour=at) for at, n in settled.items()
+    ]
+    await client.insert("metering", metered)
+    found = await store.backlog(client, entry.org_id, places[shard], bp.read_from(now))
+    assert (found.queued, found.oldest, found.settled) == (1, written, 7)
+    # Read with the backfill's model as the one served, it is its namespace's backlog.
+    served = [(entry.ns_id, "prefix:2:next")]
+    found = await store.backlog(client, entry.org_id, served, bp.read_from(now))
+    assert (found.queued, found.oldest, found.settled) == (1, backfilled, 1007)
 
 
 async def test_a_killed_holders_turn_slots_free_when_their_leases_lapse(

@@ -1927,11 +1927,13 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    namespace's call. The delete goes first, so a count is never taken back for a row a
    failed delete left queued.
 
-Each delete of settled queue rows, in step 1 or step 4, is metered per namespace as
-`embed_queue_settled`, in the minute it ran: the org's share of the drain, which
-[backpressure](#backpressure) reads from a given minute. A namespace has at most a row for
-each minute the drain settled any of its rows in. The rows of a retired id are not metered:
-no drain work settled them.
+Each delete of settled queue rows, in step 1 or step 4, meters the rows it deleted under
+the namespace's serving model as `embed_queue_settled`, per namespace, in the minute it ran:
+the org's share of the drain, which [backpressure](#backpressure) reads from a given minute.
+A namespace has at most a row for each minute the drain settled any such row in, and a row
+leaves a day after its minute (`016_settled_metering_ttl.sql`). Rows under another model,
+such as a switch's backfill, are not metered, nor are the rows of a retired id, which no
+drain work settled.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A call held for its
@@ -2068,13 +2070,17 @@ A sync turn of a source in a content namespace does not start while its org's ba
 a bound (`server/knowledge/app/content_sync.py`):
 
 - its embedding backlog passes `content_embed_backlog_pause_hours` (6) hours of its share of
-  the drain: its queue rows on its shards over the rows the drain settled for it per hour
-  (`embed_queue_settled`, metered by the minute). On each shard the rate counts the minutes
-  that began since its oldest queued row there was queued, over the last hour at most: the
-  drain takes an org's newest rows first, so the org has had rows waiting there since then,
-  and rows settled before then belong to a backlog that had drained. A shard read over less
-  than a drain pass (`content_embed_drain_pass_seconds`) is left out, as its rows may wait
-  for the drain's next turn there. Rows the drain settles none of make the backlog
+  the drain: its queue rows on its shards under each namespace's serving model, parked rows
+  left out, over the rows the drain settled for it per hour (`embed_queue_settled`, metered
+  by the minute). The writer queues every chunk it writes under the serving model; a
+  switch's backfill, queued under the new model alone at its versions' own times, is not
+  counted: new writes drain ahead of it and its chunks have serving vectors, so a pause for
+  it would stop the org's sync and protect nothing. On each shard the rate counts the
+  minutes that began since its oldest such row there was queued, over the last hour at most:
+  the drain takes an org's newest rows first, so the org has had rows waiting there since
+  then, and rows settled before then belong to a backlog that had drained. A shard read over
+  less than a drain pass (`content_embed_drain_pass_seconds`) is left out, as its rows may
+  wait for the drain's next turn there. Rows the drain settles none of make the backlog
   unbounded, so with the embedder down the org's turns wait until it answers. An org whose
   daily token budget is spent is not paused for it: its chunks wait for the next day and
   stay lexical;

@@ -289,10 +289,13 @@ async def _note_lost_items(
     listing: gdrive_items.Listing,
     out_of_time: Callable[[], bool],
 ) -> None:
-    """Each folder and shared drive item (a filter's `in` folder too) the account no longer
-    sees noted lost on `listing` (`_note_lost`), so a turn retires nothing while one is. The
-    checks are a full turn's (`sync._check_items`), and the listing runs out with the pass.
-    Any other failure of a check raises, as a listing's does, a rate limit first."""
+    """The folder and shared drive items (a filter's `in` folder too) the account no
+    longer sees noted lost on `listing` (`_note_lost`), so a turn retires nothing while one
+    is. The checks are a full turn's (`sync._check_items`): they stop after the first batch
+    in which one fails, so only that batch's lost items are noted, which is enough for the
+    turn to retire nothing, and the listing runs out with the pass. A wait for mirror
+    readiness raises first; any other failure of a check then raises, as a listing's does,
+    a rate limit first."""
     answers = await sync._check_items(token, src.items, out_of_time)
     if answers is None:
         listing.ran_out = True

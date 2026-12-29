@@ -846,6 +846,26 @@ async def org_places(org: str) -> tuple[int | None, dict[int, list[int]]]:
     return (None if org_id is None else int(org_id)), places
 
 
+# Each shard of the org's namespaces that name a model, as `_ORG_PLACES` finds them, with
+# the namespace's id and the model it serves.
+_ORG_SERVING = (
+    "SELECT DISTINCT o.org_id, (e->>'shard')::bigint AS shard, n.ns_id, n.models[1] AS model "
+    "FROM loom.content_orgs AS o JOIN loom.content_namespaces AS n ON n.org = o.org "
+    "CROSS JOIN LATERAL jsonb_array_elements(n.shard || n.target) AS e "
+    "WHERE o.org = $1 AND cardinality(n.models) > 0"
+)
+
+
+async def org_serving(org: str) -> tuple[int | None, dict[int, list[tuple[int, str]]]]:
+    """`org`'s id, None when none of its content namespaces names a model, and each shard
+    that holds those namespaces with each one's id and serving model, read from Postgres."""
+    rows = await pg.fetch(_ORG_SERVING, org)
+    places: dict[int, list[tuple[int, str]]] = {}
+    for r in sorted(rows, key=lambda r: (r["shard"], r["ns_id"])):
+        places.setdefault(int(r["shard"]), []).append((int(r["ns_id"]), str(r["model"])))
+    return (int(rows[0]["org_id"]) if rows else None), places
+
+
 async def placed(pairs: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
     """Which of the (org, namespace) `pairs` are content namespaces, read from Postgres in
     one statement; none, with no statement, outside the Postgres authority."""

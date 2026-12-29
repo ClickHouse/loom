@@ -32,9 +32,9 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
    chunk's alone, which stays lexical under that model (`_refuse`);
 3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert, then deletes that
-   namespace's settled queue rows, meters how many it settled (the org's share of the
-   drain, which a sync turn's backpressure reads, `content_sync`) and takes back the count
-   of each vector the writer dropped.
+   namespace's settled queue rows, meters how many of them were under its serving model
+   (the org's share of the drain, which a sync turn's backpressure reads, `content_sync`)
+   and takes back the count of each vector the writer dropped.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A writer that fails
@@ -900,19 +900,20 @@ async def _settle(
     uncount: Sequence[tuple[Queued, str]],
 ) -> None:
     """Delete `rows`, each a chunk and one of its models, from the namespace's queue, then
-    meter how many queue rows that settled, in the current minute, and take one off the
-    namespace's count of chunks without a vector under the model of each of `uncount`. The
-    delete goes first: a count taken off for rows a failed delete left queued would be taken
-    off again when they are."""
+    meter how many of the queue rows that settled were under its serving model, in the
+    current minute, and take one off the namespace's count of chunks without a vector under
+    the model of each of `uncount`. The delete goes first: a count taken off for rows a
+    failed delete left queued would be taken off again when they are."""
     deleted = _queue_rows(rows)
     await store.settle(batch.client, entry.org_id, entry.ns_id, deleted)
     names = (entry.org_id, entry.ns_id, entry.org, entry.namespace)
     metered = [content_metering.count_row(*names, unembedded_metric(m), -1) for _, m in uncount]
-    if deleted:
+    # Only rows under the serving model are the backlog's (`store.backlog`), not a switch's
+    # backfill under its new model.
+    served = sum(1 for *_, model in deleted if entry.models and model == entry.models[0])
+    if served:
         minute = content_metering.this_minute()
-        metered.append(
-            content_metering.row(*names, store.SETTLED_METRIC, len(deleted), hour=minute)
-        )
+        metered.append(content_metering.row(*names, store.SETTLED_METRIC, served, hour=minute))
     await store.meter(batch.client, metered)
 
 
