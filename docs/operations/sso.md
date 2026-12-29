@@ -1478,10 +1478,12 @@ every cell with the provider, with the same setting on each.
 
 ## Behind a proxy
 
-The sign-in limits per 15 minutes (10 wrong device codes, 30 new device
-sign-ins, 300 identity-provider sign-in starts and 30 failed callbacks) count
-per client address, an IPv6 /64 as one. Set `LOOM_TRUSTED_PROXIES` to your proxy's
-addresses so that address is the user's own, not the proxy's for everyone.
+The sign-in limits per 15 minutes (10 wrong device codes, 30 new device sign-ins, 300
+identity-provider sign-in starts and 30 failed callbacks) and the limit of 100 password
+sessions an hour count per client address, an IPv6 /64 as one. Set
+`LOOM_TRUSTED_PROXIES` to your proxy's addresses so that address is the user's own, not
+the proxy's for everyone: behind an untrusted proxy, the 101st password sign-in in an
+hour across the whole deployment is refused.
 
 When Loom cannot reach the identity provider at the issuer's own host (its
 public name resolves to an address only browsers reach, for example), set
