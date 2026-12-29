@@ -211,14 +211,18 @@ def test_lite_checks_the_pillow_release_it_pins_before_publication(
     assert pin == pillow["version"].removesuffix(".dev0")
     asked = []
     monkeypatch.setattr(lite_pillow, "published", lambda version: asked.append(version) or False)
-    # A missing release warns: the smoke and publication wait, and nothing else does.
+    # A final requires Lite. Candidates and rehearsals can build without the wheel.
     assert lite_pillow.main([""]) == 0
     assert capsys.readouterr().out.startswith(f"::warning title=pillow {pin} is not on PyPI::")
-    assert lite_pillow.main(["--release"]) == 0  # a release before it: no Lite, no wait
-    assert asked == [pin, pin]
+    assert lite_pillow.main(["--release"]) == 0
+    capsys.readouterr()
+    assert lite_pillow.main(["--final"]) == 1
+    assert capsys.readouterr().out.startswith(f"::error title=pillow {pin} is not on PyPI::")
+    assert asked == [pin, pin, pin]
     monkeypatch.setattr(lite_pillow, "published", lambda version: True)
     assert lite_pillow.main(["--release"]) == 0
-    assert output.read_text().split() == ["published=false"] * 2 + ["published=true"]
+    assert lite_pillow.main(["--final"]) == 0
+    assert output.read_text().split() == ["published=false"] * 3 + ["published=true"] * 2
 
     def outage(version: str) -> bool:
         raise urllib.error.URLError("temporary failure in name resolution")
@@ -231,7 +235,8 @@ def test_lite_checks_the_pillow_release_it_pins_before_publication(
     assert capsys.readouterr().out.startswith("::warning title=PyPI did not answer::")
     assert lite_pillow.main(["--release"]) == 1
     assert capsys.readouterr().out.startswith("::error title=PyPI did not answer::")
-    assert output.read_text().split()[-2:] == ["published=unknown"] * 2
+    assert lite_pillow.main(["--final"]) == 1
+    assert output.read_text().split()[-3:] == ["published=unknown"] * 3
 
 
 def test_the_lite_workflow_waits_on_pillow_and_runs_for_all_the_wheel_ships() -> None:
@@ -246,8 +251,7 @@ def test_the_lite_workflow_waits_on_pillow_and_runs_for_all_the_wheel_ships() ->
     (pillow,) = [s for s in jobs["cells"]["steps"] if s.get("id") == "pillow"]
     assert pillow["run"] == 'python3 scripts/gates/lite_pillow.py "$MODE"'
 
-    # A warning everywhere: a release before the Pillow release publishes no Lite, and
-    # fails only when PyPI does not answer.
+    # Check again before the smoke tests, even after a successful preflight.
     def mode(event: str, **inputs: bool) -> object:
         known = {"github.event_name": event, **{f"inputs.{k}": v for k, v in inputs.items()}}
         # An input the run does not set reads as null, as on GitHub.
@@ -260,6 +264,7 @@ def test_the_lite_workflow_waits_on_pillow_and_runs_for_all_the_wheel_ships() ->
     for event in ("push", "workflow_dispatch"):
         for dry_run in (True, False):
             assert mode(event, release=True, dry_run=dry_run) == "--release", (event, dry_run)
+        assert mode(event, release=True, final=True) == "--final"
     assert jobs["cells"]["outputs"]["published"] == "${{ steps.pillow.outputs.published }}"
     assert jobs["smoke"]["needs"] == ["cells", "build"]
     assert jobs["smoke"]["if"] == "${{ needs.cells.outputs.published == 'true' }}"
@@ -298,10 +303,20 @@ def test_the_lite_workflow_waits_on_pillow_and_runs_for_all_the_wheel_ships() ->
     assert triggers["push"]["branches"] == ["main"] and triggers["schedule"]
 
 
-def test_only_lite_its_npx_launcher_and_the_python_sdk_wait_for_pillow() -> None:
+def test_a_final_requires_lite_before_it_publishes_images_or_packages() -> None:
     jobs = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    # Preflight warns. Lite's Pillow check holds the wheels and their consumers.
-    assert "python3 scripts/gates/lite_pillow.py" in _runs(jobs["preflight"])
+    (check,) = [s for s in jobs["preflight"]["steps"] if "lite_pillow.py" in s.get("run", "")]
+    assert check["run"] == 'python3 scripts/gates/lite_pillow.py "$MODE"'
+    for dry_run in (True, False):
+        for rc in ("true", "false"):
+            values = {"inputs.dry_run": dry_run, "needs.version.outputs.prerelease": rc}
+            context = {
+                "N": lambda job, name, data=values: data[f"needs.{job}.{name}"],
+                "C": values.get,
+            }
+            final = not dry_run and rc == "false"
+            assert expression_value(jobs["lite"]["with"]["final"], context) is final
+            assert expression_value(check["env"]["MODE"], context) == ("--final" if final else "")
     assert "needs.pypi-lite.result == 'success'" in jobs["pypi"]["if"]
     assert "needs.pypi-lite.result == 'success'" in jobs["npm-lite"]["if"]
 
@@ -310,7 +325,7 @@ def test_only_lite_its_npx_launcher_and_the_python_sdk_wait_for_pillow() -> None
         return [value] if isinstance(value, str) else list(value)
 
     waiting = {name for name, job in jobs.items() if {"lite", "pypi-lite"} & set(needs(job))}
-    assert waiting == {"pypi-lite", "npm-lite", "pypi"}
+    assert waiting == {"docker-tag", "github-release", "pypi-lite", "npm-lite", "pypi"}
 
 
 @pytest.mark.parametrize("minor", [12, 13])

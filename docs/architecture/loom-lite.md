@@ -710,10 +710,9 @@ Linux on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses 
 is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
 below `pyarrow`'s. The `lite` workflow checks that PyPI has the Pillow release Lite pins
-(`scripts/gates/lite_pillow.py`). While it is missing, the workflow warns and skips the
-smoke tests, and a release publishes no Lite and its Python SDK goes out without waiting
-for one. If PyPI does not answer, the release check fails and holds the final Python SDK
-until the failed jobs run again. The workflow builds both wheels, checks what the server
+(`scripts/gates/lite_pillow.py`). A missing release skips the smoke
+tests on a pull request. A final release stops before tagging any image if PyPI
+lacks the pinned version or the registry cannot answer. The workflow builds both wheels, checks what the server
 wheel carries, scans the pinned set for a critical CVE with a fix and writes its SBOM,
 installs binaries only on each platform with Python 3.12 and 3.13, and runs
 `scripts/gates/lite_smoke.py`. The scan names chdb-core at the release uv resolves for
@@ -727,11 +726,9 @@ tested tarball. The Lite workflow runs on a pull request that touches anything t
 server wheel ships, the Python SDK the smoke drives or a script the smoke runs
 (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every cell when Lite's own
 files change and on one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on
-main and nightly. In the release workflow the preflight reports the same check as a
-warning, and once the Pillow release is on PyPI the job that publishes a final's Python
-SDK waits until `pypi-lite` published that Lite, so no tag then publishes an SDK whose
-`uvx` fallback names a Lite that is not on PyPI, while the images and the other packages
-do not wait on it. A candidate publishes no Lite, so an SDK at a candidate version runs
+main and nightly. A final waits for every Lite smoke test before it tags
+images. Once the server and Lite wheels reach PyPI, the Python SDK and the npx
+launcher can publish. A candidate publishes no Lite, so an SDK at a candidate version runs
 the newest (`@latest`, `loom.lite.command`) and does not wait on it.
 
 ## The one user

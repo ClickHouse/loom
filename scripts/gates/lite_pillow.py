@@ -4,6 +4,7 @@ install of Lite can resolve: this says so once instead of each install failing o
 
     python3 scripts/gates/lite_pillow.py            # a warning, exit 0, a PyPI outage too
     python3 scripts/gates/lite_pillow.py --release  # a warning, exit 0; a PyPI outage exits 1
+    python3 scripts/gates/lite_pillow.py --final    # missing release or PyPI outage exits 1
 
 In a GitHub Actions step it also sets the step output `published`: true, false, or
 unknown when PyPI did not answer. A release fails on unknown, since what waits on Lite
@@ -54,7 +55,8 @@ def _output(state: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    release = "--release" in argv
+    final = "--final" in argv
+    release = final or "--release" in argv
     version = pinned()
     try:
         found = published(version)
@@ -65,12 +67,13 @@ def main(argv: list[str]) -> int:
         return 1 if release else 0
     if not found:
         _output("false")
+        level = "error" if final else "warning"
         print(
-            f"::warning title=pillow {version} is not on PyPI::Loom Lite pins pillow "
+            f"::{level} title=pillow {version} is not on PyPI::Loom Lite pins pillow "
             f"{version} (lite/pyproject.toml). Its smoke test and publication wait for "
             "that release."
         )
-        return 0
+        return 1 if final else 0
     _output("true")
     print(f"pillow {version}, which Lite pins, is on PyPI")
     return 0

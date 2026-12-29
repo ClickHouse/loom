@@ -187,6 +187,10 @@ that page is stale, so no release step runs its harness.
    Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
    a one-commit pull request's squash title is otherwise its commit's subject, and only the
    release title makes the merge commit's docker-smoke run gate.
+   Before merging, run `python3 scripts/gates/lite_pillow.py` and check that it reports
+   the pinned release on PyPI. A warning means the Lite smoke tests could not run.
+   Check that the release pull request passed the Lite smoke tests and that each
+   [registry publisher](#before-the-first-release) is ready.
 5. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
    created within the six hours before the tag (a re-run keeps its creation time): that run builds
    and scans the commit the tag will name, as the tag run does with a newer vulnerability database,
@@ -290,7 +294,7 @@ in seconds, before any build, and names the fix for each one it finds missing:
 | The repository is public                                                                                                                                      | `preflight`                                          |
 | `ghcr.io/clickhouse/loom`, `loom-extractor` and `loom-transcriber` give this repository Write access                                                          | `preflight` (an upload session it opens and cancels) |
 | The three packages are public, since an install pulls without signing in                                                                                      | `preflight` (an anonymous pull token)                |
-| A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                           | the `pypi` job                                       |
+| A `pypi` environment and a PyPI trusted publisher for `release.yml` on `clickhouse-loom` and `pipecat-clickhouse-loom`                                        | the `pypi` job                                       |
 | A `pypi-lite` environment and a PyPI trusted publisher for `release.yml` on `clickhouse-loom-server` and `clickhouse-loom-lite`                               | the `pypi-lite` job                                  |
 | An `npm` environment and an npm trusted publisher for `release.yml` on each of `@clickhouse/loom` and `@clickhouse/loom-lite`                                 | the `npm` and `npm-lite` jobs                        |
 | A `crates-io` environment and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
@@ -304,6 +308,10 @@ Only a push creates a ghcr.io package, and it creates it private. For an image n
 yet, `preflight` warns instead of failing, and that run's anonymous pulls fail: `docker-smoke` for
 the server and extractor images, `release-check`'s signature check for every image. Set the
 package's visibility to public in its settings, then re-run the failed jobs.
+
+On PyPI, register a pending publisher for each new project before pushing a final tag.
+Use the workflow and environment in the table. A pending publisher creates its
+project on the first upload.
 
 npm requires a package to exist before it accepts a trusted publisher. For the
 first `@clickhouse/loom-lite` release, an npm organization administrator waits
@@ -380,7 +388,7 @@ there costs a candidate number, not a final version.
    architecture's own runner and without the build cache (so from the package archives as
    they are that day), with provenance and an SBOM, pushes each by digest and scans it;
    `docker-tag` joins each image's two digests under its tags, and tags no image until
-   all six builds and `rust-package` have passed (a failure there can leave one tagged, and re-running it tags each);
+   all six builds and `rust-package` have passed. A final also waits for the Lite smoke tests.
    `sign` then signs, by digest, the index `docker-tag` made for each image, with a keyless
    signature (cosign, with the run's GitHub identity, so the certificate names `release.yml`
    and the tag); a run on a tag whose images are out signs nothing. Every run then verifies
@@ -444,14 +452,15 @@ shown on the release page never points at a missing image.
 After `release-check` verifies the signed files and rehearses a clean install and upgrade,
 the same tag run publishes:
 
-| Publisher      | Publishes                                                   | How                                                                                                                                                                                                           |
-| -------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `pypi-lite` published a final's Lite, since a final's SDK runs it, or at once if PyPI lacks the Pillow release Lite pins. Skips files already accepted. |
-| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals, and only once PyPI has the Pillow release Lite pins.                             |
-| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                             |
-| `npm-lite`     | `@clickhouse/loom-lite` to npm                              | Publishes the tarball tested by `lite` with OIDC and provenance after `pypi-lite` publishes the matching wheels. Uses `latest` for the highest final and `release-X.Y` for an older line.                     |
-| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                              |
-| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                                       |
+| Publisher      | Publishes                                                   | How                                                                                                                                                                                                    |
+| -------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pypi`         | `clickhouse-loom` and `pipecat-clickhouse-loom` to PyPI     | Publishes the verified Python SDK with OIDC, then the tested Pipecat wheel and sdist at their own version. Finals wait for `pypi-lite`. Candidates publish only the SDK. Skips files already accepted. |
+| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals, and only once PyPI has the Pillow release Lite pins.                      |
+| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                      |
+| `npm-lite`     | `@clickhouse/loom-lite` to npm                              | Publishes the tarball tested by `lite` with OIDC and provenance after `pypi-lite` publishes the matching wheels. Uses `latest` for the highest final and `release-X.Y` for an older line.              |
+| `npm-n8n`      | `@clickhouse/n8n-nodes-loom` to npm                         | Calls [the nodes workflow](../../integrations/n8n/README.md#publishing) after the installer and signature checks on a final. Skips versions already accepted.                                          |
+| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                       |
+| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                                |
 
 The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
 runs the same workflow for recovery.
@@ -483,7 +492,7 @@ signature](#a-failed-tag-or-signature) recovers.
 
 **Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes. The crate is the exception: `cargo publish` packs it again from the tag's source and the lockfile `rust-package` resolved, and a crate version crates.io already has is skipped, so a change under `sdk/rust/` reaches crates.io only with a new crate version.
 
-**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK, and a tag whose run fails before then publishes neither. Lite takes the newest chdb-core at or above its floor (`server.core.chdb.MIN_CHDB_CORE`), so no release waits for an engine release to reach PyPI. It waits for the Pillow release Lite pins: until PyPI has it, a final publishes no Lite and its SDK goes out without waiting, and when PyPI does not answer `lite`'s check the job fails and the Python SDK waits with it, until re-running the run's failed jobs asks again. A final's `lite` run smokes every cell, Windows included, and a cell that fails holds `pypi-lite` and, after it, `pypi` and `npm-lite`: "Re-run failed jobs" on the tag's run once the cause is known, or ship the fix as the next patch. On Windows the step that runs two ephemeral instances side by side passes with a warning only on `WINDOWS_BOOT_EXIT` in `scripts/gates/lite_smoke.py`: either server exits with 3 partway through its boot, as one does there in most runs for a reason not known yet, the end of its output shows no traceback, startup failure or stop line, and no directory is left. Any other failure of the step fails the cell. The `pypi`, `pypi-lite`, `npm` and `npm-lite` jobs need trusted publishers registered for this repository (their GitHub environments).
+**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK, and a tag whose run fails before then publishes neither. Lite takes the newest chdb-core at or above its floor (`server.core.chdb.MIN_CHDB_CORE`), so no release waits for an engine release to reach PyPI. Before tagging a final, check that PyPI has the Pillow release Lite pins and that every Lite smoke test passed on the release pull request. The final stops before tagging images if the wheel is missing, PyPI does not answer or a smoke test fails. On Windows the step that runs two ephemeral instances side by side passes with a warning only on `WINDOWS_BOOT_EXIT` in `scripts/gates/lite_smoke.py`: either server exits with 3 partway through its boot, as one does there in most runs for a reason not known yet, the end of its output shows no traceback, startup failure or stop line, and no directory is left. Any other failure of the step fails the cell. The `pypi`, `pypi-lite`, `npm` and `npm-lite` jobs need trusted publishers registered for this repository (their GitHub environments).
 
 ### A failed tag or signature
 

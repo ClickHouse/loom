@@ -6,16 +6,16 @@ on:
       - integrations/n8n/**
       - .github/workflows/n8n-publish.yml
       - .github/pnpm/**
+  workflow_call:
   push:
     tags:
-      - v*
       - n8n-v*
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: n8n-publish-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -50,7 +50,7 @@ jobs:
 
   publish:
     name: publish
-    if: github.event_name == 'push' && (startsWith(github.ref_name, 'n8n-v') || !contains(github.ref_name, '-'))
+    if: github.ref_type == 'tag' && (startsWith(github.ref_name, 'n8n-v') || !contains(github.ref_name, '-'))
     needs: check
     runs-on: ubuntu-latest
     environment: npm-n8n

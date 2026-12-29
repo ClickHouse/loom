@@ -55,14 +55,16 @@ on:
       release:
         type: boolean
         default: false
+      final:
+        type: boolean
+        default: false
       # A release dry run keeps its files a day, as the release's own.
       dry_run:
         type: boolean
         default: false
     outputs:
       # Whether PyPI has the Pillow release Lite pins: true, false, or unknown when PyPI
-      # did not answer. On false a release publishes no Lite and does not hold the Python
-      # SDK for it; on unknown a release's check fails.
+      # did not answer. A final release requires a successful smoke test.
       pillow_published:
         value: ${{ jobs.cells.outputs.published }}
   schedule:
@@ -100,7 +102,7 @@ jobs:
       - name: Check that PyPI has the Pillow release Lite pins
         id: pillow
         env:
-          MODE: ${{ inputs.release && '--release' || '' }}
+          MODE: ${{ inputs.final && '--final' || inputs.release && '--release' || '' }}
         run: python3 scripts/gates/lite_pillow.py "$MODE"
       - name: Which smoke cells run
         id: cells
