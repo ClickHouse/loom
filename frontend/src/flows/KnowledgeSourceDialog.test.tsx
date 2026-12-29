@@ -2171,10 +2171,11 @@ describe("AddSourceDialog's Who reads", () => {
     await fill();
     await check();
     const group = screen.getByRole("radiogroup", { name: "Who reads" });
-    expect(within(group).getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual([
-      "Collection-wide",
-      "Observed",
-    ]);
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(["Collection-wide", "Observed"]);
     fireEvent.click(screen.getByRole("radio", { name: "Observed" }));
     expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
