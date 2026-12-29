@@ -953,3 +953,47 @@ def test_modifiers_are_not_part_of_a_bound_name(path, constant, replacements):
     texts = {**_PREFIX, path: text + "\n" + constant}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("stage", ["input", "suffix"])
+def test_a_refutable_trim_can_return_an_earlier_error(stage):
+    text = _PREFIX[_READ]
+    if stage == "input":
+        name = "trimmed"
+        before = "let input = input.trim_start_matches(' ');"
+        text = text.replace("marker(input)", "marker(trimmed)")
+    else:
+        name = "rest"
+        before = "let rest = tail.trim_start_matches(' ');"
+    assert before in text
+    changed = (
+        before.replace("let input", "let trimmed")[:-1]
+        + " else { return Err(Issue::wrap(Reason::Bad)); };"
+    )
+    texts = {**_PREFIX, _READ: f'const {name}: &str = "";\n' + text.replace(before, changed)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("path", "macro"),
+    [
+        (
+            _READ,
+            "macro_rules! returns { ($n:ident) => { fn $n<T>(_:Issue) -> Result<T, Issue> { Result::Err(Issue::wrap(Reason::Bad)) } }; }\nreturns!(Err);\n",
+        ),
+        (_WRITE, "macro_rules! bind { () => { use crate::quiet as write; }; }\nbind!();\n"),
+        (_READ, "macro_rules! bind { () => { use crate::quiet as Err; }; }\nbind!{}\n"),
+    ],
+)
+def test_item_macros_can_hide_names(path, macro):
+    texts = {**_PREFIX, path: macro + _PREFIX[path]}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("fmt", [r"{}\n", r"{}\t", r"\x20{}"])
+def test_escapes_alone_are_not_words(fmt):
+    texts = {**_PREFIX, _WRITE: _PREFIX[_WRITE].replace("marker {} must stand alone", fmt)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)

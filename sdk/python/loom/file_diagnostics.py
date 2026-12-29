@@ -332,7 +332,7 @@ def _writes(value: Node | None, sink: str, binding: str = "") -> bool:
             rf'write!\(\s*{sink}\s*,\s*"([^"{{}}]*\{{\}}[^"{{}}]*)"\s*,\s*{binding}\s*,?\s*\)',
             _text(value),
         )
-        return bool(message and any(ch.isalpha() for ch in message[1]))
+        return bool(message and "\\" not in message[1] and any(ch.isalpha() for ch in message[1]))
     if (
         not value
         or value.type != "call_expression"
@@ -755,7 +755,11 @@ def _reads_token(reader: Node, mod: _Module) -> bool:
 
 
 def _trim(steps: list[Node], source: str) -> str:
-    if steps and steps[0].type == "let_declaration":
+    if (
+        steps
+        and steps[0].type == "let_declaration"
+        and not steps[0].child_by_field_name("alternative")
+    ):
         name = _text(steps[0].child_by_field_name("pattern"))
         value = steps[0].child_by_field_name("value")
         if name.isidentifier() and _character(value, source + ".trim_start_matches") == "' '":
@@ -767,6 +771,12 @@ def _trim(steps: list[Node], source: str) -> str:
 def _shadowed(scope: Node, names: set[str]) -> bool:
     """Conditional imports and block items can bind names absent from the module index."""
     for item in scope.named_children:
+        # A macro expansion at item scope can introduce a new binding.
+        if item.type == "macro_invocation" or (
+            item.type == "expression_statement"
+            and any(v.type == "macro_invocation" for v in item.named_children)
+        ):
+            return True
         if any(
             _text(item.child_by_field_name(field)).removeprefix("r#") in names
             for field in ("name", "alias")
