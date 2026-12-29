@@ -406,7 +406,7 @@ async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admi
     assert [r["namespace"] for r in await jit.accounts_naming(ORG, email)] == ["long"]
     unlinked = await pg_sso_links.unlinked(email, DEPLOYMENT_IDP)
     assert [r["namespace"] for r in unlinked] == ["long"]
-    rows = await aliases._rows_in_postgres(ORG, email.upper(), verified=False)
+    rows = await aliases._rows_in_postgres(ORG, email.upper(), verified=False, whole=True)
     assert [r["contact_email"] for r in rows] == [email]
     # The released spelling ties only its own row's kept spellings, which cap at 0.
     released = f"{email}.old"
