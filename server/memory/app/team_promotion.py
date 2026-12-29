@@ -101,9 +101,13 @@ async def candidates(
         if not await permitted(org, namespace, ch):
             return {}
         groups = await _groups(org, namespace, hashes, ch)
-        keys = sorted({key for members in groups.values() for key in members})
         cap = settings.memory_proposals_scan_cap
-        if not keys or len(keys) > cap:
+        # A grade can name several groups. Admit whole groups up to the read budget.
+        keys: list[str] = []
+        for members in sorted(groups.values()):
+            if members and members[0] in by_key and len(keys) + len(members) <= cap:
+                keys.extend(members)
+        if not keys:
             return {}
         current = await memory.pending_heads_by_keys(org, namespace, keys, cap=cap, ch=ch)
         if len(current) > cap:

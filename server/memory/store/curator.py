@@ -797,28 +797,45 @@ async def publication_keys(
     prefix: str,
     tags: list[str],
     limit: int,
+    offset: int,
     ch: _CHClient | None = None,
-) -> list[str]:
-    """Keep unrelated proposals out of the scheduled publication scan budget."""
-    params: dict[str, Any] = {"org": org, "prefix": prefix, "tags": tags, "lim": int(limit)}
+) -> tuple[list[str], int]:
+    """Page by identical text. Reserve room for all contributors to each selected key."""
+    params: dict[str, Any] = {
+        "org": org,
+        "prefix": prefix,
+        "tags": tags,
+        "lim": limit,
+        "offset": offset,
+    }
     sql = await label_scope.filled(
         """
-        SELECT memory_key
+        SELECT min(memory_key) AS first_key, count() AS members
         FROM loom.memory FINAL
         WHERE org = {org:String} AND /*label*/
           AND tombstoned_at IS NULL AND status = 'proposed'
           AND agent = '-' AND user_id = '-' AND session_id = '-'
           AND sensitivity = '' AND redacted_at IS NULL
           AND startsWith(memory_key, {prefix:String}) AND hasAll(tags, {tags:Array(String)})
-        ORDER BY created_at DESC, version DESC, memory_id
-        LIMIT {lim:UInt32}
+        GROUP BY content_sha256
+        HAVING count() <= {lim:UInt32}
+        ORDER BY max(created_at) DESC, first_key DESC, content_sha256
+        LIMIT {lim:UInt32} + 1 OFFSET {offset:UInt64}
         """,
         params,
         org=org,
         targets=[namespace],
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
-    return sorted({str(r["memory_key"]) for r in rows})
+    keys: list[str] = []
+    remaining = limit
+    for row in rows:
+        size = int(row["members"])
+        if size > remaining:
+            return sorted(set(keys)), offset + len(keys)
+        remaining -= size
+        keys.append(str(row["first_key"]))
+    return sorted(set(keys)), 0
 
 
 async def opinion_rows(

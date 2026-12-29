@@ -704,7 +704,8 @@ each candidate and the reason for the change in the terminal. Enter skips a
 change. Answer yes only after reading it. Check for secrets and personal data
 before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
-your role, review policy and required tests. No pass accepts a proposal on its own.
+your role, review policy and required tests. The CLI accepts only proposals
+you choose. The server can separately [publish team copies by rule](#publish-by-rule).
 
 For a large team, use `loom curator run --namespace support --prefix billing/`
 to review proposals and expiry candidates whose keys start with `billing/`.

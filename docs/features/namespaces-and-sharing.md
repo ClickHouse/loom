@@ -1023,6 +1023,10 @@ describes the consent, the worker and the checks each run makes.
 
 #### Decide what a rule proposed
 
+A team can [publish eligible copies by rule](../guides/without-the-dashboard.md#publish-by-rule).
+This requires the member's consent, the administrator's publication rule and
+passing grades. Independent review keeps the decision with a person.
+
 A proposal a rule wrote names the rule's owner as its writer. Where the destination's
 `review_policy` is `independent`, another administrator of the destination accepts it;
 where it is `off`, the owner also accepts it, signed in as a person, from the dashboard,
@@ -1190,9 +1194,10 @@ current version, and an accepted proposal keeps its proposer as `actor`.
 
 The share of proposals the team accepts comes from the audit trail. An administrator's
 `memory.proposal_decide` leaves one `memory.proposal_accept` or `memory.proposal_reject`
-row for each proposal it decides, and the owner's automatic policy, which only rejects,
-one `memory.proposal_reject` row for each proposal it rejects
-([reading the trail](observability/audit.md#reading-the-trail)):
+row for each proposal it decides. Automatic rejections leave a `memory.proposal_reject`
+row. A [publication by rule](../architecture/curator.md#publication-of-team-copies)
+leaves a `memory.proposal_accept` row with `policy_accepted`. Both kinds of acceptance
+count in this [audit trail](observability/audit.md#reading-the-trail) example.
 
 ```python
 from datetime import UTC, datetime, timedelta

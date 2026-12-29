@@ -1030,9 +1030,9 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("regraded", [False, True])
+@pytest.mark.parametrize("case", ["usual", "regraded", "scheduled", "bounded"])
 async def test_graded_copy_is_published_once_across_member_keys(
-    bench: _Bench, monkeypatch: pytest.MonkeyPatch, regraded: bool
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Exercise grouping, reading and committing the exact row on the memory table."""
     from contextlib import nullcontext
@@ -1066,7 +1066,7 @@ async def test_graded_copy_is_published_once_across_member_keys(
         # A replica could still show a pass after a run was regraded as a failure.
         assert sequential_reads_active()
         reads.append({k: kwargs["floors"][k] for k in args[3]})
-        if regraded and len(reads) == 2:
+        if case == "regraded" and len(reads) == 2:
             return {keys[0]: p.GradedCounts(passes=1, fails=1)}
         return {k: grades[k] for k in args[3]}
 
@@ -1083,8 +1083,25 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     # A harm report on the second group must leave the first group eligible.
     monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
-    decisions = await p.apply_policy("o", "n", keys, ch=bench.ch)
-    if regraded:
+    if case in ("scheduled", "bounded"):
+        monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
+    if case == "scheduled":
+        from server.core import ch
+        from server.memory.workers import curator as worker
+
+        monkeypatch.setattr(ch, "get_client", lambda: bench.ch)
+        monkeypatch.setattr(worker.store, "_default_client", lambda: bench.ch)
+        monkeypatch.setattr(worker.gates, "mode_on", AsyncMock(return_value=True))
+        # The newer pair has a harm report. The next pass reaches the older pair.
+        published, offset = await worker._publish("o", "n", 0)
+        assert published == 0 and offset == 1
+        assert await worker._publish("o", "n", offset) == (1, 0)
+        assert (await bench.table())[(keys[0], _id(1))][0] == "active"
+        assert bench.mirrored == [keys[0]]
+        return
+    judged = [keys[0], keys[2]] if case == "bounded" else keys
+    decisions = await p.apply_policy("o", "n", judged, ch=bench.ch)
+    if case == "regraded":
         assert decisions == [] and not bench.audits
         assert reads[1] == {keys[0]: reads[0][keys[0]]}
         assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)

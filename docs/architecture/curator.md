@@ -567,7 +567,11 @@ the policy may clear the field, so read the policy back after saving it.
 `run.grade` evaluates the keys used. A scheduled pass filters shared proposals
 by key prefix, topic and sharing tags before applying its scan cap. It checks
 eligible keys again so a contribution arriving after a grade can complete a group.
-The pass stores only the count in `copies_published`.
+The pass reserves room for every copy in each group before selecting its first
+key. A group larger than the scan cap needs review. The pass records the number
+published in `copies_published` and, when groups remain, the number already
+scanned in `publication_offset`. The next pass resumes at that offset. The scan
+wraps at the end, so a group that moved while the queue changed can be revisited.
 Turning off the worker stops scheduled checks. Disabling publication or setting
 the namespace mode to `off` also stops grade-triggered publication.
 

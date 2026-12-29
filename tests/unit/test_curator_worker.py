@@ -2204,6 +2204,20 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     ]
 
 
+async def test_scheduled_publication_resumes_from_the_last_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, call
+
+    world.modes = {"team": "findings"}
+    publish = AsyncMock(side_effect=[(0, 7), (1, 0), (0, 0)])
+    monkeypatch.setattr(worker, "_publish", publish)
+    for _ in range(3):
+        assert (await worker.run_pass())["passes"] == 1
+        world.clock.advance(DAY + 1)
+    assert publish.await_args_list == [call(ORG, "team", i) for i in (0, 7, 0)]
+
+
 async def test_later_member_contribution_gets_another_publication_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2214,17 +2228,18 @@ async def test_later_member_contribution_gets_another_publication_check(
     policy = ProposalPolicy(promotion=TeamPromotion(topic="lesson", key_prefix="tips/"))
     monkeypatch.setattr(worker.proposals, "policy_for", AsyncMock(return_value=policy))
     monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
-    scan = AsyncMock(return_value=["tips/runbook"])
+    scan = AsyncMock(return_value=(["tips/runbook"], 8))
     monkeypatch.setattr(store, "publication_keys", scan)
     decide = AsyncMock(return_value=[("tips/runbook", "accept", {})])
     monkeypatch.setattr(worker.proposals, "apply_policy", decide)
-    assert await worker._publish("o", "team") == 1
+    assert await worker._publish("o", "team", 7) == (1, 8)
     scan.assert_awaited_once_with(
         "o",
         "team",
         prefix="tips/",
         tags=["share-with-team", "auto-publish", "lesson"],
         limit=settings.memory_proposals_scan_cap,
+        offset=7,
     )
     decide.assert_awaited_once_with("o", "team", ["tips/runbook"], publication_only=True)
 
@@ -2242,10 +2257,10 @@ async def test_publication_filters_before_the_scan_cap(
     await ch.execute(
         """
         INSERT INTO loom.memory
-            (org, namespace, agent, user_id, session_id, memory_key, status, tags, created_at, version)
+            (org, namespace, agent, user_id, session_id, memory_key, status, tags, created_at, version, content_sha256)
         SELECT 'o', 'team', '-', '-', '-', key, 'proposed',
                ['share-with-team', 'auto-publish', if(key = 'tips/x', 'other', 'lesson')],
-               now(), n
+               now(), n, lower(hex(SHA256(key)))
         FROM values('key String, n UInt64', ('tips/a', 1), ('other/x', 2), ('tips/x', 3), ('tips/b', 4))
         """
     )
@@ -2256,5 +2271,5 @@ async def test_publication_filters_before_the_scan_cap(
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     decide = AsyncMock(return_value=[("tips/a", "accept", {})])
     monkeypatch.setattr(worker.proposals, "apply_policy", decide)
-    assert await worker._publish("o", "team") == 1
+    assert await worker._publish("o", "team", 0) == (1, 0)
     decide.assert_awaited_once_with("o", "team", ["tips/a", "tips/b"], publication_only=True)

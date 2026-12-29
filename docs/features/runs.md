@@ -2440,9 +2440,11 @@ current text was first written; the earlier ones are counted in `graded_set_asid
 (`ready`); the listing's `advice` is `ready` with `accept` withheld while a recorded conflict, a
 harm report, unread usage counters or a `high` value blocks it, with the
 [reasons](memory/writing.md#proposals) beside it. When the namespace owner
-sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal. Acceptance
-requires an independent human administrator using `memory.proposal_decide` with the hash
-of the reviewed content. See [writing memory](memory/writing.md).
+sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal.
+A separate [team publication rule](../architecture/curator.md#publication-of-team-copies)
+can publish eligible copies after passing grades. Independent review requires a
+human administrator other than the proposer to use `memory.proposal_decide` with
+the hash of the reviewed content. See [writing memory](memory/writing.md).
 
 `run.list(grade="ungraded")` lists the runs that hold no grade, the open ones included.
 
