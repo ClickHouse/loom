@@ -19,8 +19,16 @@ export interface InspectedOwner {
   session_id: string;
 }
 
+/** The original named beside a duplicate when the reader opened the copy. */
+export interface ListedOriginal {
+  memoryId: string;
+  memoryKey: string;
+  agent: string;
+}
+
 export interface InspectedScope {
   memoryId?: string;
+  listedOriginal?: ListedOriginal;
   namespace?: string;
   exact: boolean;
 }
@@ -111,9 +119,13 @@ const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 function inspectionScope(v: unknown): InspectedScope | null {
   const o = (v ?? {}) as Partial<InspectedScope>;
-  return typeof o.exact === "boolean"
-    ? { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) }
-    : null;
+  if (typeof o.exact !== "boolean") return null;
+  const scope: InspectedScope = { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) };
+  const { memoryId, memoryKey, agent } = o.listedOriginal ?? {};
+  if (typeof memoryId === "string" && typeof memoryKey === "string" && typeof agent === "string") {
+    scope.listedOriginal = { memoryId, memoryKey, agent };
+  }
+  return scope;
 }
 
 function owner(v: unknown): InspectedOwner | null {

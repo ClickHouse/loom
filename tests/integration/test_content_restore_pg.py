@@ -6,13 +6,14 @@ acknowledged after the backup, less a namespace the directory no longer names or
 elsewhere and another cell's, and the lost shard's database is dropped, told from every
 serving shard's by its UUID, and kept whole where its `placement` table does not read; a
 read of the logs ends at its bytes and reads only the payloads it returns, and a run stopped
-midway comes back the same when started again; one org's namespaces come back in place while
-another org's rows on the shard stay as they were; a batch whose outcome no record names is
-replayed, and a user erasure that may have missed it ends its versions again; the queue rows
-the drain settled after the backup stay settled, and its next pass sends nothing and leaves
-the replaced shard out; a queue row the replay puts back beside a parked row under its model
-is deleted and the parked row kept; a namespace a drop took after the run read it is
-refused, and one whose row was deleted since is left out."""
+midway comes back the same when started again; one org's namespaces come back in place, its
+usage rows since the backup kept and its count of live documents exact, while another org's
+rows on the shard stay as they were; a batch whose outcome no record names is replayed, and
+a user erasure that may have missed it ends its versions again; the queue rows the drain
+settled after the backup stay settled, and its next pass sends nothing and leaves the
+replaced shard out; a queue row the replay puts back beside a parked row under its model is
+deleted and the parked row kept; a namespace a drop took after the run read it is refused,
+and one whose row was deleted since is left out."""
 
 from __future__ import annotations
 
@@ -42,12 +43,14 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import batch_logs, embed_queue, mirrors, shard_writes
+from server.knowledge.store import batch_logs, content_postings, embed_queue, mirrors, shard_writes
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
 from server.knowledge.store import content_vectors as vector_store
@@ -163,6 +166,17 @@ async def _rows(
         rows = await c.query_all(_READ[table], {"org_id": entry.org_id, "ns_id": entry.ns_id})
         found[table] = sorted(rows, key=repr)
     return found
+
+
+async def _usage(c: ch.ContentShardClient, entry: content_directory.Entry) -> list[dict[str, Any]]:
+    """`entry`'s `metering` rows on the shard behind `c` but its running counts, summed as
+    the engine sums them."""
+    return await c.query_all(
+        "SELECT hour, metric, sum(value) AS value FROM metering "
+        f"WHERE {_NS} AND hour != {{count_hour:DateTime('UTC')}} "
+        "GROUP BY hour, metric ORDER BY hour, metric",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id, "count_hour": metering_store.COUNT_HOUR},
+    )
 
 
 async def _rollup(entry: content_directory.Entry) -> list[dict[str, Any]]:
@@ -410,6 +424,18 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     a_served, b_served = await _rows(c, a, tables), await _rows(c, b, tables)
     assert a_served["postings"] and a_served["term_df"]
     b_placed = await _placed(c, b)
+    # A's usage since the backup: its second batch's bytes, an hour's stored bytes and
+    # search CPU; and a count of live documents 3 above its heads.
+    hour, ns = metering_store.this_hour(), (a.org_id, a.ns_id, a.org, a.namespace)
+    since = [
+        metering_store.row(*ns, cm.STORED_BYTES, 5000, hour=hour),
+        metering_store.row(*ns, cm.SEARCH_CPU, 777, hour=hour),
+        metering_store.count_row(*ns, cm.DOCUMENTS, 3),
+    ]
+    await metering_store.insert(c, since, f"it-usage-{a.org}")
+    a_usage = await _usage(c, a)
+    assert {r["metric"] for r in a_usage} >= {cm.WRITTEN_BYTES, cm.STORED_BYTES, cm.SEARCH_CPU}
+    assert await content_postings.documents(c, a.org_id, a.ns_id) == (2, 5)
     # A's rows lost on the shard: the backup brings the first back, the logs the second.
     patched = content_masking.PATCHED_TABLES
     await restore_store.delete_pairs(c, ("heads", "segments"), {(a.org_id, a.ns_id)}, patched)
@@ -422,6 +448,9 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     assert await _rows(c, a, tables) == a_served
     assert await _rows(c, b, tables) == b_served
     assert await _placed(c, b) == b_placed
+    # A's usage rows stay as the shard took them, and its count is moved to its heads.
+    assert await _usage(c, a) == a_usage
+    assert await content_postings.documents(c, a.org_id, a.ns_id) == (2, 2)
     assert await _placed(c, a) == ("active", a.generation + 2)
     content_directory.clear()
     back = await content_directory.read_for_write(a.org, "docs")
@@ -450,6 +479,7 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     assert served["postings"] and served["term_df"] and served["embed_queue"]
     model = entry.models[0]
     assert await vector_store.unembedded(old, entry.org_id, entry.ns_id, model) == 1
+    assert await content_postings.documents(old, entry.org_id, entry.ns_id) == (1, 1)
     # The backup copied the batch's heads and none of its text, terms, queue rows or counts,
     # as a backup that copied those tables before the batch and `heads` after it does.
     lexical = ("segments", "chunk_terms", "postings", "term_df", "embed_queue", "metering")
@@ -462,9 +492,11 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     try:
         new = await content_directory.writer_client(report.target)
         # The text, terms and queue rows from the batch log; `term_df` recounted from the
-        # postings, and the count of chunks without a vector from the chunks.
+        # postings, the count of chunks without a vector from the chunks, and the count of
+        # live documents from the heads.
         assert await _rows(new, entry, tables) == served
         assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 1
+        assert await content_postings.documents(new, entry.org_id, entry.ns_id) == (1, 1)
         assert report.rows >= len(served["segments"]) + len(served["postings"])
     finally:
         await cw.shut_down()

@@ -188,30 +188,33 @@ describe("useExcerpts", () => {
   });
 
   it("reads each refuted, set-aside or reinstated upstream once for every caller, cut at a space", async () => {
-    vi.mocked(getMemoryById).mockResolvedValue({
+    vi.mocked(getMemoryById).mockImplementation(async (_org, memory_id) => ({
       found: true,
-      memory_id: "u-1",
+      memory_id,
+      agent: "a",
+      user_id: "-",
+      session_id: "-",
       namespace: "team",
       memory_key: "hyp:ledger-latency",
       value: `Ledger p99 stays under 50 ms ${"with FINAL ".repeat(10)}`,
       version: 1,
       pinned: false,
       created_at: null,
-    });
+    }));
     const changes = [
       upstream(),
       upstream({ change: "revised", memory_id: "u-2" }),
       upstream({ change: "reinstated", memory_id: "u-3" }),
     ];
-    const one = renderHook(() => useExcerpts("acme", changes));
-    const two = renderHook(() => useExcerpts("acme", changes));
+    const one = renderHook(() => useExcerpts("acme", "team", changes));
+    const two = renderHook(() => useExcerpts("acme", "team", changes));
     // Still reading: absent.
-    expect(one.result.current.has("u-1")).toBe(false);
+    expect(one.result.current.has(changes[0])).toBe(false);
     const cut = "Ledger p99 stays under 50 ms with FINAL with FINAL with FINAL with FINAL with…";
-    await waitFor(() => expect(one.result.current.get("u-1")).toBe(cut));
-    await waitFor(() => expect(two.result.current.get("u-1")).toBe(cut));
-    expect(one.result.current.has("u-2")).toBe(false);
-    await waitFor(() => expect(one.result.current.get("u-3")).toBe(cut));
+    await waitFor(() => expect(one.result.current.get(changes[0])).toBe(cut));
+    await waitFor(() => expect(two.result.current.get(changes[0])).toBe(cut));
+    expect(one.result.current.has(changes[1])).toBe(false);
+    await waitFor(() => expect(one.result.current.get(changes[2])).toBe(cut));
     expect(getMemoryById).toHaveBeenCalledTimes(2);
     expect(getMemoryById).toHaveBeenCalledWith("acme", "u-1", { omit_high_value: true });
   });
@@ -230,7 +233,7 @@ describe("useExcerpts", () => {
     const waiting: (() => void)[] = [];
     vi.mocked(getMemoryById).mockImplementation(() => new Promise((answer) => waiting.push(() => answer(gone))));
     const changes = Array.from({ length: 6 }, (_, i) => upstream({ memory_id: `u-${i}` }));
-    const { result } = renderHook(() => useExcerpts("acme", changes));
+    const { result } = renderHook(() => useExcerpts("acme", "team", changes));
     await waitFor(() => expect(getMemoryById).toHaveBeenCalledTimes(4));
     for (const answer of waiting.splice(0)) answer();
     await waitFor(() => expect(getMemoryById).toHaveBeenCalledTimes(6));
@@ -244,16 +247,20 @@ describe("useExcerpts", () => {
       memory_id: "u-2",
       namespace: "team",
       memory_key: "secret",
+      agent: "a",
+      user_id: "-",
+      session_id: "-",
       value: null,
       version: 1,
       pinned: false,
       created_at: null,
     });
-    const { result } = renderHook(() => useExcerpts("acme", [upstream(), upstream({ memory_id: "u-2" })]));
+    const changes = [upstream(), upstream({ memory_id: "u-2", key: "secret" })];
+    const { result } = renderHook(() => useExcerpts("acme", "team", changes));
     await waitFor(() =>
       expect([...result.current.entries()]).toEqual([
-        ["u-1", null],
-        ["u-2", null],
+        [changes[0], null],
+        [changes[1], null],
       ]),
     );
   });

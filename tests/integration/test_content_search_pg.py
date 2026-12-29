@@ -2,18 +2,19 @@
 (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#a-content-search): written
 documents come back by both legs with their passages opened from the shard's segments under
 their source keys, never another org's on the same shard, whose documents at the same
-addresses match the query too; a document narrowed to one reader leaves everyone else's
-page at the head check, its stale code and posting rows still in the legs; the search
-sends one candidate statement to the shard; a whole-org search over two shards sends one to
-each, every namespace's lexical reads cut at its own boundary and named; a candidate
-statement of both legs over 240 namespaces, every list cut or limited and a copy source
-withheld in each, runs under the server's default parse limits at the cut-ranges setting's
-default and its cap; a hedge's kill of a statement already ended is done on one server; and
-the glossary leg finds a passage that says only another name of a governed definition the
-query names, within the page's quarter and with its name, adds nothing for a name two
-namespaces define differently, never serves a passage the caller cannot read, and sends its
-names in the shard's one candidate statement. The definitions are the term leg's match,
-faked here as it serves them; the cell's glossary tests cover the match."""
+addresses match the query too; a document narrowed to one reader leaves everyone else's page
+at the head check, its stale code and posting rows still in the legs; the search sends one
+candidate statement to the shard; a whole-org search over two shards sends one to each,
+every namespace's lexical reads cut at its own boundary and named, its tag naming the
+namespaces it reads; a candidate statement of both legs over 240 namespaces, every list cut
+or limited and a copy source withheld in each, runs under the server's default parse limits
+at the cut-ranges setting's default and its cap; a hedge's kill of a statement already ended
+is done on one server; and the glossary leg finds a passage that says only another name of a
+governed definition the query names, within the page's quarter and with its name, adds
+nothing for a name two namespaces define differently, never serves a passage the caller
+cannot read, and sends its names in the shard's one candidate statement. The definitions are
+the term leg's match, faked here as it serves them; the cell's glossary tests cover the
+match."""
 
 from __future__ import annotations
 
@@ -226,17 +227,22 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
     try:
         client.command("SYSTEM FLUSH LOGS query_log")
         # The log cuts the statement's text: the candidate statement is the search's one
-        # read of a shard's postings.
+        # read of a shard's postings. Its tag names the namespaces it read, which the
+        # metering worker splits its CPU over.
         found = client.query(
-            "SELECT current_database FROM system.query_log "
+            "SELECT current_database, extract(log_comment, '(?:^| )ns=([0-9,]+)') "
+            "FROM system.query_log "
             "WHERE type = 'QueryFinish' AND splitByChar(' ', log_comment)[1] = {tag:String} "
             "AND has(tables, current_database || '.postings') AND event_date >= yesterday()",
             parameters={"tag": tag},
         ).result_rows
     finally:
         client.close()
-    held = {shards.databases[shards.pooled.index(e.shard_of_bucket(0))] for e in (entry, other)}
-    assert sorted(db for (db,) in found) == sorted(held)
+    held = [
+        (shards.databases[shards.pooled.index(e.shard_of_bucket(0))], str(e.ns_id))
+        for e in (entry, other)
+    ]
+    assert sorted(found) == sorted(held)
 
 
 @pytest.mark.parametrize("ranges", cut_ranges_bounds())

@@ -40,7 +40,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -54,6 +54,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -62,6 +63,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import is_mirror_name
 from server.core.pg_lease import PublicationPending
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
@@ -78,7 +80,9 @@ from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOu
 from server.memory.app import (
     decision_gates,
     decision_lineage_links,
+    decision_mirror,
     decision_people_resolve,
+    decision_review_rights,
     labels,
 )
 from server.memory.app import decisions as svc
@@ -787,10 +791,14 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     for every live server to keep one record per mined decision (503
     `rollout_incomplete`). While a mined decision's remaining sources state its version
     again after a privacy removal stripped it, every action answers 409 with `reason:
-    "rederiving"`: there is no text to review until that ends."""
+    "rederiving"`: there is no text to review until that ends. A per-item decision is
+    found only for a caller the list of its item admits, and reviewed as
+    `decision_review_rights.rights` says: by a writer of its collection or a person who
+    took part in the item it governs from, and by no one, every action refused
+    `no_reviewer`, when no person the list admits is either."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
-    row = await _reviewed_row(input.org, input.memory_id)
+    row, collection = await _reviewed_row(input.org, input.memory_id)
     await gate_row("decision.review")
     if row.memory_type != "decision":
         message = ERROR_COPY[NOT_A_DECISION].format(memory_type=row.memory_type)
@@ -817,7 +825,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
     async with review_lease(row.org, str(row.memory_id)):
-        out = await _review(input, row, actor)
+        out, rule = await _review(input, row, actor, collection)
+    if collection:  # every answer, an accept's and a decline's included
+        out.namespace, out.review_rule = collection, rule
     if out.changed and input.action in ("correct", "accept"):
         # A version written, sent once the lease is released: the set is sent under it.
         identity = (row.agent, row.user_id, row.session_id)
@@ -833,16 +843,32 @@ def _not_found(memory_id: str) -> NotFoundError:
     return NotFoundError(_NOT_FOUND, memory_id=memory_id)
 
 
-async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
+async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     """The row `memory_id` names, in the one namespace holding it that the caller
-    reads: a row the caller cannot read answers as a missing one. It answers nothing the
-    row holds: the rules of the row's namespace judge the call before its type is named."""
+    reads, and for a per-item decision the collection it is read through ('' for any
+    other row): the list of its item must admit the caller now, before any role is asked
+    (`decision_mirror.collection_of_id`, `admitted_keys`). A row the caller cannot read
+    answers as a missing one, and a per-item decision's row is read as private work until
+    its list admits the caller, so a refused one answers as an id nobody holds, its
+    `Server-Timing` included. It answers nothing the row holds: the rules of the row's
+    namespace judge the call before its type is named."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
-    row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
-    if row is None:
+    collection = ""
+    if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
+        collection, ns = found
+    with private_work() if collection else nullcontext():
+        row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
+    if row is None or (collection and not await _admitted(collection, row)):
         raise _not_found(memory_id)
     refuse_wildcard_row(row.namespace)
-    return row
+    return row, collection
+
+
+async def _admitted(collection: str, row: MemoryRow) -> bool:
+    """Whether the list of the item the per-item decision `row` governs from admits the
+    caller now."""
+    key = row.memory_key
+    return key in await decision_mirror.admitted_keys(row.org, collection, row.namespace, [key])
 
 
 def _changed(row: MemoryRow | None) -> PreconditionFailedError:
@@ -901,13 +927,17 @@ def _check_offered(
         raise ValidationError(ERROR_COPY[why], reason=why)
 
 
-async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> DecisionReviewOutput:
+async def _review(
+    input: DecisionReviewInput, row: MemoryRow, actor: str, collection: str
+) -> tuple[DecisionReviewOutput, decision_review_rights.ReviewRule]:
     """The review under the lease: decide on the head and records read now, record the
     action (none for a repeat: a person's repeated confirm restamps the people fields its
     record names that are still unconfirmed, where a new confirm would be offered),
     converge the status, edges and attestation, and answer: a correction whose version's
-    publication is pending answers that instead."""
-    reads = await _review_reads(row)
+    publication is pending answers that instead. A per-item decision of `collection` is
+    reviewed as its rights say (`_per_item_rights`); the answer comes with the rule that
+    let the caller review it ('' for a decision of the namespace)."""
+    reads = await _review_reads(row, collection)
     head = reads.head
     if head is None:
         raise _not_found(input.memory_id)
@@ -920,13 +950,14 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     origin = await _origin(head, reads)
     named = input.proposed_revision_id
     revision = await _revision_of(head, named) if named else None
+    may_write, rule, facts = await _rights(head, reads, facts, collection)
 
     def offer_over(held: Sequence[ReviewRecord]) -> ReviewOffer:
         # A named revision in any state: accept and decline need a writer in each.
         return review_offer(
             caller=actor,
             ids=reads.ids,
-            can_write=bool(reads.may_write),
+            can_write=bool(may_write),
             is_admin=bool(reads.may_admin),
             origin=origin,
             facts=reads.document,
@@ -943,7 +974,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if named:
         if revision is None:
             raise _no_revision()
-        return await _review_revision(
+        decided = await _review_revision(
             input,
             head,
             reads,
@@ -956,13 +987,14 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
             origin=origin,
             mark=mark,
         )
+        return decided, rule
     record = _repeated(action, records, actor, facts, offer.actions, mark=mark)
     changed = record is None
     after: MemoryRow | None = head
     pending: PublicationPending | None = None
     if record is not None:
         if action == "reject":
-            after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
+            after = await _reject_again(head, record, sha, may_write=may_write, origin=origin)
         elif action == "confirm" and actor.startswith(HUMAN_PREFIX):
             # A restamp is a confirm's own effect: only where a new confirm would be offered,
             # judged over the records without the caller's.
@@ -981,10 +1013,50 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         raise pending  # committed and converged; ClickHouse does not hold the version yet
     before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
     out = await _answer(after or head, stored, record, changed=changed, sha=sha, action=action)
-    flags = len(served_flags(reads.edge, reads.stating)) if reads.edge is not None else 0
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
-        out.check_flags_reviewed = flags
-    return out
+        out.check_flags_reviewed = _flag_count(reads)
+    return out, rule
+
+
+def _flag_count(reads: _ReviewReads) -> int:
+    """How many check flags the decision's stating edge serves; 0 without an edge."""
+    return len(served_flags(reads.edge, reads.stating)) if reads.edge is not None else 0
+
+
+async def _rights(
+    head: MemoryRow, reads: _ReviewReads, facts: RowFacts, collection: str
+) -> tuple[bool | None, decision_review_rights.ReviewRule, RowFacts]:
+    """The caller's write grant on the decision (None: unread), the rule that lets them
+    review it, and its row facts: the namespace's grant for a decision of the namespace,
+    and for a per-item decision of `collection` what its rights say (`_per_item_rights`),
+    with its no-reviewer state."""
+    if not collection:
+        return reads.may_write, "", facts
+    rights = await _per_item_rights(head, reads)
+    return rights.review, rights.rule, replace(facts, no_reviewer=rights.no_reviewer)
+
+
+async def _per_item_rights(head: MemoryRow, reads: _ReviewReads) -> decision_review_rights.Rights:
+    """The caller's rights on the per-item decision `head`, whose item's list admitted
+    them: a writer of its collection (`reads.may_write`, read there) or a person who took
+    part in the item its active record governs from reviews it; for anyone else the
+    decision has no reviewer when no person the list admits is either
+    (`decision_review_rights.reviewers`)."""
+    if reads.may_write:
+        return decision_review_rights.rights(writer=True, participant=False, unreviewed=False)
+    active = await _active_record(head)
+    items = {"": decision_mirror.governing_item(active.record)} if active is not None else {}
+    reviewing, nobody = await decision_review_rights.reviewers(
+        head.org,
+        head.namespace,
+        items,
+        writes=False,
+        spellings=reads.ids.spellings,
+        keys=reads.ids.keys,
+    )
+    return decision_review_rights.rights(
+        writer=False, participant=bool(reviewing), unreviewed=bool(nobody)
+    )
 
 
 async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
@@ -1009,7 +1081,7 @@ async def _unless_rederiving(org: str, head: MemoryRow) -> None:
         raise PreconditionFailedError(ERROR_COPY[REDERIVING], reason=REDERIVING)
 
 
-async def _review_reads(row: MemoryRow) -> _ReviewReads:
+async def _review_reads(row: MemoryRow, collection: str = "") -> _ReviewReads:
     """The head, the records, the edges of a mined decision's key, the cited document's
     facts, the caller's spellings and person keys and whether they may write and administer
     the decision's namespace, side by side, each read where the decision's last write went;
@@ -1018,8 +1090,10 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
     another document, that one's facts: the caller's part is judged on the document the
     decision's origin comes from. A document in a namespace the caller cannot read is read
     for its participants' emails and keys only. A grant that could not be read is no grant,
-    and marks only a refusal it decided as the server's (`_note_unread_grant`)."""
+    and marks only a refusal it decided as the server's (`_note_unread_grant`). A per-item
+    decision's grants are read on its `collection`: its mirror opens to no token."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
+    granted = collection or ns
     key = _key_of(row)
     mined = is_mined(row)
     cite = parse_citation(row.source_resource_id or "") if mined else None
@@ -1030,7 +1104,9 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
             decision_sources.edges_of_decisions(org, [key]) if mined else skipped({}),
             discussion_reads.item_facts(org, cite[0], cite[1]) if cite else skipped({}),
             caller_ids(org, deciding_actor()),
-            asyncio.gather(row_reach(org, ns, Role.WRITER), row_reach(org, ns, Role.ADMIN)),
+            asyncio.gather(
+                row_reach(org, granted, Role.WRITER), row_reach(org, granted, Role.ADMIN)
+            ),
         )
         key_edges = edges.get(key, [])
         versions = await edge_versions(org, {key: key_edges}, {})
@@ -1872,7 +1948,9 @@ async def _answer(
     them, but of a high decision, whose people are its words. The answer serves the
     decision's row, so the row is noted as the run's read with the label columns its fetch
     selected, and names the copied class of the row and, with the people, of the record
-    that holds them (`read_class`), so the fence reads them as it does on a decision row."""
+    that holds them (`read_class`), so the fence reads them as it does on a decision row.
+    A per-item decision's owner is served as its reads serve it
+    (`decision_review_rights.served_owners`)."""
     try:
         fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
     except store.RecordsTooMany:
@@ -1908,17 +1986,24 @@ async def _answer(
     if people and await decision_gates.people_ready():
         active = await _active_record(now)
         if active is not None:
-            (addresses,) = await served_addresses(now.org, [active.people])
+            served = active.people
+            if is_mirror_name(now.namespace):
+                owned, _ = await decision_review_rights.served_owners(
+                    now.org, now.namespace, {"": (active.record, served)}
+                )
+                served = owned[""]
+            (addresses,) = await served_addresses(now.org, [served])
             out.source_class = read_class(active.source_class, now)
             out.stored_people = DecisionPeopleOut()
-            out.stored_people.set_people(active.people, addresses)
+            out.stored_people.set_people(served, addresses)
     return out
 
 
 def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[str, Any]:
     """What a review's audit row records: ids, the action and whether the caller took
-    part, whether a withdraw reopened the decision, as a namespace admin, and the proposed
-    revision an accept or decline names; never the reason, the note or a field's text,
+    part, whether a withdraw reopened the decision, as a namespace admin, the proposed
+    revision an accept or decline names, and on a per-item decision the rule that let the
+    caller review it (`review_rule`); never the reason, the note or a field's text,
     which `loom.audit_log` would keep past an erasure, nor the decision's hashes before and
     after, which any viewer of the namespace could test a guess of a `high` decision's
     text against (the review row keeps them)."""
@@ -1935,6 +2020,8 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
     for flag in ("reopened", "as_admin"):
         if out.get(flag):
             subject[flag] = True
+    if out.get("review_rule"):
+        subject["review_rule"] = str(out["review_rule"])
     return subject
 
 

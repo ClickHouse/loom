@@ -491,7 +491,7 @@ Outcome is an enum of the values below, counted in
 | `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED); on the bulk/extract path only for an entry written alone for its label                                          |
 | `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
 | `protected`           | a person pinned or verified the memory, and only people change it in this namespace (423 LOCKED, `reason: memory_protected`); the bulk/extract path skips the entry    |
-| `error`               | any other failure — a CH outage or a namespace-config bug, never `rejected`, a policy refusal; on the bulk/extract path only for an entry written alone for its label  |
+| `error`               | any other failure — a CH outage or a namespace-config bug, not a policy refusal (`rejected`); on the bulk/extract path only for an entry written alone for its label   |
 | `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form match with a row of another key. |
 | `deduplicated`        | bulk/extract path only: a new key whose bytes a live row of the same agent and user holds, under any key in any session; that row is reinforced, **no row inserted**   |
 
@@ -504,23 +504,33 @@ the same boundary (a locked key, the review rule, a body refused with a
 `ValidationError`, a required suite's `ChecksRequiredError`), and a write to a
 memory a person protects (`MemoryProtectedError`) counts `protected` there.
 The bulk/extract path counts each entry of a batch once, after the batch's
-verdicts are settled, under the outcome the point path counts for the same
-verdict or refusal; an entry skipped for a text its writer dropped in review
-before counts `rejected`. A batch that fails before then counts none of its
-entries, where the point path counts `too_large`, `rejected` or `error`: an
-entry over its `char_limit` or the org's quota refuses the whole call, and a
-5xx ends it; an entry
+verdicts are settled, under the outcome a write that waits for its verdict
+counts on the point path for the same verdict or refusal; an entry skipped for
+a text its writer dropped in review before counts `rejected`. A batch that
+fails before then counts none of its entries, where the point path counts
+`too_large`, `rejected` or `error`: an entry over its `char_limit` or the
+org's quota refuses the whole call, and a 5xx ends it; an entry
 [written alone](../docs/architecture/labels.md#each-entry-of-a-bulk-write) for
 its label is a point-path write and counts as one. A settle that raises still
 counts each entry, under the verdict stamped before it, so a conflict whose
 mark was never tried counts `conflicted`.
 
-`conflicted` counts the `conflict` verdict, not the row's status. A write that
-would retire an older row of its key, or in a batch an earlier entry, whose
-standing is above its own leaves that row live and is flagged `conflicted`
-beside it: the response says so, in `status` on the point path and in the
-`conflicted` list of a batch, while its verdict is not `conflict`, so on both
-paths it counts under that verdict, as `created`, `updated` or `duplicate`.
+`conflicted` counts the `conflict` verdict, not the row's status, for a write
+that waits for its verdict and for a batch. A write that would retire an older
+row of its key, or in a batch an earlier entry, whose standing is above its
+own leaves that row live and is flagged `conflicted` beside it: the response
+says so, in `status` on the point path and in the `conflicted` list of a
+batch, while its verdict is not `conflict`, so on both paths it counts under
+that verdict, as `created`, `updated` or `duplicate`. A `memory.set` that
+answers before its verdict (`conflict_verdict: pending`, the HTTP default for
+an ordinary write) is counted after the answer: as `created` or `updated`,
+unless its verdict lands a status on the stored row. It counts `conflicted`
+for a row flagged under two verdicts besides `conflict`: `rejected`, for a row
+close to a pinned one, where a write that waits is refused (409
+`PINNED_CONFLICT`), and `refines`, for a substitution a row of higher standing
+refuses, which a write that waits answers as `conflict`. A canonical-form
+match found after the answer counts `duplicate`, not `merged`: its row is
+stored.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical

@@ -12,10 +12,20 @@ from loom import file_passage_links as links
 from loom import file_passage_terms as terms
 from loom.file_catalog import FileCatalog, _Declaration
 from loom.file_links import Link
-from loom.file_options import _child, _items, _nodes, _parser, _rebound, _receiver, _text
+from loom.file_options import (
+    _child,
+    _items,
+    _nodes,
+    _parser,
+    _rebound,
+    _receiver,
+    _text,
+    go_loader,
+    go_variants,
+)
 from loom.file_passage_pairs import competing_caller
 from loom.file_passages import SECTION_LINES, Match
-from loom.file_selection import _locations
+from loom.file_selection import LinkedPair, _locations
 from loom.file_sources import _FILE_BYTES, SourceCatalog, _digest
 
 if TYPE_CHECKING:
@@ -411,3 +421,54 @@ def suggest(
         ):
             return ()
     return result
+
+
+def method_pair(
+    catalog: FileCatalog,
+    comparison: Comparison,
+    checked: Mapping[str, str],
+    opening_kind: str,
+    body: str,
+) -> LinkedPair | None:
+    """After the field comparison succeeds, check the receiver of a Go call."""
+    caller, target = comparison.edge.caller, comparison.edge.target
+    scope, _, kind = target.qualified.rpartition("::")[0].partition("::")
+    if (
+        not kind
+        or not target.path.endswith(".go")
+        or caller.qualified != f"{scope}::{kind}::{caller.name}"
+        or caller.path.rpartition("/")[0] != target.path.rpartition("/")[0]
+        or len(catalog._owners.get(kind, ())) != 1
+    ):
+        return None
+    # A matching field name cannot establish a binding. Both methods
+    # must belong to the same unconditional type in the checked files.
+    try:
+        decls = go_loader(catalog, checked, variants=go_variants(checked))()
+    except (ValueError, OverflowError):
+        return None
+    owner = decls.get(kind)
+    if not owner or owner.row.qualified != f"{scope}::{kind}":
+        return None
+    for row in (caller, target):
+        site = decls.get(f"{kind}::{row.name}")
+        if not site or site.row is not row:
+            return None
+        receiver, typ = _receiver(site.node)
+        if typ != kind or _rebound(site.node.child_by_field_name("body"), receiver):
+            return None
+        if any(
+            step.type in {"return_statement", "goto_statement"}
+            or re.match(r"panic\s*\(", _line(step))
+            for step in _steps(site.node)[:-1]
+        ):
+            return None
+    # A section outside the method can introduce the field. Require its
+    # exact spelling there instead of using any hit in the target file.
+    if opening_kind == "other":
+        effect = _consumer(decls[f"{kind}::{target.name}"].node, comparison)
+        if not effect or not re.search(r"\b" + re.escape(effect[0]) + r"\b", body):
+            return None
+    elif opening_kind != target.kind:
+        return None
+    return LinkedPair(caller.path, target.path, "indexed_call")

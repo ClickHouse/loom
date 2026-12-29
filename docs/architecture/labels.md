@@ -826,7 +826,11 @@ leave its watermark where it was. A `total` or `today` the list remembers can be
 after a write stored under a version below the newest its key holds for it (the namespace's
 for a row of the namespace, the newest the request reads of the shadow for a shadow row it
 reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
-rest of its UTC day at most.
+rest of its UTC day at most. The total a list counts again under a scope serving every
+per-item row its caller's check admits ([access lists](access-lists.md)), from which it
+takes its `left_out`, is remembered under the request's own two versions: a per-item row the
+request leaves out is a shadow row it does not read, so one stored under a version below the
+whole shadow's newest leaves `left_out` short for the rest of the UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
