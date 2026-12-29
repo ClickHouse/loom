@@ -37,6 +37,7 @@ _CALLS = {
     "insert",
     "insert_rows",
     "query_all_sliced",
+    "mutate_org",  # its statement is its second argument
 }
 
 # "module:function" -> what the statements it sends do for a shared branch.
@@ -172,7 +173,11 @@ def _statements() -> Iterator[str]:
                 ):
                     continue
                 # `query_all_sliced(client, sql, ...)`: the statement is the second argument.
-                sql = node.args[1] if _name(node.func) == "query_all_sliced" else node.args[0]
+                sql = (
+                    node.args[1]
+                    if _name(node.func) == "query_all_sliced"
+                    else node.args[1 if _name(node.func) == "mutate_org" else 0]
+                )
                 stmt = _text(fn, sql)
                 if _CHUNK.search(stmt) or (local and _LOCAL.search(stmt)):
                     yield f"{rel}:{fn.name}"
