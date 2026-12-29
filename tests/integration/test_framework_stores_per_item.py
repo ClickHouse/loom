@@ -35,8 +35,9 @@ and the LangGraph.js store's and the Mastra storage's kept saves there too, driv
 The Java chat memories and the n8n chat memory run against a recorded server in their own
 suites. The OpenAI Agents session appends through `memory.append_batch`, which only the
 Postgres memory authority serves, so its case runs in the Postgres job: after x read the
-copy, its append is kept for x as a whole and read back as the other stores' saves are.
-Its reads are checked over the wire in `sdk/python/tests/test_openai_agents.py` and
+copy, its append is kept for x as a whole and read back as the other stores' saves are,
+and its marked answer stops the session's callback once the batch is stored. Its reads
+are checked over the wire in `sdk/python/tests/test_openai_agents.py` and
 `sdk/typescript/src/store-own-scope-reads.test.ts`."""
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ import pytest
 from loom import Agent, per_item
 from loom.integrations.langgraph import LoomStore
 from loom.integrations.strands import LoomMemoryStore
-from loom.session_protection import SessionProtection
+from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
 
 from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._per_item_entry import per_item_entry
@@ -649,8 +650,9 @@ async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
 ) -> None:
     """Fails when the session's append after x read the copy is stored for every reader of
     the namespace, refused, or kept where the session does not read it back: the batch is
-    kept for x, under x's user, its answer names x's scope, the session reads the item
-    back at `"own"` and `True` and not at `False`, and r reads it not at all."""
+    kept for x, under x's user, its answer names x's scope and is marked, which stops the
+    session's callback once the batch is stored, the session reads the item back at
+    `"own"` and `True` and not at `False`, and r reads it not at all."""
     pytest.importorskip("agents")
     from loom.integrations.openai_agents import LoomSession
 
@@ -672,8 +674,12 @@ async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
             async with _store_agent(world, "x", KEPT, setting, family, "openai-agents") as a:
                 return await LoomSession(a, "trip-42").get_items()
 
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "w", "openai-agents") as a:
-            await LoomSession(a, "trip-42").add_items([item])
+        # The append's answer is marked as a save's is, once the batch is stored: the
+        # session's callback raises on it and the batch stays.
+        family = tmp_path / "w"
+        async with _store_agent(world, "x", KEPT, "own", family, "openai-agents", writes=True) as a:
+            with pytest.raises(AutomaticCaptureSuppressed):
+                await LoomSession(a, "trip-42").add_items([item])
         assert _kept_in(_saved(sent, "memory.append_batch")) == {"namespace": KEPT, "user_id": "x"}
         assert [await items(s) for s in SETTINGS] == [[item], [], [item]]
         await _reads_none(world, "r", KEPT)
