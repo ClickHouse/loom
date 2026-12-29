@@ -209,6 +209,26 @@ async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_write_below_the_watermark_during_the_page_read_serves_no_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check after the rows compares the newest version among the shadow rows the
+    request reads as well: a row the request reads, stored in the shadow while the page is
+    read under a version below the namespace's newest, leaves the watermark as it was and
+    the answer with no version rather than one that covers rows it does not."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4300, shadow=4100)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
+        store.write(4200, read=True)
+        return []
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == ""
+
+
+@pytest.mark.asyncio
 async def test_an_empty_namespace_never_answers_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app.query import _handle_memory_list

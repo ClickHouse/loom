@@ -135,7 +135,7 @@ async def _counted(
         list_tag_filter(input.tags, every=input.tags_every),
         served_flags(input),
         scope,
-        query._Watermark(4200, 4200),
+        query._Watermark(4200, 4200, 0),
         id_filter,
         decision_filter=None,
     )

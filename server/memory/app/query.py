@@ -423,24 +423,27 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
 
 
 class _Watermark(NamedTuple):
-    """A list's change watermark (`served`, 0 for none) and the namespace's newest version
-    it was read with (`own`, 0 for a kept list, which lists no row of the namespace
-    itself). A newer shadow row hides `own` from `served`, so the list's counts key on both
-    and the check after its rows compares both."""
+    """A list's change watermark (`served`, 0 for none) and the two versions it is the
+    later of: the namespace's newest (`own`, 0 for a kept list, which lists no row of the
+    namespace itself) and the newest among the shadow rows the request reads (`shadow`, 0
+    for a request that reads none). `served` hides the earlier of the two, so the check
+    after a list's rows compares all three; its counts key on `served` and `own`, beside
+    the newest version of the whole shadow (`_shadow_version`)."""
 
     served: int
     own: int
+    shadow: int
 
 
 async def _change_watermark(input: MemoryListInput) -> _Watermark:
-    """A list's change watermark, with the namespace's newest version it was read with. The
-    watermark is the namespace's newest version or, when that is later, the newest among
-    the rows of its derived shadow the request reads (`reads.readable_shadow_version`): a
-    write stored in the shadow alone, a labelled or kept row of a key the namespace does
-    not hold or a disclosure in place, moves it for the readers of that write and for no
-    one else. A kept list's rows are the person's kept rows of the shadow, so its watermark
-    is the newest version among those (`kept_count.kept_list_sets`, raising as it does).
-    For a request that reads no row of the shadow it is the namespace's newest version, one
+    """A list's change watermark, with the two versions it is the later of. The watermark
+    is the namespace's newest version or, when that is later, the newest among the rows of
+    its derived shadow the request reads (`reads.readable_shadow_version`): a write stored
+    in the shadow alone, a labelled or kept row of a key the namespace does not hold or a
+    disclosure in place, moves it for the readers of that write and for no one else. A
+    kept list's rows are the person's kept rows of the shadow, so its watermark is the
+    newest version among those (`kept_count.kept_list_sets`, raising as it does). For a
+    request that reads no row of the shadow it is the namespace's newest version, one
     read. 0 with no version to name."""
     import server.memory.store as memory_repo
     from server.memory.app import kept_count
@@ -450,14 +453,14 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
     if input.kept_only:
         kept = await kept_count.kept_list_sets(input.org, input.namespace)
         if not kept:
-            return _Watermark(0, 0)
+            return _Watermark(0, 0, 0)
     else:
         own = await memory_repo.namespace_version(input.org, input.namespace)
     label = await label_scope.scope(input.org, [input.namespace])
     if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
-        return _Watermark(own, own)
+        return _Watermark(own, own, 0)
     shadow = await memory_repo.readable_shadow_version(input.org, label, kept_sets=kept)
-    return _Watermark(max(own, shadow), own)
+    return _Watermark(max(own, shadow), own, shadow)
 
 
 async def _label_views(org: str, rows: Sequence[MemoryRow]) -> dict[str, LabelView | None]:
@@ -576,10 +579,10 @@ async def _handle_memory_list(
             own_kept=per_item_scope.current().own_kept,
         )
     # Sampled before the rows, so the rows are never older than the version, and again after
-    # them, the namespace's newest version beside it: a write in between leaves rows newer
-    # than the version, so none is served (a pager reads it as moved).
+    # them, with the two versions it is the later of (`_Watermark`): a write in between
+    # leaves rows newer than the version, so none is served (a pager reads it as moved).
     if namespace_version and not count_only and await _change_watermark(input) != mark:
-        mark, namespace_version = _Watermark(0, 0), ""
+        mark, namespace_version = _Watermark(0, 0, 0), ""
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
     rows_read = len(rows)
