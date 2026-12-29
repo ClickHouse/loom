@@ -1666,20 +1666,32 @@ def test_a_table_that_differs_from_its_definition_in_the_backup_names_it_and_the
     assert "migrate None" not in offline.ch.sent
 
 
-@pytest.mark.parametrize("postgres", [False, True])
-def test_a_registry_that_differs_names_the_authority_only_where_it_is_not_postgres(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
+@pytest.mark.parametrize(
+    ("postgres", "held", "names_authority"),
+    [
+        (False, "`org` String", True),
+        # Both hold the token, so another setting shaped the difference: the table engine.
+        (False, "`org` String, `github_token_enc` String", False),
+        (True, "`org` String", False),
+    ],
+)
+def test_a_registry_that_differs_names_the_authority_only_where_the_backup_lacks_its_token(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, held: str, names_authority: bool
 ) -> None:
     """Fails when a ClickHouse-only restore of a backup taken under the Postgres authority
-    sends the operator to settings that do not shape loom.code_repos."""
+    sends the operator to settings that do not shape loom.code_repos, or another difference
+    in that table sends the operator to the authority."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     said = backup._restore_failure(
-        "Code: 608. DB::Exception: The table has a different definition: (...): While checking "
-        "table acme.code_repos. (CANNOT_RESTORE_TABLE)",
+        "Code: 608. DB::Exception: The table has a different definition: CREATE TABLE "
+        "acme.code_repos (`org` String, `github_token_enc` String) ENGINE = MergeTree "
+        f"comparing to its definition in the backup: CREATE TABLE acme.code_repos ({held}) "
+        "ENGINE = ReplicatedMergeTree: While checking table acme.code_repos. "
+        "(CANNOT_RESTORE_TABLE)",
         HEAD,
     )
-    assert ("set LOOM_STORAGE_AUTHORITY=postgres and LOOM_PG_DSN" in said) is not postgres
-    assert ("LOOM_EMBEDDING_DIM" in said) is postgres
+    assert ("set LOOM_STORAGE_AUTHORITY=postgres and LOOM_PG_DSN" in said) is names_authority
+    assert ("LOOM_CH_REPLICATED_MERGETREE" in said) is not names_authority
 
 
 def test_a_ttl_that_moves_rows_to_a_volume_the_server_lacks_names_the_volume(

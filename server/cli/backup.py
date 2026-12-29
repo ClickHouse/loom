@@ -1241,7 +1241,10 @@ def _restore_failure(error: str, head: int) -> str:
     if "different definition" in error:
         m = _DIFFERENT_TABLE.search(error)
         registry = pg_code_repos.TABLE.partition(".")[2]
-        if m and m[1].rpartition(".")[2] == registry and not pg.enabled():
+        _, _, held = error.partition("definition in the backup")
+        # Only a source under the Postgres authority kept the registry without its token.
+        tokenless = bool(held) and pg_code_repos.TOKEN not in held
+        if m and m[1].rpartition(".")[2] == registry and tokenless and not pg.enabled():
             return (
                 f"{error}: the backup was taken under the Postgres authority, where Postgres "
                 f"holds the head of {m[1]}: set LOOM_STORAGE_AUTHORITY=postgres and "

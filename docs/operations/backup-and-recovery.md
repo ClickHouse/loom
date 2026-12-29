@@ -319,13 +319,14 @@ source's database (a backup holds each table under the name it was taken under),
 settings the migrations shape a table's definition from set as the source had them:
 `LOOM_EMBEDDING_DIM` (the width of the embedding model the source served, which sizes the
 vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`),
-`LOOM_CH_REPLICATED_MERGETREE` (the table engine), for the governance group
-`LOOM_STORAGE_AUTHORITY` (whether `loom.code_repos` holds the fetch token) and, for the codec of the vector tables,
+`LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
 whether the ClickHouse user may turn on `enable_quantized_codec` and
 `allow_suspicious_codecs` ([gated
-settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a
-table whose definition differs from the one in the backup, and its message names the
-table. The target is a fresh database, either on another ClickHouse whose Keeper or
+settings](../architecture/clickhouse.md#gated-clickhouse-settings)). For the governance
+group, set `LOOM_STORAGE_AUTHORITY` as the source had it: under `postgres` the restore
+drops the fetch token column of `loom.code_repos` where the backup lacks it. The restore
+refuses a table whose definition differs from the one in the backup, and its message names
+the table. The target is a fresh database, either on another ClickHouse whose Keeper or
 `keeper_map_path_prefix` is its own, or on the same server after
 `RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a drop of
 each KeeperMap table and each materialized view of the renamed copy, by its full name:
