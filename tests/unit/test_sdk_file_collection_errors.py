@@ -183,6 +183,8 @@ def test_unverified_publication(old: str, new: str) -> None:
         ("8-bit", "16-bit"),
         ("list", "map"),
         ("unchanged", "partially changed"),
+        ("stays unchanged", "fails to stay unchanged"),
+        ("stays unchanged", "is overwritten and the log stays unchanged"),
         ("unchanged", "unchanged but the collection changed"),
         ("unsigned", "signed or unsigned"),
         ("update deferred", "update logged"),
@@ -288,3 +290,50 @@ def test_recognized_overflow_never_guesses_a_pair(monkeypatch: pytest.MonkeyPatc
     _check(_QUERY, _PATHS)
     _check(_QUERY, (), extra=_READ.replace("Levels", "Speakers"))
     _check(_QUERY, (), stale="Error")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("uint8", "byte"),
+        ('"strconv"', 'conv "strconv"'),
+        ('"strings"', 's "strings"'),
+        ("token, 10, 8", "token,10,8"),
+        ("token, 10, 8", "token, 10, width"),
+    ],
+)
+def test_renamed_or_unresolved_competitor(old: str, new: str) -> None:
+    other = _READ.replace("Levels", "Volumes").replace(old, new)
+    if old == '"strconv"':
+        other = other.replace("strconv.ParseUint", "conv.ParseUint")
+    if old == '"strings"':
+        other = other.replace("strings.Split", "s.Split")
+    if new.endswith("width"):
+        other += "const width = 8\\n"
+    query = _QUERY.replace("levels", "volumes")
+    catalog, texts = _catalog(_READ, _RENDER, extra=other, linked=False)
+    for local in (
+        catalog.with_sources(texts, expected_commit=_REV),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_REV),
+    ):
+        assert local
+        assert not local.shortlist(query, expected_commit=_REV)
+
+
+def test_two_readers_in_one_file_can_report_different_errors() -> None:
+    other = _READ[_READ.index("type Levels ") :].replace("Levels", "Volumes")
+    other = other.replace("BadSample", "BadVolume").replace("token, 10, 8", "token,10,8")
+    _check(
+        _QUERY.replace("levels", "volumes"),
+        (),
+        _READ + other,
+        extra=_RENDER.replace("BadSample", "BadVolume"),
+    )
+
+
+@pytest.mark.parametrize("error", [ValueError, OverflowError])
+def test_optional_reader_parser_failure(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    monkeypatch.setattr(file_collection_errors, "go_loader", Mock(side_effect=error))
+    _check(_QUERY, ())

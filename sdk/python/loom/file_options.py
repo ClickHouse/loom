@@ -362,6 +362,7 @@ def _decls(
     variants: frozenset[str] | None,
     builtins: tuple[str, ...],
     method_parameters: Counter[tuple[str, str]] | None,
+    visit_method: Callable[[Node], None] | None,
 ) -> dict[str, _Decl]:
     """Verify the indexed scope and byte-derived line span of every participant."""
     result: dict[str, _Decl] = {}
@@ -421,6 +422,8 @@ def _decls(
                 continue
             owner = ""
             if node.type == "method_declaration":
+                if visit_method is not None:
+                    visit_method(node)
                 owner = _method_owner(node, variants is not None, method_parameters)
                 if not owner:
                     if variants is not None:
@@ -467,18 +470,20 @@ def go_loader(
     variants: frozenset[str] | None = None,
     builtins: tuple[str, ...] = (),
     method_parameters: Counter[tuple[str, str]] | None = None,
+    visit_method: Callable[[Node], None] | None = None,
 ) -> GoLoader:
     """Share verified declarations while building the index. Keep no trees in the catalog.
 
     Supplying the package's variant paths selects only unique, unconditional declarations,
     including methods on values. Otherwise require the entire package to be unambiguous.
+    The visitor sees all methods before filtering, including unverified competitors.
     """
 
     @cache
     def load() -> dict[str, _Decl]:
         if not (parser := _parser()):
             return {}
-        return _decls(catalog, sources, parser, variants, builtins, method_parameters)
+        return _decls(catalog, sources, parser, variants, builtins, method_parameters, visit_method)
 
     return load
 

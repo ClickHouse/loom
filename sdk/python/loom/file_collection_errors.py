@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -30,8 +31,14 @@ if TYPE_CHECKING:
 _WIDTHS = ("8", "16", "32", "64")
 _TYPES = tuple(prefix + bits for prefix in ("int", "uint") for bits in _WIDTHS)
 _BUILTINS = ("make", "len", "append", "error", "string", "bool", "true", "nil")
-_SCRATCH = re.compile(r"\bmake\s*\(\s*\[\s*\]\s*(u?int(?:8|16|32|64))\b")
 _DECIMAL = r"-?(?:0|[1-9][0-9]{0,19})"
+_OBSERVATION = re.compile(
+    rf"(?:(?:my|our|the|an?) )?(?P<prior>unchanged |intact |preserved )?"
+    rf"(?:list|slice|collection) of (?P<unsigned>un)?signed (?P<bits>8|16|32|64)[ -]bit"
+    rf"(?: [a-z]+)? (?(prior)received|(?:stays|remains|is) (?:unchanged|intact|preserved)"
+    rf" (?:with|after (?:i|we) (?:pass|enter|supply|give|send)))"
+    rf" (?P<sample>{_DECIMAL}(?:,{_DECIMAL})+)"
+)
 _MESSAGE = r'"[^\s"\\][^"\\\n]*"'
 _CHANGE = r"(?:(?:the|a) )?(?:partial )?(?:updates?|writes?|changes?)"
 _PUBLICATION = re.compile(
@@ -210,6 +217,23 @@ def _site(decls: Mapping[str, _Decl], method: _Decl) -> tuple[str, str] | None:
     return (scratch[2], path) if path and path != method.row.path else None
 
 
+def _widths(method: Node) -> set[str]:
+    """Also count readers with renamed imports, type aliases or unverified source spans."""
+    text = _text(method)
+    if "Split" not in text or "Parse" not in text:
+        return set()
+    result: set[str] = set()
+    for call in _nodes(method, "call_expression"):
+        parser = re.search(r"\bParse(Uint|Int)$", _child(call, "function"))
+        if not parser:
+            continue
+        args = _items(call.child_by_field_name("arguments"))
+        width = _text(args[2]) if len(args) == 3 else ""
+        for bits in (width,) if width in _WIDTHS else _WIDTHS:
+            result.add(parser[1].lower() + bits)
+    return result
+
+
 def sites(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[str, tuple[str, str] | None]:
     if (
         not 2 <= len(sources) == len(catalog._modules) <= 64
@@ -222,52 +246,36 @@ def sites(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[str, tuple[s
         or not any("strconv.ErrRange" in text for text in sources.values())
     ):
         return {}
-    # Even a stale or build-specific reader can compete for the same element type.
-    potential: dict[str, set[str]] = {}
-    for path, text in sources.items():
-        if "strings.Split" in text and "strconv.Parse" in text:
-            for kind in _SCRATCH.findall(text):
-                potential.setdefault(kind, set()).add(path)
-    if not potential:
+    if not any("strings.Split" in t and "strconv.Parse" in t for t in sources.values()):
         return {}
-    decls = go_loader(
-        catalog,
-        sources,
-        variants=go_variants(sources),
-        builtins=(*_BUILTINS, "strconv", "strings", "fmt", *_TYPES),
-    )()
+    potential: Counter[str] = Counter()
+    try:
+        decls = go_loader(
+            catalog,
+            sources,
+            variants=go_variants(sources),
+            builtins=(*_BUILTINS, "strconv", "strings", "fmt", *_TYPES),
+            visit_method=lambda fn: potential.update(_widths(fn)),
+        )()
+    except (ValueError, OverflowError):
+        return {}
     result: dict[str, tuple[str, str] | None] = {}
     for method in decls.values():
         if method.node.type == "method_declaration" and (site := _site(decls, method)):
             kind, path = site
-            unique = potential.get(kind) == {method.row.path} and kind not in result
+            unique = potential[kind] == 1 and kind not in result
             result[kind] = (method.row.path, path) if unique else None
     return result
 
 
 def _sample(report: str) -> str:
-    types = re.findall(r"\b(un)?signed (8|16|32|64)[ -]bit\b", report)
-    sample = re.search(rf"(?<!\S){_DECIMAL}(?:,{_DECIMAL})+(?!\S)", report)
-    if (
-        len(types) != 1
-        or len(re.findall(r"\b(?:un)?signed\b", report)) != 1
-        or not sample
-        or not re.search(r"\b(?:list|slice|collection)\b", report)
-    ):
+    match = _OBSERVATION.fullmatch(report)
+    if not match or (match["unsigned"] and "-" in match["sample"]):
         return ""
-    unsigned, bits = types[0]
-    rest = report[: sample.start()] + report[sample.end() :]
-    if (
-        not re.fullmatch(r"[a-z 0-9-]+", rest)
-        or re.findall(r"\d+", rest) != [bits]
-        or not re.search(r"\b(?:unchanged|intact|preserved)\b", rest)
-        or re.search(r"\b(?:not|never|or|without|no|but|changed|partially)\b", rest)
-        or (unsigned and "-" in sample[0])
-    ):
-        return ""
+    unsigned, bits = match["unsigned"], match["bits"]
     high = 1 << (int(bits) - int(not unsigned))
     low = 0 if unsigned else -high
-    valid = [low <= int(v) < high for v in sample[0].split(",")]
+    valid = [low <= int(v) < high for v in match["sample"].split(",")]
     return ("u" if unsigned else "") + "int" + bits if all(valid[:-1]) and not valid[-1] else ""
 
 
