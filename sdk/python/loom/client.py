@@ -1363,6 +1363,15 @@ class DecisionOps:
             await self._agent.call("decision.precedents", body, **options),
         )
 
+    async def purge_orphaned(
+        self, body: _ops.DecisionPurgeOrphanedBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPurgeOrphanedOutput:
+        """`decision.purge_orphaned`."""
+        return cast(
+            "_ops.DecisionPurgeOrphanedOutput",
+            await self._agent.call("decision.purge_orphaned", body, **options),
+        )
+
     async def record(
         self, body: _ops.DecisionRecordBody | None = None, /, **options: Any
     ) -> _ops.DecisionRecordOutput:
@@ -4818,6 +4827,22 @@ class OrgOps:
         """`org.model_calls`."""
         return cast(
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
+        )
+
+    async def owner_get(
+        self, body: _ops.OrgOwnerGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerGetOutput:
+        """`org.owner.get`."""
+        return cast(
+            "_ops.OrgOwnerGetOutput", await self._agent.call("org.owner.get", body, **options)
+        )
+
+    async def owner_set(
+        self, body: _ops.OrgOwnerSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerSetOutput:
+        """`org.owner.set`."""
+        return cast(
+            "_ops.OrgOwnerSetOutput", await self._agent.call("org.owner.set", body, **options)
         )
 
     async def plan_ontology(

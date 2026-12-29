@@ -897,9 +897,11 @@ async def read_keys(
     stated_dates_only: bool = False,
     widen: bool = True,
     admitted: bool = False,
+    shown: str = "",
 ) -> PastRead:
     """What each of `memory_keys` under `identity` (agent, user_id, session_id) answers
-    at `instants`, and what the answers cover.
+    at `instants`, and what the answers cover. The coverage names `shown`, else
+    `namespace`: a per-item decision read in its mirror is shown under its collection.
 
     Under the Postgres authority the read first waits until ClickHouse holds the
     namespace's committed revisions, or answers 503 PROJECTION_BEHIND; `admitted` says
@@ -926,7 +928,7 @@ async def read_keys(
         rule=KEY_RULE,
     )
     coverage = _coverage(
-        instants, namespace, list(answers.values()), history=history, window=window
+        instants, shown or namespace, list(answers.values()), history=history, window=window
     )
     return PastRead(answers, coverage)
 

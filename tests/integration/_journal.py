@@ -96,7 +96,7 @@ def first_key(env: Mapping[str, str]) -> None:
     """The deployment's first audit key, and the genesis it signs."""
     made = cli(env, "secrets", "rotate", "--audit-key")
     assert made.returncode == 0, output(made)
-    wait_until(lambda: _started(env), max_wait=_GENESIS_S, interval=2, description="the genesis")
+    wait_until(lambda: started(env), max_wait=_GENESIS_S, interval=2, description="the genesis")
 
 
 def holds(env: Mapping[str, str], ids: Collection[str]) -> set[str]:
@@ -170,7 +170,8 @@ def restrictive_since(
     ]
 
 
-def _started(env: Mapping[str, str]) -> bool:
+def started(env: Mapping[str, str]) -> bool:
+    """Whether the journal holds its genesis."""
     if "LOOM_PG_DSN" in env:
         return bool(pg_rows(env, "SELECT 1 FROM loom.governance_journal WHERE seq = 1"))
     return bool(_keys(env, "seq/"))

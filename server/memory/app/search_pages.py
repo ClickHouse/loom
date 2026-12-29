@@ -61,6 +61,7 @@ from server.memory.domain.search_types import (
     RankedHistory,
     RowKey,
     RowLabel,
+    SupersededMatch,
     hit_row_key,
     is_shared_row,
 )
@@ -212,6 +213,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
         out["chunk_typed"] = True
     if fact := getattr(hit, "_row_fact", None):
         out["row_fact"] = list(fact)
+    if match := getattr(hit, "_superseded_match", None):
+        out["superseded_match"] = [list(match.row), match.similarity, match.weak]
     return out
 
 
@@ -236,6 +239,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
     fact = r.pop("row_fact", None)
+    match = r.pop("superseded_match", None)
     digest = str(r.pop("guidance_content_sha256", "") or "")
     warned = r.pop("kept_warning", False) is True
     basis = str(r.pop("named_basis", "") or "")
@@ -262,6 +266,9 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
                 hit._row_fact = kind, status, source, verified
             case _:
                 return None
+    if match is not None:
+        row_key, similarity, weak = match
+        hit._superseded_match = SupersededMatch(RowKey(*row_key), similarity, weak)
     hit._guidance_content_sha256 = digest
     hit._kept_warning = warned
     hit._named_basis = basis

@@ -769,6 +769,11 @@ fn memory_list() {
         "memory.list:rows_read"
     );
     assert_eq!(
+        encoded["next_mirror_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:next_mirror_cursor"
+    );
+    assert_eq!(
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.list:total"
@@ -2909,6 +2914,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:namespace"
     );
     assert_eq!(
+        encoded["access"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:access"
+    );
+    assert_eq!(
         encoded["agent"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:agent"
@@ -3593,6 +3603,11 @@ fn memory_history() {
         encoded["decision_versions"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.history:decision_versions"
+    );
+    assert_eq!(
+        encoded["access"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.history:access"
     );
 }
 #[test]
@@ -13482,6 +13497,27 @@ fn decision_pr_block() {
     );
 }
 #[test]
+fn decision_purge_orphaned() {
+    let value: clickhouse_loom::DecisionPurgeOrphanedInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionPurgeOrphanedOutput =
+        serde_json::from_str("{\"count\":1,\"preview_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.purge_orphaned:capped"
+    );
+    assert_eq!(
+        encoded["queued"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.purge_orphaned:queued"
+    );
+}
+#[test]
 fn hypothesis_record() {
     let value: clickhouse_loom::HypothesisRecordInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"name\":\"sample\",\"claim\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -16379,6 +16415,11 @@ fn org_create() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.create:deleted_at"
     );
+    assert_eq!(
+        encoded["emailed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.create:emailed"
+    );
 }
 #[test]
 fn org_get() {
@@ -16443,6 +16484,11 @@ fn org_update() {
         encoded["deleted_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.update:deleted_at"
+    );
+    assert_eq!(
+        encoded["emailed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.update:emailed"
     );
 }
 #[test]
@@ -17124,6 +17170,29 @@ fn org_issuers_delete() {
     assert!(encoded.is_object());
     let value: clickhouse_loom::OrgIssuersDeleteOutput =
         serde_json::from_str("{\"deleted\":false,\"takes_effect_within_s\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_owner_get() {
+    let value: clickhouse_loom::OrgOwnerGetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgOwner =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_owner_set() {
+    let value: clickhouse_loom::OrgOwnerSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgOwnerSet =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\",\"changed\":false}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

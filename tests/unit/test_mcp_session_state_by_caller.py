@@ -64,9 +64,15 @@ _CHOSEN = "canary-session"
 _RESULT = '{"ran": true}'
 
 
-def _token(subject: str, org: str = "o", token_id: str = "t1", **claims: str) -> AuthInfo:
+def _token(
+    subject: str,
+    org: str = "o",
+    token_id: str = "t1",
+    role: Role = Role.WRITER,
+    **claims: str,
+) -> AuthInfo:
     return principal(
-        Role.WRITER,
+        role,
         org=org,
         namespaces=("n", "team", "alice"),
         subject=subject,
@@ -80,7 +86,7 @@ _TOKENS = {
     "alice": _token("alice"),
     "alice-second-token": _token("alice", token_id="t2"),
     "bob": _token("bob"),
-    "alice-of-every-org": _token("alice", org="*"),
+    "alice-of-every-org": _token("alice", org="*", role=Role.PLATFORM_ADMIN),
     "alice-of-p": _token("alice", org="p"),
     "alice-pinned-to-u1": _token("alice", read_user_id="u1"),
     "alice-pinned-to-u2": _token("alice", read_user_id="u2"),
@@ -88,8 +94,9 @@ _TOKENS = {
 # Two tokens of subject `alice` in org `o`, each pinned to one end user.
 _U1, _U2 = "alice-pinned-to-u1", "alice-pinned-to-u2"
 # The second caller of a session id, by what sets it apart from `alice` of org `o`. The
-# token of every org acts in org `o` here (the sign-up org), as `alice` of org `o` does: its
-# org claim alone sets the two apart.
+# token of every org acts in org `o` here (the sign-up org), as `alice` of org `o` does. It
+# is a platform admin, since a plain token of every org acts in no org; a session's key reads
+# no role, so the org claim alone sets the two keys apart.
 _SECOND = {
     "another-subject": "bob",
     "token-of-every-org": "alice-of-every-org",

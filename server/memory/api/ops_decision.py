@@ -9,6 +9,8 @@ from server.memory.api.models_decision import (
     DecisionOutcomeOutput,
     DecisionPrecedentsInput,
     DecisionPrecedentsOutput,
+    DecisionPurgeOrphanedInput,
+    DecisionPurgeOrphanedOutput,
     DecisionRecordInput,
     DecisionRecordOutput,
     DecisionReviewInput,
@@ -21,6 +23,10 @@ from server.memory.app.decision import (
     handle_decision_outcome,
     handle_decision_precedents,
     handle_decision_record_op,
+)
+from server.memory.app.decision_orphans import (
+    handle_decision_purge_orphaned,
+    purge_audit_subject,
 )
 from server.memory.app.decision_review import handle_decision_review, review_audit_subject
 from server.memory.app.pr_block import handle_decision_pr_block
@@ -133,6 +139,20 @@ decision_pr_block = Operation(
     audit=False,
 )
 
+decision_purge_orphaned = Operation(
+    name="decision.purge_orphaned",
+    maturity="experimental",
+    input_model=DecisionPurgeOrphanedInput,
+    output_model=DecisionPurgeOrphanedOutput,
+    handler=handle_decision_purge_orphaned,
+    # The dry run answers the same hash for the same set; a confirmed call marks the set,
+    # so its repeat finds none of it and is refused `preview_changed`.
+    idempotent=False,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=purge_audit_subject,
+)
+
 OPERATIONS: list[Operation] = [
     decision_record,
     decision_precedents,
@@ -140,4 +160,5 @@ OPERATIONS: list[Operation] = [
     decision_review,
     decision_review_queue,
     decision_pr_block,
+    decision_purge_orphaned,
 ]

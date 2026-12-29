@@ -202,4 +202,19 @@ describe("reviewBadge", () => {
     expect(reviewBadge(decisions, "writer")).toBe(2);
     expect(reviewBadge(decisions, "viewer")).toBe(0);
   });
+
+  // Fails if a collection's orphaned decisions are left out of the count read, or counted
+  // by their number rather than as the collection's one entry, or for a role that cannot
+  // delete them.
+  it("counts a collection's orphaned decisions once, for an admin", () => {
+    const at = REVIEW_KINDS.indexOf("decision_owner_inactive");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_orphaned");
+    const orphaned = {
+      counts: { decision_orphaned: { n: 1, capped: false, settleRole: "admin" } },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(orphaned, "admin")).toBe(1);
+    expect(reviewBadge(orphaned, "writer")).toBe(0);
+  });
 });

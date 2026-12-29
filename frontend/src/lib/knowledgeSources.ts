@@ -1000,8 +1000,8 @@ export interface KnowledgeSource {
    *  absent otherwise. */
   exclude_authors?: string[] | null;
   /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
-   *  controls could not be read or store a value this build does not write, which
-   *  `degraded` names (`disclosure_unread`); absent from an older server. */
+   *  controls could not be read or store a disclosure value this build does not write,
+   *  which `degraded` names (`disclosure_unread`); absent from an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;

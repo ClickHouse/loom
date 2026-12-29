@@ -541,7 +541,6 @@ def test_an_unconfirmed_discussion_decision_is_labelled_a_lead(origin: str) -> N
     assert label("decided", "", not_current="", unconfirmed=origin, scope=here) == (
         f"({lead}, this session only)"
     )
-    assert served_label.legend([f"({lead})"]) == f"{served_label.UNCONFIRMED_PART}."
     assert served_label.legend([f"({lead}, this session only)"]) == (
         f"{served_label.UNCONFIRMED_PART}."
     )
@@ -553,6 +552,14 @@ def test_the_legend_explains_the_unconfirmed_label_of_every_discussion_origin(
 ) -> None:
     assert served_label.unconfirmed_of({"origin": origin, "confirmation": {"state": "unconfirmed"}})
     assert served_label.legend([f"(unconfirmed {origin})"]) == f"{served_label.UNCONFIRMED_PART}."
+
+
+def test_the_discussion_origins_are_a_meeting_and_the_three_written_threads() -> None:
+    """Fails when an origin joins or leaves `DISCUSSION_ORIGINS`. The two cases above take
+    their origins from the tuple, and `served_label.label` prints any word after
+    `unconfirmed`, so they pass when an origin leaves the tuple, while a decision of that
+    origin prints no lead."""
+    assert DISCUSSION_ORIGINS == ("meeting", "chat", "email", "issue")
 
 
 def test_out_of_date_and_contradicted_absorb_the_unconfirmed_words() -> None:

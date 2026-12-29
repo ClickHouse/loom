@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -105,6 +106,7 @@ class Document:
     path: str
     layout: passages.Layout
     positions: Mapping[bytes, tuple[int, ...]]
+    content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
 
 
@@ -200,7 +202,7 @@ def _build(
             tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
         )
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(Document(path, layout, postings, bytes(active)))
+        docs.append(Document(path, layout, postings, sha256(text.encode()).digest(), bytes(active)))
     return tuple(docs)
 
 

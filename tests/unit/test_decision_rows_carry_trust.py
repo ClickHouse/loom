@@ -224,9 +224,10 @@ def test_a_row_model_that_carries_a_records_people_names_the_records_copied_clas
     """Every model that serves a memory row of any type with a decision's people names a
     class, and names the copied class of the record the people come from. The models that
     name none are the two whose people the prompt fence reads by no class of the row: a
-    pack's guidance entry on any class, a conflict row beside its basis. Fails for a model
-    that serves the people under its row's class, and for a listed model that names no
-    class and is not one of the two."""
+    pack's guidance entry and a conflict row, on any class and with or without a basis,
+    the conflict row by the field that names its memory, which every projection keeps.
+    Fails for a model that serves the people under its row's class, and for a listed model
+    that names no class and is not one of the two."""
     from server.memory.api.models_trust import DecisionPeopleFields
     from server.memory.domain.prompt_fence import (
         UNCLASSED_PEOPLE_UNDER,
@@ -256,4 +257,7 @@ def test_a_row_model_that_carries_a_records_people_names_the_records_copied_clas
         assert written_in_loom == ("imported" if listing else ""), name
     assert sorted(unclassed) == ["ContextUseGuidance", "_ConflictRow"]
     assert sorted(listings) == ["InspectRow", "WorklistItem"]
-    assert "use_guidance" in UNTRUSTED_ANY_CLASS_FIELDS_UNDER and "rows" in UNCLASSED_PEOPLE_UNDER
+    assert "use_guidance" in UNTRUSTED_ANY_CLASS_FIELDS_UNDER
+    conflict = found["server.memory.api.models_conflicts._ConflictRow"][0]
+    assert UNCLASSED_PEOPLE_UNDER["rows"] == {"memory_key"}
+    assert conflict.model_fields["memory_key"].is_required()

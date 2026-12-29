@@ -140,11 +140,17 @@ _pinned: list[_Pin] = []
 _TRANSIT_S = 15.0
 # Past the server bound: the clock reading's own error and a commit's tail.
 _RELEASE_MARGIN_S = 5.0
-# (server clock in epoch seconds, time.monotonic()) at the last measure: the
+# (server clock in epoch seconds, time.monotonic()) at the measure kept: the
 # server's clock advances with the monotonic one, so a host clock step moves nothing.
 _server_anchor: tuple[float, float] | None = None
-_skew_at = -math.inf
+_skew_due = -math.inf  # when (monotonic) the clock is measured again
 _SKEW_REFRESH_S = 60.0
+# A reading slower than this may be late (`_measure_skew`).
+# not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send.
+_SLOW_SAMPLE_S = 5.0
+# The wait after a slow or a failed reading.
+# not a setting: a late first reading refuses every carried send until the next one.
+_SLOW_REFRESH_S = 5.0
 # The client the watcher runs on; the settle uses it too.
 _watch_ch: Any = None
 # A server without the cluster answers for itself.
@@ -285,16 +291,16 @@ def _fresh() -> bool:
     return _read_ok and _published is not None and time.monotonic() - _published[1] < _ADMIT_S
 
 
-_RENEW: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+_LOCKS: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
 
 
-def _renewing() -> asyncio.Lock:
-    """The lock one renewal at a time holds (per event loop: a lock binds to one)."""
-    global _RENEW
+def _one_at_a_time(what: str) -> asyncio.Lock:
+    """The lock one `what` at a time holds (per event loop: a lock binds to one)."""
     loop = asyncio.get_running_loop()
-    if _RENEW is None or _RENEW[0] is not loop:
-        _RENEW = (loop, asyncio.Lock())
-    return _RENEW[1]
+    held = _LOCKS.get(what)
+    if held is None or held[0] is not loop:
+        held = _LOCKS[what] = (loop, asyncio.Lock())
+    return held[1]
 
 
 async def _admit(ch: Any, t: _Table) -> None:
@@ -304,7 +310,7 @@ async def _admit(ch: Any, t: _Table) -> None:
     BackendUnavailable when any step fails."""
     if _fresh() and t.stored is not None and _server_anchor is not None:
         return
-    async with _renewing():  # one renewal for every write that found it stale
+    async with _one_at_a_time("renewal"):  # one renewal for every write that found it stale
         if _fresh() and t.stored is not None and _server_anchor is not None:
             return
         if not (
@@ -386,18 +392,25 @@ def note_send(query_id: str, deadline: float = 0.0, max_s: float = 0.0) -> None:
 
 
 async def _measure_skew(ch: Any) -> None:
-    """A server-clock lower bound: its sampled stamp precedes receipt of the reply."""
-    global _server_anchor, _skew_at
+    """Measure the server's clock. The reading is late by however long the reply waited to be
+    read, so it is a lower bound unless that clock steps back. A slow reading replaces the
+    kept one only when it gives a later clock, and is repeated after `_SLOW_REFRESH_S`: a
+    bound more than `_TRANSIT_S` behind makes the server refuse every carried send."""
+    global _server_anchor, _skew_due
+    sent = time.monotonic()
     row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
     back = time.monotonic()
     if row is None:
         raise BackendUnavailableError("rmt carry: the server's clock cannot be read; retry")
-    _server_anchor = (int(row["ms"]) / 1000, back)
-    _skew_at = back
+    server_s, known = int(row["ms"]) / 1000, server_now()
+    slow = back - sent > _SLOW_SAMPLE_S
+    if not slow or known is None or server_s > known:
+        _server_anchor = (server_s, back)
+    _skew_due = back + (_SLOW_REFRESH_S if slow else _SKEW_REFRESH_S)
 
 
 def server_now() -> float | None:
-    """The server's clock (epoch seconds) as last measured; None before that."""
+    """The server's clock (epoch seconds) by the measure kept; None before the first."""
     if _server_anchor is None:
         return None
     server_s, mono = _server_anchor
@@ -476,9 +489,16 @@ def lease_writes_end() -> float | None:
 
 
 async def _refresh_skew(ch: Any) -> None:
-    if time.monotonic() - _skew_at > _SKEW_REFRESH_S:
-        with contextlib.suppress(Exception):  # the last measure stays
+    global _skew_due
+    if time.monotonic() <= _skew_due:
+        return
+    async with _one_at_a_time("clock reading"):  # one reading for every send that found it due
+        if time.monotonic() <= _skew_due:
+            return
+        try:
             await _measure_skew(ch)
+        except Exception:  # noqa: BLE001 — the measure kept stays, and the sends go on with it
+            _skew_due = time.monotonic() + _SLOW_REFRESH_S
 
 
 async def measure_server_clock(ch: Any) -> None:
@@ -877,11 +897,11 @@ async def carry_unknown_columns(
 
 
 def reset_for_tests() -> None:
-    global _watcher, _gen, _published, _read_ok, _watch_ch, _SETTLING, _server_anchor, _skew_at
+    global _watcher, _gen, _published, _read_ok, _watch_ch, _SETTLING, _server_anchor, _skew_due
     if _watcher is not None:
         _watcher.cancel()
     _watcher = _watch_ch = _SETTLING = None
-    _server_anchor, _skew_at = None, -math.inf
+    _server_anchor, _skew_due = None, -math.inf
     _pinned.clear()
     for t in _TABLES.values():
         t.stored = None

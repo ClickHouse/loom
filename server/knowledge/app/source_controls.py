@@ -77,6 +77,7 @@ from server.knowledge.domain.source_controls import (
     BotThreads,
     Change,
     Controls,
+    ControlsReadFailed,
     ControlsUnreadable,
     Item,
     RetentionRequest,
@@ -100,6 +101,7 @@ from server.knowledge.domain.source_controls import (
     retention_not_governable,
     shortened,
     store_kind_refused,
+    stored_disclosure,
     utc_instant,
 )
 from server.knowledge.domain.sources import KnowledgeSource
@@ -191,18 +193,73 @@ def require_controls_kind(src: KnowledgeSource) -> None:
 # ======================================================================================
 
 
-async def stored_controls(src: KnowledgeSource) -> StoredControls:
-    """The source's stored controls; the defaults with no row or a row of another source
-    id. ControlsUnreadable for an unreadable row or a failed read."""
+async def _stored_row(src: KnowledgeSource) -> dict[str, Any] | None:
+    """The source's controls row as stored, None with none. ControlsReadFailed for a
+    failed read."""
     try:
         with sequential_reads():  # a replica behind an op's write would answer the old value
             rows = await store.read_controls(src.org, src.namespace, [src.name])
     except Exception as e:  # a failed read is an unreadable row: fail closed
-        raise ControlsUnreadable("the controls could not be read") from e
-    row = rows.get(src.name)
+        raise ControlsReadFailed("the controls could not be read") from e
+    return rows.get(src.name)
+
+
+async def stored_controls(src: KnowledgeSource) -> StoredControls:
+    """The source's stored controls; the defaults with no row or a row of another source
+    id. ControlsUnreadable for a row that does not decode, and for a failed read, which is
+    a ControlsReadFailed."""
+    row = await _stored_row(src)
     if row is None:
         return StoredControls(defaults(src.kind, src.source_id), "")
     return decode_controls(row, kind=src.kind, source_id=src.source_id)
+
+
+async def stored_for_change(src: KnowledgeSource, unchanged: str) -> StoredControls:
+    """`stored_controls` for a write that stores one control changed and carries the rest.
+    Controls this build cannot read refuse the write 409 `retention_unreadable`, so nothing
+    is written: the row it would write holds only what this build decodes. `unchanged` says
+    what the refusal leaves as it is ("its recording links are unchanged"), and the refusal
+    names the step that lets the change pass. A failed read is `retryable`. A row that does
+    not decode is rewritten by a retention save where the source takes retention
+    (`_keeps_unsent`); a source that takes none waits for the build that reads the row."""
+    try:
+        return await stored_controls(src)
+    except ControlsReadFailed:
+        raise PreconditionFailedError(
+            f"Loom couldn't read this source's controls, so {unchanged}. Send the change "
+            "again in a minute.",
+            reason=RETENTION_UNREADABLE,
+            category="dependency",
+            retryable=True,
+        ) from None
+    except ControlsUnreadable:
+        step = (
+            "Save its retention again with knowledge.source.set_retention, then send the "
+            "change again."
+            if domain.retention_governed(src)
+            else "Send the change again once every Loom server runs the version that reads it."
+        )
+        raise PreconditionFailedError(
+            f"This source's controls store a value this server does not read, so {unchanged}. "
+            f"{step}",
+            reason=RETENTION_UNREADABLE,
+        ) from None
+
+
+async def undecoded_for_off(src: KnowledgeSource) -> tuple[str, dict[str, Any]] | None:
+    """The disclosure option and the stored row of a source whose controls row does not
+    decode, for the one write taken over such a row: `off`, which restricts whatever the
+    row's other controls hold, stored with them as read (`write_disclosure_off`). None when
+    the row cannot be read, and when it stores an option this build does not write, which
+    is another build's to change. The caller holds the sources lease."""
+    try:
+        row = await _stored_row(src)
+    except ControlsReadFailed:
+        return None
+    if row is None or str(row.get("source_id") or "") != src.source_id:
+        return None
+    held = stored_disclosure(row, src.source_id)
+    return None if held is None else (held, row)
 
 
 async def controls_of(src: KnowledgeSource) -> Controls:
@@ -242,6 +299,14 @@ async def write_controls(
     await store.insert_controls(
         [store.controls_row(src, controls, raw_scope, actor=actor, version=version)]
     )
+
+
+async def write_disclosure_off(src: KnowledgeSource, row: Mapping[str, Any], *, actor: str) -> None:
+    """Write the stored controls `row` of `src` back with disclosure `off` and every other
+    control as read, never decoded (`undecoded_for_off`). The caller holds the sources
+    lease and read `row` under it. Two statements (version, insert)."""
+    version = await store.controls_next_version(src.org, src.namespace, src.name)
+    await store.insert_controls([store.disclosure_off_row(src, row, actor=actor, version=version)])
 
 
 class UnreadableChange(NamedTuple):

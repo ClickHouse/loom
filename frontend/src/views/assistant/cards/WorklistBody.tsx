@@ -20,7 +20,7 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
-import { ORIGIN_WORDS } from "../../../lib/decisionWords";
+import { ORIGIN_WORDS, ORPHANS_MAX } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
@@ -278,6 +278,24 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => "Owner left",
     fact: (e) =>
       e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
+  },
+  // A collection whose per-item decisions no one can read, the item each came from no longer
+  // listed: the Decisions tab, where an admin deletes them. A purge takes at most
+  // ORPHANS_MAX.
+  decision_orphaned: {
+    label: "Orphaned decisions to delete",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat" },
+      name: "Open the orphaned decisions in the Review queue",
+    }),
+    stateWords: () => "No one can read them",
+    fact: (e) =>
+      e.state === "capped"
+        ? `More than ${fmtInt(ORPHANS_MAX)} decisions`
+        : e.open_count === undefined
+          ? null
+          : `${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
   },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },

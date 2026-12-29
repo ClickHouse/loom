@@ -25,7 +25,7 @@ import importlib.util
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -79,9 +79,22 @@ REFILL_ROUNDS = 3
 KEYED_RESCORE = 200
 KEYED_WORST = 2180
 KEYED_CASES = ("normal", "refill", "worst")
-# Each keyed round's GETs and cold p99 on a local object store with S3-like latency
-# injected, measured before this harness: what each round's figures are recorded beside.
-ROUND_BASELINES = {"vectors": (196, 825.0), "heads": (280, 446.0), "postings": (88, 354.0)}
+
+
+class RoundBaseline(NamedTuple):
+    """A keyed round's GETs and cold p99 on a local object store with S3-like latency
+    injected, measured before this harness."""
+
+    gets: int
+    cold_p99_ms: float
+
+
+# What each round's figures are recorded beside.
+ROUND_BASELINES = {
+    "vectors": RoundBaseline(gets=196, cold_p99_ms=825.0),
+    "heads": RoundBaseline(gets=280, cold_p99_ms=446.0),
+    "postings": RoundBaseline(gets=88, cold_p99_ms=354.0),
+}
 # What `system.disks` names a local object store, whose cold p99s `cold` does not judge.
 LOCAL_STORE = "Local"
 TRANSITIONS = (
@@ -529,7 +542,7 @@ def keyed_reads(results: Results, model: Model) -> GateResult:
         )
     for r in section.get("rounds") or []:
         base = ROUND_BASELINES.get(r["round"])
-        beside = f" (rig: {base[0]} GETs, cold p99 {base[1]:.0f} ms)" if base else ""
+        beside = f" (rig: {base.gets} GETs, cold p99 {base.cold_p99_ms:.0f} ms)" if base else ""
         detail = (
             f"{r['gets']} GETs, cold {r['cold_p50_ms']:.0f} / {r['cold_p99_ms']:.0f} ms, "
             f"warm {r['warm_p50_ms']:.0f} / {r['warm_p99_ms']:.0f} ms{beside}"
@@ -1118,8 +1131,7 @@ def _rounds(rounds: Sequence[Mapping[str, Any]], then: list[str]) -> list[Check]
         if r is None or r.get("cold_p99_ms") is None:
             out.append(_missing(f"round {name}"))
             continue
-        _, rig_p99 = ROUND_BASELINES[name.split(",")[0]]
-        line = ROUND_SLACK * rig_p99
+        line = ROUND_SLACK * ROUND_BASELINES[name.split(",")[0]].cold_p99_ms
         ok = r["cold_p99_ms"] <= line
         warm = r.get("warm_p99_ms")
         detail = (

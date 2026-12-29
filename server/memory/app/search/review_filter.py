@@ -135,6 +135,25 @@ async def enforce_reviewed_only(
     return kept
 
 
+async def reviewed_when_replaced(
+    hits: list[_MemorySearchHit], input: MemorySearchInput
+) -> list[_MemorySearchHit]:
+    """The replaced rows of `hits` that `enforce_reviewed_only` would keep if nothing had
+    replaced them: their review must hold for the text that was replaced. A failed read
+    raises."""
+    keys: dict[int, IdentityKey] = {
+        i: (input.org, *doc_key(hit, input.namespace)) for i, hit in enumerate(hits)
+    }
+    heads = {
+        key: head | {"status": "active"}
+        for key, head in (await guidance_heads(sorted(set(keys.values())))).items()
+        if head.get("status") == "superseded"
+    }
+    live = [hit.model_copy(update={"status": "active"}) for hit in hits]
+    passed = await reviewed_indexes(input.org, live, keys, heads)
+    return [hit for i, hit in enumerate(hits) if i in passed]
+
+
 async def reviewed_indexes(
     org: str,
     hits: list[_MemorySearchHit],

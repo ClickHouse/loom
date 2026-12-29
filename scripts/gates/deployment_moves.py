@@ -5,10 +5,10 @@ of team deployments into a central one, with the same data read back after each.
    release its chart pins, and `deployment_scenario.py seed` writes one of each kind of
    state through it, a volume of users, memories and documents, and an indexed repository.
 2. A move refuses the deployment until it runs this version. The strict dry run names the
-   table rebuild the code index needs, `scripts.ops.table_rebuild` moves it, and this
-   build serves the same ClickHouse, which it migrates at boot; the scenario reads every
-   item back and writes once more: the upgrade from N-1. The moves' targets run
-   LOOM_CLICKHOUSE_IMAGE.
+   table rebuild the code index needs and `scripts.ops.table_rebuild` moves it. On
+   ClickHouse alone the 1.4 upgrade migrates and imports stored credentials before
+   boot. The scenario reads every item back, writes once more and runs a report.
+   The moves' targets run LOOM_CLICKHOUSE_IMAGE.
 3. With `--bulk N`, N agent events go straight into ClickHouse, spread over months, so
    each move copies many partitions, and up to 3000 memories through `memory.bulk_set`.
 4. `loom deployment move --to-clickhouse` onto a second ClickHouse.
@@ -613,11 +613,14 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
     print(f"✓ code: {n} files of {org}/{CODE_NS} listed, their symbols resolve")
 
 
-def upgrade_in_place(d: Deployment) -> None:
+def upgrade_in_place(d: Deployment, base: str) -> None:
     """This build on stores the base release served, as an operator upgrades
     (docs/operations/upgrades.md#upgrade-procedure, step 2): the strict dry run names the
     table a migration moves onto another key while it holds rows, the base's code index in
-    `loom.code_chunks`; the image's tool moves it, and the boot migrates the rest."""
+    `loom.code_chunks`. The 1.4 ClickHouse upgrade imports credentials before boot."""
+    import_secrets = base.startswith("v1.4.") and not d.env.get("LOOM_PG_DSN")
+    if import_secrets:
+        d.loom("secrets", "reseal", "--from-1-4", "--dry-run")
     refused(
         lambda: d.loom("migrate", "--dry-run", "--strict"),
         "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
@@ -628,6 +631,12 @@ def upgrade_in_place(d: Deployment) -> None:
     d.loom(*tool, "--dry-run", extra=at, module="scripts.ops.table_rebuild")
     d.loom(*tool, "--yes", extra=at, module="scripts.ops.table_rebuild")
     print(f"✓ {d.name}: loom.code_chunks moved onto its key")
+    if import_secrets:
+        d.loom("migrate", "--dry-run", "--strict")
+        d.loom("migrate")
+        d.loom("secrets", "reseal", "--from-1-4")
+        d.loom("secrets", "reseal", "--check-open")
+        print(f"✓ {d.name}: stored credentials open under the sealing root")
     d.serve()
 
 
@@ -770,9 +779,18 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
         "upgrade the deployment in place first",
         f"a move of a deployment still on {base}",
     )
-    upgrade_in_place(a)
+    upgrade_in_place(a, base)
     scenario("verify", a.url, mint(), "--expect", str(exp))
     verify_code(a.url, mint(), code)
+    # Readiness alone does not exercise the analyst credential saved by the base.
+    report = _call(
+        a.url,
+        mint(),
+        "insights.query",
+        {"org": ORG, "namespace": "team", "sql": "SELECT actor FROM memory LIMIT 1"},
+    )
+    if not report["row_count"]:
+        raise GateFailed("the upgraded analyst could not read the seeded memory")
     # Each move from here carries a derived shadow.
     derive(a.url, mint(), exp)
     return a, ch, exp, code
@@ -1050,7 +1068,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         f"an absorb of a deployment on {base}",
     )
     # The team upgrades in place, on its type, and serves its orgs at this version.
-    upgrade_in_place(initech)
+    upgrade_in_place(initech, base)
     upgraded = mint(initech_secret, org="initech")
     scenario("verify", initech.url, upgraded, "--expect", str(initech_exp))
     verify_code(initech.url, upgraded, codes["initech"])
@@ -1210,7 +1228,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     )
     # The team upgrades in place, on its type: this build migrates its ClickHouse and its
     # Postgres at boot, and serves what the base release wrote.
-    upgrade_in_place(team)
+    upgrade_in_place(team, base)
     scenario("verify", team.url, token, "--expect", str(exp))
     verify_code(team.url, token, code)
     # The absorb into ClickHouse and Postgres carries a derived shadow.

@@ -133,6 +133,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
     "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
+    "server/core/ch.py::_UNCOUNTED_WARNED": _CODE_KEYED,
     "server/core/ch.py::_content_shards": (
         "code-keyed: one client per (warehouse service endpoint, shard database) this process "
         "reached; the registry's services and shards bound it"

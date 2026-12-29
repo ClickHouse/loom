@@ -399,8 +399,13 @@ class LinkWorld:
             return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
 
         async def resolve_decisions(
-            org: str, namespaces: Collection[str], addresses: Iterable[str]
+            org: str,
+            namespaces: Collection[str],
+            addresses: Iterable[str],
+            *,
+            mirrors: Mapping[str, str] | None = None,
         ) -> dict[str, DecisionEnd | None]:
+            # The world's decisions live in their namespaces; none is a per-item decision.
             return {
                 a: DecisionEnd(*self.decisions[a], "derived")
                 if a in self.decisions and self.decisions[a][0] in namespaces
