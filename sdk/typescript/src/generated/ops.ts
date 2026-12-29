@@ -14800,10 +14800,12 @@ export interface KnowledgeSourceTranscription {
   backfill_days?: number | null;
   /** Days the first sync or backfill takes at the namespace's daily quota; null when the quota is 0. */
   backfill_days_at_quota?: number | null;
-  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd); null for a local one or no price. */
+  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd), only those it takes when partly_local is set; null for a local… */
   cost_usd_per_window?: number | null;
   /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
   backfill_cost_usd?: number | null;
+  /** On route remote, a local transcriber takes some of the hours counted, which cost nothing: cost_usd_per_window and backfill_cost_usd price only the hours the… */
+  partly_local?: boolean;
   /** The transcriber the source's audio and video would go to: local or remote; none when nothing is transcribed, as this deployment has no transcriber for them, so… */
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** Each media kind the source includes no file of which is transcribed, with why; a kind some of whose files a transcriber takes is not named. Empty when every… */

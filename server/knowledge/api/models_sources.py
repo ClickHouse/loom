@@ -1429,18 +1429,26 @@ class KnowledgeSourceTranscription(BaseModel):
     cost_usd_per_window: float | None = Field(
         default=None,
         description="USD the window's hours cost on a priced remote transcriber "
-        "(knowledge_stt_price_per_minute_usd); null for a local one or no price.",
+        "(knowledge_stt_price_per_minute_usd), only those it takes when partly_local is set; "
+        "null for a local one or no price.",
     )
     backfill_cost_usd: float | None = Field(
         default=None,
         description="USD the first sync or backfill costs on a priced remote transcriber; "
         "null as for cost_usd_per_window.",
     )
+    partly_local: bool = Field(
+        default=False,
+        description="On route remote, a local transcriber takes some of the hours counted, "
+        "which cost nothing: cost_usd_per_window and backfill_cost_usd price only the hours "
+        "the remote one takes.",
+    )
     route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
         description="The transcriber the source's audio and video would go to: local or "
         "remote; none when nothing is transcribed, as this deployment has no transcriber for "
         "them, so each item is counted no_extractor, or not every process transcribes a "
-        "source's media yet, so each is counted skipped; unpriced when a remote one without "
+        "source's media yet, so a turn counts an item a transcriber takes skipped, and one "
+        "no transcriber takes no_extractor; unpriced when a remote one without "
         "knowledge_stt_price_per_minute_usd takes some of them, whose jobs end stt_unpriced, "
         "so those files are neither transcribed nor counted; unread when its capabilities, "
         "or the deployment's processes, could not be read."

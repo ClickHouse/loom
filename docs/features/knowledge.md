@@ -7303,23 +7303,25 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   a quota of 0), and on a priced remote route their cost at
   `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`, which only the hours that route takes incur:
   a source whose audio goes to a local route and whose video to a priced remote one pays
-  for its video alone. `route` says where the media goes: `local`, `remote`, `unpriced`
-  (a remote route with no price takes some of it, and the files it takes are not
-  transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or not every
-  Loom process transcribes a source's media yet) or `unread` (the route's capabilities,
-  or the deployment's processes, could not be read). The count runs within what is left
-  of the probe's time bound and starts from what the probe read. Only the media a local
-  or priced remote route takes counts: a file or meeting no route takes, or that goes to
-  a remote route with no price, counts nothing, so a source whose audio goes to a local
-  route and whose video to an unpriced remote one answers `unpriced` and counts its audio
-  alone (every file counts when the route was not read). `untranscribed` names each media
-  kind the source includes no file of which is transcribed, with why: `no_route` (no
-  route takes it; a turn counts each item `no_extractor`) or `unpriced` (a remote route
-  with no price takes it). A source whose audio goes to a local route and whose video to
-  none answers `local` and names `video`; a kind some of whose media types a route
-  transcribes is not named, and no kind is named when the route was not read, nor on
-  `none` before every Loom process transcribes a source's media, when a turn counts each
-  item `skipped`. A source none of whose files is transcribed reads no listing. A Drive
+  for its video alone, and answers `partly_local: true`, so the cost line says it covers
+  the hours the remote transcriber takes. `route` says where the media goes: `local`,
+  `remote`, `unpriced` (a remote route with no price takes some of it, and the files it
+  takes are not transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or
+  not every Loom process transcribes a source's media yet) or `unread` (the route's
+  capabilities, or the deployment's processes, could not be read). The count runs within
+  what is left of the probe's time bound and starts from what the probe read. Only the
+  media a local or priced remote route takes counts: a file or meeting no route takes, or
+  that goes to a remote route with no price, counts nothing, so a source whose audio goes
+  to a local route and whose video to an unpriced remote one answers `unpriced` and counts
+  its audio alone (every file counts when the route was not read). `untranscribed` names
+  each media kind the source includes no file of which is transcribed, with why:
+  `no_route` (no route takes it; a turn counts each item `no_extractor`) or `unpriced` (a
+  remote route with no price takes it). A source whose audio goes to a local route and
+  whose video to none answers `local` and names `video`; a kind some of whose media types
+  a route transcribes is not named, and no kind is named when the route was not read, nor
+  on `none` before every Loom process transcribes a source's media, when no route is read:
+  a turn then counts an item a route takes `skipped`, and one no route takes
+  `no_extractor`. A source none of whose files is transcribed reads no listing. A Drive
   file counts its video length, else its size at 128 kbit/s (`estimated`); a file the
   source's retention or an exclusion rule keeps out of its turns counts nothing (a dry
   run of the add judges by the retention and rules it sets), and so does a file or
@@ -7371,13 +7373,14 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota of 0 or a quota the window passes as a warning. On `none` a
   warning stands in place of the hours: that no transcriber serves audio or video or,
-  when no kind is named, that not every Loom process transcribes a source's media yet. Otherwise there is one
-  warning for each reason `untranscribed` gives ("Video files are not transcribed: no
-  transcriber on this deployment takes them, ..."), and on `unpriced` with no kind named
-  `unpriced` one that the files the remote route takes are not transcribed; these come
-  before the hours of the rest, or stand alone when no file was counted. With no file
-  counted at a daily quota of 0, a warning that the namespace transcribes nothing until
-  the quota is raised stands in place of the hours.
+  when no kind is named, that not every Loom process transcribes a source's media yet, so
+  nothing is transcribed for now and a later dry run or check names any kind no
+  transcriber takes. Otherwise there is one warning for each reason `untranscribed` gives
+  ("Video files are not transcribed: no transcriber on this deployment takes them, ..."),
+  and on `unpriced` with no kind named `unpriced` one that the files the remote route
+  takes are not transcribed; these come before the hours of the rest, or stand alone when
+  no file was counted. With no file counted at a daily quota of 0, a warning that the
+  namespace transcribes nothing until the quota is raised stands in place of the hours.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of at most 200 turns and a
