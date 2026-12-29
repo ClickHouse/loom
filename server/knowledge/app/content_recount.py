@@ -303,7 +303,8 @@ async def _check(item: _Step, result: Result) -> None:
     """Write the step's corrections, except for keys held by a document whose head changed
     since `began_ms - settle`: its batch may have been in flight during the read. Any such
     change holds the step, since a batch in flight can also cancel a key's drift so that it
-    reads as no correction."""
+    reads as no correction. The check that ends the namespace's sweep clears its mark, so
+    the pass times the clear with the check."""
     ns, m = item.ns, item.ns.mark
     since = item.began_ms - round(settings.knowledge_content_recount_settle_s * 1000)
     # Each of the check's reads gets half of what the pass has left: one that overruns it
@@ -334,11 +335,16 @@ async def _check(item: _Step, result: Result) -> None:
     if written:
         result.held_steps += 1
     ns.passed(item.step, held=written)
+    # Checks run in due order, so every correction of the namespace is in before this.
+    if not ns.todo and await _writable(ns):
+        # As the corrections: a runner past its lease writes nothing.
+        with ch.checked_attempts(pass_context.check_stop):
+            await store.clear_mark(ns.client, ns.mark)
+        ns.cleared = True
+        result.recounted += 1
 
 
 async def _finish(item: _Step, result: Result) -> None:
-    if item.ns.stopped:
-        return
     try:
         await _check(item, result)
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
@@ -348,21 +354,36 @@ async def _finish(item: _Step, result: Result) -> None:
 
 @dataclass
 class _Reads:
-    """The pass's reads: the steps waiting for their checks, the longest step read so far,
-    and the namespace whose walk the time ran out in."""
+    """The pass's reads: the steps waiting for their checks, the longest step read and the
+    longest check run so far, and the namespace whose walk the time ran out in."""
 
     pending: deque[_Step]
     longest: float = 0.0
+    longest_check: float = 0.0
     cut: _Marked | None = None
+
+    async def finish(self, result: Result) -> None:
+        """Check the first step waiting, timing its check when it runs."""
+        item = self.pending.popleft()
+        if item.ns.stopped:
+            return
+        began = time.monotonic()
+        await _finish(item, result)
+        self.longest_check = max(self.longest_check, time.monotonic() - began)
 
     async def finish_due(self, result: Result) -> None:
         while self.pending and self.pending[0].due <= time.monotonic():
-            await _finish(self.pending.popleft(), result)
+            await self.finish(result)
+
+    def left(self) -> float:
+        """What the pass has left after the settle wait and the checks still to run: those
+        of the steps waiting and of the next, each as long as the longest check so far."""
+        return _room() - (len(self.pending) + 1) * self.longest_check
 
     def has_room(self) -> bool:
-        """Whether what the pass has left after the settle wait covers twice the longest step
-        so far."""
-        return _room() > 2 * self.longest
+        """Whether that covers twice the longest step so far, and never less than twice the
+        read class's bound, which a step's statements keep outside a pass."""
+        return self.left() > 2 * max(self.longest, ch.class_timeout_s("read"))
 
 
 async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
@@ -375,7 +396,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         return False
     # The plan reads the namespace's whole `term_df` and corpus postings: it gets what a
     # step's reads get, never less than the read class's.
-    with _at_least_read_class(_room() / 2):
+    with _at_least_read_class(reads.left() / 2):
         found = await store.plan(ns.client, m.org_id, m.ns_id, span)
     read = False
     steps = (
@@ -392,7 +413,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
             break
         pass_context.check_stop()
         began = time.monotonic()
-        deadline = began + _room() / 2
+        deadline = began + reads.left() / 2
         with _until(deadline):
             began_ms = await store.now_ms(ns.client)
         corrections = await _read(ns, step, deadline)
@@ -440,20 +461,8 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     while reads.pending:
         await asyncio.sleep(max(reads.pending[0].due - time.monotonic(), 0.0))
         pass_context.check_stop()
-        await _finish(reads.pending.popleft(), result)
+        await reads.finish(result)
         _leave_cursor(order, last)
-    for ns in order:
-        if ns.todo or ns.stopped:
-            continue
-        try:
-            if await _writable(ns):
-                # As the corrections: a runner past its lease writes nothing.
-                with ch.checked_attempts(pass_context.check_stop):
-                    await store.clear_mark(ns.client, ns.mark)
-                ns.cleared = True
-                result.recounted += 1
-        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
-            pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
     _leave_cursor(order, last)
     result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
     # Behind only when the time ran out in a first walk. A walk through held steps is not
