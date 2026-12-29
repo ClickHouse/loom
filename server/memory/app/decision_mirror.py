@@ -637,19 +637,22 @@ async def _read_past[R](
     return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan, held)
 
 
-async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
-    """(mirror, item): the mirror of `collection` whose per-item decision at `memory_key`
-    the caller is admitted to, and the item it governs from, which its citation may name
-    (`served_citation`); None for a request whose scope serves no per-item content, a key
-    of no per-item decision, a collection with no live mirror read through its items, and
-    a refused or orphaned decision. `memory.get` and `memory.history` ask once the
-    collection holds no row at the key: a kept decision a widening moved into the collection
-    keeps its key there (`decision_moves`)."""
+async def mirror_for_key(org: str, collection: str, memory_key: str) -> str:
+    """The live mirror to check for a per-item key, or '' outside a scope that
+    serves per-item content or for any other key. This reads no decision and
+    grants no access to the mirror's rows."""
     if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
-        return None
+        return ""
     if not is_item_key(memory_key):
-        return None
-    mirror = await item_mirror(org, collection)
+        return ""
+    return await item_mirror(org, collection)
+
+
+async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
+    """The mirror and governing item of the per-item decision the caller may read
+    at `memory_key`, if any. `memory.get` asks once the collection holds no row at
+    the key. A decision moved into the collection keeps its key there."""
+    mirror = await mirror_for_key(org, collection, memory_key)
     if not mirror:
         return None
     item = await admitted_item(org, collection, mirror, memory_key)
@@ -840,6 +843,7 @@ __all__ = [
     "item_mirror",
     "item_mirrors",
     "leg_size",
+    "mirror_for_key",
     "read_leg",
     "read_on",
     "read_on_size",
