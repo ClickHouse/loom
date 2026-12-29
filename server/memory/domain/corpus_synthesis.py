@@ -14,7 +14,9 @@ each chunk stands between a memory's markers under its label, the address printe
 fence's label rule, and each notes block stands in a `data` block (`prompt_fence`). A
 pass cites a chunk by its label, so its citations are read against the printed addresses
 (`printed_chunks`), and the answer then names each kept one by the address as stored
-(`stored_citations`).
+(`stored_citations`). No citation is kept of an address that cannot stand in one
+(`citable`), so a citation the answer keeps names the stored address of a document the
+passes read, and no other text.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from server.memory.domain.prompt_fence import (
+    BLANK_LETTERS,
     FENCE_NOTE,
     LABEL_MAX_CHARS,
     NO_NONCE,
@@ -43,29 +46,45 @@ _MAX_INDEX_DIGITS = 9
 _SOURCE_MAX_CHARS: Final = LABEL_MAX_CHARS - 1 - _MAX_INDEX_DIGITS
 # What a citation's source holds: no blank, comma, semicolon or bracket, which end it.
 _SOURCE: Final = r"[^\s,;\[\]]+"
-# An address that stands in a citation as stored: text a citation's source can hold.
-# An item's index or range is its last `#` field, so `[guide#3#0]` names chunk 0 of the
-# address `guide#3`.
-_CITABLE: Final = re.compile(_SOURCE)
+_SOURCE_TEXT: Final = re.compile(_SOURCE)
+# The characters a reader does not see that `str.isprintable` takes as printable: the
+# letters that render as a blank, the marks that print nothing by default (the grapheme
+# joiner, the Khmer inherent vowels, the variation selectors) and the Braille blank.
+_UNSEEN: Final = re.compile(
+    rf"[{BLANK_LETTERS}\u034f\u17b4\u17b5\u180b-\u180d\u180f\u2800\ufe00-\ufe0f\U000e0100-\U000e01ef]"
+)
 # not a setting: the hex characters of its SHA-256 that end the printed form of an address
-# that prints with them (`printed_source`); a citation that keeps that form holds another
-# document's address only when that address ends in the same characters, and two
+# that prints with them (`printed_source`), so that two such addresses print apart; two
 # addresses that print alike are cited by neither form (`printed_chunks`)
 _DIGEST_CHARS = 16
+
+
+def citable(source_uri: str) -> bool:
+    """Whether an address can stand in a citation as stored: text a citation's source
+    can hold (`_SOURCE`), every character of it one a reader sees. A blank, a comma, a
+    semicolon or a bracket ends a citation's source. A character that prints nothing (a
+    control, format, private-use or unassigned one, which `str.isprintable` refuses, and
+    one of `_UNSEEN`) is lost when the citation is read or copied, and the address then
+    names another document. An item's index or range is its last `#` field, so
+    `[guide#3#0]` names chunk 0 of the address `guide#3`."""
+    return (
+        _SOURCE_TEXT.fullmatch(source_uri) is not None
+        and source_uri.isprintable()
+        and _UNSEEN.search(source_uri) is None
+    )
 
 
 def printed_source(source_uri: str) -> str:
     """A document's address as a prompt prints it: by the fence's label rule
     (`prompt_fence.fence_label`), a `#` printed `_` too, so that a chunk's label holds
     one `#`, before its index. An address longer than `_SOURCE_MAX_CHARS`, and one that
-    cannot stand in a citation as stored (`_CITABLE`), prints its head, `.` and
-    `_DIGEST_CHARS` hex characters of the SHA-256 of the whole address, within that
-    length. So two long addresses that share their head print apart, and the printed
-    form a citation keeps for an address that cannot stand in one (`stored_citations`)
-    is not the form the label rule alone gives it, which can be another document's
-    address. One address prints the same in every process."""
+    cannot stand in a citation (`citable`), prints its head, `.` and `_DIGEST_CHARS` hex
+    characters of the SHA-256 of the whole address, within that length. So two long
+    addresses that share their head print apart, and an address that cannot stand in a
+    citation prints apart from the one the label rule alone would print it as, whose
+    citations then stay its own. One address prints the same in every process."""
     printed = fence_label(source_uri).replace("#", "_")
-    if len(source_uri) <= _SOURCE_MAX_CHARS and _CITABLE.fullmatch(source_uri):
+    if len(source_uri) <= _SOURCE_MAX_CHARS and citable(source_uri):
         return printed
     digest = hashlib.sha256(source_uri.encode("utf-8", "surrogatepass")).hexdigest()
     return f"{printed[: _SOURCE_MAX_CHARS - 1 - _DIGEST_CHARS]}.{digest[:_DIGEST_CHARS]}"
@@ -306,13 +325,16 @@ ReadChunks = Mapping[tuple[str, int], tuple[str, int] | None]
 def printed_chunks(chunks: Sequence[CorpusChunk]) -> dict[tuple[str, int], tuple[str, int] | None]:
     """`chunks`, as `map_windows` holds them, as the passes were shown them
     (`ReadChunks`), in their order, less the chunks of every address that prints as
-    another address of `chunks` does. Two such addresses reach the model under one
-    label, so a citation of that form cannot say which document it names: it is read as
-    naming a chunk the passes did not read, and never as naming one document's text by
-    the other's address."""
+    another address of `chunks` does and of every address that cannot stand in a
+    citation (`citable`). Two addresses that print alike reach the model under one
+    label, so a citation of that form cannot say which document it names. A citation of
+    an address that cannot stand in one could only be served in its printed form, and a
+    document can be stored at that text. Either citation is read as naming a chunk the
+    passes did not read, and never as naming one document's text by another's address."""
     printed = {c.source_uri: c.printed for c in chunks}
     addresses = Counter(printed.values())  # the addresses that print as each form
-    return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if addresses[c.printed] == 1}
+    cited = {uri for uri, form in printed.items() if addresses[form] == 1 and citable(uri)}
+    return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if c.source_uri in cited}
 
 
 def cites_what_was_read(tag: str, read: ReadChunks) -> bool:
@@ -380,10 +402,9 @@ def stored_citations(
 ) -> tuple[str, list[str], dict[tuple[str, int], tuple[str, int] | None]]:
     """A grounded answer, its kept citations (`ground_citations`) and `read`, each naming
     a document by its address as stored where the passes named it as printed: what the
-    op returns, so a caller reads a cited document by the address the citation holds
-    when the address can stand in one. An address that cannot (`_CITABLE`) keeps its
-    printed form, which ends in a digest of the whole address (`printed_source`): the
-    op's `cited_chunks` name its chunks as stored. A calculation's source is no address.
+    op returns, so a caller reads a cited document by the address the citation holds.
+    `read` holds no address that cannot stand in a citation (`printed_chunks`). A
+    calculation's source is no address.
     Both ends of a range and every item of a list are rewritten; a bracket that cites
     nothing read is left as written. One printed address names one document of `read`,
     and a stored address equal to another document's printed one prints as itself, so
@@ -391,8 +412,7 @@ def stored_citations(
     sources: dict[str, str] = {}  # the source the answer serves, by the printed one
     for (printed, _), chunk in read.items():
         if printed not in sources:
-            stored = printed if chunk is None else chunk[0]
-            sources[printed] = stored if _CITABLE.fullmatch(stored) else printed
+            sources[printed] = printed if chunk is None else chunk[0]
 
     def as_stored(tag: str) -> str:
         return _ITEM_PARTS.sub(

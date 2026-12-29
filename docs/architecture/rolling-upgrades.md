@@ -26431,39 +26431,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       field added or removed; no stored row changes shape). In a map prompt of
       `knowledge.synthesize` N prints each chunk between a memory's markers under its
       label (its document's address by the fence's label rule with a `#` written `_` too,
-      an address longer than 190 characters or one that holds a blank, a comma, a
-      semicolon or a bracket as at most its first 173 characters, `.` and 16 hexadecimal
-      characters of the SHA-256 of the whole address, then `#` and its index), every chunk
-      of a window under one code, and its instructions say what the markers mean; N-1
-      prints the address as stored and the index in brackets before the chunk's text. In a
-      reduce prompt N prints each notes block in a `data` block and says what those
-      markers mean, where N-1 prints the notes under a numbered line; in the plan prompt
-      of a calculation N prints the datasets' lines, a refused reply and its reason in
-      `data` blocks, where N-1 prints them as lines. `window_chars` counts each chunk with
-      its markers and the break between two chunks on N, and the notes of a fold the same
-      way, so over the same documents N can read more windows and fold in more rounds than
-      N-1 (`windows`, `reduce_rounds`), and where `max_windows` cuts the read N reads
-      fewer chunks. The model on N cites a chunk by that label, and N writes each citation
-      it keeps, in `answer` and in `citations`, by the document's address as stored, as
-      N-1 cites it. An address that holds a blank, a comma, a semicolon or a bracket
-      cannot stand in a citation, so its citations keep the printed form on N, which ends
-      in that digest; N-1 reads a citation of such an address as prose and grounds none.
-      Both builds cite an address that holds `#` as stored, and read a citation's index or
-      range from its last `#` field. `unsupported_citations` holds a removed citation as
-      the model wrote it, on N by the label it read. `cited_chunks` names the address as
-      stored on both builds, so a client that opens what an answer cites reads
-      `cited_chunks`, as `loom demo` does to mark the chunks an answer cited. Two
-      documents of one call whose addresses print alike reach the model under one label on
-      N, so N removes a citation of that form and lists it in `unsupported_citations`,
-      where N-1 cites each by its stored address. Wherever a text is fenced
-      (`prompt_fence.fence_block`: a prompt, and a field an MCP reply fences), N writes
-      `_` for the code of every text in the body shaped like a fence marker, an opening or
-      a closing one of any kind under any code; N-1 rewrites only the closing marker of
-      the body's own block. A body that holds no such text prints the same bytes on both
-      builds. In a label, and in a key, a name or a type a prompt prints by the label
-      rule, N writes `_` for a letter that renders as a blank (U+115F, U+1160, U+3164,
-      U+FFA0, U+13441 and U+13442); N-1 prints the letter. A text printed on one line with
-      its markers (a copied hit's line in an MCP text, a copied row's line and a
+      an address longer than 190 characters or one that cannot stand in a citation as at
+      most its first 173 characters, `.` and 16 hexadecimal characters of the SHA-256 of
+      the whole address, then `#` and its index), every chunk of a window under one code,
+      and its instructions say what the markers mean; N-1 prints the address as stored and
+      the index in brackets before the chunk's text. In a reduce prompt N prints each
+      notes block in a `data` block and says what those markers mean, where N-1 prints the
+      notes under a numbered line; in the plan prompt of a calculation N prints the
+      datasets' lines, a refused reply and its reason in `data` blocks, where N-1 prints
+      them as lines. `window_chars` counts each chunk with its markers and the break
+      between two chunks on N, and the notes of a fold the same way, so over the same
+      documents N can read more windows and fold in more rounds than N-1 (`windows`,
+      `reduce_rounds`), and where `max_windows` cuts the read N reads fewer chunks. The
+      model on N cites a chunk by that label, and N writes each citation it keeps, in
+      `answer` and in `citations`, by the document's address as stored, as N-1 cites it.
+      An address cannot stand in a citation when it holds a blank, a comma, a semicolon or
+      a bracket, or a character a reader does not see (a control or format character, a
+      variation selector, a letter that renders as a blank). N keeps no citation of such
+      an address: it removes each from `answer` and lists it in `unsupported_citations`.
+      N-1 grounds no citation of an address that holds a blank, a comma, a semicolon or a
+      bracket, and cites by the address as stored one that holds only a character a reader
+      does not see. Both builds cite an address that holds `#` as stored, and read a
+      citation's index or range from its last `#` field. `unsupported_citations` holds a
+      removed citation as the model wrote it, on N by the label it read. `cited_chunks`
+      names the address as stored on both builds, so a client that opens what an answer
+      cites reads `cited_chunks`, as `loom demo` does to mark the chunks an answer cited.
+      Two documents of one call whose addresses print alike reach the model under one
+      label on N, so N removes a citation of that form and lists it in
+      `unsupported_citations`, where N-1 cites each by its stored address. Wherever a text
+      is fenced (`prompt_fence.fence_block`: a prompt, and a field an MCP reply fences), N
+      writes `_` for the code of every text in the body shaped like a fence marker, an
+      opening or a closing one of any kind under any code; N-1 rewrites only the closing
+      marker of the body's own block. A body that holds no such text prints the same bytes
+      on both builds. In a label, and in a key, a name or a type a prompt prints by the
+      label rule, N writes `_` for a letter that renders as a blank (U+115F, U+1160,
+      U+3164, U+FFA0, U+13441 and U+13442); N-1 prints the letter. A text printed on one
+      line with its markers (a copied hit's line in an MCP text, a copied row's line and a
       document's title and path in a file hook's block, a copied hit's type in a reader
       block) has its line breaks written as blanks before it is fenced on N; N-1 joins the
       line after the fence, so there a link or text shaped like a marker that a line break

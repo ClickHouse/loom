@@ -305,13 +305,12 @@ async def test_a_routed_answer_cites_a_document_by_its_address_as_stored(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_routed_answer_names_an_address_that_holds_a_blank_by_its_printed_form(monkeypatch):
+async def test_a_routed_answer_keeps_no_citation_of_an_address_that_holds_a_blank(monkeypatch):
     """The route returns the read's answer alone, without the read's `cited_chunks`. A
-    document whose address holds a blank cannot stand in a citation, so the routed
-    answer names it by the printed form, which ends in a digest of the whole address:
-    it is not the form the label rule alone prints, which another document can be
-    stored at. Fails when the routed answer cites `file:///r/my_work/notes.md`, a
-    document the read did not read."""
+    document whose address holds a blank cannot stand in a citation, and the form a
+    prompt prints for it is text another document can be stored at, so the routed
+    answer keeps no citation of it. Fails when the routed answer cites the printed form,
+    or `file:///r/my_work/notes.md`, a document the read did not read."""
     import server.knowledge.app.knowledge_search as search
     import server.llm.client as llm_client
     from server.memory.api.models_ask import MemoryAskInput
@@ -343,6 +342,5 @@ async def test_a_routed_answer_names_an_address_that_holds_a_blank_by_its_printe
     input = MemoryAskInput(org="o", namespace="n", query="summarize the refunds page")
     result = await handler._maybe_route_to_synthesize(input, await route_scope(input))
     assert result is not None
-    assert result.answer == f"Refunds take two weeks [{printed}#0]."
-    assert "file:///r/my_work/notes.md#" not in result.answer
+    assert result.answer == "Refunds take two weeks."
     assert f"<<memory {printed}#0 " in prompts[0] and stored not in prompts[0]

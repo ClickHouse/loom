@@ -209,44 +209,101 @@ def test_a_kept_citation_is_served_by_the_address_as_stored() -> None:
     assert cs.cited_chunks(cited, stored) == [*((_STORED, i) for i in range(3)), ("doc://a", 2)]
 
 
-@pytest.mark.parametrize("stored", ["notes v2", "a,b", "a;b", "a[1", "a]1", "tab\there"])
-def test_an_address_that_cannot_stand_in_a_citation_keeps_its_printed_form(stored: str) -> None:
-    """A blank, a comma, a semicolon or a bracket ends a citation's source, so a citation
-    of an address that holds one keeps the printed form, and the chunk it names is found
-    by the address as stored. That form ends in sixteen hex characters of the SHA-256 of
-    the whole address, so it is not the form the label rule alone gives the address,
-    which another document can be stored at. Fails when such an address is written into
-    a citation, which then reads as prose, or when its citation holds the address the
-    label rule alone prints for it."""
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "notes v2",
+        "a,b",
+        "a;b",
+        "a[1",
+        "a]1",
+        "tab\there",
+        "a\x1bb",  # a control character
+        "policy.md\u200b",  # a format character: the zero-width space
+        "policy.md\ufe0f",  # a variation selector
+        "policy\u034f.md",  # the grapheme joiner
+        "notes\u3164v2",  # a letter that renders as a blank
+        "notes\u2800v2",  # the Braille blank
+        "notes\ue000v2",  # a private-use character
+        "",
+    ],
+)
+def test_no_citation_is_kept_of_an_address_that_cannot_stand_in_one(stored: str) -> None:
+    """A blank, a comma, a semicolon or a bracket ends a citation's source, and a
+    character a reader does not see is lost when a citation is read or copied. An
+    address that holds one prints in a prompt with sixteen hex characters of the SHA-256
+    of the whole address, apart from the form the label rule alone gives it, and no
+    citation of it is kept: the printed form is text a document can be stored at, so a
+    served citation of that form would name that other document. Fails when a citation
+    of such an address is kept in either form, or when the address prints as the label
+    rule alone prints it."""
     chunk = _c(0, "x", uri=stored)
-    read = cs.printed_chunks([chunk])
     ruled = cs.fence_label(stored)
     digest = hashlib.sha256(stored.encode()).hexdigest()[:16]
-    assert ruled != stored and chunk.label == f"{ruled}.{digest}#0"
-    answer = f"See [{chunk.label}]."
-    assert cs.stored_citations(answer, [chunk.label], read) == (answer, [chunk.label], read)
-    assert cs.cited_chunks([chunk.label], read) == [(stored, 0)]
-    assert not cs.cites_what_was_read(f"{ruled}#0", read)
+    assert not cs.citable(stored) and chunk.label == f"{ruled}.{digest}#0"
+    read = cs.printed_chunks([chunk])
+    assert read == {}
+    answer = f"See [{chunk.label}] and [{ruled}#0]."
+    assert cs.ground_citations(answer, read) == ("See and.", [], [chunk.label, f"{ruled}#0"])
+    assert cs.cited_chunks([chunk.label, f"{ruled}#0"], read) == []
 
 
-def test_a_document_stored_at_the_form_the_label_rule_prints_for_another_is_cited_apart() -> None:
+def test_an_address_the_label_rule_prints_as_another_takes_none_of_its_citations() -> None:
     """`notes v2` cannot stand in a citation, and the label rule alone prints it as
     `notes_v2`, the address another document is stored at. `notes v2` prints with a
-    digest of its whole address, so the two reach the model under two labels and each
-    citation names its own document. Read alone, `notes v2` is not cited as
-    `[notes_v2#0]`: that citation names nothing the passes read. Fails when a citation
-    of the text of `notes v2` is served as `[notes_v2#0]`, the other document's address."""
+    digest of its whole address, so the two reach the model under two labels:
+    `[notes_v2#0]` names the document stored at `notes_v2`, and the citation of
+    `notes v2` is removed. Read alone, `notes v2` is not cited as `[notes_v2#0]`
+    either. Fails when a citation of the text of `notes v2` is served, or when the
+    document stored at `notes_v2` loses its citation to the other one."""
     blank, plain = _c(0, "a", uri="notes v2"), _c(0, "b", uri="notes_v2")
     assert blank.label != plain.label == "notes_v2#0"
     read = cs.printed_chunks([blank, plain])
+    assert read == {("notes_v2", 0): ("notes_v2", 0)}
     answer = f"One [{blank.label}], two [{plain.label}]."
     grounded, kept, removed = cs.ground_citations(answer, read)
-    assert (grounded, removed) == (answer, [])
+    assert (grounded, kept, removed) == ("One, two [notes_v2#0].", ["notes_v2#0"], [blank.label])
     served, cited, by_stored = cs.stored_citations(grounded, kept, read)
-    assert (served, cited) == (answer, [blank.label, "notes_v2#0"])
-    assert cs.cited_chunks(cited, by_stored) == [("notes v2", 0), ("notes_v2", 0)]
+    assert (served, cited) == (grounded, ["notes_v2#0"])
+    assert cs.cited_chunks(cited, by_stored) == [("notes_v2", 0)]
     alone = cs.printed_chunks([blank])
     assert cs.ground_citations("See [notes_v2#0].", alone) == ("See.", [], ["notes_v2#0"])
+
+
+@pytest.mark.parametrize(
+    ("stored", "kept_alone"),
+    [
+        ("notes v2", []),
+        ("wiki/Refunds?rev=3", ["wiki/Refunds?rev=3#0"]),
+        ("doc://" + "a" * 200, ["doc://" + "a" * 200 + "#0"]),
+    ],
+)
+def test_a_served_citation_names_the_stored_address_of_a_document_read(
+    stored: str, kept_alone: list[str]
+) -> None:
+    """The printed form of an address is text a document can be stored at, and such a
+    document prints as itself. Read beside the address it is the printed form of, the two
+    print alike and neither is cited. Read alone, each is cited by its own stored address
+    or not at all, so no served citation holds the stored address of a document the
+    passes did not read. Fails when a document's citation is served holding the address
+    of the document stored at its printed form."""
+    printed = cs.printed_source(stored)
+    assert printed != stored and cs.citable(printed) and cs.printed_source(printed) == printed
+    one, other = _c(0, "a", uri=stored), _c(0, "b", uri=printed)
+    answer, tag = f"See [{printed}#0].", f"{printed}#0"
+    both = cs.printed_chunks([one, other])
+    assert both == {} and cs.ground_citations(answer, both) == ("See.", [], [tag])
+    # The document stored at the printed form, read alone, is cited as its own.
+    alone = cs.printed_chunks([other])
+    grounded, kept, _ = cs.ground_citations(answer, alone)
+    assert cs.stored_citations(grounded, kept, alone)[:2] == (answer, [tag])
+    # The first document, read alone, is cited by its stored address or not at all.
+    alone = cs.printed_chunks([one])
+    grounded, kept, _ = cs.ground_citations(answer, alone)
+    served, cited, by_stored = cs.stored_citations(grounded, kept, alone)
+    assert cited == kept_alone
+    assert served == (f"See [{kept_alone[0]}]." if kept_alone else "See.")
+    assert cs.cited_chunks(cited, by_stored) == ([(stored, 0)] if kept_alone else [])
 
 
 def test_a_chunk_that_holds_no_printed_address_has_no_label() -> None:
@@ -828,15 +885,15 @@ async def test_an_answer_and_its_citations_name_a_document_by_its_address_as_sto
 
 
 @pytest.mark.asyncio
-async def test_an_answer_keeps_the_printed_form_of_an_address_that_holds_a_blank(
+async def test_an_answer_keeps_no_citation_of_an_address_that_holds_a_blank(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The whole op over a document whose address holds a blank, which would end a
-    citation's source: `answer` and `citations` keep the printed form, which is not
-    `notes_v2`, an address another document can be stored at, and `cited_chunks` names
-    the chunk by the address as stored. A citation of `notes_v2` is removed as naming
-    nothing read. Fails when the blank is written into the citation, when the cited
-    chunk is not found, or when the answer cites `notes_v2`."""
+    citation's source. The model reads it under a label that is not `notes_v2`, an
+    address another document can be stored at, and the answer keeps no citation of it:
+    the label's citation and one of `notes_v2` are removed and listed, and `citations`
+    and `cited_chunks` are empty. Fails when the answer serves a citation of the printed
+    form or of `notes_v2`, or when the blank is written into a citation."""
     import server.knowledge.app.synthesize as kh
     from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
 
@@ -847,9 +904,9 @@ async def test_an_answer_keeps_the_printed_form_of_an_address_that_holds_a_blank
     out = await kh.handle_knowledge_synthesize(
         KnowledgeSynthesizeInput(org="o", namespace="n", source_uris=["notes v2"], task="t")
     )
-    assert out.answer == f"Refunds take two weeks [{printed}#0]."
-    assert out.citations == [f"{printed}#0"] and out.unsupported_citations == ["notes_v2#0"]
-    assert [(c.source_uri, c.chunk_idx) for c in out.cited_chunks] == [("notes v2", 0)]
+    assert out.answer == "Refunds take two weeks."
+    assert out.citations == [] and out.cited_chunks == []
+    assert out.unsupported_citations == [f"{printed}#0", "notes_v2#0"]
 
 
 @pytest.mark.asyncio
@@ -917,7 +974,7 @@ async def test_an_address_is_printed_once_for_a_call_of_many_chunks(
 
     read: list[str] = []
     rule = cs.printed_source
-    blank = rule("notes v2")
+    printed = rule("notes=v2")
 
     def counted(source_uri: str) -> str:
         read.append(source_uri)
@@ -925,13 +982,14 @@ async def test_an_address_is_printed_once_for_a_call_of_many_chunks(
 
     monkeypatch.setattr(cs, "printed_source", counted)
     rows = [SimpleNamespace(chunk_idx=i, content="x" * 10, chunk_metadata="{}") for i in range(100)]
-    _patch_corpus(monkeypatch, rows, [f"Both [{blank}#0-99] and [doc://a#3, doc://a#4]."])
+    _patch_corpus(monkeypatch, rows, [f"Both [{printed}#0-99] and [doc://a#3, doc://a#4]."])
     out = await kh.handle_knowledge_synthesize(
         KnowledgeSynthesizeInput(
-            org="o", namespace="n", source_uris=["notes v2", "doc://a"], task="t", window_chars=2000
+            org="o", namespace="n", source_uris=["notes=v2", "doc://a"], task="t", window_chars=2000
         )
     )
     assert out.chunks_read == 200 and out.windows > 2
-    assert out.citations == [f"{blank}#0-99", "doc://a#3, doc://a#4"]
+    assert printed == "notes_v2"
+    assert out.citations == ["notes=v2#0-99", "doc://a#3, doc://a#4"]
     assert len(out.cited_chunks) == 102
-    assert sorted(read) == ["doc://a", "notes v2"]
+    assert sorted(read) == ["doc://a", "notes=v2"]

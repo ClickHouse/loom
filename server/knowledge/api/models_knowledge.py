@@ -1970,14 +1970,13 @@ class _CitedChunk(BaseModel):
 
 
 class KnowledgeSynthesizeOutput(AudienceEcho):
-    # The answer, citing a chunk as `[source#idx]` by its document's stored address
-    # (printed form when it holds a blank, `,`, `;`, `[` or `]`), the index after the last
-    # `#`, and the calculation as `[knowledge.query#1]`; empty when it abstained. An index
-    # can be a range, and `[guide#3#0]` cites chunk 0 of `guide#3`. The printed form is
-    # the one the model read: `_` for each character other than a letter, a digit or one
-    # of `_ . : / @ + -` and for a letter that renders blank, at most its first 173
-    # characters, then `.` and 16 hex characters of the SHA-256 of the whole address.
-    # `cited_chunks` names each chunk by its address as stored.
+    # The task's answer, citing a chunk as `[source#idx]` by its document's address as
+    # stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`;
+    # empty when it abstained. An index can be a range, and `[guide#3#0]` cites chunk 0 of
+    # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
+    # a blank, `,`, `;`, `[` or `]`, or a character a reader does not see (a control or
+    # format character, a variation selector, a letter that renders blank). `cited_chunks`
+    # names each chunk by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -1988,7 +1987,7 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # How many fold rounds merged the notes into the answer; 1 when they fit one call.
     reduce_rounds: int
     # Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or
-    # a list of them, each source as `answer` names it with the index or range after its
+    # a list of them, each source an address as stored with the index or range after its
     # last `#`, and `knowledge.query#1`. A window spanning documents is cited as a list,
     # and each citation names chunks the passes read or the calculation run.
     citations: list[str] = Field(default_factory=list)
@@ -1997,7 +1996,8 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
     # Citations the model wrote naming a chunk the passes did not read, an address that two
-    # of the documents read print alike, or a calculation not run; removed from `answer`.
+    # of the documents read print alike, an address that cannot stand in a citation, or a
+    # calculation not run; removed from `answer`.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False
