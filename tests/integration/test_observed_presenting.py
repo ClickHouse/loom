@@ -32,7 +32,6 @@ import pytest_asyncio
 
 from server.auth import consent
 from server.auth.jwt import mint_token
-from server.core import instances
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.knowledge.app import conformance, connected_accounts, mirror_readiness
 from server.knowledge.domain import observed
@@ -47,6 +46,7 @@ from tests.integration import _in_process
 from tests.integration._delegation import add_grant, add_namespace
 from tests.integration._eventually import eventually
 from tests.integration._resources import mirrored_sources_on, unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -233,11 +233,7 @@ async def test_an_add_before_the_fleet_mark_answers_rollout_incomplete(
     """One live process below the presenter migration holds every observed add back."""
     w = world
     _verdict(monkeypatch, "gdrive", NativePersonListing(True, "", True))
-
-    async def below_the_mark(ch: Any, migration: int) -> bool | None:
-        return migration < observed.OBSERVED_MIGRATION
-
-    monkeypatch.setattr(instances, "fleet_state", below_the_mark)
+    lowest_live(monkeypatch, observed.OBSERVED_MIGRATION - 1)
     refused = await _added(w)
     assert refused.status_code == 503, refused.text[:300]
     detail = _detail(refused)

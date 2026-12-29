@@ -2610,6 +2610,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.check", body, **options),
         )
 
+    async def source_consolidate(
+        self, body: _ops.KnowledgeSourceConsolidateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceConsolidateOutput:
+        """`knowledge.source.consolidate`."""
+        return cast(
+            "_ops.KnowledgeSourceConsolidateOutput",
+            await self._agent.call("knowledge.source.consolidate", body, **options),
+        )
+
     async def source_exclude(
         self, body: _ops.KnowledgeSourceExcludeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceExcludeOutput:

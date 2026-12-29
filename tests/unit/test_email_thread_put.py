@@ -19,7 +19,7 @@ import pydantic
 import pytest
 from loom import push_session
 
-from server.core import ch_params, instances, ttl_cache
+from server.core import ch_params
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.domain import relations
@@ -190,8 +190,6 @@ def heads(library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> dict[str, d
 def _open(world: ops._World) -> None:
     """Every live process reads mail sources and composes email threads."""
     world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
-    instances._fleet.clear()
-    ttl_cache.clear_all()  # the fleet answers a process keeps
 
 
 def _admitted(world: ops._World, *boxes: str) -> str:
@@ -509,7 +507,6 @@ def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothin
     world.assign()
     box = _Mail(monkeypatch, HELP)
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    ttl_cache.clear_all()
     claim = ops._claim()
     assert email_thread.PUT_FEATURE not in claim.server_features
     with pytest.raises(OverloadedError) as refused:

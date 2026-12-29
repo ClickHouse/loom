@@ -5403,17 +5403,17 @@ def test_a_rolling_turn_reads_the_gate_through_the_process_cache(
     monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 2)
     world.sources = [_source("aaa"), _source("bbb")]
     world.files = [_file("doc1", DOCS, REV1)]
-    reads: list[int] = []
+    reads: list[Any] = []
 
-    async def _fleet_state(_ch: Any, migration: int) -> bool:
-        reads.append(migration)
-        return True
+    async def _fleet_schema_version(ch: Any) -> int:
+        reads.append(ch)
+        return source_sync.GDRIVE_ROLLING_MIGRATION
 
     monkeypatch.setattr(source_sync.instances, "fleet_at_cached", _FLEET_AT_CACHED)
-    monkeypatch.setattr(source_sync.instances, "fleet_state", _fleet_state)
+    monkeypatch.setattr(source_sync.instances, "fleet_schema_version", _fleet_schema_version)
     monkeypatch.setattr(source_sync.instances, "get_client", lambda: None)
     asyncio.run(source_sync.run_sync())
-    assert reads == [source_sync.GDRIVE_ROLLING_MIGRATION]
+    assert len(reads) == 1
     assert _detail(world, "aaa")["rolling_since"] and _detail(world, "bbb")["rolling_since"]
 
 

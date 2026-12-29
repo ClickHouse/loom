@@ -8,7 +8,8 @@ the read class's deadline; a batch in flight at a read holds back only the keys 
 holds; the statistics leave out what a reader of the namespace may not see; and the lexical
 leg, planned from the cell's term statistics, reads a bounded range of a term at any number
 of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
-its best rows."""
+its best rows. A retried delta adds no second row of an hour to `term_changes` either, on any
+server profile."""
 
 from __future__ import annotations
 
@@ -31,8 +32,19 @@ from server.knowledge.store import content_postings as store
 from server.settings import settings
 from server.workers import leader, pass_context
 from tests.integration import _content_documents as documents
-from tests.integration._content_shards import Shards, own_shards, refresh_term_stats
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._content_shards import (
+    Shards,
+    own_shards,
+    refresh_term_stats,
+    term_changes,
+    term_changes_unmerged,
+)
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    ch_client_from_env,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -84,17 +96,27 @@ async def _quiet() -> None:
     await asyncio.sleep(2 * _SETTLE_S)
 
 
-async def test_a_retried_delta_adds_nothing(shards: Shards) -> None:
+async def test_a_retried_delta_adds_nothing(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry adds nothing to `term_df`, and no second `term_changes` row of an hour, even
+    at a `compatibility` level whose default for the view's deduplication is 0."""
     c, ns = await _namespace(shards.pooled[0], "tp-retry")
-    rows = await documents.write(c, ns, "doc", ["alpha beta beta", "gamma alpha"])
-    want = documents.expected((rows, True))
-    assert await documents.term_df(c, ns) == want
-    key = documents.doc_key("doc")
-    added = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
-    await store.insert_term_counts(
-        c, added, postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
-    )
-    assert await documents.term_df(c, ns) == want
+    async with term_changes_unmerged(c):
+        rows = await documents.write(c, ns, "doc", ["alpha beta beta", "gamma alpha"])
+        want = documents.expected((rows, True))
+        assert await documents.term_df(c, ns) == want
+        key = documents.doc_key("doc")
+        added = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+        token = postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
+        await store.insert_term_counts(c, added, token)
+        assert await documents.term_df(c, ns) == want
+        with monkeypatch.context() as m:
+            add_insert_settings(c, m, {"compatibility": LEVEL_WITH_THE_VIEW_SETTING_OFF})
+            await store.insert_term_counts(c, added, token)
+        assert await documents.term_df(c, ns) == want
+        terms = {r.term for r in added}
+        assert await term_changes(c, ns.org_id, ns.ns_id) == {(t, 1) for t in terms}
     await documents.end(c, ns, "doc", rows)
     ended = postings.term_counts(rows, chunk_sign=-1, posting_sign=-1)
     await store.insert_term_counts(

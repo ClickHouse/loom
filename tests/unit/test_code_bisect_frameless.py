@@ -150,7 +150,7 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(binding, "authorized_tracker_namespace", _authorized)
 
-    async def _no_candidate(org, tracker_ns, number, *, repo=None):
+    async def _no_candidate(source, org, tracker_ns, number, *, repo=None):
         return None
 
     monkeypatch.setattr(h.lk, "fix_candidate", _no_candidate)
