@@ -255,7 +255,7 @@ def suggest(
         if (opening["start_line"], opening["end_line"]) != (shown.start, shown.end):
             return ()
         verified = _verified(comparison.paths, docs, texts, openings)
-        return file_registration_lines.suggest(sources, context, comparison, verified)
+        return file_registration_lines.suggest(sources, query, comparison, verified)
     matches = request.matches
     if not matches:
         return ()

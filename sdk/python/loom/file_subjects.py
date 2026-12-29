@@ -557,6 +557,9 @@ def named_import(
     tree: ast.Module, caller: str, target: str, name: str, sources: Collection[str]
 ) -> bool:
     """Check a direct, unaliased import against possible source roots."""
+    # A package at the same path wins over its sibling .py file.
+    if target[:-3] + "/__init__.py" in sources:
+        return False
     module = target[:-3].replace("/", ".")
     package = caller[:-3].replace("/", ".").rpartition(".")[0]
     for node in tree.body:

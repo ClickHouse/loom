@@ -49,7 +49,9 @@ def plan(sources: SourceCatalog, query: str, preview: dict[str, str]) -> Compari
         return None
     # When the registration is visible, the graph must identify its reader.
     if owner.path in preview:
-        if not declarations._supported(sources, owner):
+        if preview[owner.path] != owner.qualified.replace("::", ".") or not declarations._supported(
+            sources, owner
+        ):
             return None
         facts = declarations._keys(sources, owner)
         if not facts:
@@ -77,7 +79,7 @@ def plan(sources: SourceCatalog, query: str, preview: dict[str, str]) -> Compari
 _Result = tuple[tuple[str, tuple[int, ...]], ...]
 
 
-def _setter(fn: ast.FunctionDef, key: str, report: set[str]) -> tuple[str, tuple[int, ...]] | None:
+def _setter(fn: ast.FunctionDef, key: str, query: str) -> tuple[str, tuple[int, ...]] | None:
     # Restrict registration to a direct return of the key and an unchanged option.
     body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
     if (
@@ -92,6 +94,9 @@ def _setter(fn: ast.FunctionDef, key: str, report: set[str]) -> tuple[str, tuple
     bound = _bindings(fn)
     if mentions != 1 or bound[key] or any(kw.arg is None for kw in call.keywords):
         return None
+    context, _, question = query.rpartition(". ")
+    report = set(_parts(context))
+    request = set(_parts(question))
     defaults = {
         p.arg: p.lineno
         for p, v in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True)
@@ -109,7 +114,13 @@ def _setter(fn: ast.FunctionDef, key: str, report: set[str]) -> tuple[str, tuple
         and kw.value.id == k
         and kw.lineno == kw.value.end_lineno
     ]
-    return options[0] if len(options) == 1 else None
+    if len(options) != 1:
+        return None
+    # A symptom cannot override a question about a different option.
+    name = options[0][0]
+    if any(p.arg != name and not request.isdisjoint(_parts(p.arg)) for p in fn.args.kwonlyargs):
+        return None
+    return options[0]
 
 
 def _lookup(value: ast.expr, key: str) -> bool:
@@ -153,6 +164,8 @@ def _checks(
             if not isinstance(stmt, ast.If):
                 continue
             tests = stmt.test.values if isinstance(stmt.test, ast.BoolOp) else [stmt.test]
+            if any(isinstance(v, ast.Constant) for v in tests[:-1]):
+                continue
             for node in tests:
                 if (
                     isinstance(node, ast.Subscript)
@@ -165,11 +178,36 @@ def _checks(
                     yield (fn.lineno, stmt.lineno)
 
 
+def _readers(tree: ast.Module, comparison: Comparison) -> Iterator[ast.FunctionDef]:
+    names = _bindings(tree, namespace_only=True)
+    visible = comparison.reader
+    scopes: list[ast.Module | ast.ClassDef] = [
+        tree,
+        *(node for node in tree.body if isinstance(node, ast.ClassDef) and names[node.name] == 1),
+    ]
+    for scope in scopes:
+        bound = names if scope is tree else _bindings(scope, namespace_only=True)
+        for method in scope.body:
+            if not isinstance(method, ast.FunctionDef) or bound[method.name] != 1:
+                continue
+            if visible and (method.name, method.lineno, method.end_lineno) != (
+                visible.name,
+                visible.start,
+                visible.end,
+            ):
+                continue
+            if any(
+                method.lineno <= span.start_line <= (method.end_lineno or 0)
+                for span in comparison.spans
+            ):
+                yield method
+
+
 def _find(
     sources: SourceCatalog,
     comparison: Comparison,
     checked: Mapping[str, str],
-    report: set[str],
+    query: str,
 ) -> _Result:
     origin, reader = comparison.origin, comparison.paths[1]
     a, b = ast.parse(checked[origin.path]), ast.parse(checked[reader])
@@ -191,28 +229,13 @@ def _find(
         names = _bindings(tree, namespace_only=True)
         if names[key] != 1 or names["*"] or tree is a and names[fn.name] != 1:
             return ()
-    found = _setter(fn, key, report)
+    found = _setter(fn, key, query)
     if not found:
         return ()
     option, lines = found
-    scopes: list[ast.Module | ast.ClassDef] = [
-        b,
-        *(n for n in b.body if isinstance(n, ast.ClassDef)),
-    ]
     uses = [
         hit
-        for scope in scopes
-        for method in scope.body
-        if isinstance(method, ast.FunctionDef)
-        and any(
-            method.lineno <= span.start_line <= (method.end_lineno or 0)
-            for span in comparison.spans
-        )
-        and (
-            comparison.reader is None
-            or (method.name, method.lineno, method.end_lineno)
-            == (comparison.reader.name, comparison.reader.start, comparison.reader.end)
-        )
+        for method in _readers(b, comparison)
         for hit in _checks(method, key, option, comparison.spans)
     ]
     if len(uses) != 1:
@@ -224,7 +247,7 @@ def _find(
 
 def suggest(
     sources: SourceCatalog,
-    context: str,
+    query: str,
     comparison: Comparison,
     checked: Mapping[str, str],
 ) -> _Result:
@@ -235,7 +258,7 @@ def suggest(
     ):
         return ()
     try:
-        result = _find(sources, comparison, checked, set(_parts(context)))
+        result = _find(sources, comparison, checked, query)
     except (ValueError, SyntaxError, OverflowError, RecursionError):
         return ()
     for path, numbers in result:

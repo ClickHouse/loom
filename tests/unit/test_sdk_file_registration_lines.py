@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -98,6 +99,8 @@ async def test_registered_default_compares_a_guard_without_claiming_a_call() -> 
         (_OPTIONS, "skip_expired=skip_expired", "skip_expired=skip_expired, **overrides"),
         (_OPTIONS, "register(", "register(  #" + "é" * 64),
         (_RUN, ".options", "other"),
+        (_RUN, "return after - before", "return after - before\nship = ready"),
+        (_RUN, "if cart.expired", "if False"),
         (_RUN, "for fn", "SHIP_ORDER = 3\n    for fn"),
         (_RUN, "options['skip_expired']", "other['skip_expired']"),
         (_RUN, "options['skip_expired']", "options['skip_pending']"),
@@ -138,19 +141,26 @@ async def test_stale_declarations_sources_and_openings_are_rejected() -> None:
     for path in _FILES:
         files = _FILES | {path: _FILES[path] + "# changed\n"}
         assert not choice.candidate_lines(_QUERY, sources=local, texts=files, expected_commit=_REV)
+    wrong = await _choice(_QUERY, _FILES, symbol="lib.options::other")
+    assert not wrong.candidate_lines(_QUERY, sources=local, texts=_FILES, expected_commit=_REV)
     stale = await _choice(_QUERY, _FILES, body="2\tdef other(opts):\n")
     assert not stale.candidate_lines(_QUERY, sources=local, texts=_FILES, expected_commit=_REV)
 
 
 @pytest.mark.parametrize(
-    ("lookup", "expected"),
-    [("get(SHIP_ORDER, ())", True), ("get(SHIP_ORDER, other)", False), ("get(IGNORE, ())", False)],
+    ("lookup", "expected", "tail"),
+    [
+        ("get(SHIP_ORDER, ())", True, ""),
+        ("get(SHIP_ORDER, ())", False, "ship = ready\n"),
+        ("get(SHIP_ORDER, other)", False, ""),
+        ("get(IGNORE, ())", False, ""),
+    ],
 )
 async def test_the_only_visible_reader_must_consume_the_imported_key(
-    lookup: str, expected: bool
+    lookup: str, expected: bool, tail: str
 ) -> None:
     text = _GET.replace("store[SHIP_ORDER]", "store." + lookup)
-    files = _FILES | {_RUN: text}
+    files = _FILES | {_RUN: text + tail}
     lines = text.splitlines()
     args = dict(
         path=_RUN,
@@ -181,3 +191,58 @@ async def test_another_declarations_opening_cannot_speak_for_the_visible_reader(
         body="".join(f"{i}\t{lines[i - 1]}\n" for i in (3, 4, 5)),
     )
     assert not choice.candidate_lines(_QUERY, sources=local, texts=files, expected_commit=_REV)
+
+
+async def test_visible_reader_cannot_choose_between_a_module_and_a_package() -> None:
+    text = _GET.replace("store[SHIP_ORDER]", "store.get(SHIP_ORDER, ())")
+    files = _FILES | {_RUN: text, "lib/options/__init__.py": "SHIP_ORDER = 'other'\n"}
+    lines = text.splitlines()
+    choice = await _choice(
+        _QUERY,
+        files,
+        path=_RUN,
+        start_line=9,
+        end_line=16,
+        symbol="lib.work::ship",
+        body="".join(f"{i}\t{lines[i - 1]}\n" for i in (9, 10, 11)),
+    )
+    local = _catalog(files, ()).with_sources(files, expected_commit=_REV)
+    assert local
+    assert not choice.candidate_lines(_QUERY, sources=local, texts=files, expected_commit=_REV)
+
+
+async def test_an_explicit_request_for_a_different_parameter_wins_over_the_symptom() -> None:
+    query = _QUERY.replace("decorator register", "decorator register for strict mode")
+    text = _SET.replace("skip_expired=True", "strict=False, skip_expired=True").replace(
+        "skip_expired=skip_expired", "strict=strict, skip_expired=skip_expired"
+    )
+    files = _FILES | {_OPTIONS: text}
+    local = _catalog(files, ()).with_sources(files, expected_commit=_REV)
+    assert local
+    choice = await _choice(query, files)
+    assert not choice.candidate_lines(query, sources=local, texts=files, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("shadow", ["", "    ship = None\n", "Dispatcher = None\n"])
+async def test_reader_and_its_class_must_be_unambiguous(shadow: str) -> None:
+    body = _GET[_GET.index("def ship") :].replace("def ship(", "def ship(self, ")
+    text = (
+        "from .options import SHIP_ORDER\nclass Dispatcher:\n"
+        + textwrap.indent(body, "    ")
+        + shadow
+    )
+    files = _FILES | {_RUN: text}
+    local = _catalog(files, ()).with_sources(files, expected_commit=_REV)
+    assert local
+    src = text.splitlines()
+    choice = await _choice(
+        _QUERY,
+        files,
+        path=_RUN,
+        start_line=3,
+        end_line=10,
+        symbol="lib.work::Dispatcher::ship",
+        body="".join(f"{i}\t{src[i - 1]}\n" for i in (3, 4, 5)),
+    )
+    lines = choice.candidate_lines(_QUERY, sources=local, texts=files, expected_commit=_REV)
+    assert bool(lines) == (not shadow)
