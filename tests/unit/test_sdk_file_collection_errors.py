@@ -340,7 +340,7 @@ def test_optional_reader_parser_failure(
     _check(_QUERY, ())
 
 
-@pytest.mark.parametrize("style", ["free", "split", "parse", "global"])
+@pytest.mark.parametrize("style", ["free", "split", "parse", "global", "wrapped", "both"])
 def test_competing_conversions_without_a_direct_split_method(style: str) -> None:
     other = _READ.replace("Levels", "Volumes")
     if style == "free":
@@ -350,6 +350,16 @@ def test_competing_conversions_without_a_direct_split_method(style: str) -> None
     elif style == "split":
         other = other.replace('strings.Split(input, ",")', "parts(input)")
         other += '\nfunc parts(input string) []string { return strings.Split(input, ",") }\n'
+    elif style in ("wrapped", "both"):
+        other = other.replace("strconv.ParseUint(token, 10, 8)", "parseNumber(token)")
+        other += (
+            "\nfunc parseNumber(s string) (uint64,error) { return strconv.ParseUint(s,10,8) }\n"
+        )
+        if style == "both":
+            other = other.replace("uint8", "byte").replace(
+                'strings.Split(input, ",")', "parts(input)"
+            )
+            other += '\nfunc parts(s string) []string { return strings.Split(s, ",") }\n'
     elif style == "parse":
         other = other.replace(
             "number, problem := strconv.ParseUint",
@@ -364,7 +374,7 @@ def test_competing_conversions_without_a_direct_split_method(style: str) -> None
         catalog.defer_sources(lambda *_: texts, expected_commit=_REV),
     ):
         assert local
-        for subject in ("volumes", "samples"):
+        for subject in ("volumes", "samples", "values"):
             assert not local.shortlist(_QUERY.replace("levels", subject), expected_commit=_REV)
 
 

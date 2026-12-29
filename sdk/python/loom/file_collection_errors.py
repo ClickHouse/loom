@@ -220,7 +220,8 @@ def _site(decls: Mapping[str, _Decl], method: _Decl) -> tuple[str, str] | None:
 
 def _widths(node: Node) -> set[str]:
     """Count possible writers before checking source spans or resolving the receiver."""
-    if "Parse" not in _text(node):
+    text = _text(node)
+    if "Parse" not in text and "for" not in text:
         return set()
     result: set[str] = set()
     # Distinguish collection writers from single-element and read-only converters.
@@ -231,6 +232,20 @@ def _widths(node: Node) -> set[str]:
             for write in _nodes(node, "assignment_statement")
         )
     )
+    # A writer can delegate splitting or parsing. Its temporary slice can still
+    # compete when the input is a single string.
+    if writer and any(
+        _child(param, "type") == "string"
+        for param in _items(node.child_by_field_name("parameters"))
+    ):
+        for part in _nodes(node, "slice_type"):
+            for typ in _items(part):
+                elem = _text(typ)
+                kind = {"byte": "uint8", "rune": "int32"}.get(elem, elem)
+                if kind in _TYPES:
+                    result.add(kind)
+    if "Parse" not in text:
+        return result
     for name in _nodes(node, "field_identifier", "identifier"):
         parser = _text(name)
         if parser not in ("ParseInt", "ParseUint"):
