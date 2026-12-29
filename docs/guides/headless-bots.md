@@ -1058,8 +1058,13 @@ writes cost after an admitted read: each write of its run within
 kept in the person's own scope, unless a platform admin registered the bot with
 `--isolates-contexts`, which counts only the reads of the write's own context. A binding the source does not hold needs the printed hash: 409
 `preview_required` without one, `preview_changed` when the source or the bindings changed
-since. This release stores and previews bindings; a read under a team's audience still
-serves no per-item item ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+since. Once stored, the bot's requests under `group:<team>` read an item only when every
+binding of that bot and team holds and the item's list admits every member, the
+accountable person and the person the bot acts for
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+To see why one item is not served, run Explain access with the bot as `sa:<bot>` and the
+audience `group:<team>`: `loom call knowledge.access.explain --namespace <ns> item=<address>
+principal=sa:<bot> audience=group:<team>`.
 
 ## 6. When the bot is quiet
 
