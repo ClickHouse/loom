@@ -674,10 +674,8 @@ def _step(
 
 
 def _copy_suffix(src: KnowledgeSource) -> str:
-    """The end of the address of each of the source's copies: in a mirror its id's
-    (`mirror_uri_suffix`), by which a mirror's copies are their source's, so the edges
-    citing those of another source of its name, an earlier one removed, stay that
-    source's; none in its namespace."""
+    """The end of every copy address of `src`: in a mirror `#<id>` (`mirror_uri_suffix`),
+    since there a copy is its source's by id, never by name; '' in its namespace."""
     return mirror_uri_suffix(src.source_id) if src.access in MIRROR_ACCESS else ""
 
 

@@ -554,8 +554,8 @@ async def mark_source(
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
-    whose address ends in `uri_suffix` (in a mirror, the source's id: there a document is
-    its source's by that id, never by its name), that carry no privacy cause yet, that
+    whose address ends in `uri_suffix` (in a mirror, the source's `#<id>`: there a document
+    is its source's by that id, never by its name), that carry no privacy cause yet, that
     are `due` when it is given, and whose address `held` does not cover: every such edge
     past the keyset position `after`, a page of `MARK_PAGE` at a time until a page is
     written short or `stop` answers true between two pages, or with `uris` those of these

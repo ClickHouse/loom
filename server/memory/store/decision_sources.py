@@ -313,7 +313,7 @@ async def edges_of_source(
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """The extractor's edges in `namespace` citing `source_name`'s documents of the same
-    namespace whose address ends in `uri_suffix` (a mirrored source's id, by which a
+    namespace whose address ends in `uri_suffix` (a mirrored source's `#<id>`, by which a
     mirror's documents are its own), any state but `deleted`, in (memory_key, source_uri)
     order past `after`, at most `limit`: one keyset page over the table's sort-key
     prefix."""

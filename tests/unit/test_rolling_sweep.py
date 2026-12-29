@@ -36,7 +36,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import rolling
-from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.legal_holds import HeldSet, Hold, HoldsUnreadable, Target, held_set_in
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -406,7 +406,7 @@ def _edge(key: str, uri: str = "https://example.com/a", **over: Any) -> LineageE
     return LineageEdge(**base)
 
 
-MIRROR = "docs-mirror"
+MIRROR = "acl-0123456789abcdef01234567"  # the namespace's mirror (`naming.is_mirror_name`)
 
 
 def _mirrored() -> KnowledgeSource:
@@ -424,6 +424,29 @@ def _in_mirror(key: str, uri: str, **over: Any) -> LineageEdge:
     """An edge of a per-item decision: the decision and the copy it cites in the mirror."""
     edge = _edge(key, uri, doc_namespace=MIRROR, **over)
     return replace(edge, key=(MIRROR, *edge.key[1:]))
+
+
+def _held_in_mirror(*targets: tuple[str, str]) -> HeldSet:
+    """What one active hold of the namespace naming `targets` (kind, value) covers in its
+    mirror, as the sweep reads it there (`legal_holds.held_set_in`)."""
+    at = NOW - timedelta(days=1)
+    hold = Hold(
+        org="acme",
+        namespace="docs",
+        hold_no=1,
+        state="active",
+        reason="litigation",
+        targets=tuple(Target(kind, value) for kind, value in targets),
+        placed_by="ada",
+        placed_at=at,
+        updated_by="ada",
+        updated_at=at,
+        released_by="",
+        released_at=None,
+        erased_at=None,
+        version=1,
+    )
+    return held_set_in(MIRROR, [hold])
 
 
 @pytest.fixture
@@ -774,35 +797,29 @@ async def test_holds_read_for_the_mirror_keep_a_mirrored_sources_decisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a hold on a mirrored source, read through its mirror, lets the step stamp
-    a decision there, or when an address the holds read for the mirror cover is stamped,
-    or once released is not."""
+    a decision there, or once released is not let go of; or when a document hold, which
+    names an address of the namespace and keeps no copy in the mirror, keeps the decisions
+    citing the mirror's copy of that item past the window."""
     src = _mirrored()
     world = World(monkeypatch, src)
     _mirror_state(world, src)[rolling.SINCE_KEY] = (NOW - FORCED_SWEEP_EVERY).isoformat()
-    free_uri = mirror_uri("https://example.com/a", src.source_id)
-    held_uri = mirror_uri("https://example.com/held", src.source_id)
-    world.edges = [_in_mirror("decision:a", free_uri), _in_mirror("decision:b", held_uri)]
-    world.held_in = {MIRROR: HeldSet({src.name: (1,)}, {})}
+    item = "https://example.com/held"
+    world.edges = [
+        _in_mirror("decision:a", mirror_uri("https://example.com/a", src.source_id)),
+        _in_mirror("decision:b", mirror_uri(item, src.source_id)),
+    ]
+    world.held_in = {MIRROR: _held_in_mirror(("source", src.name))}
     await world.sweep()
     # A hold on the source reads nothing, the heartbeats included.
     assert world.calls["edges_of_source"] == world.calls["read_below"] == []
     assert _mirror_state(world, src).get(rolling.DECISIONS_DONE_KEY) is not True
-    world.held_in = {MIRROR: HeldSet({}, {held_uri: (2,)})}
+    # Released, with a hold on the item's address in the namespace in its place.
+    world.held_in = {MIRROR: _held_in_mirror(("document", item))}
     world.now += rolling_sweep.SWEEP_EVERY
     tally = await world.sweep()
-    assert _stamped(world) == ["decision:a"] and tally.decisions_held == 1
+    assert _stamped(world) == ["decision:a", "decision:b"] and tally.decisions_held == 0
     state = _mirror_state(world, src)
-    assert state[rolling.DECISIONS_HELD_KEY] == [held_uri]
-    assert state[rolling.DECISIONS_DONE_KEY] is False
-    # Released: the next sweep reads that address alone, in the mirror.
-    world.held_in = {MIRROR: HeldSet({}, {})}
-    world.now += rolling_sweep.SWEEP_EVERY
-    world.calls.clear()
-    await world.sweep()
-    assert world.calls["edges_of_source"] == []
-    assert world.calls["edges_of_documents"] == [[held_uri]]
-    assert _stamped(world) == ["decision:b"]
-    assert _mirror_state(world, src)[rolling.DECISIONS_DONE_KEY] is True
+    assert state[rolling.DECISIONS_HELD_KEY] == [] and state[rolling.DECISIONS_DONE_KEY] is True
     assert world.failures == []
 
 

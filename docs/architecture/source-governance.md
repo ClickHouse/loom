@@ -386,10 +386,11 @@ state and keeper unchanged ([decision lineage](decision-lineage.md)), each once 
 revision it cites is due: 30 hours before the copy's expire age (`decision_due`: the
 decision cascade's forced sweep, the purge's bound and one sweep, with an hour to spare
 for a stamp put off while a mining turn holds the lease), so the cascade has deleted the
-decision and its vectors before the window ends. An edge whose revision no range holds was mined before mining was
-turned on, or its range was dropped once due, so it is stamped at once; a decision a later
-mining moved to a fresher copy's revision is not. An edge the decision cascade's backfill
-wrote cites revision 0, since the extractor's write left it out. One first written since
+decision and its vectors before the window ends. An edge whose revision no range holds
+was mined before mining was turned on, or its range was dropped once due, so it is
+stamped at once; a decision a later mining moved to a fresher copy's revision is not. An
+edge the decision cascade's backfill wrote cites revision 0, since the extractor's write
+left it out. One first written since
 mining was turned on for the source comes due with the earliest range its address holds,
 since its decision was mined from a recorded copy no older, and at once at an address that
 holds none. One written before then, or while mining is off, is stamped at once, whatever
@@ -448,8 +449,10 @@ source's name whose address ends in its id: another source of that name, an earl
 removed included, keeps its decisions. The edges in the namespace that cite the name are
 another source's, and the step leaves them. The holds read for the mirror are its
 namespace's source targets, so a hold on the source defers the step there as in the
-namespace. The cascade then purges each stamped decision in the mirror under the terms
-cause, as it does in the namespace.
+namespace. A document hold names an address of the namespace, so it reaches neither the
+mirror's copy of that item nor the decisions citing the copy: both go at the window's
+end. The cascade then purges each stamped decision in the mirror under the terms cause,
+as it does in the namespace.
 
 Until no process of a build that keeps a decision under the terms may still write (rule
 1049), the step stamps every edge once a window (`rolling_decisions_done`): an older
