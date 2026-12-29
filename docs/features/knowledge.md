@@ -6483,9 +6483,9 @@ the worker's failure streak only as part of an outage of most orgs:
   `sync: failed for most sources in 3 of 4 orgs (most often failed)`. A pass of the
   `decision_mining` worker is judged the same way from the documents it tried, under
   the leg `mining`.
-- The sync turns serve the orgs with a source the pass syncs, and the mining leg the
-  orgs with a source the `decision_mining` worker's pass mined, each with those it ran
-  for. An org a leg had nothing to do for, or that the pass bound left for the next
+- The sync turns serve the orgs with a source the pass syncs, and the mining leg serves
+  the orgs with a source the `decision_mining` worker's pass mined, each with those it
+  ran for. An org a leg had nothing to do for, or that the pass bound left for the next
   pass, has not failed.
 - The retirement serves only the orgs whose removed sources it retired: nothing a
   tenant does fails a retirement, which deletes Loom's own copies with no credential, so
