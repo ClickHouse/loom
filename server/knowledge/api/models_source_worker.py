@@ -1097,6 +1097,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "source writes a thread only when its access list hashes to its mailbox's latest "
         "complete report; a mailbox the list leaves out reads as not complete. None reports "
         "nothing.",
+        fail_fast=True,
     )
     total_estimate: int | None = Field(
         None,

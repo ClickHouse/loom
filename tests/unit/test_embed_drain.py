@@ -48,7 +48,7 @@ from server.knowledge.store.content_vectors import unembedded_metric
 from server.knowledge.store.embed_queue import Cursor, VersionKey
 from server.llm import customer
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, registry
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
@@ -1139,3 +1139,41 @@ async def test_a_shard_another_process_drains_is_passed_over(
 
     monkeypatch.setattr(leases, "cluster_lease", busy)
     assert (await embed_drain.drain([1])).batches == 0 and len(world.queue) == 1
+
+
+async def test_a_shards_lease_lives_as_long_as_its_setting_says(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[tuple[str, float]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[object]:
+        held.append((name, ttl_s))
+        yield object()
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 17)
+    await embed_drain.drain([1])
+    assert held == [(f"{embed_drain.LEASE}:1", 17)]
+
+
+@pytest.mark.parametrize(("seconds", "reads"), [(3600.0, 1), (1e-9, 2)])
+async def test_an_orgs_spend_is_read_again_once_its_read_is_too_old(
+    world: _World, monkeypatch: pytest.MonkeyPatch, seconds: float, reads: int
+) -> None:
+    monkeypatch.setattr(settings, "content_embed_budget_read_seconds", seconds)
+    world.place(ACME, "team", 11, SERVING)
+    embed_controls.set_controls("acme", embed_controls.Controls(daily_tokens=1000))
+    assert not await embed_drain.budget_spent("acme")
+    assert not await embed_drain.budget_spent("acme")
+    assert world.places == ["acme"] * reads
+
+
+def test_the_worker_runs_at_its_interval_for_at_most_its_pass_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_embed_drain_interval_seconds", 7)
+    monkeypatch.setattr(settings, "content_embed_drain_pass_seconds", 90)
+    [row] = [w for w in registry._WORKERS if w.name == "content_embed_drain"]
+    spec = registry._spec_for(row)
+    assert (spec.interval_seconds, spec.max_pass_seconds) == (7, 90)
