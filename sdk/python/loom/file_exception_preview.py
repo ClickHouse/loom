@@ -48,8 +48,9 @@ def _trace(request: Assessment) -> _Trace | None:
     if not parts or not field.islower() or access not in parts[0]:
         return None
     report, first, second = parts
-    operation = re.search(
-        r"\b([a-z]+) (?:wraps?|surrounds?|encloses?) (?:the |an? )?([a-z]+) "
+    operation = re.fullmatch(
+        r"(?:where|how) does (?:the |an? |our |my )?(?:(?:sync|synchronous) )?([a-z]+)"
+        r" (?:wraps?|surrounds?|encloses?) (?:the |an? )?([a-z]+) "
         r"(?:call|operation|invocation)$",
         first,
         re.I,
@@ -57,8 +58,9 @@ def _trace(request: Assessment) -> _Trace | None:
     if (
         not operation
         or not re.search(r"\braise[sd]? " + re.escape(name) + r"\b", report)
-        or not re.search(
-            rf"\b(?:(?:exception|error) (?:is |gets? )?(?:updated|populated|modified|enriched)"
+        or not re.fullmatch(
+            r"(?:where|how|when) (?:is|does) (?:the |an? )?"
+            r"(?:(?:exception|error) (?:is |gets? )?(?:updated|populated|modified|enriched)"
             rf"|{re.escape(field)} (?:is )?(?:set|attached|assigned|added) to "
             r"(?:the )?(?:exception|error))"
             r"(?: (?:before|when|as) (?:it )?(?:escapes|propagates|is re-?raised))?$",
@@ -200,6 +202,29 @@ def _writes(handler: ast.ExceptHandler, trace: _Trace) -> bool:
     return False
 
 
+def _ready(fn: ast.FunctionDef, stop: ast.With, receiver: str, field: str) -> bool:
+    """Require a bound receiver and a path that can still pass a value."""
+    ready = any(arg.arg == receiver for arg in fn.args.args[1:])
+    for step in _body(fn):
+        if step is stop:
+            return ready
+        match step:
+            case ast.Assign(targets=[ast.Name(id=name)]):
+                ready |= name == receiver
+            case ast.If(test=test, body=[ast.Raise()], orelse=[]):
+                # A guard on an attribute can reject a bad value. A direct test
+                # of the parameter can leave only None for the handler.
+                receivers = {n.value for n in ast.walk(test) if isinstance(n, ast.Attribute)}
+                if any(
+                    isinstance(n, ast.Name) and n.id == field and n not in receivers
+                    for n in ast.walk(test)
+                ):
+                    return False
+            case _:
+                return False
+    return False
+
+
 def _wrapped(tree: ast.Module, trace: _Trace, paths: tuple[str, ...]) -> bool:
     row, target = trace.edge.caller, trace.edge.target
     managed = _member(tree, trace.caller, row)
@@ -240,7 +265,9 @@ def _wrapped(tree: ast.Module, trace: _Trace, paths: tuple[str, ...]) -> bool:
                         args=[ast.Name(id=arg)],
                         keywords=[],
                     ):
-                        return obj == receiver and arg == field
+                        return (
+                            obj == receiver and arg == field and _ready(fn, stmt, receiver, field)
+                        )
     return False
 
 

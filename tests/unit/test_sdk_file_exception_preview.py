@@ -108,6 +108,8 @@ async def test_only_an_open_preview_with_source_can_suggest_the_wrapper(query: s
         ("exception updated", "exception setup"),
         ("worker wrap the printer", "printer wrap the worker"),
         ("worker", "asynchronous worker"),
+        ("worker", "background worker"),
+        ("the exception", "a different exception"),
         ("worker", "worker in one file"),
         ("call and", "call without imports and"),
         ("call and", "call in tests and"),
@@ -126,6 +128,23 @@ async def test_different_action_or_scope_is_not_a_wrapper(part: str, replacement
     ("path", "old", "new"),
     [
         (_WORK, ".failures", ".other"),
+        (
+            _WORK,
+            "with mark_failure",
+            "if parcel is not None:\n            return self.submit(parcel)\n        with mark_failure",
+        ),
+        (
+            _WORK,
+            "with mark_failure",
+            "if parcel:\n            raise ValueError()\n        with mark_failure",
+        ),
+        (
+            _WORK,
+            "printer = self.device()\n"
+            "        with mark_failure(parcel=parcel):\n            status = printer.write(parcel)",
+            "with mark_failure(parcel=parcel):\n            status = printer.write(parcel)\n"
+            "        printer = self.device()",
+        ),
         (_WORK, "with mark_failure", "mark_failure = other\n        with mark_failure"),
         (_WORK, "(parcel=parcel)", "(parcel=other)"),
         (_WORK, "printer.write(parcel)", "printer.write(item)"),
@@ -177,3 +196,25 @@ async def test_supplied_text_must_match_the_preview_and_digest() -> None:
         assert not bad.inspect_preview(
             _QUESTION, sources=index, texts=_FILES, expected_commit=_REV
         )[0]
+
+
+async def test_a_modifier_cannot_be_dropped_to_pick_a_different_caller() -> None:
+    files = {**_FILES, "lib/backup.py": _TRY.replace("class Worker", "class BackgroundWorker")}
+    local = _source(files, (*_LINKS, (2, 1, 1, 2)))
+    q = _QUESTION.replace("worker", "background worker")
+    choice = await _preview(q)
+    assert not choice.inspect_preview(q, sources=local, texts=files, expected_commit=_REV)[0]
+
+
+async def test_a_guard_on_a_member_can_precede_the_wrapped_call() -> None:
+    files = {
+        **_FILES,
+        _WORK: _TRY.replace(
+            "with mark_failure",
+            "if not valid(parcel.label):\n            raise ValueError()\n        with mark_failure",
+        ),
+    }
+    choice = await _preview()
+    assert choice.inspect_preview(
+        _QUESTION, sources=_source(files), texts=files, expected_commit=_REV
+    )[0] == LinkedPair(_WORK, _ERROR, "indexed_call")
