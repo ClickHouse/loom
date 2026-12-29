@@ -501,6 +501,12 @@ def _rebound(scope: Node | None, *names: str) -> bool:
             continue
         if ident in parent.children_by_field_name("name"):
             return True
+        # Parentheses preserve the assignment target. An escaped address
+        # lets a later write replace it without mentioning the name.
+        while parent.type == "parenthesized_expression" and parent.parent:
+            parent = parent.parent
+        if parent.type == "unary_expression" and _child(parent, "operator") == "&":
+            return True
         if parent.type == "expression_list" and (statement := parent.parent):
             if parent in (
                 statement.child_by_field_name("left"),

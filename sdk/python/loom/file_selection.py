@@ -873,7 +873,7 @@ _FIELD_MOVE = re.compile(
 
 def needs_field_transfer(query: str, paths: Iterable[str]) -> bool:
     """Two locations for a collision need the same key, even when names match."""
-    text = query.lower()
+    text = " ".join(query.lower().split())
     return bool(
         len(text) <= 256
         and "field" in text

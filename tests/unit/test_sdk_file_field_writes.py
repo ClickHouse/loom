@@ -476,6 +476,10 @@ def test_the_argument_can_be_copied_directly_to_the_receiver():
         ("copy.Customer = cust", "if r == nil { return r }; copy.Customer = cust"),
         ("copy.Customer = cust", "if true { for {} }; copy.Customer = cust"),
         ("copy.Customer = cust", "copy.Account = cust"),
+        ("copy.Customer = cust", "p := &copy; *p = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "(copy) = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "p := &(copy); *p = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "((copy)) = nil; copy.Customer = cust"),
         ("copy.Customer = cust", "other.Customer = cust"),
         ("copy := r.Clone()", "copy := other.Clone()"),
         ("copy := r.Clone()", "copy := r.Clone(); copy = other"),
@@ -558,7 +562,8 @@ def test_conflicting_key_or_output_requests_do_not_load_source(old, new):
 
 
 @pytest.mark.parametrize("links,named", [(False, False), (True, False), (False, True)])
-async def test_a_preview_cannot_replace_the_field_transfer(links, named):
+@pytest.mark.parametrize("gap", [" ", "  ", "\n", "\t"])
+async def test_a_preview_cannot_replace_the_field_transfer(links, named, gap):
     name = "protectFields" if named else "protect"
     query = (
         "In XML records XMLWriter calls protectFields if a supplied field conflicts "
@@ -567,6 +572,7 @@ async def test_a_preview_cannot_replace_the_field_transfer(links, named):
         if named
         else _CONFLICT
     )
+    query = query.replace("XML records", "XML" + gap + "records")
     catalog, texts = _catalog(
         _SHORT.replace("protect", name),
         _RESERVE.replace("protect", name),
