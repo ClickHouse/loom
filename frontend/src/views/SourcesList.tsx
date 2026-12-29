@@ -696,9 +696,8 @@ interface SourcesListProps {
   busy?: boolean;
   /** Render as the Library's own section under this heading: a button named for it, in
    *  the header's actions, that opens the section in `panel`, so the closed list takes no
-   *  room above the rows. It shows only once the list has answered; an empty place its
-   *  caller cannot add to shows it only once their worker accounts answered, or for a
-   *  returned connection's sentence. */
+   *  room above the rows. Once the read settles, even an empty list or a failed read
+   *  leaves the other tabs within reach. */
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;

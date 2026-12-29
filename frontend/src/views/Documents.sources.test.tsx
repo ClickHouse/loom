@@ -131,6 +131,17 @@ describe("Library sources", () => {
     },
   );
 
+  it.each([false, true])("shows the namespace role beside the picker or in About on a phone (%s)", async (phone) => {
+    phoneLayout(phone);
+    show("viewer");
+    act(() => useStore.setState({ myNamespaces: Object.assign(mine("viewer"), { token_roles_read: true }) }));
+    await screen.findByRole("button", { name: "Show the documents of" });
+    if (phone) {
+      await userEvent.click(screen.getByRole("button", { name: "About this place" }));
+    }
+    expect(await screen.findByText("Your role here: viewer")).toBeInTheDocument();
+  });
+
   it("keeps a query history draft and its focus when the phone layout changes", async () => {
     const resize = phoneLayout();
     show("admin");

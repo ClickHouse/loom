@@ -395,6 +395,7 @@ export function LibraryCollections({
     return namespaceLabel(namespace);
   };
   const lineName = placeName();
+  const namespaceRole = !current && !all && !opening && namespace ? <RoleChip namespace={namespace} /> : null;
   // Whether rows are still drawn (the tree keeps the last answer through a reload too; the
   // select's rows go with it): a failure then is a failed refresh.
   const rowsDrawn = !!(besideTree ? collections.kept : rows);
@@ -488,7 +489,6 @@ export function LibraryCollections({
           />
         )}
         {lineName && <span className="min-w-0 truncate font-semibold text-sm">{lineName}</span>}
-        {lineName && !current && !all && namespace && !phone && <RoleChip namespace={namespace} />}
         {phone && collection && (
           <CollectionBack current={collection} byName={byName} truncated={collections.truncated} onPick={onPick} />
         )}
@@ -521,6 +521,7 @@ export function LibraryCollections({
             ))}
           </Select>
         )}
+        {!phone && namespaceRole}
         {current && (
           <span className="hidden shrink-0 text-sm text-text-muted sm:inline">{roleLabel(current.role)}</span>
         )}
@@ -530,6 +531,7 @@ export function LibraryCollections({
             <IconButton icon="info-in-circle" size="xs" label="About this place" />
           </PopoverTrigger>
           <Popover.Content align="end" className="w-[min(320px,90vw)] text-sm">
+            {phone && namespaceRole}
             <p className="wrap-anywhere">{about}</p>
             {address && (
               <div className="mt-3 space-y-2">
