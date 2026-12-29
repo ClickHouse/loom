@@ -332,6 +332,61 @@ def test_a_distant_second_action_cannot_pull_in_an_unrelated_caller() -> None:
     assert not select(whole, left, right, whole, _TERMS, _links(edge))
 
 
+@pytest.mark.parametrize("target,caller", [(_A, _B), (_B, _A)])
+def test_a_caller_matching_only_elsewhere_cannot_veto_a_coherent_target(
+    target: str, caller: str
+) -> None:
+    def hit(path: str, score: float, start: int, *words: bytes, at_call: float = 0) -> Match:
+        windows = {start: score}
+        if at_call:
+            windows[0] = at_call
+        return Match(
+            path,
+            score,
+            len(words),
+            windows,
+            supported=frozenset({start}),
+            code_terms=frozenset(words),
+        )
+
+    symptom = sha256(b"retry").digest()
+    edge = _call(caller, target, sha256(b"process").digest())
+    # The report matches the definition. Both actions occur together farther
+    # down in the same file. The caller's strongest passages all miss the call.
+    whole = [
+        hit(target, 10, 0, symptom, _SAVE),
+        hit(caller, 6, 2, symptom, _SAVE, _SHARED, at_call=5),
+    ]
+    left = [hit(target, 10, 4, _SAVE, _SHARED), hit(caller, 5, 2, _SAVE, _SHARED)]
+    right = [hit(caller, 10, 7, _SEND, _SHARED, at_call=5), hit(target, 6, 4, _SEND)]
+    links = _links(edge)
+    assert select(whole, left, right, whole, _TERMS, links) == (target,)
+    assert select(whole, right, left, whole, _TERMS[::-1], links) == (target,)
+    assert not select(whole, left, right, whole, _TERMS, _links(_call(target, caller, edge.symbol)))
+    nearby = [whole[0], hit(caller, 6, 0, symptom, _SEND)]
+    assert not select(nearby, left, right, whole, _TERMS, links)
+
+    # A match on another link, even in the opposite direction, still counts.
+    other = _call(target, caller, sha256(b"prepare").digest())
+    sites = ((7, 8),)
+    other = replace(other, left=sites, right=sites)
+    assert not select(whole, left, right, whole, _TERMS, _links(edge, other))
+    separate = [right[0], hit(target, 6, 6, _SEND)]
+    assert not select(whole, left, separate, whole, _TERMS, links)
+    shared = [right[0], hit(target, 6, 4, _SHARED)]
+    assert not select(whole, left, shared, whole, _TERMS, links)
+    away = [hit(target, 10, 5, symptom, _SAVE, at_call=8), whole[1]]
+    assert not select(away, left, right, whole, _TERMS, links)
+    tied = [replace(right[0], windows={0: 6, 7: 10}), right[1]]
+    assert not select(whole, left, tied, whole, _TERMS, links)
+
+    # Another plausible partner makes the single-file answer ambiguous.
+    whole.append(hit(_C, 6, 1, symptom, _SEND))
+    left.insert(1, hit(_C, 9, 1, _SAVE))
+    right.insert(1, hit(_C, 8, 1, _SEND))
+    assert not select(whole, left, right, whole, _TERMS, links)
+
+
 @pytest.mark.parametrize("peak", [3.0, 3.0000000000000004])
 def test_normalizing_each_score_cannot_break_a_tie_at_the_link(peak: float) -> None:
     whole = _rank(10, 9, 8)

@@ -25,6 +25,12 @@ class _File:
     second: float
     context: float
 
+    def distinguishes(self, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+        left, right = distinct
+        return not (
+            self.left.code_terms.isdisjoint(left) or self.right.code_terms.isdisjoint(right)
+        )
+
 
 def _shortlist(
     whole: list[Match], left: list[Match], right: list[Match], context: list[Match]
@@ -146,6 +152,10 @@ class _Partner:
     def symbol(self) -> bytes | None:
         return self.edge.symbol if self.edge else None
 
+    @property
+    def contender(self) -> bool:
+        return self.support >= 0.5 and self.gain >= (-0.2 if self.edge else 0.0)
+
 
 def _action_gain(
     current: Match,
@@ -171,9 +181,7 @@ def _action_gain(
 
 def _both_at_call(caller: _File, edge: Link, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
     """One call window must support both winning passages and distinguish the questions."""
-    if caller.left.code_terms.isdisjoint(distinct[0]) or caller.right.code_terms.isdisjoint(
-        distinct[1]
-    ):
+    if not caller.distinguishes(distinct):
         return False
     sites = edge.left if edge.from_left else edge.right
     return any(
@@ -302,6 +310,40 @@ def _ambiguous_recipient(
     return False
 
 
+def _caller_matches_elsewhere(
+    lead: _File,
+    best: _Partner,
+    others: list[_Partner],
+    links: Links,
+    distinct: tuple[Set[bytes], Set[bytes]],
+) -> bool:
+    """The target covers both actions and the caller's best evidence misses every link."""
+    edge = best.edge
+    if (
+        best.grounded
+        or best.gain >= 0
+        or not edge
+        or edge.kind != "typed"
+        or (edge.b if edge.from_left else edge.a) != lead.whole.path
+        or any(p.contender for p in others)
+        or not lead.distinguishes(distinct)
+        or lead.left.supported.isdisjoint(lead.right.supported)
+    ):
+        return False
+    definition = edge.right if edge.from_left else edge.left
+    if not any(i in lead.whole.supported for lo, hi in definition for i in range(lo, hi)):
+        return False
+    # Check the caller's side of every connection, including reverse calls.
+    matches = (best.file.whole, best.file.left, best.file.right)
+    return all(m.supported for m in matches) and not any(
+        i in m.supported
+        for link in links[edge.a, edge.b]
+        for lo, hi in (link.left if edge.from_left else link.right)
+        for i in range(lo, hi)
+        for m in matches
+    )
+
+
 def _choose(
     lead: _File,
     partners: list[_Partner],
@@ -309,6 +351,7 @@ def _choose(
     weak: bool,
     observed: bool,
     links: Links,
+    distinct: tuple[Set[bytes], Set[bytes]],
     recipient_action: Set[bytes] | None,
 ) -> tuple[str, ...]:
     ranked = sorted(partners, key=lambda p: -p.rank)
@@ -319,7 +362,11 @@ def _choose(
         shared = linked and any(
             best.rank - p.rank <= 0.05 and p.symbol == best.symbol for p in ranked[1:]
         )
-        if not shared and best.support >= 0.5 and best.gain >= (-0.2 if linked else 0.0):
+        if (
+            not shared
+            and best.contender
+            and not _caller_matches_elsewhere(lead, best, ranked[1:], links, distinct)
+        ):
             if not best.grounded or (not linked and best.gain == 0):
                 return ()
             if len(ranked) > 1 and (
@@ -405,6 +452,7 @@ def select(
             min(left[0].score, right[0].score) < 0.5,
             bool(context and context[0].score > 0),
             links,
+            distinct,
             recipient_action,
         )
     if not chosen:
