@@ -856,3 +856,61 @@ def test_a_cell_answers_the_routers_refusals_of_a_moving_org() -> None:
     with pytest.raises(PreconditionFailedError) as refused:
         tenancy._raise_router_refusal("x", 409, answer, None)
     assert refused.value.extra["reason"] == "org_moving"
+
+
+@pytest.mark.asyncio
+async def test_plan_refuses_an_org_whose_upload_jobs_keep_parts_in_the_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_rows(*_args: Any) -> bool:
+        return False
+
+    class _Source:
+        def __init__(self, bucket: bool) -> None:
+            self.bucket = bucket
+
+        async def fetchval(self, sql: str, *args: Any) -> bool:
+            assert "parts_in" in sql and args == ("x",)
+            return self.bucket
+
+    monkeypatch.setattr(cell_move, "_has_rows", no_rows)
+    cells: Any = argparse.Namespace(source_pg=_Source(True))
+    (found,) = await cell_move.blockers(cells, "x")
+    assert found.startswith("postgres jobs:") and "document bucket" in found
+    cells.source_pg = _Source(False)
+    assert await cell_move.blockers(cells, "x") == []
+
+
+def test_a_backup_start_parses_as_an_instant_with_its_offset() -> None:
+    assert cell_move.instant("2026-01-05T13:10:00+02:00").isoformat() == (
+        "2026-01-05T11:10:00+00:00"
+    )
+    for value in ("2026-01-05T13:10:00", "yesterday"):
+        with pytest.raises(argparse.ArgumentTypeError, match="ISO 8601 time with its offset"):
+            cell_move.instant(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copied", [[{}], ["postgres", "logs"], "postgres"])
+async def test_the_recovered_route_refuses_a_malformed_copied_list(copied: Any) -> None:
+    import json
+
+    from starlette.requests import Request
+
+    from server.router.move_routes import MoveRoutes
+
+    async def receive() -> dict[str, Any]:
+        body = json.dumps({"owner": "o" * 32, "copied": copied}).encode()
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/",
+        "headers": [(b"content-type", b"application/json")],
+        "query_string": b"",
+        "path_params": {"move": "m" * 32},
+    }
+    router: Any = argparse.Namespace(operator_refusal=lambda _request: None)
+    answer = await MoveRoutes(router).recovered(Request(scope, receive))
+    assert answer.status_code == 400

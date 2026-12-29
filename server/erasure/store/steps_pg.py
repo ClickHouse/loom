@@ -5556,7 +5556,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's writer and search service endpoints; no tenant data."
+        "a content warehouse's writer and search service endpoints and its search "
+        "service's replica bounds; no tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",

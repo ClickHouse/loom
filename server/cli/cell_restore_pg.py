@@ -146,7 +146,8 @@ class LocalTenancy:
         self.rows: list[str] = []
         self.index = 0
         self.done = False
-        self.extra = 0
+        # Orgs with a row here that the directory does not place here.
+        self.extra: list[str] = []
 
     async def peek(self) -> str | None:
         if self.index == len(self.rows) and not self.done:
@@ -171,19 +172,12 @@ class LocalTenancy:
     async def compare(self, orgs: list[str], descriptor: dict[str, Any], *, last: bool) -> None:
         for org in orgs:
             while (local := await self.peek()) is not None and local < org:
-                self.keep_extra(local, descriptor)
+                self.extra.append(local)
                 self.advance()
             if await self.peek() != org:
                 raise ValueError(f"directory org {org!r} has no repaired local tenancy")
             self.advance()
         if last:
             while (local := await self.peek()) is not None:
-                self.keep_extra(local, descriptor)
+                self.extra.append(local)
                 self.advance()
-
-    def keep_extra(self, org: str, descriptor: dict[str, Any]) -> None:
-        if not resume_attach(descriptor):
-            raise NotRestored(
-                f"local tenancy {org!r} is absent from this cell's permanent placements"
-            )
-        self.extra += 1

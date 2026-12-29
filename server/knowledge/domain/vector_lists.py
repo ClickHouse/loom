@@ -24,14 +24,16 @@ A search (docs/architecture/content-shards.md#the-vector-leg) reads every code r
 generation of a slice with no complete generation or few rows, and the code rows of its
 `probes` best lists otherwise (`plan`); each shard returns its best `shard_keep`
 candidates, and the union is rescored by int8 until `rescoring_done`. The forced merge
-merges a codes partition once `merge_due`.
+merges a codes partition once `merge_due`. The recall check's choices are at the end
+(docs/architecture/content-shards.md#the-recall-check).
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -60,6 +62,8 @@ UNTRAINED_LIST: Final = 0
 # take 8 MiB each at 1,024 dimensions, whatever the batch and the lists' number.
 # not a setting: it bounds a step's memory and never changes a vector's list.
 _BLOCK: Final = 1024
+# A `DateTime64`'s default, as the driver reads it: naive, in UTC.
+_NO_TIME: Final = datetime(1970, 1, 1)
 
 
 def list_id(generation: int, index: int) -> int:
@@ -90,6 +94,9 @@ class Generation:
     newest: datetime
     rows: int = 0
     lists: int = 0
+    # The complete row's `ins_time`, a `DateTime64`'s default where none is stored: a raise
+    # of the space's probes written after it is one no training has answered.
+    completed: datetime = _NO_TIME
 
 
 def _newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | None:
@@ -138,21 +145,14 @@ def next_generation(done: Generation | None) -> int:
     return 1 if done is None else done.generation % (GENERATIONS - 1) + 1
 
 
-def due(
-    rows: int,
-    done: Generation | None,
-    *,
-    exhaustive_rows: int,
-    growth: float,
-    probes_raised: bool,
-) -> bool:
-    """Whether a slice whose current generation holds `rows` code rows trains: one with no
-    complete generation once it passes `exhaustive_rows`; a trained one once it holds
-    `growth` times the rows its generation was trained on, which keeps its rows per list
-    within that many times the trained size, or once the recall check raised its probes."""
+def due(rows: int, done: Generation | None, *, exhaustive_rows: int, growth: float) -> bool:
+    """Whether a slice's space whose current generation holds `rows` code rows has grown
+    enough to train: one with no complete generation once it passes `exhaustive_rows`; a
+    trained one once it holds `growth` times the rows its generation was trained on, which
+    keeps its rows per list within that many times the trained size."""
     if done is None:
         return rows > exhaustive_rows
-    return probes_raised or rows >= growth * max(done.rows, 1)
+    return rows >= growth * max(done.rows, 1)
 
 
 @dataclass(frozen=True)
@@ -497,6 +497,10 @@ def shard_keep(shards: int, *, round_: int, limit: int) -> int:
     return min(limit, max(round_, math.ceil(2 * limit / max(shards, 1))))
 
 
+# A chunk's key across a scope's slices: (ns_id, doc_key, content_version, chunk).
+Key = tuple[int, bytes, int, int]
+
+
 @dataclass(frozen=True)
 class Candidate:
     """A code row the leg returned: its shard, namespace and serving model, its key, and its
@@ -511,11 +515,11 @@ class Candidate:
     code: int
 
     @property
-    def key(self) -> tuple[int, bytes, int, int]:
+    def key(self) -> Key:
         return (self.ns_id, self.doc_key, self.content_version, self.chunk)
 
 
-def by_code(c: Candidate) -> tuple[int, tuple[int, bytes, int, int]]:
+def by_code(c: Candidate) -> tuple[int, Key]:
     """The union's order: the best code score first, equal scores by key."""
     return (-c.code, c.key)
 
@@ -564,6 +568,69 @@ def merge_due(rows: int, largest: int, *, share: float) -> bool:
     return rows > 0 and rows - largest > share * rows
 
 
+# -- the recall check ------------------------------------------------------------------------
+
+
+def sampled(request_id: str, share: float, salt: bytes) -> bool:
+    """Whether the search of `request_id` is sampled for the recall check: its hash keyed
+    by `salt` falls in the lowest `share` of the hash space. Every slice of a sampled search
+    is sampled, and a caller who picks its request id cannot pick to be sampled."""
+    digest = hashlib.blake2b(request_id.encode(), key=salt, digest_size=8).digest()
+    return int.from_bytes(digest, "big") < share * 2**64
+
+
+def kth_score(scores: Iterable[float], depth: int = RESCORE_DEPTH) -> float | None:
+    """The `depth`th best of a search's rescored `scores`, None for fewer."""
+    best = sorted(scores, reverse=True)
+    return best[depth - 1] if len(best) >= depth else None
+
+
+def recall_counts(
+    truth: Sequence[tuple[Key, float]],
+    found: Collection[Key],
+    kth: float | None,
+    depth: int = RESCORE_DEPTH,
+) -> tuple[int, int]:
+    """Of a slice's exact top `depth` (`truth`, best first), the rows the search's top
+    `depth` should have held, those scoring at least its `depth`th rescored score `kth`
+    (all of them where it rescored fewer), and how many of those it rescored (`found`). A
+    row another slice's better rows keep out of the search's top is not counted, so a
+    slice's share of a search over many slices is judged by what that search needed."""
+    wanted = [key for key, score in truth[:depth] if kth is None or score >= kth]
+    return len(wanted), sum(key in found for key in wanted)
+
+
+@dataclass(frozen=True)
+class RecallWindow:
+    """A slice's recall counts under one model since its last training or raise."""
+
+    org_id: int
+    ns_id: int
+    org: str
+    namespace: str
+    model: str
+    samples: int
+    # The results the samples' searches should have held, and those they held.
+    wanted: int
+    hits: int
+    # The probes the samples read, summed.
+    probes: int
+    # The lists of the model's newest complete generation, 0 for none.
+    lists: int
+
+
+def raised_probes(w: RecallWindow, *, floor: float, min_samples: int, growth: float) -> int | None:
+    """The probes a slice is raised to: its samples' mean probes times `growth`, rounded
+    up and at most its lists, once its window holds `min_samples` samples whose recall@10
+    is below `floor`; None otherwise. A slice whose samples probed every list is not
+    raised: more probes cannot find more there."""
+    if w.samples < min_samples or not w.wanted or w.hits >= floor * w.wanted:
+        return None
+    if w.probes >= w.samples * w.lists:
+        return None
+    return min(w.lists, math.ceil(w.probes / w.samples * growth))
+
+
 __all__ = [
     "COARSE",
     "COMPLETE",
@@ -578,6 +645,8 @@ __all__ = [
     "Centres",
     "ChunkVector",
     "Generation",
+    "Key",
+    "RecallWindow",
     "Rescored",
     "Slice",
     "SliceStats",
@@ -592,6 +661,7 @@ __all__ = [
     "generation_of",
     "group_of",
     "groups_before",
+    "kth_score",
     "list_id",
     "lists_for",
     "merge_due",
@@ -603,8 +673,11 @@ __all__ = [
     "plan",
     "probes",
     "quantized",
+    "raised_probes",
+    "recall_counts",
     "recoded",
     "rescoring_done",
+    "sampled",
     "shard_keep",
     "train",
     "training",
