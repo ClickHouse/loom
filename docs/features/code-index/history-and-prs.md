@@ -1200,11 +1200,11 @@ path (`no_repo` or `no_paths` otherwise). So such a brief's `verdict` is never
 `covered_no_gaps` or `nothing_to_check`: where it would otherwise be one of the two it is
 `unsettled`, with `rationale:unknown` in `verdict_causes`; `gaps` for another reason and
 `no_source_change` are unchanged. A namespace with no repository configured lists no run
-either. A failed read, and a read
-before the server has loaded the repository registry, serves the rows and the brief
-without runs and names `runs_unread` in `degraded`; a failed read of the checks or the
-decisions leaves that part out of each run and names `code_runs: checks_unread` or
-`code_runs: decisions_unread`.
+either. A failed read serves the rows and the brief without runs and names `runs_unread`
+in `degraded`, and so does a `code.history` read before the server has loaded the
+repository registry; a `code.review_brief` call answers the registry's retryable 503
+until then. A failed read of the checks or the decisions leaves that part out of each run
+and names `code_runs: checks_unread` or `code_runs: decisions_unread`.
 
 ### Scoring the regression record against confirmed bugs
 
