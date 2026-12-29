@@ -522,6 +522,7 @@ async def test_every_source_answer_states_its_access_rule(
         "acknowledgement": None,
         "public_grant": False,
         "acknowledgement_due_at": None,
+        "acknowledgement_needed": None,
         # Only a source assigned to a worker declares its upstream's rights.
         "upstream_rights": None,
         "upstream_rights_at": None,

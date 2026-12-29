@@ -34,17 +34,31 @@ runs the workers.
 **One task per worker.** `WorkerSupervisor` (`server/workers/supervisor.py`)
 starts one asyncio task per enabled spec and owns its loop:
 
-- **Boot stagger.** The first pass waits `crc32(name) % interval` seconds (zero
-  for intervals under 2 s), so the workers do not all query ClickHouse in the
-  same boot tick. The hash is stable across processes and restarts.
+- **First pass after a restart.** A worker with a recorded last pass in
+  `loom.worker_status` runs its first pass one interval after that pass
+  finished, or at once when that time has passed, plus a phase its name picks
+  within 300 s, so the workers a boot finds due do not start in one tick. The
+  last pass is the newest any process of this deployment ran; a sharded worker
+  on a workers pod takes its own pod's when it has one. The plain interval
+  counts, not a shorter or longer wait the last pass chose (idle, behind, a
+  failed leg's or a failure's backoff). A pass an operator ran
+  (`trigger = 'manual'`) sets no due time.
+- **A pass a stop cut.** The next pass is due at once, plus the same name
+  phase, and resumes from its cursor; a sharded worker on a workers pod with no
+  cursor of its own starts over. When a stop cuts that rerun too, the worker
+  waits its interval, so a pass that keeps losing the workers lease does not
+  stop the workers every few minutes. A pass that did work in a private source
+  scope records only `ok` or `failed`, at its start, so a cut one waits its
+  interval from that start.
+- **Boot stagger.** A worker with no recorded pass waits
+  `crc32(name) % interval` seconds, a hash stable across processes and
+  restarts, so the workers do not all query ClickHouse in the same boot tick. A
+  worker with an interval under 2 s has no boot wait and starts at once.
 - **First pass due.** A worker whose output is missing runs at once instead.
   The check is the worker's own `first_pass_due` hook, or the generic rule
   derived from its `owned_tables`: due when an owned table holds no row for a
   namespace in scope (`server/workers/first_pass.py`). The check is bounded at
   30 s and reads "not due" on any error.
-- **Overdue.** A worker whose last recorded pass is older than its interval
-  starts within a 300 s spread of boot instead of after its full stagger, so
-  frequent restarts cannot keep pushing a daily pass back.
 - **Deadline.** Each pass runs under a timeout: the row's `max_pass_seconds`,
   else four intervals clamped to between 60 s and 900 s
   (`default_max_pass_seconds`). A pass past its deadline is cancelled and
@@ -76,8 +90,9 @@ starts one asyncio task per enabled spec and owns its loop:
   so a worker whose work arrives in bursts polls often while there is work and
   seldom while there is none.
 - **Shutdown.** Stopping the server cancels each task (a pass in flight is
-  cancelled, not finished), waits up to 10 s for the tasks to exit
-  (`WorkerSupervisor.stop_all`), then flushes pending status rows.
+  cancelled, not finished), waits for every task to exit, logging a warning
+  past a sixth of the lease TTL, at most 10 s (`WorkerSupervisor.stop_all`),
+  then flushes pending status rows.
 
 Every pass runs in the `background` traffic class (lower ClickHouse priority
 and capped threads, so a pass never competes with production reads on equal

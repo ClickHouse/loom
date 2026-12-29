@@ -137,7 +137,7 @@ async def test_no_limit_counts_nothing_and_reads_nothing(
         ("ready", True, False),
     ],
 )
-async def test_only_a_ready_sealing_root_and_missing_signer_skip_the_boot_stagger(
+async def test_only_a_ready_sealing_root_and_missing_signer_skip_the_boot_wait(
     monkeypatch: pytest.MonkeyPatch, root: str, signer: bool, due: bool
 ) -> None:
     async def key_ready() -> bool:
