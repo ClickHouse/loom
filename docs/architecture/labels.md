@@ -1344,12 +1344,14 @@ one built from its declarations alone) and the cited run, with `token_run_exclud
 write sent (`@me` read as the namespace) when there are any, never content. A reference to
 a document (`knowledge:`) names it by its address, a per-item item's among them, which can
 end in an upstream title's words, a person's name among them, while the audit log outlives
-the item and every erasure. So the row of a write whose label carries per-item items, which
-every stored write that cites a per-item item does, keeps its memory keys and no document
-reference (`labels.audited_refs`), at the top level and in each entry of a bulk write's
-`labels`: the label does not say which reference reached which item. The row of any other
-write keeps every reference it sent, which the cited items of
-[labelled outputs](#labelled-outputs) are read from. No row keeps a `source_resource_id`
+the item and every erasure. So the row of a write whose label carries per-item items, as a
+write's does whose own read resolves a citation to a per-item item, keeps its memory keys
+and no document reference (`labels.audited_refs`), at the top level and in each entry of a
+bulk write's `labels`: the label does not say which reference reached which item. The row
+of any other write keeps every reference it sent, which the cited items of
+[labelled outputs](#labelled-outputs) are read from. A citation the write's read does not
+resolve, as of an item whose list no longer admits the writer or under an audience, which
+reads no mirror, adds no item and stays, as a citation of a missing document does. No row keeps a `source_resource_id`
 that cites a document (`knowledge:`), as `decision.record` and `memory.move` take it and
 the decision miner writes it (`audit_label.stored_subject`). A namespace snapshot's audit
 tail serves no document reference of either field (`audit_label.without_items`), for a
@@ -3930,7 +3932,9 @@ namespace, from at most 90 days back: one target, a page's targets, or the revie
 the `namespaces` view lists. The `namespaces` view runs a fixed number of statements
 whatever it lists. Its `pending` counts what each role reviews: a label namespace's runs
 of labelled rows, a target's runs of Declared complete writes. A row's cited items are
-those its last `memory.set` or `knowledge.upsert` sent. They are read from the page's
+those its last `memory.set` or `knowledge.upsert` sent and its audit row keeps: a write
+whose label carries per-item items keeps no document, so such a row lists and counts none
+of the documents it cited, only the memory keys. They are read from the page's
 oldest version, then, for the rows whose write that read did not find, from when what they
 hold was first written (a memory's key, a document's revision), so a later version of the
 row, such as a declassify, keeps them; a row last written by either op more than 90 days

@@ -361,8 +361,8 @@ class EvidenceRef:
 
     @property
     def text(self) -> str:
-        """The reference as the write sends it. Its audit row keeps it, but a document's
-        when the write's label carries per-item items (`audited_refs`)."""
+        """The reference as the write sends it. Its audit row keeps it, except a
+        document's when the write's label carries per-item items (`audited_refs`)."""
         return f"{self.kind}:{self.namespace}/{self.key}"
 
 
@@ -429,7 +429,8 @@ class Declared:
 
     @property
     def sent(self) -> tuple[str, ...]:
-        """The items as references, which the write's audit row keeps."""
+        """The items as references, which the write's audit row keeps
+        (`audited_refs`)."""
         return tuple(r.text for r in self.derived_from)
 
     @classmethod
@@ -3248,8 +3249,10 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
 def audited_refs(label: LabelSet) -> list[str]:
     """The `derived_from` references of `label` its write's audit row keeps: every one,
     unless the label carries per-item items, when its documents' (`knowledge:`) are left
-    out. A stored write that cites a per-item item carries that item (`resolve_outcome`),
-    and a reference names its document by an address, which can end in an upstream title's
+    out. A stored write whose own read resolves a citation to a per-item item carries that
+    item (`resolve_outcome`); one it does not resolve, as of an item whose list no longer
+    admits the writer, adds no item, as a missing document adds none. A reference names
+    its document by an address, which can end in an upstream title's
     words, while `loom.audit_log` outlives the item and every erasure. The label does not
     say which reference reached which item, so every document reference of such a write is
     left out; one of any other write stays, for the cited items of `governance.labelled_list`
