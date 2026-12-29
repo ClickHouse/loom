@@ -9263,7 +9263,7 @@ class RateLimitSettings(BaseModel):
     # ClickHouse and document bucket slots, and the pools listed with them in
     # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
     # of that share may take; a Postgres web process adds 2 such connections beside
-    # pg_pool_max_size. 0 = none.
+    # pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).
@@ -9364,7 +9364,8 @@ class RuntimeSettings(BaseModel):
     # the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)
     # False for a process no load balancer routes to (a workers-only
-    # container): its instance row does not count as a replica.
+    # container): its instance row does not count as a replica, and its pools keep
+    # no tenant reserve (tenant_pool_reserve).
     serves_traffic: bool = True
     # Seconds between this process's loom.instances heartbeats, each of which
     # also compares it with the deployment's published configuration. A row
@@ -11860,6 +11861,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.issuers.get": 100,
     "org.issuers.set": 1000,
     "org.list": 200,
+    # The org's directory row, read, and on a change rewritten: the router's, or with no
+    # router ClickHouse's under the org's lease.
+    "org.owner.get": 200,
+    "org.owner.set": 400,
     "org.update": 300,
     "org.model_calls": 50,
     # The org layer's vocabulary: the namespace ops' cores over `_org`. A dry run, a plan
@@ -12653,6 +12658,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
+    # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
+    # grants.invite's figure, not a measured p99.
+    "org.create": {"mail": 3000},
+    "org.update": {"mail": 3000},
     # "review_counts": `include_review_counts`, which counts the open document drafts and
     # the open marks of the namespaces the caller publishes in, one grouped read each,
     # side by side. The drafts count first reads the namespaces' copy stamps, their

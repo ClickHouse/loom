@@ -1,8 +1,8 @@
 """The content scale ladder's loader and searches (`bench/content_scale.py`), under the
 Postgres authority on a stack of the ladder's own.
 
-The loader registers the stack's warehouse and shard in the content directory, places the
-ladder's namespaces of its own org on it, and writes the corpus through the namespace
+The loader registers the stack's warehouse and its shards in the content directory, places
+the ladder's namespaces of its own org on them, and writes the corpus through the namespace
 writers' batch (`content_writer.write`, then each chunk's vector by `submit_vectors`). Each
 write holds one namespace's next batch of documents, so the generator's vectors never sit in
 memory whole, and a few writes are in flight at once, so their vectors wait out one writer
@@ -11,9 +11,10 @@ batches make a training due. Once it is done, it runs the term statistics refres
 hourly worker does, each hour of term changes once it has settled (`term_statistics`), and
 waits for each slice's training to catch up (`trained`). A run that stopped part way is
 resumed on the same stack: a document already written is not written again, and its vectors
-are sent only where they did not all land. It starts no server and answers no op, and it
-refuses a directory that holds another org: no caller's namespace is ever placed on a shard
-by it.
+are sent only where they did not all land. Rung H2 also places neighbour orgs of the
+ladder's own beside it (`neighbour`). It starts no server and answers no op, and it refuses
+a directory that holds an org not the ladder's: no caller's namespace is ever placed on a
+shard by it.
 
 A search is measured in one of three cache states (`Cache`): warm, as the searches before it
 left the caches; cold data, the shards' filesystem caches dropped and every process's caches
@@ -53,6 +54,7 @@ from unittest import mock
 import numpy as np
 
 from bench import content_scale_corpus as corpus
+from bench.content_scale_gates import NEIGHBOUR_COUNTS
 from server.core import ch, content_directory, content_placement, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.schema import content_migrate
@@ -102,8 +104,17 @@ POOL_WAIT_MS = 600_000
 
 
 class SharedStack(Exception):
-    """The directory holds another org, or a run's org before its start: the ladder loads
-    only a fresh stack of its own."""
+    """The directory holds an org not the ladder's, or a run's org before its start: the
+    ladder loads only a fresh stack of its own."""
+
+
+def neighbour(k: int) -> str:
+    """The ladder's `k`th neighbour org, which rung H2 places beside its own."""
+    return f"{ORG}-neighbour-{k}"
+
+
+def ladder_orgs() -> list[str]:
+    return [ORG, *(neighbour(k) for k in range(1, max(NEIGHBOUR_COUNTS) + 1))]
 
 
 @dataclass(frozen=True)
@@ -137,10 +148,12 @@ async def writing() -> AsyncIterator[None]:
 
 
 async def refuse_shared(*, fresh: bool = False) -> None:
-    """Refuse a directory that holds another org, or with `fresh` any org, an earlier
-    ladder run's included."""
+    """Refuse a directory that holds an org not the ladder's, or with `fresh` any org, an
+    earlier ladder run's included."""
     row = await pg.fetchrow(
-        "SELECT org FROM loom.content_orgs WHERE org <> $1 OR $2 LIMIT 1", ORG, fresh
+        "SELECT org FROM loom.content_orgs WHERE org <> ALL($1::text[]) OR $2 LIMIT 1",
+        ladder_orgs(),
+        fresh,
     )
     if row is not None:
         raise SharedStack(
@@ -148,10 +161,11 @@ async def refuse_shared(*, fresh: bool = False) -> None:
         )
 
 
-async def register(stack: Stack, *, resume: bool = False) -> int:
-    """The stack's warehouse and shard registered, with the content migrations applied, on a
-    directory that holds no org yet; with `resume`, the shard an earlier run registered on a
-    directory that holds the ladder's org alone."""
+async def register(stack: Stack, count: int = 1, *, resume: bool = False) -> list[int]:
+    """The stack's warehouse and `count` shards registered, with the content migrations
+    applied, on a directory that holds no org yet: one shard is the stack's database, more
+    are its database with a suffix each. With `resume`, the one shard an earlier run
+    registered on a directory that holds the ladder's orgs alone: only rung L resumes."""
     if resume:
         await refuse_shared()
         found = [
@@ -159,29 +173,35 @@ async def register(stack: Stack, *, resume: bool = False) -> int:
             for s in (await content_directory.registry()).shards.values()
             if s.warehouse == WAREHOUSE and s.database == stack.database
         ]
-        if len(found) != 1:
+        if count != 1 or len(found) != 1:
             raise SharedStack(f"no one shard of database {stack.database!r} to resume on")
-        return found[0]
+        return found
+    databases = [stack.database] if count == 1 else [f"{stack.database}_{i}" for i in range(count)]
     await refuse_shared(fresh=True)
     async with content_directory.writing() as w:
         await content_directory.register_warehouse(w, WAREHOUSE, stack.writer, stack.search)
-        shard = await content_directory.register_shard(
-            w, "pooled", "", WAREHOUSE, stack.database, stack.target_bytes
-        )
-    await content_migrate.apply_shard(shard)
-    return shard
+        shards = [
+            await content_directory.register_shard(
+                w, "pooled", "", WAREHOUSE, database, stack.target_bytes
+            )
+            for database in databases
+        ]
+    for shard in shards:
+        await content_migrate.apply_shard(shard)
+    return shards
 
 
 async def place(
-    shard: int, namespaces: Sequence[str] = NAMESPACES
+    shard: int, namespaces: Sequence[str] = NAMESPACES, org: str | None = None
 ) -> dict[str, content_directory.Entry]:
-    """The ladder's namespaces of its own org placed on `shard`, with their `placement`
-    rows; a namespace placed by an earlier run keeps its row."""
+    """`namespaces` of the ladder's own org, or of `org`, placed on `shard`, with their
+    `placement` rows; a namespace placed by an earlier run keeps its row."""
     await refuse_shared()
+    org = org or ORG
     async with pg.transaction() as conn:
-        made = await content_directory.place(conn, ORG, list(namespaces), shard=shard)
+        made = await content_directory.place(conn, org, list(namespaces), shard=shard)
     await content_placement.insert_placement(made)
-    return dict((await content_directory.resolve(ORG, list(namespaces))).placed)
+    return dict((await content_directory.resolve(org, list(namespaces))).placed)
 
 
 def namespace_of(d: int) -> str:

@@ -134,7 +134,6 @@ BASELINE = {
     "server/memory/app/ops.py": 2,
     "server/memory/app/procedure_evolve.py": 1,
     "server/memory/app/promote.py": 1,
-    "server/memory/app/records.py": 1,
     "server/memory/app/reminders.py": 1,
     "server/memory/app/run_feedback.py": 1,
     "server/memory/app/stewardship.py": 6,

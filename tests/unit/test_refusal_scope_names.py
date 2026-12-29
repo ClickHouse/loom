@@ -348,6 +348,20 @@ def test_a_log_line_lists_the_leading_names_within_the_bound_and_counts_the_rest
     assert len(listed.encode()) == 2_038
 
 
+def test_an_entry_past_the_bound_alone_ends_the_list_of_leading_names_before_it() -> None:
+    """Fails when a log line's list holds an entry that is past the bound alone, whole
+    or cut, or an entry that follows it: such an entry ends the list before it, so as the
+    first entry it leaves the list empty and every entry counted."""
+    # Two names written as one address: at the bound, and one byte past it.
+    at_bound = f"{quoted_name('a' * 1_021)}/{quoted_name('b' * 1_020)}"
+    over = f"{quoted_name('a' * 1_021)}/{quoted_name('b' * 1_021)}"
+    assert (len(at_bound.encode()), len(over.encode())) == (2_046, 2_047)
+    assert leading_names([at_bound]) == (at_bound, 0)
+    assert leading_names([over]) == ("", 1)
+    assert leading_names([over, "'c'"]) == ("", 2)
+    assert leading_names(["'a'", over, "'c'"]) == ("'a'", 2)
+
+
 # ------------------------------------------------------------------ the role gate
 
 

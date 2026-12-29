@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
@@ -74,6 +74,7 @@ from server.erasure.store.predicates import (
     REPORT_WRITER,
     RUN_READ_NS_IN,
     RUN_READ_READER,
+    SEARCH_TRACE_READER,
     SPEAKER_CREDIT_SQL,
     SPEAKER_EXPOSURE_SQL,
     SPEAKER_FEEDBACK_SQL,
@@ -481,6 +482,25 @@ async def delete_search_trace_log_by_namespace(
     return await delete_scoped(
         "loom.search_trace_log", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+async def delete_search_trace_log_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The search trace rows whose reader (`actor`) names the user under any of
+    `spellings` (`SEARCH_TRACE_READER`)."""
+    # `actor` is not in the sort key `(org, namespace, ts)`, so the count reads every
+    # trace of the org: it takes the DDL class's deadline, as the delete after it does,
+    # where the read deadline would fail the step on a large org. With `ch_timeout_ddl_s`
+    # 0 the scope sets nothing and the read deadline stands.
+    with decision_reads(), statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            "loom.search_trace_log",
+            org=org,
+            scope_where=SEARCH_TRACE_READER,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
 
 
 async def delete_memory_exposures_by_namespace(
@@ -983,8 +1003,8 @@ _TRACE_TABLE = "loom.search_trace_log"
 # under its mirror) and its rows that name no namespace read, by the namespace their
 # request named as its own (`RUN_READ_NS_IN`), an answer's record and labels, of an answer
 # asked in `ns` or reading it as a namespace erasure takes them, the misses, the exposure
-# rows and the searches' trace rows (written under `search_trace_log_enabled`). Each
-# table but the trace log has a user step that takes a Loom user's rows of it.
+# rows and the searches' trace rows (written under `search_trace_log_enabled`). Each of
+# these tables also has a user step that takes a Loom user's rows of it.
 SPEAKER_READS: dict[str, str] = {
     RUN_READS_TABLE: f"{RUN_READ_NS_IN} AND {SPEAKER_RUN_READ_SQL}",
     ANSWER_FEEDBACK_TABLE: f"{FEEDBACK_NS_IN} AND {SPEAKER_FEEDBACK_SQL}",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, Never
 
@@ -9,9 +10,10 @@ import pytest
 
 from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.code.app.symbol import flow, handle_code_edit_context
-from server.code.domain.flow import inspect_body
+from server.code.domain.flow import Walk, inspect_body
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index.symbol_rank import _prefer_scip
+from server.core import ch
 from server.core.errors import ValidationError
 from tests.unit.code_edit_fakes import EditRepo, code_plane_on, edit_row
 
@@ -895,6 +897,126 @@ async def test_flow_batches_endpoint_metadata_and_rechecks_both_ends(graph, monk
     assert (await run())["status"] == "found"
     assert batches == [["sink", "start"]]
     assert graph.file_reads == ["src/sink.py", "src/start.py"]
+
+
+@pytest.mark.parametrize("failure", ["", "caller", "target"])
+async def test_flow_reads_a_parser_caller_beside_its_new_target(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink")
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots == 2)
+    together = asyncio.Barrier(2)
+    cancelled = asyncio.Event()
+    load = graph.symbols_by_ids
+    retained = flow._Read.retained
+
+    async def meet(role: str) -> None:
+        assert ch.statement_settings("SELECT 1").get("readonly") == 2
+        try:
+            await together.wait()
+            if role == failure:
+                raise OSError(role)
+            if failure:
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def target(org: str, ns: str, ids: list[str], **kwargs: Any) -> Any:
+        if ids == ["middle"]:
+            await meet("target")
+        return await load(org, ns, ids, **kwargs)
+
+    async def caller(read: flow._Read, sid: str) -> str:
+        if sid == "start":
+            await meet("caller")
+        return await retained(read, sid)
+
+    monkeypatch.setattr(graph, "symbols_by_ids", target)
+    monkeypatch.setattr(flow._Read, "retained", caller)
+    async with asyncio.timeout(2):
+        if failure:
+            with pytest.raises(OSError, match=failure):
+                await run()
+            assert cancelled.is_set()
+        else:
+            assert (await run())["status"] == "found"
+            assert graph.bodies == ["start", "middle", "sink"]
+
+
+async def test_flow_loads_target_first_when_one_pool_slot_is_free(
+    graph: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph.node("start", "    middle()")
+    graph.node("middle")
+    graph.link("start", "middle")
+    read = flow._Read(graph, "o", "n")
+    await read.load(["start"])
+    original = read.retained
+    slots: list[int] = []
+
+    def room(count: int) -> bool:
+        slots.append(count)
+        return count <= 1
+
+    async def retained(sid: str) -> str:
+        assert "middle" in read.nodes
+        return await original(sid)
+
+    monkeypatch.setattr(ch, "pool_has_room", room)
+    monkeypatch.setattr(read, "retained", retained)
+    (hop,) = await read.layer(Walk("start", "sink"), 0)
+    assert hop["callee"] == "middle" and graph.bodies == ["start"]
+    assert slots == [2]
+
+
+@pytest.mark.parametrize("case", ["hidden", "unowned", "edge_limit", "source_limit", "missing"])
+async def test_forward_layer_does_not_speculate_on_source(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    graph.node("start", "    middle()")
+    read = flow._Read(graph, "o", "n")
+    await read.load(["start"])
+    if case != "missing":
+        graph.link("start", "middle")
+    if case == "hidden":
+        graph.edges[0]["path"] = "private/start.py"
+    elif case == "unowned":
+        graph.edges[0]["from_qualified_name"] = "other"
+    elif case == "edge_limit":
+        read.remaining_edges = 1
+    elif case == "source_limit":
+        monkeypatch.setattr(flow, "_MAX_BODIES", 0)
+    assert await read.layer(Walk("start", "sink"), 0) == []
+    assert graph.bodies == []
+
+
+@pytest.mark.parametrize("joined", [False, True])
+async def test_missing_caller_text_is_verified_once_after_loading_the_target(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, joined: bool
+) -> None:
+    graph.node("start", "    middle()")
+    graph.link("start", "middle")
+    if joined:
+        graph.rows.append(dict(graph.rows[-1], tier="scip", symbol_id="c_start", end_line=10))
+        graph.edges[0].update(tier="scip", from_symbol_id="c_start")
+    graph.node("middle")
+    body = graph.sources["start"]
+    graph.sources["start"] = ""
+    read = flow._Read(graph, "o", "n")
+    assert await read.endpoints(["start", "sink"]) == [["start"], ["sink"]]
+
+    async def verify(bodies: dict[str, str]) -> None:
+        assert "middle" in read.nodes and bodies == {"start": ""}
+        bodies["start"] = body
+
+    monkeypatch.setattr(read, "verify_missing", verify)
+    (hop,) = await read.layer(Walk("start", "sink"), 0)
+    assert hop["caller"] == "start" and hop["callee"] == "middle"
+    assert graph.bodies == ["start"]
 
 
 @pytest.mark.parametrize("name", ["start", "src/start.py::start"])

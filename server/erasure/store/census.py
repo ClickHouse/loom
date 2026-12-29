@@ -94,6 +94,7 @@ from server.erasure.store.predicates import (
     RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
+    SEARCH_TRACE_READER_UP_TO,
     SESSION_TURN_COPIES,
     SHADOW_CLUSTERS_EQ,
     STEWARD_OR_ACTOR,
@@ -821,15 +822,13 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_usage_events.delete",
         "memory_usage_events.scrub",
     ),
-    # A search's trace row names its reader, the token's subject (`actor`). A person
-    # erasure takes the rows whose reader is an address that is no Loom user id: a
-    # trusted caller acting for it or a bot reading as it. No user erasure step takes a
-    # Loom user's.
+    # User erasure deletes every spelling of the reader. Only the census stops at
+    # the recorded second. Person erasure covers addresses without a Loom user id.
     Substrate(
         "loom.search_trace_log",
-        None,
+        SEARCH_TRACE_READER_UP_TO,
         "search_trace_log.delete",
-        None,
+        "search_trace_log.delete",
         speaker_step="speaker.receipts",
     ),
     # A person erasure takes the misses that name the person by an identifier that is no
@@ -2078,9 +2077,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "of what an answer may carry, not subject data."
     ),
     "loom.org_directory": (
-        "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
-        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
+        "with no router, each org's row: display name, origin, owner address, version, state, "
+        "when it was suspended, moved to deleting and deleted, and its owner claim's hash and "
+        "times; no memory, no subject. A deleted org's row is kept, with no display name or "
+        "owner address, so its name stays retired."
     ),
     "loom.org_deletions": (
         "with no router, the org_delete job's record of each org it erases: its step, its "
@@ -2384,6 +2384,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.namespaces": _PRINCIPALS,
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
+    "loom.org_directory": (
+        "none: an org's owner address, which its admins change and the org's deletion "
+        "blanks; a person erasure removes a person's words, not an org's contact"
+    ),
     "loom.org_identity_groups": (
         "none: the org directory's groups by id, display name and the group's own "
         "addresses, no person's; their members are rows of loom.knowledge_group_members"
@@ -3072,10 +3076,11 @@ async def table_residue(
         # entity as link ends name it and their person asserters, and the entity person
         # keys of their verified emails.
         params |= user_params(org, scope_value, spellings, contact_keys)
-        # Where the count of the user's read receipts, citation credits, code calls, answer
-        # feedback and decision stratum rows stops (`RECEIPT_READER_UP_TO`,
-        # `CREDIT_CITER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
-        # `FEEDBACK_PERSON_UP_TO`, `STRATA_PERSON_UP_TO`).
+        # Where the count of the user's read receipts, citation credits, search traces,
+        # code calls, answer feedback and decision stratum rows stops
+        # (`RECEIPT_READER_UP_TO`, `CREDIT_CITER_UP_TO`, `SEARCH_TRACE_READER_UP_TO`,
+        # `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`,
+        # `STRATA_PERSON_UP_TO`).
         params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
     # user's upload records, those of an original a held head not yet published names too.

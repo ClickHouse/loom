@@ -218,8 +218,9 @@ child process ([N identical replicas](#n-identical-replicas)). Both containers r
 mirrors. Documents, keys and the workers lease are in the deployment's stores, so replicas
 on other hosts need not share that directory: each keeps its own mirrors, and the mount only
 keeps them across a restart. `LOOM_SERVES_TRAFFIC=false` keeps the workers container out of
-the replica count the rate limits are divided by. Whichever boots first applies pending
-migrations ([upgrades](./upgrades.md#how-migrations-run)).
+the replica count the rate limits are divided by, and its pools keep no [tenant
+reserve](../architecture/failure-and-recovery.md#tenant-reserve). Whichever boots first
+applies pending migrations ([upgrades](./upgrades.md#how-migrations-run)).
 
 ## How settings are read
 
@@ -373,9 +374,9 @@ back.
   source's row on Users › Credentials shows only the last run of any of its
   repositories. A repository on an application key reseals nothing, and its run does no
   harm; an allowlisted repository the feed does not configure, and a tracker source no
-  feed writes, need no run. This release opens no token sealed under `LOOM_JWT_SECRET`,
-  so run the same syncs on the previous release, once its sealing root is set, before
-  upgrading ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+  feed writes, need no run. For a ClickHouse upgrade from 1.4,
+  [configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
+  on the destination under the separate sealing root.
 - **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
   pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
   Admin › Models first. It refuses with exit 2 while no sealing root is set or the key

@@ -1040,6 +1040,10 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
             output = await _ordinary_search(input)
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
+        if input.link_graph and output.results:
+            from server.knowledge.app import link_graph
+
+            output = await link_graph.expand(input, output)
     # After the glossary's passages, and outside the tally: the linked items move no hit,
     # and the copies their reads leave out count nowhere in the answer. A read of mirrored
     # items reads their links and their credits as private work.

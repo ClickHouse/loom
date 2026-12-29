@@ -148,6 +148,11 @@ def test_the_previous_release_is_the_highest_final_tag_below(
     assert rehearsal.previous_release(version, repo) == previous
 
 
+def test_the_local_upgrade_rehearsal_starts_from_the_latest_patch(tmp_path: Path) -> None:
+    repo = _repo_with_releases(tmp_path, ["v1.4.1", "v1.4.2", "v1.5.0-rc.1"])
+    assert rehearsal.previous_release("1.5.0-rc.0", repo) == "1.4.2"
+
+
 def test_a_released_version_built_on_another_commit_upgrades_from_its_own_tag(
     tmp_path: Path,
 ) -> None:
