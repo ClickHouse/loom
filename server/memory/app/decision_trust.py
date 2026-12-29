@@ -46,7 +46,7 @@ from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core import request_work
 from server.core.datetimes import as_aware_utc
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -1911,10 +1911,13 @@ class ReviewTexts(NamedTuple):
 
 async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTexts:
     """content hash -> the decision's statement text at that hash, as memory.history
-    serves that version: None for a version no longer there or that the history guards
-    hide, and every text None when the row or any of the versions reads `high`; and the
-    class of each served version that was copied. A failed read answers every text None,
-    named in `degraded`."""
+    serves that version: None for a version no longer there, one the caller's label scope
+    leaves out or one the history guards hide, and every text None when the row or any of
+    the versions reads `high`; and the class of each served version that was copied. The
+    versions and the guards are read in the row's target, as memory.history reads them,
+    whichever name the row is stored under: a label scope with a shadow as its target holds
+    none of that shadow's label sets. A failed read answers every text None, named in
+    `degraded`."""
     if not hashes:
         return ReviewTexts({}, {})
     unread = ReviewTexts(dict.fromkeys(hashes), {})
@@ -1925,7 +1928,8 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTe
     from server.memory.store.history import versions_by_hashes
     from server.memory.store.rows import Identity
 
-    ns, agent, user_id, session_id, memory_key = _key(row)
+    stored, agent, user_id, session_id, memory_key = _key(row)
+    ns = target_of(stored)
     identity = Identity(org=org, namespace=ns, agent=agent, user_id=user_id, session_id=session_id)
     try:
         found = await versions_by_hashes(identity, memory_key, hashes)
