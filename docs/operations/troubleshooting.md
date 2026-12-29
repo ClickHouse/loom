@@ -89,9 +89,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 ### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
 
 - **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
-  table fails on every replica with `Replica doesn't have part '<part>' which was
-  successfully written to quorum`. An org's deletion can end `stuck`, and the workers that
-  read the table fail each pass.
+  table fails on every replica with
+  `Replica doesn't have part '<part>' which was successfully written to quorum`. An org's
+  deletion can end `stuck`, and the workers that read the table fail each pass.
 - **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
   ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
   setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
@@ -110,12 +110,16 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 - **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
   Loom server and worker first: a row written between the count and the drop would be dropped
   with the partition, and a row deleted while it is inserted again would come back. Then run a
-  sequential read and the count again on each replica, and go on only when every read still
-  answers 289. Drop the partition when every count is 0:
+  sequential read and the count again on each replica:
 
   ```sql
   SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
   SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+  Go on only when every read still answers 289. Drop the partition when every count is 0:
+
+  ```sql
   ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
   ```
 
