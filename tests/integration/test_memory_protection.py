@@ -598,6 +598,9 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
 
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
     """The rows a merge may take, which a dry run counts without asking a model."""
+    # The facts differ by one word: at the default threshold they open a conflict, and a
+    # merge takes no row of one.
+    team.call("ann", "namespace.register", agent=AGENT, owner_email="", conflict_threshold=1.0)
     for n in range(3):
         text = f"Refunds take five days to settle, says bank {n}."
         team.set("bot", text, memory_key=f"k{n}", wait_for_verdict=True)
