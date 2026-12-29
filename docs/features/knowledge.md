@@ -780,19 +780,29 @@ one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your 
 sources that use that connection and retire their imported copies, so add the sources
 again after reconnecting. A connection that is stored but cannot be used now shows as Not
 usable and offers Disconnect, and Reconnect where the provider is configured, since
-connecting again replaces it the same way. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+connecting again replaces it the same way. When the provider refuses the consent (you or
+an admin declined, the app is not allowed in your workspace, or the provider does not
+allow the access Loom asks for), the page returns to that provider's row and says
+`<Provider> refused the connection: <reason>`: the provider's own description, when it
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. The reason shows once, on that return, until you leave the page or a refresh
+finds the provider newly connected (a refused reconnect keeps it beside the Connected
+status): Loom does not store it, so a reload no longer shows it. Connections belong to
+your signed-in account in the current organization, independently of the namespace
+selected in the dashboard. The deployment must have that provider's OAuth application
+configured. Only a single sign-on sign-in can connect accounts: a connection holds a
+credential to another service, a password sign-in is a one-year token with no revocable
+sign-in session, and a minted token is no sign-in at all. With either, the page says to
+sign out and sign in with single sign-on, or, where the sign-in page offers none, to ask
+an admin to set it up as [single sign-on](../operations/sso.md) describes.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
 page without OAuth parameters. API clients receive the JSON callback result unless
-their HTTP `Accept` header prefers `text/html` over `application/json`.
+their HTTP `Accept` header prefers `text/html` over `application/json`. A consent the
+provider refused answers them 422 `CONNECTION_UNAVAILABLE` with
+`reason: provider_refused` and the provider's reason
+([errors](../reference/errors.md#common-errors-and-what-to-do)).
 
 `loom connect google`, `loom connect notion` and `loom connect linear` print the
 server's dashboard link for your account. They use the session from `loom login`;
@@ -3446,8 +3456,18 @@ another than the open one: **Check** sends the dry run and lists each part's che
 **Save** stores the version. The section lists each approved composite read to every
 reader of the namespace, and each pending version to its admins with **Approve** and
 **Discard this version**; an approved one has **Remove**. The pending versions and these
-actions show only when the Catalogue's read took the caller as the namespace's admin (it
-did not ignore `lint`).
+actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
+own answer (it did not name `include_pending` in `applied`) took the caller as the
+namespace's admin. The two differ for a platform admin who lacks the admin role on the
+namespace, such as a restricted namespace without their admin grant: the Catalogue counts
+every platform admin as the namespace's admin, while the list serves pending versions, and
+the composite ops act, only for a caller with the admin role there. The section then says
+"Changing composite reads needs the admin role on this namespace, which this read did not
+find for you.", and shows even when the list is empty. When the Catalogue's read ignored
+`lint` and no source's card is on the tab, the tab says "This read did not confirm you as
+an admin of this namespace, so the admin actions are hidden. Refresh to ask again."; with a
+source's card, it says that lint findings show only to an admin. Each of these lines says
+"collection" in a collection, and the section's never shows beside the tab's.
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -7311,7 +7331,13 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
   and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
-  would without it. A connected source answers none.
+  would without it. A connected source's probe lists as its owner and answers no count
+  of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
+  so its media are never counted: its dry run and its owner's check answer `transcription`
+  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
+  remote route with no price takes are not transcribed), with no file counted and 0
+  hours, and none on any other route. An administrator's check of another person's connected source
+  answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.

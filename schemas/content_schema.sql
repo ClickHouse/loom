@@ -737,8 +737,8 @@ CREATE TABLE embed_queue
     `session_id` String DEFAULT '-',
     `ins_time` DateTime64(3) DEFAULT now64(3)
 )
-ENGINE = ReplacingMergeTree(ins_time)
-ORDER BY (org_id, ns_id, doc_key, content_version, chunk, model)
+ENGINE = ReplacingMergeTree
+ORDER BY (org_id, ins_time, ns_id, doc_key, content_version, chunk, model)
 SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE heads
@@ -1041,6 +1041,7 @@ CREATE TABLE metering
 )
 ENGINE = SummingMergeTree(value)
 ORDER BY (org_id, ns_id, hour, metric)
+TTL hour + toIntervalDay(1) DELETE WHERE metric = 'embed_queue_settled'
 SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE pass_marks

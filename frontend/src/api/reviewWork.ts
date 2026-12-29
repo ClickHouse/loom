@@ -5,6 +5,7 @@
 import { post } from "../api";
 import type { Identity } from "../api";
 import { allows, isMinRole } from "../lib/canCall";
+import { ApiError } from "../lib/errors";
 import type { HeldRole } from "../lib/namespaceRole";
 
 /** Every kind the Review queue counts, in the worklist's order: the badge sums the kinds the
@@ -86,6 +87,21 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
+/** A split read can return counts and restrictions from one part. Reject it
+ * so the next reader tries again instead of reusing a partial response. */
+export class PartialWorklist extends Error {
+  constructor(
+    readonly partial: ReviewWork,
+    cause: unknown,
+  ) {
+    super("Some queue counts are unavailable.", { cause });
+  }
+}
+
+export function accessRefused(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 /** The counts of `kinds`, every Review queue kind unless given, read in parallel calls of
  *  at most `KINDS_PER_READ` kinds; one failed call fails the read. `fresh` reads them with
  *  sequential consistency, so a count asked right after a decision holds it whichever
@@ -106,7 +122,25 @@ export async function readReviewWork(
         fresh: opts.fresh || undefined,
       }),
     );
-  const answers = await Promise.all(reads);
+  const answers = await Promise.all(reads).catch(async (error: unknown) => {
+    // A network failure in one call must not mask a refusal in another.
+    if (accessRefused(error)) throw error;
+    const visible: Answer[] = [];
+    for (const [index, part] of (await Promise.allSettled(reads)).entries()) {
+      if (part.status === "fulfilled") visible.push(part.value);
+      else {
+        if (accessRefused(part.reason)) throw part.reason;
+        visible.push({ unknown_kinds: kinds.slice(index * KINDS_PER_READ, (index + 1) * KINDS_PER_READ) });
+      }
+    }
+    const partial = worklistCounts(visible);
+    if (partial.hidden.length || Object.keys(partial.counts).length) throw new PartialWorklist(partial, error);
+    throw error;
+  });
+  return worklistCounts(answers);
+}
+
+function worklistCounts(answers: Answer[]): ReviewWork {
   const counts: Record<string, KindCount> = {};
   const hidden: string[] = [];
   const unknown: string[] = [];

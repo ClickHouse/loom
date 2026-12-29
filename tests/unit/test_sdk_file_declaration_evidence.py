@@ -7,7 +7,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import pytest
-from loom import file_claims, file_declaration_evidence, file_passage_terms
+from loom import file_claims, file_declaration_evidence, file_linked_preview, file_passage_terms
 from loom.file_sources import SourceCatalog
 
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
@@ -75,6 +75,107 @@ def test_key_spelling_reports_the_declaration_and_bounded_sections() -> None:
         ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 1, 8)),
         ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 9, 16)),
     )
+
+
+@pytest.mark.parametrize("padding", range(8))
+@pytest.mark.parametrize("read_first", [True, False])
+def test_a_key_section_stays_inside_the_reader(padding: int, read_first: bool) -> None:
+    read = "    item = table[SAVE_CHANGES]\n"
+    body = "    pass\n" * 5
+    files = {
+        _BATCH: _DECLARATION,
+        _DRIVER: (
+            "def previous():\n    return None\n"
+            + "\n" * padding
+            + "def flush(table):\n"
+            + (read + body if read_first else body + read)
+            + "    return item\ndef following():\n    return None\n"
+        ),
+    }
+    local = _local(files, ())
+    start = padding + 3
+    assert local.declaration_evidence(_KEY, expected_commit=_REV) == (
+        ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, start, start + 7)),
+    )
+    assert not local.shortlist(_KEY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        "def before(obj):\n    return obj.SAVE_CHANGES\n",
+        "\n" * 6 + "def before(obj):\n    return (obj\n        .SAVE_CHANGES)\n",
+        "def before(obj):\n    obj.SAVE_CHANGES *= 2\n",
+        "def before(obj):\n    del obj.SAVE_CHANGES\n",
+        "from obj.SAVE_CHANGES import other\n",
+    ],
+)
+@pytest.mark.parametrize("item", ["log(SAVE_CHANGES)", "table[SAVE_CHANGES]"])
+def test_a_neighboring_member_cannot_lend_its_link_to_a_bare_name(previous: str, item: str) -> None:
+    reader = (
+        previous
+        + f"def flush(table):\n    item = {item}\n"
+        + "    pass\n" * 5
+        + "    return item\n"
+    )
+    local = _local({_BATCH: _DECLARATION, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("same_line", [True, False])
+def test_a_normalized_identifier_does_not_borrow_another_occurrences_spelling(
+    same_line: bool,
+) -> None:
+    # The Roman numeral and the three letters have the same UTF-8 byte count.
+    literal = "obj.SAVE_III"
+    normalized = "log(SAVE_\N{ROMAN NUMERAL THREE})"
+    previous = "" if same_line else f"def before(obj):\n    return {literal}\n"
+    value = f"{literal} or {normalized}" if same_line else normalized
+    reader = (
+        previous + f"def flush(obj):\n    item = {value}\n" + "    pass\n" * 5 + "    return item\n"
+    )
+    writer = _DECLARATION.replace("CHANGES", "III").replace("changes", "iii")
+    local = _local({_BATCH: writer, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY.replace("changes", "iii"), expected_commit=_REV)
+
+
+def test_a_shifted_section_cannot_include_a_second_load_in_a_closure() -> None:
+    reader = (
+        "\n" * 5
+        + "def flush(table):\n    item = table[SAVE_CHANGES]\n"
+        + "\n" * 4
+        + "    other = lambda: log(SAVE_CHANGES)\n    return item\n"
+    )
+    local = _local({_BATCH: _DECLARATION, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY, expected_commit=_REV)
+
+
+def test_a_shifted_section_cannot_overlap_another_read() -> None:
+    reader = "def flush(table):\n    item = table[SAVE_CHANGES]\n" + "\n" * 6
+    files = {_BATCH: _DECLARATION, _DRIVER: reader + "    return table[SAVE_CHANGES]\n"}
+    assert not _local(files, ()).declaration_evidence(_KEY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "def other(table):\n    return table[SAVE_CHANGES]\n",
+        "result = table[SAVE_CHANGES]\n",
+        "# previous reader uses SAVE_CHANGES\n",
+        "def outer(table):\n    def nested():\n        return table[SAVE_CHANGES]\n",
+        "def outer(table):\n    return lambda: table[SAVE_CHANGES]\n",
+        "def outer(table, key=SAVE_CHANGES):\n    return table[key]\n",
+    ],
+)
+def test_two_reads_in_a_key_section_leave_the_reader_unknown(reader: str) -> None:
+    files = {
+        _BATCH: _DECLARATION,
+        _DRIVER: reader
+        + "def flush(table):\n    item = table[SAVE_CHANGES]\n"
+        + "\n" * 5
+        + "    return item\n",
+    }
+    assert not _local(files, ()).declaration_evidence(_KEY, expected_commit=_REV)
 
 
 @pytest.mark.parametrize(
@@ -296,3 +397,85 @@ def test_evidence_requires_the_complete_unfiltered_index() -> None:
         replace(local, catalog=replace(local.catalog, path_prefix="lib/")),
     ):
         assert not incomplete.declaration_evidence(_MEMBER, expected_commit=_REV)
+
+
+_MORE = _MODEL + (
+    "    def is_express_order(self):\n"
+    "        return self.priority\n"
+    "    def seal(self):\n"
+    "        self.open = False\n"
+    "    def weigh(self):\n"
+    "        return self.weight\n"
+)
+_HANDLER = (
+    "We use a Parcel on each trip but keep the driver running. "
+    "What opens the parcel, and where is it weighed and sealed?"
+)
+_ATTRIBUTE = (
+    "Our Parcel shows a route label after an address change. "
+    "What qualifies as an express order, and how do we format the label?"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "origin", "target"), [(_HANDLER, _DRIVER, _BATCH), (_ATTRIBUTE, _BATCH, _LABEL)]
+)
+def test_preview_can_connect_two_actions_to_methods_on_one_verified_class(
+    query: str, origin: str, target: str
+) -> None:
+    local = _local({**_FILES, _BATCH: _MORE})
+    facts = local.declaration_evidence(query, expected_commit=_REV)
+    assert len(facts) == 1 and facts[0].kind.startswith("indexed_")
+    assert not local.shortlist(query, expected_commit=_REV)
+    assert file_linked_preview.suggest(query, local, {_BATCH: ""}) == (
+        origin,
+        target,
+        "indexed_call",
+    )
+    # An explicit filename stays with the more specific preview check.
+    named = _LABEL if target == _LABEL else _DRIVER
+    assert not file_linked_preview.suggest(query, local, {named: ""})
+    other = next(p for p in _FILES if p not in (origin, target))
+    assert not file_linked_preview.suggest(query, local, {other: ""})
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _USE,
+        _MEMBER,
+        _HANDLER.replace("weighed and sealed", "printed"),
+        _HANDLER.replace("weighed and sealed", "sealed"),
+        _ATTRIBUTE.replace("express order", "registered customer"),
+        _ATTRIBUTE.replace("format the label", "select the courier"),
+        _ATTRIBUTE.replace("express order", "label"),
+        _ATTRIBUTE.replace("express order", "express parcel"),
+    ],
+)
+def test_a_named_class_or_a_shared_action_alone_cannot_choose_two_files(query: str) -> None:
+    local = _local({**_FILES, _BATCH: _MORE})
+    assert local.declaration_evidence(query, expected_commit=_REV)
+    assert not file_linked_preview.suggest(query, local, {_BATCH: ""})
+
+
+def test_method_evidence_must_belong_to_the_named_class() -> None:
+    sources = {**_FILES, _BATCH: _MODEL + "class Freight:\n" + _MORE[len(_MODEL) :]}
+    local = _local(sources)
+    assert local.declaration_evidence(_ATTRIBUTE, expected_commit=_REV)
+    assert not file_linked_preview.suggest(_ATTRIBUTE, local, {_BATCH: ""})
+
+
+def test_a_key_match_cannot_become_a_call() -> None:
+    files = {"lib/hooks.py": _DECLARATION, "lib/app.py": _READER}
+    local = _local(files, ())
+    assert local.declaration_evidence(_KEY, expected_commit=_REV)
+    assert not file_linked_preview.suggest(_KEY, local, {"lib/hooks.py": ""})
+
+
+@pytest.mark.parametrize("query", [_ATTRIBUTE, _HANDLER])
+def test_a_named_preview_still_defers_to_a_strict_check(
+    query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = _local({**_FILES, _BATCH: _MORE})
+    monkeypatch.setattr(file_claims, "recognized", lambda *_: True)
+    assert not file_linked_preview.suggest(query, local, {_BATCH: ""})

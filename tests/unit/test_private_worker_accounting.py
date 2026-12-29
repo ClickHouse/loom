@@ -26,7 +26,7 @@ async def test_private_worker_wrapper_omits_root_span_and_registry_figures(
 ) -> None:
     tracer, exporter = spans
 
-    async def run() -> source_sync.PassResult:
+    async def run(**_: Any) -> source_sync.PassResult:
         with private_sync.scope():
             pass_context.note_failure(RuntimeError("private title"), "private address")
         return source_sync.PassResult(changed=10000)
@@ -154,7 +154,7 @@ def test_private_failures_never_increase_a_later_ordinary_pass_streak(
 async def test_private_worker_error_log_has_no_aggregate_count(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def run() -> source_sync.PassResult:
+    async def run(**_: Any) -> source_sync.PassResult:
         with private_sync.scope():
             pass_context.note_failure(RuntimeError("SYNC_FAILED"))
         return source_sync.PassResult(

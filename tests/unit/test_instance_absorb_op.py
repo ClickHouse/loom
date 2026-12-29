@@ -1610,10 +1610,11 @@ def test_a_resumed_pass_checks_an_org_the_source_took_on_since_as_new_here(
     done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
     request = ia.Request(clickhouse="http://source:8123", live=True)
     asked = _resumed_preflight(monkeypatch, {"sandbox"}, {"absorb:d:*": ["acme"]})
-    with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox"):
+    with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox") as refused:
         ia._preflight(
             request, _checked(), ["acme", "sandbox"], done, False, lambda line: None, own=""
         )
+    assert "memory history, conversations and tasks stay on the source" in str(refused.value)
     assert asked == [["sandbox"]]
     asked.clear()
     assert (

@@ -8,7 +8,8 @@ predicates read its table, and a shard made before the lexical layout takes it w
 `postings` and `term_df` are empty and refuses it, dropping nothing, while either holds a
 row; a shard made before `postings` took granularity 2,048 refuses it, dropping nothing,
 while `postings` holds a row, and takes it with its rows once they are set aside and moved
-back; every statement on a shard runs with the condition cache off and under sequential
+back; a run of the queue file cut after its drop applies the file whole when run again;
+every statement on a shard runs with the condition cache off and under sequential
 consistency; `heads`, `vectors` and `chunk_terms` write compact parts whose forced
 lightweight deletes write patch parts; a pass run's `pass_sets` partition drops with no
 mutation and a done `hold_waits` row is deleted by key; an original is kept in parts of at
@@ -375,6 +376,35 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
         assert _granules(ch_client, database) == 3
         assert sorted(_ledger(ch_client, database)) == [f.name for f in files]
         assert await _migrate(database) == []
+    finally:
+        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        await ch.disconnect_content_shard_clients()
+
+
+async def test_the_queue_file_cut_after_its_drop_completes_when_run_again(
+    ch_client: Any,
+) -> None:
+    """A run of `015_embed_queue_by_time.sql` cut after it dropped `embed_queue` and before
+    it made the table again leaves no ledger row: the next run applies the file from the
+    top, its refusal counting the empty table its first statement made, and leaves the queue
+    keyed as a shard made from empty."""
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_embed_queue_by_time.sql")]
+    database = f"cs_{uuid.uuid4().hex[:12]}"
+    try:
+        before = [f for f in files if f.name < step.name]
+        await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database, before)
+        assert "ORDER BY (org_id, ns_id," in _create_query(ch_client, database, "embed_queue")
+        client = await ch.content_shard_client(settings.ch_host, int(settings.ch_port), database)
+        made, refusal, drop, _ = content_migrate.statements(step.read_text(), 0)
+        for statement in (made, refusal, drop):
+            await client.execute(statement)
+        assert "embed_queue" not in _tables(ch_client, database)
+        assert step.name not in _ledger(ch_client, database)
+        assert await _migrate(database) == [f.name for f in files if f.name >= step.name]
+        want = content_schema.tables()["embed_queue"].clause("ORDER BY")
+        assert f"ORDER BY {want}" in _create_query(ch_client, database, "embed_queue")
+        assert sorted(_ledger(ch_client, database)) == [f.name for f in files]
     finally:
         ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
         await ch.disconnect_content_shard_clients()

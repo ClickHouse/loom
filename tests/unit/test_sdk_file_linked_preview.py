@@ -9,12 +9,15 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from loom import file_linked_preview
 from loom.code import CodeClient
 from loom.file_candidate_lines import _compare
 from loom.file_catalog import from_files
 from loom.file_passages import Match
 from loom.file_selection import FileSelection, LinkedPair
 from loom.file_sources import SourceCatalog
+
+from tests.unit.test_sdk_file_handoffs import _catalog as _calls
 
 pytestmark = pytest.mark.asyncio
 _HEAD = "a" * 40
@@ -130,6 +133,166 @@ async def test_pair_may_step_outside_the_preview_along_an_indexed_call() -> None
     assert selection.linked_pair(_QUERY, sources=_catalog(), expected_commit=_HEAD) == LinkedPair(
         _ORIGIN, _TARGET, "indexed_call"
     )
+
+
+@pytest.mark.parametrize("caller", [_ORIGIN, "src/begin.py"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does checkout apply the tariff, and how does the calculation round the amount?",
+        "How does the calculation round the amount, and where does checkout apply the tariff?",
+    ],
+)
+async def test_a_caller_outside_the_preview_has_evidence_of_its_own(
+    caller: str, question: str
+) -> None:
+    query = "A parcel has a weight and a handling charge. " + question
+    files = {
+        caller: _FILES[_ORIGIN].replace(
+            "    return tariff", "    charge = checkout.apply(charge)\n    return tariff"
+        ),
+        _TARGET: _FILES[_TARGET],
+        "src/spare.py": _FILES["src/spare.py"],
+    }
+    choice = await _choice(query, paths=(_TARGET,))
+    pair = choice.linked_pair(query, sources=_catalog(text=files), expected_commit=_HEAD)
+    assert pair == LinkedPair(caller, _TARGET, "indexed_call")
+
+
+@pytest.mark.parametrize(
+    "detail",
+    ["# checkout applies the tariff", 'note = "checkout applies the tariff"', "pass"],
+)
+async def test_repeating_the_called_name_cannot_nominate_an_unseen_caller(detail: str) -> None:
+    query = (
+        "A parcel has a weight and a handling charge. Where does checkout apply the tariff, "
+        "and how does the calculation round the amount?"
+    )
+    files = {
+        **_FILES,
+        _ORIGIN: _FILES[_ORIGIN].replace("    return tariff", f"    {detail}\n    return tariff"),
+    }
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(text=files), expected_commit=_HEAD) is None
+
+
+async def test_a_distant_action_cannot_nominate_an_unseen_caller() -> None:
+    query = (
+        "A parcel tariff rounds a handling charge. Where does checkout add the weight "
+        "to the amount, and how is the receipt saved?"
+    )
+    files = {
+        **_FILES,
+        _ORIGIN: _FILES[_ORIGIN].replace(
+            "    charge =", "    parcel.save_receipt()\n" + "\n" * 24 + "    charge ="
+        ),
+    }
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(text=files), expected_commit=_HEAD) is None
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "indexed",
+        "different owner",
+        "missing symbol",
+        "different work",
+        "rival",
+        "indexed rival",
+        "shared noun",
+        "helper only",
+        "wrapped rival",
+        "interpolation",
+        "normalized rival",
+        "long combining sequence",
+        "long rival",
+        "nearby noun",
+        "split rival",
+        "report noun",
+        "name only",
+        "comment",
+        "literal",
+    ],
+)
+async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand(
+    variant: str,
+) -> None:
+    query = (
+        "A parcel carries a handling charge. What triggers rounding, and who sets the precision?"
+    )
+    files = {
+        _ORIGIN: (
+            "class Scale:\n"
+            "    def parcel_weight(self, parcel):\n"
+            "        if parcel.charge:\n"
+            "            return round_parcel_weight(parcel, self.digits)\n"
+            "        return parcel.weight\n" + "\n" * 24 + "    def set_precision(self, digits):\n"
+            "        self.digits = digits\n"
+        ),
+        _TARGET: (
+            "def round_parcel_weight(parcel, digits):\n"
+            "    if parcel.charge:\n"
+            "        return round(parcel.weight, digits)\n"
+            "    return parcel.weight\n"
+        ),
+    }
+    if variant == "report noun":
+        query = "A parcel carries a handling charge. What triggers rounding, and who encrypts the charge?"
+        files[_ORIGIN] = (
+            files[_ORIGIN]
+            .replace("if parcel.charge:", "if parcel.weight:")
+            .partition("def set_precision")[0]
+            + "def inspect(self, charge): return charge\n"
+        )
+    if variant == "normalized rival":
+        files["src/spare.py"] = (
+            "from . import collect\n\ndef other(box): return collect.\uff52ound_parcel_weight(box, 1)\n"
+        )
+    if variant == "long combining sequence":
+        files["src/spare.py"] = "def history(): return 42\n# " + "\u0300" * 512 + "\n"
+    if variant == "interpolation":
+        files["src/spare.py"] = (
+            "from . import collect\n\ndef other(box): return f'{collect.round_parcel_weight(box, 1)}'\n"
+        )
+    if variant == "long rival":
+        files["src/spare.py"] = (
+            "def other(box): return " + " " * 2100 + "(round_parcel_weight)(box, 1)\n"
+        )
+    if variant == "nearby noun":
+        query = "A parcel carries a handling charge. What triggers rounding, and who encrypts the charge?"
+    if variant == "wrapped rival":
+        files["src/spare.py"] = "def other(box): return (round_parcel_weight)(box, 1)\n"
+    if variant == "split rival":
+        files["src/spare.py"] = "def other(box): return (round_parcel_weight\n    (box, 1))\n"
+    if variant == "shared noun":
+        query = "A parcel carries a handling charge. What triggers parcel rounding, and who encrypts the parcel?"
+    if variant == "helper only":
+        query = "A parcel carries a handling charge. What triggers rounding, and who records the weight?"
+        files[_ORIGIN] = (
+            files[_ORIGIN]
+            .replace("def parcel_weight", "def process_parcel")
+            .replace("return parcel.weight", "return 0")
+        )
+    symbol = "src.collect.round_parcel_weight"
+    if variant == "different owner":
+        symbol = "src.collect.Other.round_parcel_weight"
+    if variant == "missing symbol":
+        symbol = ""
+    if variant == "different work":
+        files[_ORIGIN] = files[_ORIGIN].replace("def parcel_weight", "def parcel_cost")
+    if variant in ("comment", "literal"):
+        detail = "# set precision" if variant == "comment" else 'note = "set precision"'
+        files[_ORIGIN] = files[_ORIGIN].partition("def set_precision")[0] + detail + "\n"
+    if variant in ("rival", "indexed rival"):
+        files["src/spare.py"] = "def other(box): return round_parcel_weight(box, 1)\n"
+    links: tuple[tuple[int, int, int, int], ...] = () if variant == "name only" else ((0, 1, 1, 0),)
+    if variant == "indexed rival":
+        links += ((2, 0, 1, 0),)
+    sources = _calls(files, links).with_sources(files, expected_commit=_HEAD)
+    assert sources and sources._passage_links
+    pair = file_linked_preview.suggest(query, sources, {_TARGET: symbol})
+    assert pair == (LinkedPair(_ORIGIN, _TARGET, "indexed_call") if variant == "indexed" else None)
 
 
 @pytest.mark.parametrize(
@@ -671,3 +834,9 @@ async def test_a_report_detail_or_name_only_match_cannot_choose_between_callers(
     catalog = _catalog(text=files, linked=linked)
     choice = await _choice(query)
     assert choice.linked_pair(query, sources=catalog, expected_commit=_HEAD) is None
+
+
+async def test_a_repeated_report_noun_alone_cannot_support_the_other_action() -> None:
+    query = "A parcel has a weight and a handling charge. Where is the charge encrypted, and how does the tariff round the amount?"
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(), expected_commit=_HEAD) is None

@@ -4261,6 +4261,51 @@ class KnowledgeSettings(BaseModel):
     # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
     # with their int8 vectors.
     content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Seconds between passes of the embedding drain, which sends each content shard's
+    # queued chunks to the content embedder and steps the namespaces that change model
+    # (docs/architecture/content-shards.md#the-embedding-drain).
+    content_embed_drain_interval_seconds: int = Field(default=10, ge=1, le=600)
+    # Seconds one embedding drain pass may run: each shard's turn takes an even share of
+    # what is left. A sync turn's backpressure leaves out an org's backlog on a shard read
+    # over less (docs/architecture/content-shards.md#backpressure).
+    content_embed_drain_pass_seconds: int = Field(default=300, ge=30, le=3600)
+    # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
+    # live past their last renewal.
+    content_embed_drain_lease_ttl_seconds: int = Field(default=30, ge=6, le=300)
+    # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
+    # statement.
+    content_embed_drain_batch_chunks: Annotated[int, LIVE] = Field(default=1000, ge=1, le=1000)
+    # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+    # this holds a batch of, reads each an even share at a time, at least a batch, and moves
+    # on to the next orgs once it picked this many.
+    content_embed_drain_read_chunks: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Tokens a round of the drain's round-robin gives each org with queued chunks, times its
+    # weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead
+    # of its share.
+    content_embed_drain_quantum_tokens: Annotated[int, LIVE] = Field(default=8192, ge=1)
+    # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
+    # was sent today, beside the tokens it sent since: each process draining one of the
+    # org's shards may send what was left at its read, so P of them may pass the budget by
+    # P - 1 times that, plus a batch each.
+    content_embed_budget_read_seconds: Annotated[float, LIVE] = Field(default=60.0, gt=0, le=3600)
+    # Hours of its drain share an org's queued chunks may hold before a sync turn of its
+    # sources in content namespaces pauses
+    # (docs/architecture/content-shards.md#backpressure).
+    content_embed_backlog_pause_hours: Annotated[float, LIVE] = Field(default=6.0, gt=0, le=168)
+    # Hours an org's oldest open extraction job (an upload or a transcription) may wait
+    # before a sync turn of its sources in content namespaces pauses.
+    content_extract_backlog_pause_hours: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=168)
+    # Sync turns of one org's sources in content namespaces that the cell runs at once;
+    # `knowledge_source_sync_concurrency` stays the cap of one process.
+    content_sync_org_turns: Annotated[int, LIVE] = Field(default=4, ge=1, le=256)
+    # Files past which one query of a reconciliation turn of a Drive source in a content
+    # namespace is cut, at the first page whose files then hold more than one stamp; the
+    # next turn lists on from where it stopped
+    # (docs/architecture/content-shards.md#change-feeds).
+    content_source_reconcile_query_files: Annotated[int, LIVE] = Field(default=5000, ge=100)
+    # Changes one turn of a Drive source in a content namespace reads from its change list,
+    # up to the page that passes it; the next turn reads on from where it stopped.
+    content_source_feed_changes_per_turn: Annotated[int, LIVE] = Field(default=10_000, ge=100)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
