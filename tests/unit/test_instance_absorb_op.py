@@ -2446,6 +2446,8 @@ def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:
         "decision_mining_spend",
         "learnings_queue",
         "corrections",
+        "categories",
+        "memory_categories",
     ],
 )
 def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
@@ -2504,3 +2506,22 @@ def test_rename_recovery_compares_source_orgs_and_names_the_copy(
         advice = str(ia._taken_elsewhere(checked, key, refusal))
         assert ("acme as west here as well" in advice) == (source == "acme")
         assert "org.delete" not in advice
+
+
+@pytest.mark.parametrize("orgs", [None, ["acme"]])
+def test_another_deployments_rename_names_the_org_to_bring(
+    monkeypatch: pytest.MonkeyPatch, orgs: list[str] | None
+) -> None:
+    monkeypatch.setattr(ia, "_landed_rows", lambda *args: [])
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {})
+    refusal = ia._Taken(
+        "another deployment took acme",
+        "use its stores",
+        orgs=orgs,
+        at=_TAKEN_AT,
+        rename=("acme", "west"),
+    )
+    advice = str(ia._taken_elsewhere(_checked(), "absorb:d:acme", refusal))
+    assert "acme as west" in advice
+    assert "--org west" in advice
+    assert "--org acme" not in advice

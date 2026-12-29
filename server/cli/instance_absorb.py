@@ -74,6 +74,10 @@ class _Taken(AbsorbRefused):
         at: Any,
         rename: tuple[str, str] | None = None,
     ) -> None:
+        if rename:
+            old, new = rename
+            fact = f"{fact}. That deployment received {old} as {new}"
+            advice = f"{advice}. To bring {old} from that deployment, select `--org {new}`"
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
         self.advice = advice
@@ -1360,6 +1364,9 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "decision_mining_spend": upload,
         "learnings_queue": "source_kind IN {draft_kinds:Array(String)}",
         "corrections": "1",
+        # Re-registering a category computes its id from the org and name.
+        "categories": "1",
+        "memory_categories": "1",
         "document_links": "target_key != 0",
         "document_link_targets": "1",
         "link_target_checks": "1",
@@ -2546,13 +2553,18 @@ def _given_orgs(dst: Any, database: str, move_id: str, judged: list[str]) -> set
 
     if not judged:
         return set()
-    prefix = _key_prefix(absorbs_here.deployment_of(move_id)) + "*="
-    mapped: dict[str, str] = {}
+    prefix = _key_prefix(absorbs_here.deployment_of(move_id))
+    claims = cc.begun_absorbs(dst, database, prefix)
+    names: dict[str, str] = {}
     for move in _landed_rows(dst, database, prefix):
-        if pair := _rename(move["move_id"]):
-            mapped[pair[0]] = pair[1]
-    taken = set(mapped.values())
-    names = {o: mapped.get(o, o) for o in judged if o in mapped or o not in taken}
+        key = move["move_id"]
+        if pair := _rename(key):
+            if pair[0] in judged:
+                names[pair[0]] = pair[1]
+        else:
+            # A matching name alone could be a different team's org, or a live
+            # copy whose cutover has yet to run. Only a landed claim counts.
+            names.update({o: o for o in claims.get(key, []) if o in judged})
     held = cc.held_orgs(dst, database, list(names.values())) if names else {}
     return {o for o, name in names.items() if name in held}
 
