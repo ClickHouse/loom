@@ -123,6 +123,15 @@ class GateError(RuntimeError):
     oracle's violations."""
 
 
+def fake_serve_script() -> str:
+    """scripts/serve.sh with fake_server.py in place of the server's own web process."""
+    script = (ROOT / "scripts" / "serve.sh").read_text()
+    own = "exec python -m server.core.web_server "
+    if script.count(own) != 1:
+        raise GateError(f"scripts/serve.sh does not end in `{own.strip()}`")
+    return script.replace(own, "exec python -m scripts.gates.testsupport.fault_gate.fake_server ")
+
+
 def _uncopied(pointer: int, newest: int, passed: int) -> bool:
     """Whether a replica whose log pointer is `pointer` has not copied the log's entry
     `newest`. A log numbers its entries from 0, so 0 is an empty log, or one entry once
@@ -519,7 +528,10 @@ class Deployment:
         self._launch(s, self.server_env(s))
 
     def _launch(self, s: Server, env: dict[str, str]) -> None:
-        s.proc = Proc(f"server-{s.name}", ["sh", "scripts/serve.sh"], env, self.logs)
+        argv = ["sh", "scripts/serve.sh"]
+        if env["LOOM_EMBEDDING_PROVIDER"] == "fake":  # for the leakage file (fake_server.py)
+            argv = ["sh", "-c", fake_serve_script()]
+        s.proc = Proc(f"server-{s.name}", argv, env, self.logs)
         s.proc.start()
         wait_for(lambda: self._healthy(s), BOOT_S, f"server {s.name}", 0.5)
 

@@ -16,13 +16,21 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from scripts.gates.testsupport.fault_gate import cases, embedder, oracle, rungs, schedule
+from scripts.gates.testsupport.fault_gate import (
+    cases,
+    deployment,
+    embedder,
+    fake_server,
+    oracle,
+    rungs,
+    schedule,
+)
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
     PostgresDeployment,
 )
 from server.core import paths
-from server.embedding.fake import fake_model_name
+from server.embedding.fake import FakeNGramEmbedder, fake_model_name
 from server.settings import Settings, settings
 from server.workers import registry
 
@@ -112,6 +120,25 @@ def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str)
     a few words are stored in conflict."""
     served = fake_model_name(embedder.DIM)
     assert schedule.gate_env(profile)["LOOM_EMBEDDING_MODEL"] == served
+
+
+async def test_the_leakage_files_servers_embed_as_the_stub_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writers go on beside the file, and the second oracle searches with the stub for
+    what they wrote."""
+    monkeypatch.setattr(FakeNGramEmbedder, "_embed_raw", FakeNGramEmbedder._embed_raw)
+    plain = FakeNGramEmbedder()._embed_raw("raven saddle")
+    fake_server.apply()
+    fake = FakeNGramEmbedder()
+    text, sentinel = "fg:fg-a:4162 raven saddle timber", "fg:fg-a:4162"
+    assert await fake.embed_many([text, "raven saddle"]) == [
+        embedder.vector(sentinel, fake),
+        plain,
+    ]
+    assert await fake.embed(sentinel) == embedder.vector(sentinel, fake)
+    script = deployment.fake_serve_script()
+    assert script.count("exec python -m scripts.gates.testsupport.fault_gate.fake_server ") == 1
 
 
 @pytest.mark.parametrize(

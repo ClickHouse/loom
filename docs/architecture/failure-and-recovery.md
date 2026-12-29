@@ -1857,7 +1857,8 @@ The gate passes on zero violations of these checks:
   `content` but for the cases whose rows only ClickHouse's own authority reads
   (`schedule.LEAKAGE_CLICKHOUSE_ALONE`). For that file the servers are restarted with the
   settings of `schedule.LEAKAGE_ENV`, not those the faults run under: the in-process fake
-  embedder, mirrored sources, loopback pages and acting-for on, and no workers.
+  embedder, which gives the workload's texts the stub's vectors, mirrored sources, loopback
+  pages and acting-for on, and no workers.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
   ClickHouse at its key, memory id and version on each replica, with a search document of
   its status and text; every document head is in ClickHouse at its version; the security

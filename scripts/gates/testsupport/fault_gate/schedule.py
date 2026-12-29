@@ -103,7 +103,8 @@ JWT_SECRET = "ci-only-fault-gate-jwt-secret-0123456789abcdef"
 
 # The settings the servers take for the leakage file alone: its cases on mirrored sources, on
 # a page a loopback host serves and on a delegated read skip or fail without theirs, and the
-# assistant's cost budget refuses a call to the stub embedder, a provider with no price.
+# assistant's cost budget refuses a call to the stub embedder, a provider with no price. The
+# fake embeds as the stub does (fake_server.py).
 LEAKAGE_ENV = {
     "LOOM_EMBEDDING_PROVIDER": "fake",
     "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
