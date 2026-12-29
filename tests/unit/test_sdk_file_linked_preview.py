@@ -578,12 +578,67 @@ async def test_a_literal_only_leader_leaves_room_for_code() -> None:
         Match("src/spare.py", 0.8, 1),
     ]
     local = _catalog(text=files)
-    comparison = _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+    comparison, code_path = _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+    assert code_path == _ORIGIN
     assert comparison[0].path == _ORIGIN
     assert comparison[0].local > 0
     assert len(comparison) == 3
     assert len({m.path for m in comparison}) == 3
     ranked[0] = Match("src/events.py", 1, 1, literals=3)
     assert _ORIGIN not in {
-        m.path for m in _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+        m.path for m in _compare(_TEST_QUERY, local, preview, ranked, compound=False)[0]
     }
+
+
+@pytest.mark.parametrize("tail", ["where are expired discounts revoked?", "who cleans the ledger?"])
+async def test_two_actions_need_evidence_for_each_question(tail: str) -> None:
+    query = _ACTIONS.split(", and")[0] + ", and " + tail
+    files = _FILES | {_ORIGIN: _FILES[_ORIGIN].replace("tariff(charge)", "charge")}
+    choice = await _choice(query, paths=(_TARGET,))
+    assert not choice.candidate_lines(
+        query, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize("alternative", ["src/aaa.py", "src/zzz.py"])
+async def test_a_sole_preview_tied_for_the_lead_has_no_compound_comparison(
+    alternative: str,
+) -> None:
+    query = _ACTIONS.replace("the amount rounded", "the handling charge calculated")
+    src = _FILES[_ORIGIN].replace("tariff(charge)", "charge")
+    files = _FILES | {_ORIGIN: src, alternative: src}
+    choice = await _choice(query, paths=(_ORIGIN,))
+    assert not choice.candidate_lines(
+        query, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
+    )
+
+
+def _messages(message: str) -> dict[str, str]:
+    return _FILES | {
+        "src/errors.py": f'def log():\n    return "{_TEST_QUERY}"\n',
+        "src/aaa.py": 'def info():\n    return "extra handling charge added weight and a monetary amount"\n',
+        "src/bbb.py": f'def warn():\n    return "{message}"\n',
+    }
+
+
+async def test_reserving_a_code_match_must_not_split_a_tie() -> None:
+    files = _messages("extra handling charge added weight and a monetary amount")
+    choice = await _choice(_TEST_QUERY, paths=(_TARGET,))
+    comparison = choice.candidate_lines(
+        _TEST_QUERY, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
+    )
+    assert not comparison or {"src/aaa.py", "src/bbb.py"} <= set(dict(comparison))
+
+
+async def test_the_reserved_slot_must_show_the_code_even_when_a_comment_scores_higher() -> None:
+    files = _messages("A parcel has an extra handling charge and a weight and a monetary amount")
+    files[_ORIGIN] = (
+        "def total():\n"
+        "    # parcel weight handling charge added amount\n"
+        "    return parcel.weight + parcel.amount + parcel.handling_charge + order.shipping_and_insurance\n"
+    )
+    choice = await _choice(_TEST_QUERY, paths=(_TARGET,))
+    comparison = choice.candidate_lines(
+        _TEST_QUERY, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
+    )
+    assert dict(comparison)[_ORIGIN] == (3,)

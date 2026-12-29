@@ -253,8 +253,9 @@ the comparison.
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
 in code. For two related questions, it can also show alternatives if
-there is no supported caller and target pair. It leaves a single search
-hit alone when that file also has the strongest passage for the report.
+there is no supported caller and target pair. The candidates must contain
+a distinct term from each question. A single search hit that leads or
+ties for the strongest passage keeps its place.
 
 When every hit is a test, the comparison requires a single strongest
 passage with a code match. One test must share its base name with that
