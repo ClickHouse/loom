@@ -8846,9 +8846,9 @@ never rechecked.
   `coverage.complete` does not change.
 - **Copies.** The other copies in a hit's `alternates` are served as last synced: they
   are not rechecked and not named.
-- **Glossary.** The pass that `glossary` runs rechecks nothing; its passages are named
-  as above. It adds no passage of an item a recheck found revoked, and a passage it adds
-  lists no copy of one in its `alternates`.
+- **Glossary and linked passages.** The extra passes for `glossary` and `link_graph` make
+  no further live checks. Their passages are named as above. Neither pass adds an item
+  a recheck found revoked or lists a copy of one in `alternates`.
 - **Coverage.** `coverage.rechecked` is the `n` served, whatever the rechecks found.
 - **Paging.** Under `order: "recent"`, once a recheck left a hit out, `next_cursor`
   continues from the last row of the page it serves, a copy listed in a served hit's
@@ -9656,6 +9656,9 @@ weight, several documents pointing to the same passage strengthen it, and links 
 that document to many other documents in the readable result set reduce its score.
 Replacements and explicit contradictions carry more weight than corroboration,
 extensions or ordinary references.
+
+With `dedupe: true`, a replacement and the hit it replaces fold as other copies do.
+Only hits still on the page can raise an alert.
 
 When another returned document replaces a hit or explicitly contradicts it, the hit's
 `link_alerts` names the relation (`supersedes` or `contradicts`) and the other hit's

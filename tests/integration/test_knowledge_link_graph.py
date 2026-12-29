@@ -100,6 +100,14 @@ async def test_search_alert_points_at_the_readable_replacement(
         )
         assert new.source_uri == "new.md" and new.ref and new.link_score
         assert old.link_alerts == [{"relation": "supersedes", "ref": new.ref}]
+        folded = await a.call("knowledge.search", {**query, "dedupe": True})
+        assert [h["source_uri"] for h in folded["results"]] == ["new.md"]
+        current = folded["results"][0]
+        assert [(alt["ref"], alt["why"]) for alt in current["alternates"]] == [
+            (old.ref, "replaced")
+        ]
+        assert "link_alerts" not in current
+        assert folded["dedupe_collapsed"]["replaced"] == 1
         narrow = await a.call("knowledge.search", {**query, "uri_prefix": ["old"]})
         assert len(narrow["results"]) == 1
         assert "link_alerts" not in narrow["results"][0]

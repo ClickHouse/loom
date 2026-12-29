@@ -153,10 +153,13 @@ async def test_replacement_must_be_readable_and_served(
     monkeypatch.setattr(links_expand, "fleet_at_cached", AsyncMock(return_value=False))
     edges = await link_graph._edges(_input(), [old])
     kept, added = link_graph._place(1, [old], edges, {dest: new}, {dest: set()})
+    link_graph._alerts(kept, edges)
     assert not kept[0].link_alerts and not added
     kept, added = link_graph._place(2, [old], edges, {dest: new}, {dest: set()})
     assert bool(added) == readable
-    assert [a.model_dump() for a in kept[0].link_alerts] == (
+    page = kept + added
+    link_graph._alerts(page, edges)
+    assert [a.model_dump() for a in page[0].link_alerts] == (
         [{"relation": "supersedes", "ref": "new-ref"}] if readable else []
     )
     assert not old.link_alerts
@@ -358,3 +361,28 @@ async def test_failed_degree_read_discards_the_unused_pass(monkeypatch: pytest.M
     assert await link_graph.expand(_input(), out) is out
     assert not out.results[0].link_alerts
     checked.discard.assert_called_once()
+
+
+async def test_unrechecked_linked_passage_is_named_in_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from tests.unit.test_permission_recheck import _hit as mirrored
+
+    first = _hit(P)
+    other = mirrored(Q)
+    out = KnowledgeSearchOutput(results=[first], embedding_model="test")
+    out._coverage_notes.rechecked = 1
+    checked = SimpleNamespace(
+        output=KnowledgeSearchOutput(results=[other], embedding_model="test"), proofs=None
+    )
+    seed, target = link_graph.stored_at(first), link_graph.stored_at(other)
+    monkeypatch.setattr(link_graph, "_edges", AsyncMock(return_value={seed: {target: "extends"}}))
+    monkeypatch.setattr(link_graph, "_markdown", AsyncMock(side_effect=[{}, {target: []}]))
+    monkeypatch.setattr(link_graph, "_search_neighbors", AsyncMock(return_value=checked))
+    answer = await link_graph._expand(_input(recheck_permissions=1), out)
+    refs = [hit.ref for hit in answer.results]
+    assert refs == [first.ref, other.ref]
+    notes = permission_recheck.served_notes(answer._coverage_notes, refs)
+    assert notes.recheck_unavailable == [other.ref]

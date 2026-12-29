@@ -26,6 +26,7 @@ from server.knowledge.app import (
     hit_documents,
     knowledge_search,
     links_expand,
+    links_read,
     permission_recheck,
     source_access,
     source_publication,
@@ -270,8 +271,13 @@ def _place(
                 update={"link_score": n.score, "ranked_by": "link_graph"}
             )
         )
-    refs = {stored_at(h): h.ref for h in reversed(kept + added)}
-    for i, hit in enumerate(kept):
+    return kept, added
+
+
+def _alerts(results: list[_SearchHit], edges: Edges) -> None:
+    """Only name hits still on the page after folding replacements."""
+    refs = {stored_at(h): h.ref for h in reversed(results)}
+    for i, hit in enumerate(results):
         alerts = [
             LinkAlert(
                 relation="supersedes" if kind == "supersedes" else "contradicts", ref=refs[other]
@@ -280,8 +286,7 @@ def _place(
             if refs.get(other) and kind in ("contradicts", "supersedes")
         ]
         if alerts:
-            kept[i] = hit.model_copy(update={"link_alerts": alerts})
-    return kept, added
+            results[i] = hit.model_copy(update={"link_alerts": alerts})
 
 
 async def _expand(
@@ -320,6 +325,21 @@ async def _expand(
             outgoing,
             machine_authored=input.machine_authored,
         )
+        permission_recheck.without_copies(added, permission_recheck.revoked(current_auth()))
+        results = kept + added
+        if input.dedupe and added:
+            # Either pass can hold the document the other replaces.
+            rows = await links_read.replaces_naming(
+                input.org, list(dict.fromkeys(stored_at(h) for h in results))
+            )
+            replaced = hit_copies.replaced_among_hits(results, rows)
+            if replaced:
+                results = hit_copies.fold_copies(
+                    [h.model_copy() for h in results],
+                    replaced=replaced,
+                    lifecycles=None,
+                    ranked=True,
+                )
     except BaseException:
         if checked:
             checked.discard()
@@ -327,13 +347,13 @@ async def _expand(
     notes = output._coverage_notes
     if checked and added:
         source_publication.retain(checked.proofs)
-        permission_recheck.without_copies(added, permission_recheck.revoked(current_auth()))
         notes = CoverageNotes.joined(notes, checked.output._coverage_notes)
         if input.recheck_permissions:
             notes.add(permission_recheck.item_notes(added, current_auth()))
     elif checked:
         checked.discard()
-    results = knowledge_search.machine_order(kept + added, input.machine_authored)
+    results = knowledge_search.machine_order(results, input.machine_authored)
+    _alerts(results, edges)
     answer = output.model_copy(
         update={
             "results": results,
