@@ -2203,9 +2203,15 @@ entry also carries `open_drafts`: the document's drafts that wait for review, ea
 the sections publishing it clears, which the writer leaves to the draft
 ([reviewing drafts](./living-documents.md#reviewing-drafts)). The headings in
 `open_drafts[].clears_marks` are section addresses, what a caller sends back to name a
-section, and are served as stored; a draft's `change_note` under an entry that names a
+section, and are never fenced; a draft's `change_note` under an entry that names a
 class is fenced by that class. `open_drafts` is null to a viewer and when the drafts
-could not be read, which the answer's `degraded` names as `open_drafts_unread`.
+could not be read, which the answer's `degraded` names as `open_drafts_unread`. A label
+that spells headings, and each open draft's `change_note` and `clears_marks`, read
+`masked` in place of each value of a
+[field class](../architecture/sharing.md#field-classes) the request does not read in the
+namespace, as the document's outline does, and an address that reads `masked` names no
+section when sent back; where the classes cannot be read each reads `masked` whole, and
+`degraded` names `field_classes_unread`.
 
 #### Possibly stale terms in the worklist
 

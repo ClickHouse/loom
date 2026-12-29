@@ -734,7 +734,9 @@ declared write) and a dry run of `governance.declassify` lists, the knowledge en
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
 item, an edge as a graph's), the title and tags an assistant's citation takes from its
-document, the passage a curator draft's evidence shows (cut on both sides), and the live
+document, the passage a curator draft's evidence shows (each excerpt cut on both sides),
+the label of each stale section a worklist lists (`namespace.worklist`; cut at its end)
+with the change note and the cleared sections of its document's open drafts, and the live
 broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
@@ -768,11 +770,14 @@ not refused this way, nor are the audit's `status` and `label`, which answer no 
 The preview of an erasure (`erasure.speaker_preview`, its first call and each page after
 it) and a person's export (`erasure.export` with the scope `speaker`) refuse the same way
 where a class is hidden from the request in a namespace whose documents they would name,
-as their answers name documents' titles, the export their text too, and none is masked;
-the refusal says to send the call as an admin of the namespace alone, with no audience and
-through no bot or trusted caller. The erasure itself is not refused this way, and an
-erasure by speaker, which takes its preview's hash, is asked for once the preview was
-served.
+as their answers name documents' titles, the export their text too, and none is masked.
+That is each namespace the call searches or exports, checked before a document is read,
+and each other namespace that stores a document the answer would serve: a row added from
+the identifier search, refused before its text is read, and a derived document the
+preview would list or the export would serve. The refusal says to send the call as an
+admin of the namespace alone, with no audience and through no bot or trusted caller. The
+erasure itself is not refused this way, and an erasure by speaker, which takes its
+preview's hash, is asked for once the preview was served.
 A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
@@ -811,7 +816,9 @@ serve no title, topic or turn of them, and `degraded` names the read left out
 An assistant's citation whose document cannot be masked takes no field from it, and
 `degraded` names `assistant: citation_rows_unread`; a curator's status whose draft
 passages cannot be masked serves its drafts as unread, and `degraded` names
-`curator.status: drafts_unread`.
+`curator.status: drafts_unread`; a worklist whose stale sections cannot be masked serves
+each label, change note and cleared section of them as `masked` whole, and `degraded`
+names `namespace.worklist: field_classes_unread`.
 Each of these notes gives the reason `field_classes_unavailable`, as the 503 does. Off a
 collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose

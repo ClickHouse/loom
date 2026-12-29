@@ -173,8 +173,9 @@ async def test_a_persons_export_through_another_party_is_refused_where_a_class_i
     """Fails when a person's export reads its preview record, and so a document, for a
     request a field class of a namespace it names is hidden from: an admin under an
     audience, an agent of a bot, a person whose call runs through a bot, or a person or a
-    bot on a call a trusted caller carries; when it refuses the admin alone; or when the
-    refusal names a value or a party of the request."""
+    bot on a call a trusted caller carries; when it refuses the admin alone; when the
+    refusal names a value or a party of the request; or when a caller the admin check
+    refuses is told of the class."""
     from server.erasure.api.erasure import ErasureExportInput
     from server.erasure.app import handlers as h
 
@@ -203,10 +204,142 @@ async def test_a_persons_export_through_another_party_is_refused_where_a_class_i
         assert refused.value.extra == {"reason": "field_class_not_granted"}
         message = refused.value.message
         assert "erasure.export" in message and "'customer_id'" in message
-        assert pe.speaker_preview._SENT_ALONE in message and field_masking._GRANT_STEP in message
+        assert speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
         named = ("ACME-7", "helper", "group:g", "u1", "gateway")
         assert not any(word in message for word in named)
     assert (record.marker_reads, record.reads) == (1, 0)
+
+    # The class check runs after the admin check, which the fixture stands in for: a
+    # caller it refuses gets that refusal, which names no class.
+    async def no_admin(org: str, namespaces: Any, caller: Any) -> None:
+        raise AuthInsufficientError("Previewing an erasure needs admin on 'b'.")
+
+    monkeypatch.setattr(pe.speaker_preview, "authorized_namespaces", no_admin)
+    auth, bound = requests[0]
+    with acting_as(auth), reach.bound(bound, metered=False):
+        with pytest.raises(AuthInsufficientError) as refused:
+            await h.handle_erasure_export(export)
+    assert refused.value.extra.get("reason") != "field_class_not_granted"
+    assert "customer_id" not in refused.value.message
+    assert (record.marker_reads, record.reads) == (1, 0)
+
+
+def _refused_for_the_class(refused: AuthInsufficientError) -> None:
+    """The refusal of a person's export for a hidden field class: its op, the class and
+    the two ways out, and no value."""
+    assert refused.status_code == 403
+    assert refused.extra == {"reason": "field_class_not_granted"}
+    message = refused.message
+    assert "erasure.export" in message and "'customer_id'" in message
+    assert speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
+    assert "ACME-7" not in message
+
+
+async def test_a_persons_export_is_refused_where_a_class_is_hidden_in_a_namespace_its_added_rows_name(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's export reads an added document of a namespace outside its
+    scope for a request a field class is hidden from there: an admin of `a` alone, who
+    reads `b` under a grant that lists no class. Fails also when it refuses the added
+    row of `a`, or when the refusal names a value."""
+    from server.auth import authz
+
+    record.marked = {"a"}
+    for ns, address in (("a", "doc://made-up/one"), ("b", "doc://made-up/two")):
+        record.put(speaker_items.PREVIEW_ADDED, ns, address, _added_row("document"))
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+    read: list[tuple[str, tuple[str, ...]]] = []
+    text = f"{LINE} of ACME-7"
+
+    async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
+        return ns == "a" or role == Role.VIEWER
+
+    async def served_heads(org: str, ns: str, uris: Any) -> dict[str, Any]:
+        read.append((ns, tuple(uris)))
+        head = SimpleNamespace(
+            row=SimpleNamespace(content=text), withheld=False, served=lambda: text
+        )
+        return dict.fromkeys(uris, head)
+
+    monkeypatch.setattr(authz, "row_reach", reads)
+    monkeypatch.setattr(speaker_added.docs, "served_heads", served_heads)
+    alone = principal("admin", org=ORG, namespaces=("a",), subject="ci", service_account=False)
+    with acting_as(alone):
+        person = await pe.person(ORG, _scope(namespaces=["a"]), alone)
+        rows, after = await pe.page(person, "added_rows", None, 1)
+        with pytest.raises(AuthInsufficientError) as refused:
+            await pe.page(person, "added_rows", after, 1)
+    assert [(r["namespace"], r["key"], r["text"]) for r in rows] == [
+        ("a", "doc://made-up/one", text)
+    ]
+    _refused_for_the_class(refused.value)
+    assert read == [("a", ("doc://made-up/one",))]
+
+
+async def test_a_persons_export_is_refused_where_a_class_is_hidden_in_a_derived_documents_namespace(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's export serves the title or text of a derived document
+    stored in a namespace outside its scope for a request a field class is hidden from
+    there (each request with another party); when it refuses the admin alone; or when
+    the refusal names a value or a party of the request."""
+    from server.knowledge.store.documents import DocumentRow
+
+    key = derived_rows.document_key("b", "doc://made-up/two")
+    value = {"kind": "document", "basis": "quotes", "namespace": "b", "path": "p"}
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+
+    async def doc_heads(org: str, ns: str, uris: Any) -> dict[str, Any]:
+        return {
+            u: DocumentRow(
+                org=org,
+                namespace=ns,
+                source_uri=u,
+                doc_id="d",
+                title="Call with ACME-7",
+                content="c",
+                version=1,
+                revision=1,
+                ingested_at=SAID,
+            )  # fmt: skip
+            for u in uris
+        }
+
+    async def no_memories(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def admin(org: str, ns: str, role: Role) -> bool:
+        return True
+
+    monkeypatch.setattr(pe.pg, "enabled", lambda: False)
+    monkeypatch.setattr(derived_rows, "memory_heads_at", no_memories)
+    monkeypatch.setattr(pe.docs, "derived_heads", doc_heads)
+    monkeypatch.setattr(pe.authz, "row_in_scope", admin)
+    alone = principal(
+        "admin", org=ORG, namespaces=("sales", "support", "b"), subject="ci", service_account=False
+    )
+    with acting_as(alone):
+        person = await pe.person(ORG, _scope(), alone)
+        rows, _after = await pe.page(person, "derived_rows", None, 2)
+    assert [(r["namespace"], r["title"]) for r in rows] == [("b", "Call with ACME-7")]
+
+    requests = await requests_with_another_party(
+        monkeypatch, "erasure.export", org=ORG, namespace="b"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            person = await pe.person(ORG, _scope(), auth)
+            with pytest.raises(AuthInsufficientError) as refused:
+                await pe.page(person, "derived_rows", None, 2)
+        _refused_for_the_class(refused.value)
+        named = ("helper", "group:g", "u1", "gateway")
+        assert not any(word in refused.value.message for word in named)
 
 
 @pytest.mark.parametrize(

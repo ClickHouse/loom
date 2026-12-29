@@ -1345,13 +1345,15 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # of a stack and of a context pack's, the passages of a run's reliance record, the
 # documents a decision's answers name (those that rest on it and the one it was mined
 # from), the passages an answer synthesizes from (`memory.ask`, and `memory.brief` over
-# it), the rows of a live call, the repository docs a code context pack lists, and the
-# passages and the citations of an assistant's answer.
+# it), the rows of a live call, the repository docs a code context pack lists, the
+# passages and the citations of an assistant's answer, and the headings a worklist's stale
+# sections spell, with the notes and cleared sections of their documents' open drafts.
 MASKING_OPS = {
     "memory.for_file", "governance.labelled_list", "governance.declassify", "memory.stack",
     "context.pack", "run.reliance", "decision.record", "decision.outcome", "memory.backlinks",
     "decision.review_queue", "search.query", "memory.history", "memory.get", "memory.get_by_id",
     "memory.ask", "memory.brief", "live.query", "code.context_pack", "assistant.ask",
+    "namespace.worklist",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
@@ -1430,7 +1432,7 @@ NO_DOCUMENT_TEXT = frozenset({
     "namespace.list_categories", "namespace.list_mine", "namespace.list_ontology",
     "namespace.ontology_verbs", "namespace.plan_ontology", "namespace.search_categories",
     "namespace.summary", "namespace.taxonomy", "namespace.try_ontology", "namespace.tune",
-    "namespace.validate", "namespace.worklist", "observe.record", "policy.list",
+    "namespace.validate", "observe.record", "policy.list",
     "procedure.evolve", "procedure.fork", "procedure.list", "procedure.locate",
     "procedure.match", "procedure.revise", "profile.render", "profile.structured",
     "question.answer", "question.ask", "requirement.record", "run.active", "run.get",

@@ -156,14 +156,14 @@ async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
     """The export's person, its Loom user ids not read (`loom_users`): the caller
     authorized on every namespace of the request as a preview of them is, and refused as
     a preview is where a field class is hidden from the request in one of them
-    (`speaker_preview.refuse_hidden_classes`), then the record read for the namespaces it
+    (`speaker_added.refuse_hidden_classes`), then the record read for the namespaces it
     still holds, in one statement, and its person row, each while a saga could still copy
     the record. A record that holds none of them, or no person row, refuses
     `preview_stale`; a request naming an identifier the person row does not hold refuses
     `preview_mismatch`."""
     scope = parse_speaker_scope(scope_value)
     await speaker_preview.authorized_namespaces(org, scope.namespaces, caller)
-    await speaker_preview.refuse_hidden_classes(org, scope.namespaces, export_pages.OP)
+    await speaker_added.refuse_hidden_classes(org, scope.namespaces, export_pages.OP)
     held = await speaker_items.preview_markers(
         org, scope.preview_id, scope.namespaces, younger_than=speaker_items.PREVIEW_COPYABLE
     )
@@ -516,7 +516,10 @@ async def _derived_rows(
     p: Person, reached: Sequence[_Reached], labels: _Labels
 ) -> list[tuple[int, dict[str, Any]]]:
     """Each reached derived row with its current text, as `_Labels.serves` and
-    `_copies_admitted` admit it; one gone since never."""
+    `_copies_admitted` admit it; one gone since never. A field class hidden from the
+    request in the namespace of a document the page would serve refuses the page
+    (`speaker_added.refuse_hidden_classes`): its title and text are not masked. Such a
+    document is one the requester administers, in a namespace the request may not name."""
     # person-only: an admin's export of a person serves the derived rows that quote them
     reached = await _copies_admitted(p.org, reached)
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
@@ -546,6 +549,9 @@ async def _derived_rows(
             continue
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
+    await speaker_added.refuse_hidden_classes(
+        p.org, {row["namespace"] for _i, row in out if row["kind"] == "document"}, export_pages.OP
+    )
     return out
 
 

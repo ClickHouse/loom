@@ -57,7 +57,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from itertools import groupby
-from typing import Any, Final, cast
+from typing import Any, cast
 
 from server.auth import authz
 from server.auth import context as auth_context
@@ -116,7 +116,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import Item, dumps, key_text
-from server.knowledge.app import field_masking, identity_stream, legal_holds, person_directory
+from server.knowledge.app import identity_stream, legal_holds, person_directory
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import Participant, normalize_name
@@ -132,7 +132,6 @@ from server.memory.domain.lineage import MemoryKey, item_type_of
 from server.operations.base import Role
 from server.settings import settings
 
-_OP: Final = "erasure.speaker_preview"
 PAGE = 20  # not a setting: documents held in memory at once by one block
 MAX_TITLES = 200  # not a setting: titles listed per namespace
 MAX_DECISIONS_LISTED = 500  # not a setting: quoting and naming decisions listed, each
@@ -154,11 +153,6 @@ _ORG_TOO_LARGE = (
     "or ask a platform admin to raise the setting."
 )
 _HOLDS_UNREAD = "Loom couldn't read this namespace's legal holds; preview again in a moment."
-# What a preview or a person's export refused for a hidden field class may do instead.
-_SENT_ALONE: Final = (
-    "send the call as an admin of the namespace alone, with no audience and through no bot "
-    "or trusted caller"
-)
 
 
 async def handle_erasure_speaker_preview(
@@ -197,17 +191,6 @@ async def _authorized_namespaces(
     recorded: Collection[str] | None = None,
 ) -> _Reach:
     return await authorized_namespaces(input.org, input.namespaces, caller, recorded=recorded)
-
-
-async def refuse_hidden_classes(org: str, namespaces: Iterable[str], op: str) -> None:
-    """403 `field_class_not_granted`, or 503 `field_classes_unavailable` where the classes
-    cannot be read, for `op`, a preview or a person's export, when a field class is
-    hidden from the request in one of `namespaces` (`field_masking.refuse_hidden`): the
-    answer names documents' titles, an export their text too, and masks none of it.
-    Called once the caller is admitted as admin of each and before a document is read.
-    An erasure by speaker takes its preview's hash, so such a request asks for one after
-    a way out the refusal names: the call sent alone, or the class added to the grant."""
-    await field_masking.refuse_hidden(org, namespaces, op, instead=_SENT_ALONE)
 
 
 async def authorized_namespaces(
@@ -788,7 +771,7 @@ async def speaker_preview(
     )
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
-    await refuse_hidden_classes(org, namespaces, _OP)
+    await speaker_added.refuse_hidden_classes(org, namespaces, speaker_added.PREVIEW_OP)
     _check_named(input, namespaces)
     stored, identified, cut, email_keys = await _stored_ids(org, namespaces, emails)
     # A namespace whose stored ids S8 or S10 did not read in full is left unsearched, and
@@ -983,7 +966,7 @@ async def _continue(
     reach = await _authorized_namespaces(
         input, caller, recorded=record.parts if record is not None else ()
     )
-    await refuse_hidden_classes(org, reach.namespaces, _OP)
+    await speaker_added.refuse_hidden_classes(org, reach.namespaces, speaker_added.PREVIEW_OP)
     if record is None:
         raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
     if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
@@ -1237,7 +1220,11 @@ async def _derived(
     the mirrors their lines offer. A row in a mirror the request leaves is counted
     outside the reach at the confirmation. The per-item rows the caller may not see are
     counted on the mirror lines of the answered blocks, every one in reach, and each line
-    carries its figure (`derived`) for a platform admin only."""
+    carries its figure (`derived`) for a platform admin only. A field class hidden from
+    the request in the namespace of a derived document a block would list refuses the
+    preview (`speaker_added.refuse_hidden_classes`): its summary is the document's title
+    and the start of its text, unmasked. A document listed is one the caller administers,
+    in a namespace the preview may not have searched."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
     picked = [f for ns, f in finders.items() if ns in blocks]
@@ -1249,6 +1236,11 @@ async def _derived(
         in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
         mirror_codes={m.code for b in answered for m in b.mirrors},
+    )
+    await speaker_added.refuse_hidden_classes(
+        ctx.input.org,
+        {r.namespace for found in rows.values() for r in found.listed if r.kind == "document"},
+        speaker_added.PREVIEW_OP,
     )
     behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):

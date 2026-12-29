@@ -644,7 +644,9 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
     hidden from: an admin under an audience, an agent of a bot, a person whose call runs
     through a bot, or a person or a bot on a call a trusted caller carries; when it
     refuses the admin alone, or the same requests once each grant that lacked the class
-    lists it; or when the refusal names a value or a party of the request."""
+    lists it; when the refusal names a value or a party of the request; or when a caller
+    who is no admin of the namespace is told of the class. The world stands in for the
+    gate's answer on who administers a namespace."""
     world.admin_of, world.discussion = {"a"}, ["a"]
     world.docs = [_ana(ns="a", uri="doc://made-up/one", title="Call with ACME-7")]
     parties_world(
@@ -678,10 +680,21 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
             assert refused.value.extra == {"reason": "field_class_not_granted"}
             message = refused.value.message
             assert "erasure.speaker_preview" in message and "'customer_id'" in message
-            assert sp._SENT_ALONE in message and field_masking._GRANT_STEP in message
+            assert sp.speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
             named = ("ACME-7", "helper", "group:g", "u1", "gateway")
             assert not any(word in message for word in named)
     assert world.reads == [] and world.record == {}
+
+    # The class check runs after the admin check: a caller who is no admin of the
+    # namespace gets that refusal, which names no class.
+    world.admin_of = set()
+    auth, bound = requests[0]
+    with acting_as(auth), reach.bound(bound, metered=False):
+        with pytest.raises(AuthInsufficientError) as no_admin:
+            await _preview(world, caller=auth, namespaces=["a"])
+    assert no_admin.value.extra.get("reason") != "field_class_not_granted"
+    assert "customer_id" not in no_admin.value.message
+    world.admin_of = {"a"}
 
     async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={"a": 1}, classes={"a": frozenset({"customer_id"})})
