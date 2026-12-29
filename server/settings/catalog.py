@@ -4112,13 +4112,13 @@ class KnowledgeSettings(BaseModel):
     # each this many days and increments between, and keeps each chain until the next full
     # one is this old; a ClickHouse Cloud warehouse's backup retention must cover it and a
     # backup period. The batch logs a restore replays are kept 9 days, so this window,
-    # content_backup_hours and 2 hours must fit in 9 days.
+    # content_backup_hours and 3 hours must fit in 9 days.
     content_backup_window_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=8)
     # Backups of content shards one service of a warehouse Loom backs up runs at once: a
     # look starts none for a shard while this many others run there, so a warehouse's
     # shards do not all back up in the same hour beside its inserts and merges. A shard
-    # whose due backup so waits more than an hour is reported. Read at each look; the
-    # default is an estimate.
+    # whose due backup waits or starts more than two hours after it fell due is reported.
+    # Read at each look; the default is an estimate.
     content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.

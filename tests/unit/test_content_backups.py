@@ -37,7 +37,7 @@ from server.knowledge.store import content_backups as store
 from server.knowledge.workers import content_backups as worker
 from server.settings import settings
 from server.settings.catalog import KnowledgeSettings, url_host
-from server.workers import pass_context
+from server.workers import pass_context, registry
 from tests.unit.lifespan_calls import lifespan_calls
 from tests.unit.no_egress import no_sockets
 
@@ -161,6 +161,8 @@ def boto_clients(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     "url",
     [
         "https://bkt.s3.eu-west-1.amazonaws.com/loom/backups",
+        # botocore's default for us-east-1 is the global host, `bkt.s3.amazonaws.com`.
+        "https://bkt.s3.us-east-1.amazonaws.com/p",
         "https://s3.us-east-2.amazonaws.com/bkt/pre",
         "http://store.internal:9000/bkt/a",
     ],
@@ -222,18 +224,20 @@ def test_the_settings_take_a_destination_and_a_key() -> None:
 
 
 def test_the_settings_refuse_a_window_the_batch_logs_cannot_replay() -> None:
-    """The oldest backup the window needs started up to a window, an interval and the
-    look's hour ago (a look reports a later one), and the replay reads from an hour before
-    it: all within the 9 days the batch logs are kept."""
+    """The oldest backup the window needs started up to a window, an interval and two hours
+    ago (a look reports a later one), and the replay reads from an hour before it: all
+    within the 9 days the batch logs are kept."""
     assert backups.window_refusal(every=EVERY, window=WINDOW) is None
     assert backups.window_refusal(every=HOUR, window=8 * DAY) is None
     assert backups.window_refusal(every=EVERY, window=8 * DAY) == (
-        "a restore from the oldest backup the window needs replays batch logs 218 h old, "
+        "a restore from the oldest backup the window needs replays batch logs 219 h old, "
         "and they are kept 9 days"
     )
     with pytest.raises(ValueError, match="LOOM_CONTENT_BACKUP_WINDOW_DAYS: a restore"):
         KnowledgeSettings(content_backup_window_days=8)
-    assert KnowledgeSettings(content_backup_window_days=8, content_backup_hours=22)
+    with pytest.raises(ValueError, match="LOOM_CONTENT_BACKUP_WINDOW_DAYS: a restore"):
+        KnowledgeSettings(content_backup_window_days=8, content_backup_hours=22)
+    assert KnowledgeSettings(content_backup_window_days=8, content_backup_hours=21)
     with pytest.raises(ValueError):
         KnowledgeSettings(content_backup_window_days=9, content_backup_hours=1)
 
@@ -378,12 +382,12 @@ def test_hourly_looks_keep_every_time_in_the_window_restorable(
 @pytest.mark.parametrize(
     ("listing", "late"),
     [
-        ([_backup(EVERY + HOUR, full=True)], False),
-        ([_backup(EVERY + HOUR + timedelta(minutes=1), full=True)], True),
+        ([_backup(EVERY + 2 * HOUR, full=True)], False),
+        ([_backup(EVERY + 2 * HOUR + timedelta(minutes=1), full=True)], True),
         # A newer backup still running does not count, and no complete one is not late.
         (
             [
-                _backup(EVERY + 2 * HOUR, full=True),
+                _backup(EVERY + 3 * HOUR, full=True),
                 _backup(HOUR, full=False, complete=False),
             ],
             True,
@@ -392,11 +396,20 @@ def test_hourly_looks_keep_every_time_in_the_window_restorable(
         ([], False),
     ],
 )
-def test_a_due_backup_is_late_past_an_interval_and_the_looks_hour(
+def test_a_due_backup_is_late_past_an_interval_and_two_hours(
     listing: list[Backup], late: bool
 ) -> None:
     """Later than `window_refusal` counts for the backup due next."""
     assert backups.late(listing, NOW, EVERY) is late
+
+
+def test_the_late_check_counts_the_workers_interval_and_deadline() -> None:
+    """A backup due just after a look at its shard starts at the next one, up to the
+    worker's interval and two pass deadlines later (the shard came first in one pass and
+    last in the next): within what `late` and `window_refusal` count."""
+    spec = registry.worker_spec("content_backups")
+    assert spec.interval_seconds == backups._LOOK.total_seconds()
+    assert spec.interval_seconds + 2 * spec.deadline_seconds() <= backups._LATE.total_seconds()
 
 
 def test_a_cloud_schedule_holds_the_window_or_is_refused() -> None:
@@ -763,8 +776,8 @@ def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
 
 
 async def test_a_pass_backs_up_each_shard_loom_backs_up_under_its_lease(look: _Look) -> None:
-    full = _backup(2 * DAY, full=True)
-    failed = _backup(DAY, full=False, complete=False)
+    full = _backup(DAY + HOUR, full=True)
+    failed = _backup(HOUR, full=False, complete=False)
     look.listings["0/3"] = [full, failed]
     result = await app.run()
     assert result == app.Result(shards=2, started=2, deleted=1)
@@ -847,46 +860,52 @@ async def test_a_failed_backup_is_reported_and_taken_again(look: _Look) -> None:
 
 
 @pytest.mark.parametrize(
-    ("listing", "overdue"),
+    ("listing", "overdue", "late"),
     [
-        ([_backup(2 * EVERY + HOUR, full=True)], 1),
-        ([_backup(2 * EVERY - HOUR, full=True)], 0),
+        ([_backup(2 * EVERY + HOUR, full=True)], 1, 0),
+        # Not overdue, and late: the backup due a day ago starts now.
+        ([_backup(2 * EVERY - HOUR, full=True)], 0, 1),
         # No complete backup yet: the first one runs, or its failure is reported.
-        ([_backup(3 * EVERY, full=True, complete=False)], 0),
-        ([], 0),
+        ([_backup(3 * EVERY, full=True, complete=False)], 0, 0),
+        ([], 0, 0),
     ],
 )
 async def test_a_shard_whose_newest_complete_backup_is_two_intervals_old_is_reported(
-    look: _Look, listing: list[Backup], overdue: int
+    look: _Look, listing: list[Backup], overdue: int, late: int
 ) -> None:
     look.listings["0/3"] = listing
     result = await app.run()
-    assert result.overdue == overdue
-    noted = [("content shard 3", "no complete backup started in the last 48 h")]
-    assert look.failures == noted * overdue
+    assert (result.overdue, result.late) == (overdue, late)
+    noted = [("content shard 3", "no complete backup started in the last 48 h")] * overdue
+    noted += [("content shard 3", "the backup due over two hours ago starts only now")] * late
+    assert look.failures == noted
     # It is backed up as any other shard is.
     assert [s[0] for s in look.started] == ["shard_1", "shard_3"]
 
 
+@pytest.mark.parametrize("waits", [True, False])
 @pytest.mark.parametrize(
-    ("age", "late"), [(EVERY + HOUR - timedelta(minutes=1), 0), (EVERY + 2 * HOUR, 1)]
+    ("age", "late"), [(EVERY + 2 * HOUR, 0), (EVERY + 2 * HOUR + timedelta(minutes=1), 1)]
 )
-async def test_a_due_backup_that_waits_past_the_looks_hour_is_reported(
-    look: _Look, monkeypatch: pytest.MonkeyPatch, age: timedelta, late: int
+async def test_a_due_backup_that_waits_or_starts_past_two_hours_is_reported(
+    look: _Look, monkeypatch: pytest.MonkeyPatch, waits: bool, age: timedelta, late: int
 ) -> None:
-    """A backup another shard runs holds shard 3's back: within the hour after it fell due
-    it only waits; past it the wait is reported, as the settings' check of the batch logs
-    counts none longer."""
-    monkeypatch.setattr(settings, "content_backup_concurrency", 1)
-    look.running.add("0/9/20260601T110000Z-full")
+    """Shard 3's backup falls due an interval after its newest complete one. Within two
+    hours after that it waits for a backup another shard runs, or starts, unreported; past
+    them either is reported, as the settings' check of the batch logs counts none later."""
+    if waits:
+        monkeypatch.setattr(settings, "content_backup_concurrency", 1)
+        look.running.add("0/9/20260601T110000Z-full")
     look.listings["0/3"] = [_backup(age, full=True)]
     result = await app.run()
-    assert (result.waiting, result.late, result.overdue) == (2, late, 0)
-    noted = [
-        ("content shard 3", "the backup due over an hour ago waits: its service runs 1 at once")
-    ]
-    assert look.failures == noted * late
-    assert look.started == []
+    assert (result.waiting, result.late, result.overdue) == (2 * waits, late, 0)
+    why = (
+        "the backup due over two hours ago waits: its service runs 1 at once"
+        if waits
+        else "the backup due over two hours ago starts only now"
+    )
+    assert look.failures == [("content shard 3", why)] * late
+    assert [s[0] for s in look.started] == ([] if waits else ["shard_1", "shard_3"])
 
 
 async def test_a_waiting_shard_two_intervals_old_is_reported_overdue_alone(

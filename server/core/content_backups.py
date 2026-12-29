@@ -44,12 +44,15 @@ _AWS: Final = re.compile(
 _AWS_DOMAIN: Final = re.compile(r"(?:^|\.)amazonaws\.com(?:\.cn)?$")
 # The days a batch log row is kept at least, the TTL of `loom.content_batch_logs`.
 BATCH_LOG_DAYS: Final = 9  # not a setting: the table's schema holds it
-# What a look can start a due backup late by: the worker looks every hour. A backup that
-# waits longer for the others running on its service is reported (`late`).
+# The interval of the `content_backups` worker, which sleeps this long after each pass.
 _LOOK: Final = timedelta(hours=1)
+# What a due backup may start late by: a look's interval, and as long again for the time the
+# passes take, which their 15-minute deadline bounds. A look reports a due backup that waits
+# or starts later (`late`).
+_LATE: Final = 2 * _LOOK
 # What a restore's replay reads past the oldest backup the window needs and its interval:
-# the look's hour, and the hour before the backup's start.
-_REPLAY_MARGIN: Final = _LOOK + timedelta(hours=1)
+# what that backup may start late by, and the hour before its start.
+_REPLAY_MARGIN: Final = _LATE + timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -201,7 +204,7 @@ def schedule_refusal(
 
 def window_refusal(*, every: timedelta, window: timedelta) -> str | None:
     """Why the batch logs cannot replay onto the oldest backup the window needs, or None:
-    that backup started up to a window, an interval and the look's hour ago (a later one is
+    that backup started up to a window, an interval and two hours ago (a later one is
     reported, `late`), and the replay reads from an hour before it."""
     reach = window + every + _REPLAY_MARGIN
     if reach <= timedelta(days=BATCH_LOG_DAYS):
@@ -214,11 +217,11 @@ def window_refusal(*, every: timedelta, window: timedelta) -> str | None:
 
 
 def late(backups: Sequence[Backup], now: datetime, every: timedelta) -> bool:
-    """Whether a shard's newest complete backup started more than an interval and the look's
-    hour before `now`, so the backup due after it starts later than `window_refusal`
-    counts; False with none."""
+    """Whether a shard's newest complete backup started more than an interval and two hours
+    before `now`, so the backup due after it, waiting or starting at `now`, starts later
+    than `window_refusal` counts; False with none."""
     done = [b.started_at for b in backups if b.complete]
-    return bool(done) and now - max(done) > every + _LOOK
+    return bool(done) and now - max(done) > every + _LATE
 
 
 def overdue(backups: Sequence[Backup], now: datetime, every: timedelta) -> bool:

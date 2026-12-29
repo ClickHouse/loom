@@ -385,7 +385,7 @@ row below its epoch is such a row writes `withdrawn` heads only for versions tha
 head, which no read serves, so nothing changes.
 
 Rows leave with their day's part 9 days on, with no mutation: a restore from the oldest
-backup the 7-day window needs reads them from 8 days and 2 hours back
+backup the 7-day window needs reads them from 8 days and 3 hours back
 ([backups](content-shards.md#backups)). A document's or a user's rows leave with the TTL.
 An org's deletion deletes every row of its `org_id` (`org_scope.BATCH_LOGS`). A namespace
 erasure's old `(org_id, ns_id)` loses its rows to one lightweight delete once the masking

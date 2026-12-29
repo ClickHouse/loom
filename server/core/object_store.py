@@ -294,15 +294,18 @@ _TRANSFERS: _Slots = weakref.WeakKeyDictionary()
 
 
 @functools.lru_cache(maxsize=4)
-def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> Any:
-    """A client for the endpoint, region and timeouts, cached. Each build makes its own
+def _client_for(
+    endpoint: str, region: str, connect_s: float, read_s: float, *, regional: bool = False
+) -> Any:
+    """A client for the endpoint, region and timeouts, cached, which sends to us-east-1's
+    regional host where `regional` is set (`_client_config`). Each build makes its own
     session; the lock serialises building the session and the client, as botocore
     loads its data files and credential chain then and is not reliably safe to do
     so in two threads at once. The cache does not hold the lock, so two first
     calls may each build a client and one is kept."""
     import boto3
 
-    config = _client_config(connect_s, read_s)
+    config = _client_config(connect_s, read_s, regional=regional)
     with _CLIENT_LOCK:
         session = boto3.session.Session()
         return hosts.guard_boto_client(
@@ -312,9 +315,12 @@ def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> 
         )
 
 
-def _client_config(connect_s: float, read_s: float) -> Any:
+def _client_config(connect_s: float, read_s: float, *, regional: bool = False) -> Any:
     from botocore.config import Config
 
+    # botocore sends to us-east-1 at the global host, `s3.amazonaws.com`, unless told to use
+    # the region's own, `s3.us-east-1.amazonaws.com`, as it does for every other region.
+    s3 = {"us_east_1_regional_endpoint": "regional"} if regional else None
     return Config(
         connect_timeout=connect_s,
         read_timeout=read_s,
@@ -325,6 +331,7 @@ def _client_config(connect_s: float, read_s: float) -> Any:
         # botocore takes these from 1.36.
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
+        s3=s3,
     )
 
 
@@ -339,13 +346,14 @@ def _client() -> Any:
 
 def client_at(endpoint: str, region: str) -> Any:
     """A client of another bucket's endpoint and region, `''` for boto3's own, with the
-    document bucket's timeouts; built on first use and cached. Its calls are blocking: run
-    them in a thread."""
+    document bucket's timeouts; built on first use and cached. It sends to the region's own
+    host, us-east-1's included. Its calls are blocking: run them in a thread."""
     return _client_for(
         endpoint,
         region,
         settings.document_s3_connect_timeout_s,
         settings.document_s3_read_timeout_s,
+        regional=True,
     )
 
 

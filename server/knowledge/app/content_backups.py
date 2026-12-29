@@ -12,7 +12,7 @@ lists the shard's backups at the destination, starts the backup the schedule cal
 `content_backup_concurrency` others run on that service, and deletes those no restore in
 the window needs. It reports a shard whose newest backup on its service failed, one
 whose newest complete backup started more than two intervals ago, and one whose due backup
-still waits for the others once its newest complete one is an interval and an hour old.
+waits or starts once that newest complete one is an interval and two hours old.
 
 `check_at_boot` refuses to start a deployment with such a warehouse and no destination (or
 no boto3 to list and delete with), or with a Cloud warehouse and no API key to read its
@@ -59,8 +59,8 @@ class BackupOverdue(Exception):
 
 
 class BackupLate(Exception):
-    """A shard's due backup has waited more than an hour for the others running on its
-    service: longer than the settings' check of the batch logs counts (`backups.late`)."""
+    """A shard's due backup waits or starts more than two hours after it fell due: later
+    than the settings' check of the batch logs counts (`backups.late`)."""
 
 
 @dataclass
@@ -76,7 +76,8 @@ class Result:
     failed: int = 0
     # Shards whose newest complete backup started more than two intervals ago.
     overdue: int = 0
-    # Shards not overdue whose due backup has waited more than an hour for the others.
+    # Shards not overdue whose due backup waits or starts more than two hours after it fell
+    # due.
     late: int = 0
 
 
@@ -160,11 +161,16 @@ async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> No
     if any(b.complete for b in listed) and backups.overdue(listed, now, _every()):
         result.overdue += 1
         _report(shard, BackupOverdue(_overdue_text()))
-    elif waits and backups.late(listed, now, _every()):
+    elif todo.take is not None and backups.late(listed, now, _every()):
         result.late += 1
+        _report(shard, BackupLate(_late_text(waits)))
+
+
+def _late_text(waits: bool) -> str:
+    if waits:
         limit = settings.content_backup_concurrency
-        why = f"the backup due over an hour ago waits: its service runs {limit} at once"
-        _report(shard, BackupLate(why))
+        return f"the backup due over two hours ago waits: its service runs {limit} at once"
+    return "the backup due over two hours ago starts only now"
 
 
 def _overdue_text() -> str:
