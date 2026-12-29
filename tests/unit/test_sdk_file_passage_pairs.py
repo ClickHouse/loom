@@ -367,3 +367,43 @@ def test_a_stronger_state_link_does_not_hide_an_incoming_call(reverse: bool) -> 
     assert select(
         whole, left, right, whole, _TERMS, _links(state, replace(caller, weight=0.1))
     ) == (_A,)
+
+
+def test_one_term_per_question_cannot_settle_a_choice_against_an_incoming_call() -> None:
+    whole = _rank(10, 6, 1)
+    left, right = _rank(10, 7, 0), _rank(10, 7, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1)
+    caller = _links(_call(_B, _A, _SHARED))
+    outgoing = _links(_call(_A, _B, _SHARED))
+    assert not select(whole, left, right, whole, _TERMS, caller)
+    assert select(whole, left, right, whole, _TERMS, outgoing) == (_A,)
+    assert select(whole, left, right, _rank(9, 0, 2), _TERMS, caller) == (_A,)
+    # A comment matching one question does not support both actions in code.
+    right[1] = replace(right[1], local=0)
+    assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+    right[1] = replace(right[1], local=1)
+    left[0] = replace(left[0], local=2)
+    assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+
+
+@pytest.mark.parametrize("lead", [_A, _C])
+def test_a_shared_passage_needs_a_comparable_witness_at_the_call(lead: str) -> None:
+    scores = (10, 7, 0) if lead == _A else (0, 7, 10)
+    whole, left, right = _rank(*scores), _rank(*scores), _rank(*scores)
+    whole[1] = replace(whole[1], windows={2: 7}, supported=frozenset({2}))
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1)
+    edge = _call(_B, lead, _SHARED)
+    site = ((2, 4),)
+    calls = _links(replace(edge, left=site) if edge.from_left else replace(edge, right=site))
+    # One question has only a weaker match at the call. The winning terms
+    # occur in another routine, even though the whole file scores well.
+    left[1] = replace(left[1], windows={2: 5, 7: 7}, supported=frozenset({7}))
+    right[1] = replace(right[1], windows={2: 7}, supported=frozenset({2}))
+    assert select(whole, left, right, whole, _TERMS, calls) == (lead,)
+    # Two windows overlap the call. Only one has to support both questions.
+    left[1] = replace(left[1], windows={2: 5, 3: 7}, supported=frozenset({3}))
+    assert select(whole, left, right, whole, _TERMS, calls) == (lead,)
+    left[1] = replace(left[1], supported=frozenset({2, 3}))
+    assert not select(whole, left, right, whole, _TERMS, calls)
