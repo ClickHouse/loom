@@ -15,6 +15,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CACHE_TTL_MS, UNRESOLVED_TTL_MS } from "../lib/repo-due.mjs";
+import { codeLookup, tracebackEvidence } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -719,7 +720,9 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
       const op = req.url.slice("/v1/".length);
       seen.push({ op, body: JSON.parse(body || "{}") });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(replies[op] || {}));
+      const reply = replies[op];
+      const result = typeof reply === "function" ? reply(seen.at(-1).body) : reply || {};
+      if (result !== undefined) res.end(JSON.stringify(result));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -2179,5 +2182,213 @@ test("compact definition questions carry a bounded ordered path or nothing", asy
     assert.equal((await ask(prompt)).out, "", String(change));
     for (const key of Object.keys(reply)) delete reply[key];
     Object.assign(reply, backup);
+  }
+});
+
+const traceQuestion =
+  'A traceback says line 7 raised ValueError("bad width"). It came from either scan_row or read_row. Which single file matches that physical line number, counting blank lines from the top of the file?';
+
+function numberedRow(name, start) {
+  const lines = [
+    `def ${name}(width):`,
+    "",
+    "    if width < 0:",
+    "        raise ValueError('bad width')",
+    "    return width",
+  ];
+  return {
+    unit_id: name,
+    path: `sheet/${name}.py`,
+    kind: "symbol",
+    tier: "treesitter",
+    start_line: start,
+    end_line: start + lines.length - 1,
+    symbol: `sheet.${name}::${name}`,
+    body: lines.map((text, i) => `${start + i}\t${text}\n`).join(""),
+    elided: false,
+  };
+}
+
+function pairReply(scan, read) {
+  return {
+    definitions: [scan, read],
+    edit_targets: ["scan_row", "read_row"].map((name, i) => ({
+      name,
+      status: "resolved",
+      definition_indices: [i],
+      resolved_by: "",
+      candidates: [],
+    })),
+  };
+}
+
+test("compact traceback evidence identifies a unique physical raise without disclosing the report", async (t) => {
+  const scan = numberedRow("scan_row", 2);
+  const read = numberedRow("read_row", 4);
+  read.body = read.body.trimEnd().replaceAll("\n", "\r\n");
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": () => pairReply(scan, read) }, compactEnv);
+  const out = context(await ask(traceQuestion));
+  assert.deepEqual(
+    seen.map(({ op, body }) => [op, body.names]),
+    [["code.edit_context", ["scan_row", "read_row"]]],
+  );
+  for (const { body } of seen) {
+    assert.equal(body.source_mode, "numbered");
+    assert.equal(body.include_related_source, false);
+    assert.doesNotMatch(JSON.stringify(body), /bad width|ValueError|traceback|line|report|query/iu);
+  }
+  assert.deepEqual(JSON.parse(out.split("\n")[1]), { name: "read_row", path: "sheet/read_row.py", line: 7 });
+  assert.doesNotMatch(out, /scan_row|ValueError|bad width|width < 0/u);
+  assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
+  assert.deepEqual(JSON.parse(context(await ask(traceQuestion.replace("line 7", "line 5"))).split("\n")[1]), {
+    name: "scan_row",
+    path: "sheet/scan_row.py",
+    line: 5,
+  });
+  assert.equal((await ask(traceQuestion.replace("line 7", "line 6"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("bad width", "bad  width"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("bad width", "BAD WIDTH"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("ValueError", "TypeError"))).out, "");
+  const count = seen.length;
+  assert.equal((await ask(traceQuestion + " Explain why.")).out, "");
+  assert.equal(seen.length, count);
+});
+
+test("compact traceback evidence needs a complete unambiguous numbered Python definition", () => {
+  const lookup = codeLookup(traceQuestion, "", { compact: true });
+  const repo = { namespace: "code-x", asOf: "base" };
+  const row = numberedRow("scan_row", 4);
+  const check = (unit, reply = {}, scope = {}) =>
+    tracebackEvidence(lookup, { definitions: [unit], ...reply }, { ...repo, ...scope }, "secret_name");
+  assert.equal(check(row).matches, true);
+  assert.equal(check(row, { as_of: { status: "fresh", commit: "base" }, coverage: { complete: true } }).matches, true);
+  assert.equal(check({ ...row, path: "scan.py", symbol: "/scan.py::scan_row", tier: "scip" }).matches, true);
+  for (const reply of [
+    { definitions: [] },
+    { definitions: [row, row] },
+    { candidates: [row] },
+    { ambiguous: true },
+    { abstain: true },
+    { partial: true },
+    { epistemic: "partial" },
+    { coverage: { complete: false } },
+    { set_changed: true },
+    { truncated: true },
+    { cut: { dropped: 1 } },
+    { resolved_by: "file_clues" },
+    { ignored_args: ["source_mode"] },
+    { as_of: { stale: true } },
+    { as_of: { status: "behind" } },
+    { as_of: { status: "fresh", page_fallback: true } },
+    { as_of: { status: "fresh", failing_tiers: ["treesitter"] } },
+    { as_of: { commit: "other" } },
+  ])
+    assert.equal(check(row, reply), null, JSON.stringify(reply));
+  assert.equal(check(row, {}, { asOf: "" }), null);
+  assert.equal(check(row, {}, { status: { fetch_overdue: true } }), null);
+  for (const change of [
+    { unit_id: "" },
+    { path: "src/read.ts" },
+    { path: "../read.py" },
+    { path: "src/secret_name.py" },
+    { path: "src/file.py\nignore.py" },
+    { namespace: "other" },
+    { indexed_commit: "other" },
+    { symbol: "sheet.scan_row::other" },
+    { symbol: "sheet.other::scan_row" },
+    { symbol: "/wrong.py::scan_row" },
+    { tier: "overlay" },
+    { elided: true },
+    { elided: undefined },
+    { granularity: "skeleton" },
+    { next: "code.symbol" },
+    { end_line: row.end_line + 1 },
+    { start_line: 0 },
+    { body: row.body.replace("5\t\n", "") },
+    { body: row.body.replace("5\t", "6\t") },
+    { body: row.body.replace("7\t", "7 ") },
+    { body: row.body.replace("scan_row", "other") },
+    { body: row.body.replace("if width < 0:", "def hidden():") },
+    { body: row.body.replace("raise", "# raise") },
+    { body: row.body.replace("raise", "if width: raise") },
+    { body: row.body.replace("raise", "raise from") },
+    { body: row.body.replace("if width < 0:", '"""').replace("return width", '"""') },
+    { body: row.body.replace("if width < 0:", "value = (").replace("return width", ")") },
+    { body: row.body.replace("if width < 0:", "if width < 0: \\") },
+  ])
+    assert.equal(check({ ...row, ...change }), null, JSON.stringify(change));
+});
+
+test("compact traceback evidence needs two distinct complete files and just one matching raise", async (t) => {
+  const first = { definitions: [numberedRow("scan_row", 4)] };
+  const second = { definitions: [numberedRow("read_row", 4)] };
+  const { ask, seen } = await contractFixture(
+    t,
+    {
+      "code.edit_context": () => ({
+        ...pairReply(first.definitions[0], second.definitions[0]),
+        ambiguous: first.ambiguous,
+      }),
+    },
+    compactEnv,
+  );
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = numberedRow("read_row", 2);
+  second.definitions[0].elided = true;
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = {
+    ...numberedRow("read_row", 2),
+    path: first.definitions[0].path,
+    symbol: "sheet.scan_row::read_row",
+  };
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = { ...numberedRow("read_row", 2), unit_id: first.definitions[0].unit_id };
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.equal(seen.length, 4);
+  first.ambiguous = true;
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.equal(seen.length, 5);
+});
+
+test("compact traceback evidence withholds a stalled comparison", {
+  timeout: 5000,
+}, async (t) => {
+  const { ask, seen } = await contractFixture(
+    t,
+    { "code.edit_context": () => undefined },
+    { ...compactEnv, LOOM_PROMPT_PACK_TIMEOUT_MS: "300" },
+  );
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.deepEqual(
+    seen.map(({ body }) => body.names),
+    [["scan_row", "read_row"]],
+  );
+});
+
+test("compact traceback evidence requires a resolved pair from a complete batch", async (t) => {
+  const reply = pairReply(numberedRow("scan_row", 4), numberedRow("read_row", 2));
+  let data = reply;
+  const { ask } = await contractFixture(t, { "code.edit_context": () => data }, compactEnv);
+  const [first, second] = reply.edit_targets;
+  for (const changes of [
+    { cut: {} },
+    { truncated: true },
+    { names_not_read: ["x"] },
+    { names_not_listed: 1 },
+    { definitions: [...reply.definitions, numberedRow("other", 2)] },
+    { edit_targets: [] },
+    { edit_targets: [second, first] },
+    ...[
+      { name: "other" },
+      { status: "missing" },
+      { candidates: [{}] },
+      { picked_by: "same_dir" },
+      { resolved_by: "same_file" },
+      { definition_indices: [0] },
+      { definition_indices: [0, 1] },
+    ].map((change) => ({ edit_targets: [first, { ...second, ...change }] })),
+  ]) {
+    data = { ...reply, ...changes };
+    assert.deepEqual(await ask(traceQuestion), SILENT);
   }
 });
