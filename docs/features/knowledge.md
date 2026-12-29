@@ -903,15 +903,16 @@ Check and Add stay off until it names only these. **All file types** writes the 
 of each type in the table by name, audio and video included, in the server's order, so a
 type a later server reads is pulled only once an admin names it; unticked, it puts back
 what the field held before it was ticked, or the four default patterns. On a deployment
-without a transcriber, Check's transcription lines say that nothing is transcribed, and
-while a server does not yet read every type, the add is refused until it does. Under the
-field, a chip per type adds its pattern and hands the focus to the field, and **Use the
-default file types** puts the four default patterns back. Once the field names an audio
-or video pattern, a line under it says that every file of that kind is pulled, whatever
-its extension, and transcribed where the deployment runs or calls a speech-to-text
-service. The form sends the same `include` keys in the server's order, whatever order
-the patterns were typed in. A source's details list its `include` under **File
-types**, and a filter item's `kinds`, as these patterns.
+with no transcriber it can run or pay for, Check's transcription lines say that nothing
+is transcribed, and while a server does not yet read every type, the add is refused
+until it does. Under the field, a chip per type adds its pattern and hands the focus to
+the field, and **Use the default file types** puts the four default patterns back. Once
+the field names an audio or video pattern, a line under it says that every file of that
+kind is pulled, whatever its extension, and transcribed where the deployment has a
+speech-to-text service it can run or pay for, which Check says. The form sends the same
+`include` keys in the server's order, whatever order the patterns were typed in. A
+source's details list its `include` under **File types**, and a filter item's `kinds`,
+as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:

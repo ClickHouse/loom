@@ -500,7 +500,7 @@ describe("AddSourceDialog", () => {
     const all = screen.getByRole("checkbox", { name: "All file types" });
     const chips = within(screen.getByRole("group", { name: "Add a file type" }));
     expect(all).toHaveAccessibleDescription(
-      "Every type Loom reads, with audio and video transcribed where this deployment has a transcriber. Images, archives and other files with no reader are skipped; Check shows the transcription estimate before you add.",
+      "Every type Loom reads, audio and video included. Images, archives and other files with no reader are skipped.",
     );
     // The four defaults are some of the types.
     expect(all).toBePartiallyChecked();
@@ -509,7 +509,13 @@ describe("AddSourceDialog", () => {
     expect(field).toHaveValue(ALL_PATTERNS);
     expect(all).toBeChecked();
     for (const chip of chips.getAllByRole("button")) expect(chip).toBeDisabled();
-    expect(screen.getByText(/^Every audio and video file is pulled, whatever its extension/)).toBeInTheDocument();
+    // What transcribing them takes is the field's own line, said once, not the checkbox's.
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining(
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check says whether it does.",
+      ),
+    );
+    expect(document.body.textContent?.match(/transcribed/g)).toHaveLength(1);
 
     // The check sends each type by name, in the server's order, and says that nothing would
     // be transcribed here; Add stays on.

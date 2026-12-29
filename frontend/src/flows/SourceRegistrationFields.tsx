@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type MutableRefObject, type ReactNode } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
@@ -94,21 +94,25 @@ const FILE_TYPES_HELP =
   "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
 const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
 const USE_DEFAULT_FILE_TYPES = "Use the default file types";
-/** The checkbox that names every type Loom reads, and what it says under it: a deployment
- *  without a transcriber is flagged by Check's transcription lines, not refused here. */
+/** The checkbox that names every type Loom reads, and what it says under it. What
+ *  transcribing the audio and video takes is the field's own line, shown once it names
+ *  them: a deployment without a transcriber is flagged by Check, not refused here. */
 const ALL_FILE_TYPES_LABEL = "All file types";
 const ALL_FILE_TYPES_HELP =
-  "Every type Loom reads, with audio and video transcribed where this deployment has a transcriber. Images, archives and other files with no reader are skipped; Check shows the transcription estimate before you add.";
-
-/** The File types field as it stood when All file types was ticked, which unticking puts
- *  back; "" once the field stops naming every type, as the tick no longer holds. Held by
- *  the form, which stays mounted, so a switch between Enter IDs and Paste links keeps it. */
-type BeforeAll = { current: string };
+  "Every type Loom reads, audio and video included. Images, archives and other files with no reader are skipped.";
 
 /** A Drive source's file types: patterns typed in one field, a checkbox that names every
  *  type or puts back what the field held, each type Loom reads as a chip that adds its
  *  pattern, and the action that puts the default types back. */
-function SourceFileTypes({ form, set, beforeAll }: { form: SourceForm; set: SetField; beforeAll: BeforeAll }) {
+function SourceFileTypes({
+  form,
+  set,
+  beforeAll,
+}: {
+  form: SourceForm;
+  set: SetField;
+  beforeAll: MutableRefObject<string>;
+}) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
@@ -204,7 +208,7 @@ function SourceFields({
   restricted: boolean;
   teamMembers: boolean;
   onRouteCustomerRequests?: () => void;
-  beforeAll: BeforeAll;
+  beforeAll: MutableRefObject<string>;
 }) {
   const fields = kindFieldsFor(form.kind);
   if (fields) {
@@ -504,6 +508,9 @@ export function SourceRegistrationFields({
   deploymentTier?: string;
 }) {
   const whoami = useStore((s) => s.whoami);
+  // The File types field as it stood when All file types was ticked, which unticking puts
+  // back; "" once the field stops naming every type, as the tick no longer holds. Held
+  // here, which stays mounted, so a switch between Enter IDs and Paste links keeps it.
   const beforeAll = useRef("");
   const allFileTypes = allFileTypesChecked(form.fileTypes) === true;
   useEffect(() => {
