@@ -35,6 +35,7 @@ _TAIL = re.compile(
     re.I,
 )
 # A plural stem would collapse a unit ending in s to a different unit.
+_BUILTINS = {"bool", "int", "float", "isinstance"}
 _UNITS = {
     "millisecond": ("ms", "second", 1000),
     "microsecond": ("us", "second", 1000000),
@@ -58,6 +59,8 @@ def _guard(label: str) -> str:
 
 class Request(NamedTuple):
     owner: str
+    key: bytes | None
+    unit: bytes | None
     words: frozenset[bytes]
     guard: str
     scale: int
@@ -93,11 +96,19 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
     if any(_guard(m[1]) != guard for m in _REJECT.finditer(query)):
         return None
     text = re.sub(rf"\b{re.escape(owner)}\b", "", query).replace("_", " ")
+    keys = set(re.findall(r"\b[a-zA-Z]\w*_\w+\b", query))
+    if len(keys) > 1:
+        return None
+    literal = _digest(keys.pop()) if keys else None
+    required = None
     words = set(terms(text))
     scale = int((tail[1] or "").lower().endswith("scaling"))
     target = (tail[2] or "").lower().removesuffix("s")
     for unit, (abbr, base, factor) in _UNITS.items():
         if re.search(rf"\b(?:{unit}s?|{abbr})\b", text, re.I):
+            if required:
+                return None
+            required = _digest("unit:" + abbr)
             words.update(_key_words(abbr, terms))
             if target:
                 if target != base or abs(scale) > 1:
@@ -105,11 +116,12 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
                 scale = factor
     if target and abs(scale) <= 1:
         return None
-    return Request(owner, frozenset(words), guard, scale)
+    return Request(owner, literal, required, frozenset(words), guard, scale)
 
 
 class Entry(NamedTuple):
     owner: str
+    key: bytes
     words: frozenset[bytes]
     path: str
     guard: str
@@ -121,6 +133,8 @@ def locate(req: Request, entries: tuple[Entry, ...]) -> tuple[str, ...]:
         e.path
         for e in entries
         if e.owner == req.owner
+        and (not req.key or req.key == e.key)
+        and (not req.unit or req.unit in e.words)
         and e.words <= req.words
         and e.guard == req.guard
         and (not req.scale or req.scale == e.scale or req.scale == 1 and e.scale)
@@ -159,7 +173,7 @@ def _conversion(fn: ast.FunctionDef) -> tuple[str, int] | None:
             kind = _kind(test, name)
         case _:
             return None
-    if not kind or len(steps) > 1:
+    if not kind or len(steps) > 1 or not _BUILTINS.isdisjoint(_bindings(fn)):
         return None
     if steps:
         bound, cast = _assigned(steps[0])
@@ -188,9 +202,15 @@ def _conversion(fn: ast.FunctionDef) -> tuple[str, int] | None:
 
 def _tables(cls: ast.ClassDef) -> Iterator[tuple[str, str, str, str]]:
     names = _bindings(cls, namespace_only=True)
+    redirected = _scope(cls).redirected
     for step in cls.body:
         table, values = _assigned(step)
-        if not table or names[table] != 1 or not isinstance(values, ast.Dict):
+        if (
+            not table
+            or table in redirected
+            or names[table] != 1
+            or not isinstance(values, ast.Dict)
+        ):
             continue
         keys = [
             k.value for k in values.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)
@@ -239,6 +259,13 @@ def _updates(tree: ast.Module) -> Iterator[str]:
                     | "__ior__",
                 )
             ):
+                if (
+                    isinstance(obj, ast.Name)
+                    and obj.id == "dict"
+                    and isinstance(node, ast.Call)
+                    and node.args
+                ):
+                    obj = node.args[0]
                 if isinstance(obj, ast.Name):
                     yield obj.id
                 elif isinstance(obj, ast.Attribute):
@@ -278,8 +305,10 @@ def entries(
                 continue
             row = _row(catalog, path, node)
             if row and isinstance(node, ast.FunctionDef):
-                if {"bool", "int", "float", "isinstance"}.isdisjoint(names) and (
-                    info := _conversion(node)
+                if (
+                    _BUILTINS.isdisjoint(names)
+                    and _BUILTINS.isdisjoint(redirects)
+                    and (info := _conversion(node))
                 ):
                     helpers[node.name] = (row, info)
             elif row and isinstance(node, ast.ClassDef) and not node.keywords:
@@ -296,7 +325,7 @@ def entries(
     out = []
     for owner, table, key, module, name in references:
         if name not in helpers or not writes.isdisjoint(
-            {"*", table, owner.name, owner.name + "::" + table, name, module}
+            {"*", table, owner.name, owner.name + "::*", owner.name + "::" + table, name, module}
         ):
             continue
         fn, (kind, scale) = helpers[name]
@@ -315,5 +344,5 @@ def entries(
             continue
         words = _key_words(key, terms)
         if words and words <= _key_words(name, terms):
-            out.append(Entry(owner.name, words, fn.path, kind, scale))
+            out.append(Entry(owner.name, _digest(key), words, fn.path, kind, scale))
     return tuple(out)

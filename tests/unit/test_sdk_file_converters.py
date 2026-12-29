@@ -110,6 +110,9 @@ def test_a_reference_alone_cannot_establish_the_answer(part: str, before: str, a
     "extra",
     [
         "Parcel.formats['weight_kg'] = other\n",
+        "dict.clear(Parcel.formats)\n",
+        "dict.update(Parcel.formats, weight_kg=int)\n",
+        "attr='formats'\nsetattr(Parcel,attr,{})\n",
         "Parcel.formats.clear()\n",
         "Parcel.formats = {}\n",
         "convert.read_weight_kg = other\n",
@@ -154,3 +157,53 @@ def test_ambiguous_tables_or_stale_spans_do_not_pick_a_converter() -> None:
     for path in (_TABLE, _IMPL):
         modified = {**_SOURCE, path: "\n" + _SOURCE[path]}
         assert not entries(_catalog(_SOURCE, links=()), modified, {}, _terms)
+
+
+@pytest.mark.parametrize("phrase", ["weight_kg", "kilogram weights", "weight_gross_kg"])
+@pytest.mark.parametrize("check", ["amount == 0", "other(amount)"])
+def test_a_shorter_key_cannot_repair_a_failed_guard(phrase: str, check: str) -> None:
+    original = _SOURCE[_IMPL]
+    files = {
+        **_SOURCE,
+        _TABLE: _SOURCE[_TABLE]
+        .replace("import convert", "import convert, generic")
+        .replace(
+            "convert.read_weight_kg}", "convert.read_weight_kg, 'weight': generic.read_weight}"
+        ),
+        _IMPL: original.replace("amount is None", check),
+        "parcel/generic.py": original.replace("read_weight_kg", "read_weight"),
+    }
+    local = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(_ASK.replace("weight_kg", phrase), expected_commit=_REV)
+
+
+def test_an_explicit_key_has_to_match_in_full() -> None:
+    local = _catalog(_SOURCE, links=()).with_sources(_SOURCE, expected_commit=_REV)
+    assert local and not local.shortlist(
+        _ASK.replace("weight_kg", "weight_gross_kg"), expected_commit=_REV
+    )
+
+
+@pytest.mark.parametrize(
+    "part,before,after",
+    [
+        (_TABLE, "    formats =", "    global formats\n    formats ="),
+        (_IMPL, "def read", "def patch():\n    global bool\n    bool = str\npatch()\ndef read"),
+        (_IMPL, "def read", "def patch():\n    global int\n    int = str\npatch()\ndef read"),
+        (_IMPL, "total = int", "bool = int"),
+        (_IMPL, "total = int", "int = int"),
+        (_IMPL, "total = int", "isinstance = int"),
+        (_IMPL, "amount", "bool"),
+    ],
+)
+def test_redirected_tables_and_hidden_builtins_are_not_evidence(
+    part: str, before: str, after: str
+) -> None:
+    files = {**_SOURCE, _IMPL: _SOURCE[_IMPL].replace("amount is None", "isinstance(amount, bool)")}
+    files[part] = files[part].replace(before, after)
+    if after.endswith(" = int"):
+        files[_IMPL] = files[_IMPL].replace("return total", "return " + after.partition(" ")[0])
+    local = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert local and not local.shortlist(
+        _ASK.replace("null values", "booleans"), expected_commit=_REV
+    )
