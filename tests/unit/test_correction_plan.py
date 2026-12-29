@@ -899,7 +899,10 @@ def _published(value: Any, trace: str) -> Any:
     return _hydrate({**row, "value": served})
 
 
-@pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+_BINARY = pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+
+@_BINARY
 @pytest.mark.parametrize("shape", _RENDERED)
 def test_an_add_target_is_the_plans_own_write_as_a_clickhouse_read_serves_it(
     monkeypatch: pytest.MonkeyPatch, shape: str
@@ -975,15 +978,44 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
     assert len(asked) == 2
 
 
-@pytest.mark.parametrize("own", [True, False])
+def _read_after_the_write(monkeypatch: pytest.MonkeyPatch, head: Any) -> list[tuple[str, bool]]:
+    """Stubs the accept's write and its read of the written row: the write answers
+    version 8 and the hash it took, and the row's own read finds `head`. `memory.get`
+    fails: the accept serves nothing of the row. Answers the keys the read is asked."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import corrections_apply
+
+    asked: list[tuple[str, bool]] = []
+
+    async def write(_: Any, item: dict[str, Any], __: Any) -> SimpleNamespace:
+        took = served_content_sha256(item["value"])
+        return SimpleNamespace(memory_id=MEMORY_ID, version=8, content_sha256=took)
+
+    async def readable(key: Any, *, exact: bool = False) -> Any:
+        asked.append((key.memory_key, exact))
+        return head
+
+    async def served(*_: Any, **__: Any) -> None:
+        raise AssertionError("the accept reads the written row through memory.get")
+
+    monkeypatch.setattr(corrections_apply, "_write", write)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", served)
+    return asked
+
+
+@pytest.mark.parametrize("head", ["own", "another writer's", "gone"])
 def test_a_definitions_promotion_names_the_hash_a_read_of_the_written_row_serves(
-    monkeypatch: pytest.MonkeyPatch, own: bool
+    monkeypatch: pytest.MonkeyPatch, head: str
 ) -> None:
     """A ClickHouse read serves `{"term": "ARR", "aliases": null}` without the null
     member, under another hash than `memory.set` answered. Fails when the accept's
     promotion names the written hash, which the promotion's own read does not serve, so
-    the item is refused with its row written; or when it names the hash of a head
-    another writer left at the key, which the promotion's own check is there to refuse."""
+    the item is refused with its row written; when it names the hash of a head another
+    writer left at the key, which the promotion's own check is there to refuse; when a
+    key that holds no row by the read ends the accept; when the accept finds the head
+    by more than the row's own read, which serves nothing; or when the outcome holds
+    the head's version, a copy's, in place of the one the write answered."""
     from server.core.hashing import served_content_sha256
     from server.knowledge.app import corrections_apply
     from server.memory.app import definition_review, promote
@@ -995,38 +1027,67 @@ def test_a_definitions_promotion_names_the_hash_a_read_of_the_written_row_serves
     stored = _stored({**governed, "value": value})
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     took, served = served_content_sha256(value), served_content_sha256(rendered)
-    trace = "correction:c1:term" if own else "session:42"
+    trace = "correction:c1:term" if head == "own" else "session:42"
+    found = None
+    if head != "gone":
+        # A later version than the write's: a copy of the row keeps its text and trace.
+        found = ReadableRow(9, served, "-", "-", "-", "active", False, trace, took)
     approved: list[str] = []
 
     async def passes(*_: Any, **__: Any) -> None:
         return None
 
-    async def write(*_: Any) -> SimpleNamespace:
-        return SimpleNamespace(memory_id=MEMORY_ID, version=8, content_sha256=took)
-
-    async def exact(*_: Any, **__: Any) -> SimpleNamespace:
-        return _served(value=rendered, content_sha256=served, source_trace=trace)
-
-    async def readable(key: Any, *, exact: bool = False) -> Any:
-        return ReadableRow(8, served, "-", "-", "-", "active", False, trace, took)
-
     async def promoted(input: Any, **_: Any) -> SimpleNamespace:
         approved.append(input.approved_sha256)
         return SimpleNamespace(promotion_event="p1")
 
+    asked = _read_after_the_write(monkeypatch, found)
     monkeypatch.setattr(definition_review, "preflight", passes)
-    monkeypatch.setattr(corrections_apply, "_write", write)
-    monkeypatch.setattr(plans, "exact_row", exact)
-    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
     monkeypatch.setattr(promote, "handle_memory_promote", promoted)
     monkeypatch.setattr(audit, "emit", passes)
     outcome = asyncio.run(corrections_apply._publish(row, stored, None))
-    assert approved == [served if own else took]
+    assert asked == [("definition/arr", True)]
+    assert approved == [served if head == "own" else took]
     assert (outcome["memory_id"], outcome["version"], outcome["content_sha256"]) == (
         MEMORY_ID,
         8,
         approved[0],
     )
+
+
+@pytest.mark.parametrize("shape", _RENDERED)
+def test_a_memory_items_outcome_holds_the_hash_a_read_of_the_written_row_serves(
+    monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """Fails when the outcome of an item that is no definition holds the hash
+    `memory.set` answered for a value the column renders otherwise: an accept that
+    resumes over the same row records the hash its head serves, so one field would
+    hold two hashes for one row, and the written one is none a read of the row
+    serves; or when it holds the head's version, a copy's, in place of the one the
+    write answered. A key another writer holds by the read keeps what the write
+    answered."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import corrections_apply
+    from server.memory.app.handlers import ReadableRow
+
+    value, rendered = _RENDERED[shape]
+    stored = _stored({**_add("a", "pricing/new"), "value": value})
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    took, served = served_content_sha256(value), served_content_sha256(rendered)
+    own = ReadableRow(9, served, "-", "-", "-", "active", False, "correction:c1:a", took)
+    asked = _read_after_the_write(monkeypatch, own)
+    outcome = asyncio.run(corrections_apply._publish(row, stored, None))
+    assert asked == [("pricing/new", True)]
+    assert (outcome["state"], outcome["memory_id"], outcome["version"]) == (
+        "applied",
+        MEMORY_ID,
+        8,
+    )
+    assert outcome["content_sha256"] == served != took
+    other = ReadableRow(9, served, "-", "-", "-", "active", False, "session:42", "")
+    _read_after_the_write(monkeypatch, other)
+    outcome = asyncio.run(corrections_apply._publish(row, stored, None))
+    assert (outcome["version"], outcome["content_sha256"]) == (8, took)
 
 
 def test_a_row_read_without_its_text_is_the_plans_own_write_by_its_served_hash_alone() -> None:
@@ -1050,22 +1111,31 @@ def _read(value: Any, rendered: Any, trace: str, **columns: Any) -> Any:
     return memory_repo._hydrate({**row, "value": json.dumps(rendered)})
 
 
+@pytest.mark.parametrize(
+    "row_from", ["the object written out", pytest.param("the binary", marks=_BINARY)]
+)
 @pytest.mark.parametrize("shape", _RENDERED)
 def test_a_revise_target_is_the_plans_own_write_as_a_clickhouse_read_serves_it(
-    monkeypatch: pytest.MonkeyPatch, shape: str
+    monkeypatch: pytest.MonkeyPatch, shape: str, row_from: str
 ) -> None:
     """Fails when the read of a row by its id carries no hash of the value its stored
     text holds: the plan read then takes the row an accept published for a `revise` to
     a value the column renders otherwise for another writer's, and serves
-    `target_changed` over the plan's own write."""
+    `target_changed` over the plan's own write. The row serves the rendered object as
+    it is written out here and, with the `clickhouse` binary, as the binary renders
+    the stored text."""
     import server.memory.store as memory_repo
     from server.core.hashing import served_content_sha256
     from server.memory.app import handlers
 
     value, rendered = _RENDERED[shape]
     stored = _stored({**_item("price"), "value": value})
-    published = _read(value, rendered, "correction:c1:price")
+    if row_from == "the binary":
+        published = _published(value, "correction:c1:price")
+    else:
+        published = _read(value, rendered, "correction:c1:price")
     assert _canonical(published.value) == _canonical(rendered)
+    assert published.value_text == json.dumps(value)
 
     async def get_by_id(memory_id: str, **_: Any) -> Any:
         assert memory_id == MEMORY_ID

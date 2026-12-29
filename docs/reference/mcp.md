@@ -1353,7 +1353,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 737,117 | 737.1 | 184,279 |
+| `all`, `full` | 89 | 737,457 | 737.5 | 184,364 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,067 | 175.1 | 43,766 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,461 | 97.5 | 24,365 |
@@ -1414,9 +1414,11 @@ paging and abstain fields. The text of an answer that carries a `coverage` block
 another time) starts with the block's `summary` sentence, on its own line before
 the JSON. The text of a read that found nothing starts with its `searched` sentence, on
 its own line before the rest. Score components, explanations, retrieval plans and
-costs, hashes and empty fields are dropped. **Why:** some clients hand
-`structuredContent` to the model as well as the text block, and the full
-diagnostic shape costs several thousand tokens for a short answer.
+costs, hashes and empty fields are dropped. What a live source returned is not trimmed:
+the `rows` of a `live.query` call and a table's `constants`, and the `rows` of an
+entity's live read under `fresh`, keep a column named as a dropped field and an empty
+cell. **Why:** some clients hand `structuredContent` to the model as well as the text
+block, and the full diagnostic shape costs several thousand tokens for a short answer.
 `explain: true` on the call returns the full shape. Every read result fits its reply
 budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call
 or the connection's URL sends `reply_chars`

@@ -32,9 +32,10 @@ def test_code_plane_never_decides_liveness_with_a_null_skipping_argmax() -> None
 
 def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
     # The counted reads, in `server/code/store/index/`, alias the idiom `is_live` and keep
-    # live keys with `HAVING is_live = 1`; `symbol_names_for_paths` alone filters with
-    # `WHERE is_live = 1` outside its keyed subquery, so `HAVING` counts one fewer. A new
-    # read of this form changes both counts.
+    # live keys with `HAVING is_live = 1`. Two do not write that text, so `HAVING` counts two
+    # fewer: `symbol_names_for_paths` filters with `WHERE is_live = 1` outside its keyed
+    # subquery, and `edges_for_symbols` writes `is_live = 1` after a keyword it picks by the
+    # direction it reads. A new read of this form changes both counts.
     src = "".join(p.read_text(encoding="utf-8") for p in _CODE_REPO)
     assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 27
-    assert src.count("HAVING is_live = 1") == 26
+    assert src.count("HAVING is_live = 1") == 25

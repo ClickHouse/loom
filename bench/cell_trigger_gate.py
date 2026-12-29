@@ -923,6 +923,7 @@ async def _memory_set(
                         "memory_key": key,
                         "memory_type": "semantic",
                         "value": value,
+                        "labels": [],  # a bot's write declares its derivation
                     },
                 )
                 _require(response.status_code == 200, "memory.set HTTP status")
@@ -1476,11 +1477,13 @@ async def _query_costs(ch: Any, dbs: list[str]) -> dict[str, Any]:
 async def _physical(conn: Any, ch: Any, *, query_costs: dict[str, Any]) -> dict[str, Any]:
     from server.core.ch_names import database, telemetry_database
 
+    # The tables with live or dead rows: an entry for every table of the schema would
+    # exceed the size of one record.
     pg = await conn.fetch(
         "SELECT relname, n_live_tup AS estimated_rows, "
         "pg_total_relation_size(relid) AS bytes, seq_scan, seq_tup_read, idx_scan, "
         "idx_tup_fetch, n_dead_tup, n_mod_since_analyze FROM pg_stat_user_tables WHERE "
-        "schemaname='loom' ORDER BY relname"
+        "schemaname='loom' AND n_live_tup + n_dead_tup > 0 ORDER BY relname"
     )
     parts = await ch.query_all(
         "SELECT database, table, sum(rows) AS rows, sum(bytes_on_disk) AS "

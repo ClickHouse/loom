@@ -72,7 +72,7 @@ def person(monkeypatch: pytest.MonkeyPatch) -> AuthInfo:
         is_service_account=False,
     )
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: s or HANDLE)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: s or HANDLE)
     monkeypatch.setattr(ctx, "current_auth", lambda: auth)
     return auth
 
@@ -137,7 +137,7 @@ async def test_a_subject_with_no_aliases_lists_its_own_rows_only(
     auth = AuthInfo(
         subject=other, org=ORG, namespaces=(other,), roles=(Role.ADMIN,), is_service_account=False
     )
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: other)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: other)
     monkeypatch.setattr(ctx, "current_auth", lambda: auth)
     fake = _FakeCH([_grant(other, other, "admin"), _grant("nerve-tenant-agent-1", EMAIL, "writer")])
     rows = await _list_mine(monkeypatch, fake)

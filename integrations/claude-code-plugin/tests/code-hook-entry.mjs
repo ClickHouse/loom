@@ -83,7 +83,7 @@ export function checkout() {
 /** A local server that answers each request path with `answers[path]` ({}
  *  for any other) and keeps every request in `seen` as {url, headers, body},
  *  a form's body (the agent token exchange's) as its fields. */
-export async function stub(answers) {
+export async function stub(answers, statuses = {}) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -93,6 +93,7 @@ export async function stub(answers) {
       const body = !raw ? {} : form ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw);
       seen.push({ url: req.url, headers: req.headers, body });
       res.setHeader("content-type", "application/json");
+      res.statusCode = statuses[req.url] ?? 200;
       res.end(JSON.stringify(answers[req.url] || {}));
     });
   });

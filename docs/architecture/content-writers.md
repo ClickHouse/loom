@@ -90,9 +90,10 @@ past.
   A lease not released by then expires. A release that fails stops the renewals all the
   same: the row expires, and its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
-  change of bucket count, a namespace erasure) asks each holder over the listener to hand
-  its lease over (`take_for_operation`): the holder stops as at a release and writes the
-  successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
+  change of bucket count, a namespace erasure, the compaction pass's deletion of an
+  unreferenced access group) asks each holder over the listener to hand its lease over
+  (`take_for_operation`): the holder stops as at a release and writes the successor's
+  holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
   carries what is left of its take's wait, which the operation waits before its first
   insert: none once the holder's bucket started. The operation reads the row each second and
   asks each holder the row names once, so a write's take that won the row after the
@@ -135,16 +136,18 @@ carry the placement guard of every head insert ([the batch](#the-batch), step 5)
 row below its epoch, the bucket's rows left with the table's TTL ([the batch
 log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
 did not land then keep no head, and no read serves them unless a write whose clock still
-trails their version takes it again ([the batch](#the-batch), step 4). In both cases the
-namespace is first marked for the recount of its term counts, before any `withdrawn` head is
-written. When the newest row below its epoch is older than the bucket's newest epoch, or
-there is none, that epoch holds no row: the take ends it with a closing row at its batch 0.
-It writes that row after a batch row's closing record, so the retry of a take that fails
-before the record still reads the batch row as the newest and closes it, or, with no batch
-to close, before it inserts its own epoch, so a take that fails reads the same epochs again.
-A take that fails between its epoch insert and that row leaves that epoch without one, since
-its retry ends the failed take's epoch instead, and a batch row a stalled holder lands there
-stays unmarked ([the batch log](#the-batch-log)).
+trails their version takes it again ([the batch](#the-batch), step 4), and the masking pass
+ends them as a `withdrawn` head would ([the masking
+pass](content-shards.md#the-masking-pass)). In both cases the namespace is first marked for
+the recount of its term counts, before any `withdrawn` head is written. When the newest row
+below its epoch is older than the bucket's newest epoch, or there is none, that epoch holds
+no row: the take ends it with a closing row at its batch 0. It writes that row after a batch
+row's closing record, so the retry of a take that fails before the record still reads the
+batch row as the newest and closes it, or, with no batch to close, before it inserts its own
+epoch, so a take that fails reads the same epochs again. A take that fails between its epoch
+insert and that row leaves that epoch without one, since its retry ends the failed take's
+epoch instead, and a batch row a stalled holder lands there stays unmarked ([the batch
+log](#the-batch-log)).
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
@@ -232,7 +235,11 @@ bug leaves.
    again and seal it under a second key. A change that keeps the content (a metadata change,
    a narrowing, `hidden_visible`) writes one head row and, of these, only the rows of the
    groups it names and the code rows of a version it narrows, widens or restores; a restore
-   that carries its version's segments indexes them again.
+   that carries its version's segments indexes them again. A restore of a deleted version
+   first inserts its marker in `pass_sets` (`content_batch.restore_marker`), answered
+   before any other row goes, so a masking delete that could take the rows it writes
+   leaves the version while its head can still land ([the masking
+   pass](content-shards.md#the-masking-pass)).
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure
@@ -379,9 +386,9 @@ head, which no read serves, so nothing changes.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
 mutation. A document's or a user's rows leave with the TTL. An org's deletion deletes every
-row of its `org_id` (`org_scope.BATCH_LOGS`). The erasure step that deletes one content
-namespace's rows by `(org_id, ns_id)` (`content.drop`) is not built yet: until it is, those
-rows leave with the TTL too.
+row of its `org_id` (`org_scope.BATCH_LOGS`). A namespace erasure's old `(org_id, ns_id)`
+loses its rows to one lightweight delete once the masking pass has dropped its shard rows
+([the masking pass](content-shards.md#the-masking-pass)).
 
 ## Forwarding
 

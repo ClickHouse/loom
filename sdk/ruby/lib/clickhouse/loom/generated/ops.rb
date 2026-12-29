@@ -276,7 +276,7 @@ module ClickHouse
         "knowledge.schema_checks.list" => OpSpec.new("knowledge.schema_checks.list", "knowledge", "schema_checks_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace state].freeze, %w[org namespace].freeze),
         "knowledge.schema_checks.run" => OpSpec.new("knowledge.schema_checks.run", "knowledge", "schema_checks_run", false, false, "writer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind target_key].freeze),
         "knowledge.schema_checks.set" => OpSpec.new("knowledge.schema_checks.set", "knowledge", "schema_checks_set", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent if_match_sha256 source objects].freeze, %w[org namespace target_kind target_key objects].freeze),
-        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[audience reply_chars org namespace query tags tags_every exclude_tags since_seconds since until date sources kinds linked_to not_linked top_k namespace_scope namespaces search_mode order cursor page match contains contains_whole literal lexical_weight narrow_spans include_turns collapse_sections collapse_documents dedupe exclude prefer rewrite uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of glossary glossary_namespaces live_sources coverage snippet_chars recheck_permissions fields format lifecycle machine_authored include_hidden citation_prior expand facets facet_counts facet_values include_per_item].freeze, %w[org namespace query].freeze),
+        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[audience reply_chars org namespace query tags tags_every exclude_tags since_seconds since until date sources kinds linked_to not_linked top_k namespace_scope namespaces search_mode order cursor page match contains contains_whole literal lexical_weight narrow_spans include_turns collapse_sections collapse_documents dedupe exclude prefer rewrite uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of link_graph glossary glossary_namespaces live_sources coverage snippet_chars recheck_permissions fields format lifecycle machine_authored include_hidden citation_prior expand facets facet_counts facet_values include_per_item].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[audience org namespace name kind items links config include credential_mode access crawl_options credential mine_decisions mining repo kind_options members_notified backfill_days retention rules recording_links description tags item_descriptions item_tags authority archived_on preferred_sources rate_budget discover_org_wide profile tier tier_override_reason duplicate_reason collection_wide_ack dry_run include_per_item].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "knowledge.source.consolidate" => OpSpec.new("knowledge.source.consolidate", "knowledge", "source_consolidate", false, false, "org_admin", "experimental", %w[org survivor retiring dry_run preview_sha256 extend keep_reason].freeze, %w[org survivor retiring].freeze, false),
@@ -528,6 +528,7 @@ module ClickHouse
         "org.list_ontology" => OpSpec.new("org.list_ontology", "org", "list_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org kind status names files_source with_reach include_per_item].freeze, %w[org].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
         "org.plan_ontology" => OpSpec.new("org.plan_ontology", "org", "plan_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status include_per_item].freeze, %w[org].freeze),
+        "org.platform_grants" => OpSpec.new("org.platform_grants", "org", "platform_grants", true, false, "org_admin", "experimental", %w[org limit].freeze, %w[org].freeze),
         "org.register_ontology" => OpSpec.new("org.register_ontology", "org", "register_ontology", true, false, "org_admin", "experimental", %w[audience org kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 dry_run include_per_item].freeze, %w[org kind name].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
@@ -4700,6 +4701,12 @@ module ClickHouse
         # Required: org.
         def plan_ontology(body = nil, request_options: nil, **fields)
           call_op("org.plan_ontology", body, fields, request_options)
+        end
+
+        # `org.platform_grants` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def platform_grants(body = nil, request_options: nil, **fields)
+          call_op("org.platform_grants", body, fields, request_options)
         end
 
         # `org.register_ontology` (org_admin, Idempotency-Key, experimental).

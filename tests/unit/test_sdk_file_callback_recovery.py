@@ -22,6 +22,33 @@ func (w *Worker) Exit() {
     dispatch()
 }
 """
+_PAIR = (
+    "We configured a flush function for our worker. Where is it invoked after the hooks, "
+    "and where is a panic from a hook caught so the remaining hooks run?"
+)
+_FLUSH = """package jobs
+
+type Worker struct { FlushFunc func(string) }
+
+func (w *Worker) Flush(key string) {
+    dispatch()
+    w.FlushFunc(key)
+}
+"""
+_DEFAULT = """package jobs
+
+import "os"
+
+type Worker struct { OnExit func(int) }
+
+func (w *Worker) Exit(status int) {
+    dispatch()
+    if w.OnExit == nil {
+        w.OnExit = os.Exit
+    }
+    w.OnExit(status)
+}
+"""
 _HELPER = """package jobs
 
 import (
@@ -108,6 +135,8 @@ def _check(query=_QUERY, *, expected=(), **kwargs):
     if expected:
         assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
         assert reads == [(_HEAD, tuple(sources))]
+    elif not catalog.source_paths_for(query, expected_commit=_HEAD):
+        assert not reads
 
 
 @pytest.mark.parametrize(
@@ -241,3 +270,167 @@ def test_missing_call_or_parser_skips_the_read(monkeypatch, linked):
 @pytest.mark.parametrize("path", ["run_windows.go", "run_linux.extra.go"])
 def test_a_platform_specific_loop_cannot_prove_the_default_behavior(path):
     _check(path=path)
+
+
+def test_configured_function_runs_after_protected_callbacks():
+    _check(_PAIR, caller=_FLUSH, expected=("worker.go", "run_all.go"))
+    _check(
+        "I set a shutdown handler on my worker. Where is it called after registered callbacks? "
+        "Where do they recover from a panic so subsequent callbacks continue?",
+        caller=_DEFAULT,
+        expected=("worker.go", "run_all.go"),
+    )
+    _check(
+        _PAIR.replace("worker", "queue"),
+        caller=_FLUSH.replace("Worker", "Queue")
+        .replace("key string", "")
+        .replace("key", "")
+        .replace("string", ""),
+        expected=("worker.go", "run_all.go"),
+    )
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("dispatch()", "go dispatch()"),
+        ("dispatch()", "if false { dispatch() }"),
+        ("dispatch()", "dispatch(); dispatch()"),
+        ("w.FlushFunc(key)", 'w.FlushFunc("other")'),
+        ("w.FlushFunc(key)", "defer w.FlushFunc(key)"),
+        ("w.FlushFunc(key)", "other.FlushFunc(key)"),
+        ("w.FlushFunc(key)", "if false { w.FlushFunc(key) }"),
+        ("w.FlushFunc(key)", "w.FlushFunc = other; w.FlushFunc(key)"),
+        ("w.FlushFunc(key)", "_ = w.FlushFunc"),
+        ("w.FlushFunc(key)", "/* w.FlushFunc(key) */ another(key)"),
+        ("FlushFunc", "PublishFunc"),
+        ("func(string)", "Callback"),
+        ("func(string)", "func(int)"),
+        ("func(string)", "func(string); OnFlush func(string)"),
+        ("dispatch()\n    w.FlushFunc(key)", "w.FlushFunc(key)\n    dispatch()"),
+    ],
+)
+def test_a_loop_alone_cannot_prove_the_configured_action(old, new):
+    assert old in _FLUSH
+    _check(_PAIR, caller=_FLUSH.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("== nil", "!= nil"),
+        ("== nil", "== nil || true"),
+        ("if w.OnExit", "if w.OnExit = other; w.OnExit"),
+        ("w.OnExit = os.Exit", "w.OnExit = os.Exit; return"),
+        ("os.Exit", "os.Other"),
+        ("os.Exit", "w.Exit"),
+        ('import "os"', 'import os "internal/other"'),
+        ("os.Exit", "os.Exit\n    } else {\n        w.OnExit = other"),
+    ],
+)
+def test_a_default_must_leave_the_supplied_function_in_place(old, new):
+    assert old in _DEFAULT
+    _check(_PAIR.replace("flush", "exit"), caller=_DEFAULT.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("defer func()", "go func()"),
+        ("invoke(current)", "invoke(other)"),
+        ("invoke(current)", "invoke(current); break"),
+        ("task()", "go task()"),
+        ("recover()", "other()"),
+        ("fmt.Fprintln", "panic"),
+    ],
+)
+def test_both_paths_require_the_per_callback_recovery(old, new):
+    _check(_PAIR, caller=_FLUSH, helper=_HELPER.replace(old, new))
+
+
+@pytest.mark.parametrize("name", ["Worker", "Flush", "dispatch", "invoke"])
+def test_a_stale_declaration_invalidates_the_pair(name):
+    _check(_PAIR, caller=_FLUSH, stale=name)
+
+
+def test_a_second_owner_or_phase_blocks_the_pair():
+    _check(_PAIR, caller=_FLUSH, extra={"other/job.go": "package other\ntype Worker struct{}\n"})
+    _check(
+        _PAIR.replace("flush", "shutdown"),
+        caller=_DEFAULT,
+        extra={"extra.go": "package jobs\nfunc (w *Worker) Shutdown() {}\n"},
+    )
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("invoked", "assigned"),
+        ("after", "before"),
+        ("flush", "publish"),
+        ("worker", "queue"),
+        ("hooks,", "startup hooks,"),
+        ("caught", "never caught"),
+        ("hooks run", "hooks stop"),
+        ("configured", "removed"),
+    ],
+)
+def test_unbound_action_pairs_skip_the_source_read(old, new):
+    assert old in _PAIR
+    query = _PAIR.replace(old, new)
+    catalog, _ = _catalog(caller=_FLUSH)
+    assert not catalog.source_paths_for(query, expected_commit=_HEAD)
+    _check(query, caller=_FLUSH)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_pair_requires_a_link_and_parser_before_reading(monkeypatch, linked):
+    catalog, sources = _catalog(caller=_FLUSH, linked=linked)
+    if linked:
+        monkeypatch.setitem(sys.modules, "tree_sitter_go", None)
+    assert not catalog.source_paths_for(_PAIR, expected_commit=_HEAD)
+    deferred = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected read"), expected_commit=_HEAD
+    )
+    assert deferred
+    assert not deferred.shortlist(_PAIR, expected_commit=_HEAD)
+    preview = {
+        "as_of": {"status": "fresh", "commit": _HEAD},
+        "retrieval_risk": "low",
+        "results": [
+            {
+                "path": row.path,
+                "symbol": row.qualified,
+                "kind": row.kind,
+                "via": "both",
+                "start_line": row.start,
+                "end_line": row.end,
+                "body": f"{row.start}\t{sources[row.path].splitlines()[row.start - 1]}\n",
+                "granularity": "preview",
+                "elided": False,
+                "next": "code.read expected_commit=" + _HEAD,
+            }
+            for row in (catalog._owners["Flush"][0], catalog._owners["dispatch"][0])
+        ],
+    }
+    assert not await deferred._check_preview(_PAIR, "org", "code-jobs", preview)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Our callback caught a panic. Where does the scheduler increment the retry count for the rejected job?",
+        "Our handler recovered from a panic. Where does the scheduler increment the retry count and submit the rejected job?",
+    ],
+)
+def test_a_past_recovery_does_not_hide_the_requested_operation(query: str) -> None:
+    code = """package jobs
+type Scheduler struct { retryCount int }
+func (s *Scheduler) retryRejectedJob() { s.retryCount++; submitRejectedJob(s.retryCount) }
+func submitRejectedJob(attempt int) {}
+"""
+    catalog, sources = _catalog(caller=_FLUSH, extra={"retry.go": code})
+    eager = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert eager
+    for local in (catalog, eager):
+        assert local.shortlist(query, expected_commit=_HEAD) == ("retry.go",)

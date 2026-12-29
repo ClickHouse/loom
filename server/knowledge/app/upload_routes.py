@@ -43,13 +43,13 @@ from typing import Any, NamedTuple
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import agents, machines
+from server.auth import agents, machines, reach
 from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_request_bearer
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.single_user import bind_http_peer
-from server.core import ratelimit, tenant_slots
+from server.core import ratelimit, request_work, tenant_slots
 from server.core.document_formats import (
     TRANSCRIPT_JSON_SUFFIX,
     extension_of,
@@ -57,8 +57,9 @@ from server.core.document_formats import (
     names_of,
 )
 from server.core.naming import WILDCARD_REFUSED
+from server.core.principals import subject_in
 from server.identity.app.namespace_autoregister import NewNameRefused, maybe_autoregister
-from server.identity.app.restricted_access import note_restricted_access
+from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, normalize_name
 from server.knowledge.domain.worker_originals import CLAIM_HEADER, WORKER_ORIGINALS_MIGRATION
 from server.observability import budget
@@ -119,11 +120,28 @@ def _admit(auth: Any, org: str, namespace: str) -> None:
         "knowledge.add",
         namespace,
         org=_bucket_org(auth, org),
-        actor=getattr(auth, "subject", None),
+        actor=subject_in(auth, org) if auth is not None else None,
         label="knowledge.upload",
         traffic_class=_class(auth),
         org_tier=not ratelimit.org_charged(),
     )
+
+
+def _bind_reach(slots: ExitStack, auth: Any, org: str) -> None:
+    """Bind, for the rest of the upload, whom its rows name (`writer_actor` reads the
+    reach's org) and the request's work, where the gate keeps a platform grant's
+    admission."""
+    slots.enter_context(reach.bound(reach.for_token(auth, org)))
+    request_work.ensure()
+
+
+async def _note_access(auth: Any, org: str, namespace: str) -> None:
+    """The audit rows an admitted op leaves: a restricted namespace's, and one for each
+    namespace a platform grant admitted the caller on."""
+    await note_restricted_access(
+        auth, op="knowledge.upload", org=org, namespace=namespace, transport="http"
+    )
+    await note_platform_access(auth, op="knowledge.upload", transport="http")
 
 
 @upload_router.post("/v1/knowledge.upload")
@@ -177,6 +195,7 @@ async def knowledge_upload(
             bind_http_peer(request.client.host if request.client else "")
             namespace = personal_namespace(auth, org, namespace)
             await check_acted_for(auth, org)  # what the op gate checks before it authorizes
+            _bind_reach(slots, auth, org)
             await check_authorized(auth, Role.WRITER, org=org, namespace=namespace)
         except ValueError as e:
             raise _refuse(400, "VALIDATION_FAILED", str(e)) from e
@@ -190,9 +209,7 @@ async def knowledge_upload(
             slots.enter_context(tenant_slots.hold(org))
         _admit(auth, org, namespace)
         await budget.admit_bot_of(auth, _bucket_org(auth, org))  # its daily cost, as an op's
-        await note_restricted_access(
-            auth, op="knowledge.upload", org=org, namespace=namespace, transport="http"
-        )
+        await _note_access(auth, org, namespace)
         # Register before the upload's own rows can make a fresh name read as in use.
         from server.knowledge.api.ops_knowledge import knowledge_ingest
 

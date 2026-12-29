@@ -13,7 +13,7 @@ import httpx
 
 from server.assistant.domain.feedback import CitedItem, FinishedAnswer, answer_digest
 from server.assistant.store import feedback as feedback_store
-from server.memory.domain.trust import actor_for
+from server.core.principals import actor_for
 from tests.integration._resources import past_rate_limit
 
 RETENTION_DAYS = 365

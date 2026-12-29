@@ -34,6 +34,7 @@ from server.auth.grant_claims import account_change
 from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry, ShardRefused
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_writer
@@ -59,9 +60,23 @@ def _under_hold(entry: Entry) -> HoldsUnreadableError:
     """The refusal of a step on a namespace with an active hold: it changes none of its
     documents, and the saga runs it again."""
     return HoldsUnreadableError(
-        f"content namespace {entry.namespace!r} has an active legal hold: its documents are "
-        "kept until the hold reads on content shards exist"
+        f"content namespace {quoted_name(entry.namespace)} has an active legal hold: its "
+        "documents are kept until the hold reads on content shards exist"
     )
+
+
+async def held_namespaces(org: str, namespaces: Sequence[str]) -> set[str]:
+    """Those of `namespaces` of `org` whose documents an active hold keeps: the masking and
+    compaction passes leave them as they are, as the steps refuse them, until the hold reads
+    on content shards exist."""
+    if not namespaces:
+        return set()
+    owners = await hold_owners(org, list(namespaces))
+    async with pg.connection() as conn:
+        held = await pg_legal_holds.active_namespaces(
+            conn, org, sorted({owners.get(ns, ns) for ns in namespaces})
+        )
+    return {ns for ns in namespaces if owners.get(ns, ns) in held}
 
 
 # -- the user step -----------------------------------------------------------------------
@@ -188,12 +203,13 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     org, namespace = entry.org, entry.namespace
     if entry.state != "active":
         raise BackendUnavailableError(
-            f"content namespace {namespace!r} is {entry.state}: the erasure runs again after",
+            f"content namespace {quoted_name(namespace)} is {entry.state}: "
+            "the erasure runs again after",
             reason=f"namespace_{entry.state}",
             retry_after_s=30,
         )
     owner = await _hold_owner(entry)
-    async with content_writer.operation_leases(org, namespace, entry.writer_buckets):
+    async with content_writer.operation_leases(org, namespace, range(entry.writer_buckets)):
         async with account_change(org, owner), content_directory.writing() as w:
             held = await _held(w, entry, owner)
             if held:

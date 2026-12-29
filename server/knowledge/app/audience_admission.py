@@ -205,7 +205,9 @@ async def resolve(
     source of the collection holds and does not report public or a group conversation
     (422 `conversation_not_private`; `conversation_unverified` when no private chat source
     holds it). A binding the source holds as sent is not checked again."""
-    bindings = _sent(sent, reader_identity.reader_subject(current_auth()))
+    # In another org an operator is `platform:<subject>`, no person of the org, so it must
+    # name the accountable person.
+    bindings = _sent(sent, reader_identity.reader_in(current_auth(), src.org))
     _require_within_bound(bindings)
     held = admission.pairs(src.audience_admission)
     added = [(bot, b) for bot, b in bindings if (bot, b) not in held]

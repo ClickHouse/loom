@@ -12,8 +12,9 @@ from server.auth.context import current_auth
 from server.auth.own_namespace import person_behind
 from server.auth.service_accounts import personal_tokens_of
 from server.code.domain.clients import CLIENT_IDS, ID_RE
+from server.core.principals import actor_for, is_platform, subject_in
 from server.memory.app.provenance import label_actor, writer_actor
-from server.memory.domain.trust import actor_for, fold_principal
+from server.memory.domain.trust import fold_principal
 from server.observability import degradations, invocation
 from server.observability.consumer import UI_CONSUMER, current_consumer
 
@@ -68,19 +69,29 @@ class OwnPrincipals:
     """Whose rows are the caller's own, in the two spellings the tables hold; both empty
     with no auth."""
 
-    subjects: list[str]  # lower case, for a column that holds the token's bare subject
-    actors: list[str]  # folded `human:<s>` and `process:<s>`, as `label_actor()` stores them
+    # Lower case, for a column that holds the token's bare subject; an operator in another
+    # org's `platform:<subject>`.
+    subjects: list[str]
+    # Folded `human:<s>` and `process:<s>`, as `label_actor()` stores them; an operator in
+    # another org's folded `platform:<subject>`.
+    actors: list[str]
 
 
 async def own_principals(org: str) -> OwnPrincipals:
     """The caller's principal in every spelling: its own, those of the person behind the
     credential, and that person's personal tokens, each of which is a principal of its own
-    that no column ties to the person. Unread tokens are left out and noted."""
+    that no column ties to the person; an operator in another org its `platform:` spelling
+    alone (`subject_in`). Unread tokens are left out and noted."""
     auth = current_auth()
     if auth is None or not auth.subject:
         return OwnPrincipals([], [])
-    person = person_behind(auth)
-    spellings = await subject_aliases(org, person or auth.subject)
+    acting = subject_in(auth, org)
+    if is_platform(acting):
+        # An operator in another org has no alias or personal token there, and its rows
+        # name it as `platform:<subject>`.
+        return OwnPrincipals([acting.lower()], [fold_principal(acting)])
+    person = person_behind(auth, org)
+    spellings = await subject_aliases(org, person or acting)
     tokens: list[str] = []
     if person:
         try:

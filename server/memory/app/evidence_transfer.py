@@ -136,10 +136,10 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     """`kind: edges`: the namespace's live typed links, one per edge whatever its authors,
     paged by edge `(from_key, to_key, relation)`. With `own`, the links the caller's own
     author row holds live, which the answer says it lists."""
-    from server.memory.app.ops import edge_author
+    from server.auth.context import caller_in
     from server.memory.store import operator_edges as operator_edges_repo
 
-    author = edge_author() if input.own else None
+    author = caller_in(input.org) if input.own else None
     # The label scope the ends are judged under (`judged_ends`), taken before any link is
     # read: what it counts as left out is then the same whether or not a page holds a link.
     await label_scope.scope(input.org, [input.namespace])

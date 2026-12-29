@@ -35,6 +35,7 @@ INTEGRATIONS = ROOT / "sdk/python/loom/integrations"
 # Every recall callback and knowledge reader: (module, class, methods, the ops it reads).
 CALLBACKS: list[tuple[str, str, tuple[str, ...], frozenset[str]]] = [
     ("crewai", "LoomCrewMemory", ("recall",), frozenset({"memory.search"})),
+    ("crewai", "LoomSearchDocumentsTool", ("_run",), frozenset({"knowledge.search"})),
     ("autogen", "LoomMemory", ("update_context",), frozenset({"memory.search"})),
     ("ag2", "LoomRecallPolicy", ("apply",), frozenset({"memory.search"})),
     ("agent_framework", "LoomContextProvider", ("before_run",), frozenset({"memory.search"})),
@@ -50,7 +51,7 @@ CALLBACKS: list[tuple[str, str, tuple[str, ...], frozenset[str]]] = [
         "dspy",
         "_LoomRetriever",
         ("_sync_search", "acall"),
-        frozenset({"knowledge.search", "memory.search"}),
+        frozenset({"knowledge.search", "memory.search", "code.search"}),
     ),
     (
         "langchain",
@@ -69,13 +70,16 @@ CALLBACKS: list[tuple[str, str, tuple[str, ...], frozenset[str]]] = [
     ),
 ]
 
-# The knowledge readers, which warn when an answer left out per-item documents.
+# The knowledge readers, and the code retriever, which warn when an answer left out
+# per-item documents.
 WARNS: list[tuple[str, str]] = [
     ("llamaindex", "LoomRetriever"),
     ("dspy", "LoomKnowledgeRetriever"),
+    ("dspy", "LoomCodeRetriever"),
     ("langchain", "LoomKnowledgeRetriever"),
     ("haystack", "LoomRetriever"),
     ("google_adk", "LoomMemoryService"),
+    ("crewai", "LoomSearchDocumentsTool"),
 ]
 
 # Every other content read of the integrations, by module and function, and why it sends
@@ -86,6 +90,8 @@ NOT_AUTOMATIC: dict[tuple[str, str], str] = {
     ("autogen", "LoomMemory.query"): DIRECT,
     ("claude_memory", "AsyncLoomMemoryTool._text"): TOOL,
     ("claude_memory", "AsyncLoomMemoryTool._under"): TOOL,
+    ("crewai", "LoomSearchCodeTool._run"): TOOL,
+    ("semantic_kernel", "_Searches.search_documents"): TOOL,
     ("haystack", "LoomDocumentStore._get"): (
         "a get of the store's own document by its URI: the SDK raises when a server a "
         "release behind leaves include_per_item of a knowledge.get unapplied"

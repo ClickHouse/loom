@@ -48,7 +48,7 @@ _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
 
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
-    from server.code.app.index.packs import estimate_tokens, fit_pack_budget
+    from server.code.app.index.packs import estimate_tokens, fit_pack_budget, stored_pack_served
     from server.code.app.index.task_pack import build_task_pack, task_title
 
     require_code_intel()
@@ -99,7 +99,8 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             row = await repo.context_pack(org, ns, input.pr_number)
             span_attrs(sp, results=int(row is not None))
         if row is not None:
-            pack = str(row["pack"])
+            # a stored pack is served without its tracker section over a tracker on Loom's store
+            pack = await stored_pack_served(org, ns, str(row["pack"]))
             if input.sections:
                 from server.code.app.index.packs import filter_sections
 

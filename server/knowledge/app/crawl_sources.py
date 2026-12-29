@@ -290,7 +290,7 @@ async def add(
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
             discover_org_wide=bool(input.discover_org_wide),
-            created_by=acting_subject(),
+            created_by=acting_subject(input.org),
             tier=tier,
             tier_override=tier_override,
         )

@@ -51,10 +51,9 @@ def bm25_lexical_expr(q: SearchQuery, params: dict[str, Any], tokens: list[str])
     params["query_tokens"] = tokens or [""]
     params["bm25_idfs"] = idfs
     params["bm25_avgdl"] = float(q.bm25_avgdl)
+    words = f"arrayMap(t -> lowerUTF8(t), {_bm25.words_sql('e.content_excerpt')})"
     bm25_expr = _bm25.bm25_sum_sql(
-        _bm25.tf_array_sql(
-            "countSubstringsCaseInsensitive(e.content_excerpt, tok)", "{query_tokens:Array(String)}"
-        ),
+        _bm25.token_counts_sql(words, "{query_tokens:Array(String)}"),
         "{bm25_idfs:Array(Float32)}",
         dl="length(e.content_excerpt)",
         avgdl="{bm25_avgdl:Float32}",
@@ -174,8 +173,7 @@ async def _bm25_precursor(ch: _CHClient, q: SearchQuery) -> SearchQuery:
         # The term-freq MV indexes raw tokens; the query side uses lemmas.
         # Pass both forms so the IDF lookup hits whichever the MV indexed.
         # Every form keeps the MV's own length floor: a shorter token has no
-        # df there, would take the maximum IDF, and its substring tf matches
-        # almost every row.
+        # df there and would take the maximum IDF though the view never counted it.
         _lemmas = _bm25.floor_tokens(_lt(q.query_text) or [])
         # Raw tokenization mirroring the MV's words (`bm25.words`), which keep
         # digits: a run id, a commit hash or a version is a term there, and

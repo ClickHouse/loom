@@ -16,7 +16,7 @@ from server.core.datetimes import naive_utc_now_seconds, to_naive_utc, to_naive_
 from server.core.field_classes import check_defined
 from server.core.grant_sql import LIVE_GRANT
 from server.core.label_scope import ItemRef
-from server.core.principals import is_public
+from server.core.principals import is_platform, is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
     NamespaceRestoreInput,
@@ -31,7 +31,7 @@ from server.identity.api.models import (
     _SnapshotTypeRow,
 )
 from server.identity.app import namespace as _registry
-from server.identity.app import namespace_kinds
+from server.identity.app import namespace_kinds, registration
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -187,7 +187,7 @@ async def handle_namespace_snapshot(
         for a, (event, subject) in zip(audit_rows, events, strict=True)
     ]
 
-    caller = _registry.resolve_subject()
+    caller = _registry.resolve_subject(input.org)
     await ch.insert(
         "loom.namespace_snapshots",
         [
@@ -430,7 +430,9 @@ async def handle_namespace_restore(
 
     _registry.refuse_unwritable_name(input.target_namespace)
     ch = get_client()
-    caller = _registry.resolve_subject()
+    caller = _registry.resolve_subject(input.org)
+    # A restore writes its caller's admin grant on the target, new or not.
+    registration.refuse_platform_creator(caller)
     payload = input.payload
 
     # Before the target's claim and any write: the checks of the target and of the grants,
@@ -440,9 +442,11 @@ async def handle_namespace_restore(
     # after the grants counts a grant that landed in between.
     await _checked_target(input, caller, ch)
     # None is restored under the reserved subject `public` (a snapshot an older build
-    # took may hold one), nor one past its expiry. The grants' classes are written as
+    # took may hold one), no platform grant (the org's admins give an operator access
+    # again themselves), nor one past its expiry. The grants' classes are written as
     # grants.create writes them: each defined, once every live replica reads them.
-    named = [g for g in payload.grants if not is_public(g.subject)]
+    platform = sum(1 for g in payload.grants if is_platform(g.subject))
+    named = [g for g in payload.grants if not is_public(g.subject) and not is_platform(g.subject)]
     started = naive_utc_now_seconds()
     grants = [g for g in named if g.expires_at is None or to_naive_utc(g.expires_at) > started]
     if classes := [c for g in grants for c in g.field_classes]:
@@ -551,10 +555,12 @@ async def handle_namespace_restore(
     }
     if protected := restored.protected + len(late):
         counts["skipped_protected"] = protected
-    if reserved := len(payload.grants) - len(named):
+    if reserved := len(payload.grants) - len(named) - platform:
         counts["grants_public_reserved"] = reserved
     if expired := len(named) - len(grants):
         counts["grants_expired"] = expired
+    if platform:
+        counts["grants_platform_dropped"] = platform
 
     # The replay check reads this row: written strictly, so a restore that fails here is
     # retried, not taken for done. The payload is its caller's, and so is what it says of

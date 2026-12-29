@@ -575,6 +575,7 @@ OpName = Literal[
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -1219,6 +1220,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -5199,6 +5201,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        client_timeout_s=300,
         replays=False,
     ),
     "knowledge.update_metadata": OpSpec(
@@ -7610,6 +7613,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         3000,
+        False,
+        False,
+    ),
+    "org.platform_grants": OpSpec(
+        "org.platform_grants",
+        "OrgPlatformGrantsInput",
+        "OrgPlatformGrantsBody",
+        "OrgPlatformGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
         False,
         False,
     ),
@@ -29318,6 +29333,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29422,6 +29438,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29513,6 +29530,8 @@ class SearchHit(TypedDict, total=False):
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
     glossary_name: NotRequired[str]
+    link_score: NotRequired[Optional[float]]
+    link_alerts: NotRequired[list["LinkAlert"]]
     noise: NotRequired[bool]
     hidden_spans: NotRequired[int]
     synced_from: NotRequired[Optional["SyncedFrom"]]
@@ -29553,6 +29572,13 @@ class Alternate(TypedDict, total=False):
     title: NotRequired[str]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     why: Required[Literal["same_text", "same_link", "replaced"]]
+
+
+class LinkAlert(TypedDict, total=False):
+    "Another hit in this search supersedes or contradicts this hit."
+
+    relation: Required[Literal["supersedes", "contradicts"]]
+    ref: Required[str]
 
 
 class CodeLink(TypedDict, total=False):
@@ -47878,6 +47904,32 @@ class OrgPlanOntologyOutput(TypedDict, total=False):
     offered_per_input: NotRequired[int]
     version: NotRequired[Optional[str]]
     reach: NotRequired[Optional["Reach"]]
+
+
+class OrgPlatformGrantsInput(TypedDict, total=False):
+    org: Required[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsOutput(TypedDict, total=False):
+    org: Required[str]
+    grants: NotRequired[list["PlatformGrantEntry"]]
+    truncated: NotRequired[bool]
+
+
+class PlatformGrantEntry(TypedDict, total=False):
+    namespace: Required[str]
+    subject: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class OrgRegisterOntologyInput(TypedDict, total=False):

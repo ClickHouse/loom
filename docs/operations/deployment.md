@@ -218,8 +218,9 @@ child process ([N identical replicas](#n-identical-replicas)). Both containers r
 mirrors. Documents, keys and the workers lease are in the deployment's stores, so replicas
 on other hosts need not share that directory: each keeps its own mirrors, and the mount only
 keeps them across a restart. `LOOM_SERVES_TRAFFIC=false` keeps the workers container out of
-the replica count the rate limits are divided by. Whichever boots first applies pending
-migrations ([upgrades](./upgrades.md#how-migrations-run)).
+the replica count the rate limits are divided by, and its pools keep no [tenant
+reserve](../architecture/failure-and-recovery.md#tenant-reserve). Whichever boots first
+applies pending migrations ([upgrades](./upgrades.md#how-migrations-run)).
 
 ## How settings are read
 
