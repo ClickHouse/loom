@@ -39,11 +39,11 @@ class AutomaticCaptureSuppressed(Exception):
     their own access lists, or those a read that serves per-item content checks a stored
     row's per-item entries against; and on that of a memory read that serves a row
     another principal kept or labelled from such documents. A save or a delete checks
-    the per-item entries of its namespace's stored rows as that read does, and a save
-    the documents it is drawn from, so its answer carries ``mirrored`` too where the
-    namespace holds such a row or the save is drawn from such documents. The family's
-    later automatic reads and saves stop, and a new conversation is a new family
-    (``SessionProtection.create``)."""
+    the per-item entries of its namespace's stored rows as a read that serves per-item
+    content does, and a save the documents it is drawn from, so its answer can carry
+    ``mirrored`` too where the namespace holds a row with per-item entries or the save
+    is drawn from such documents. The family's later automatic reads and saves stop, and
+    a new conversation is a new family (``SessionProtection.create``)."""
 
     def __init__(self) -> None:
         super().__init__("Automatic session capture is suppressed")

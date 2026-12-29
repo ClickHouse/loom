@@ -369,18 +369,18 @@ another principal kept or labelled from such documents marks its answer as well;
 `"own"` and `False` a store's reads serve no such row. A save or a delete sends no
 setting, and checks the per-item entries of the namespace's rows against those mirrors as
 a read at `True` does; a save that drew on per-item content checks the documents it drew
-on too. So in a namespace that holds such a row, and for such a save, the answer can carry
-`mirrored` at every setting, and a marked save or delete stops the session's later
-automatic reads and writes as a marked read does. The n8n Loom Chat Memory keeps the same
-state for each conversation, in the workflow's static data: once an answer to it, or to a
-Loom node that names the same Session ID and User ID, carries `mirrored`, it neither reads
-nor saves any more turns of that conversation, and loads an empty history in their place.
-It records a protected conversation's use (a refused read or turn, or such an answer) at
-most once a day and forgets the conversation 30 days after the use it last recorded. n8n
-saves an active workflow's static data whole when an execution that changed it ends, so of
-two executions that overlap, the one that ends last decides what is kept: a conversation
-the other protected in the meantime saves its turns again until an answer marks it once
-more.
+on too. So in a namespace that holds a row with per-item entries, and for a save that drew
+on per-item content, the answer can carry `mirrored` at every setting, and a marked save
+or delete stops the session's later automatic reads and writes as a marked read does. The
+n8n Loom Chat Memory keeps the same state for each conversation, in the workflow's static
+data: once an answer to it, or to a Loom node that names the same Session ID and User ID,
+carries `mirrored`, it neither reads nor saves any more turns of that conversation, and
+loads an empty history in their place. It records a protected conversation's use (a
+refused read or turn, or such an answer) at most once a day and forgets the conversation
+30 days after the use it last recorded. n8n saves an active workflow's static data whole
+when an execution that changed it ends, so of two executions that overlap, the one that
+ends last decides what is kept: a conversation the other protected in the meantime saves
+its turns again until an answer marks it once more.
 
 ## LangChain
 
@@ -1743,12 +1743,14 @@ closes with the agent. For parallel store calls, run the graph with `ainvoke`, u
 | `filter`                                     | applied to the stored value with LangGraph's operators (`$eq $ne $gt $gte $lt $lte`)                                           |
 | `list_namespaces`                            | derived from the keys under `lg/`                                                                                              |
 
-`put` waits for the verdict on its write. A value that says what another memory in
-the agent's namespace already says, with case and punctuation ignored, is a merge
+`put` waits for the verdict on its write. A value that says what another semantic
+memory in the agent's namespace already says, with case and punctuation ignored, can
+be judged a merge
 ([how a write is judged](../memory/conflicts-and-refusal.md#how-a-write-is-judged)):
-Loom stores no row for the new key, whatever LangGraph namespace it is under, so a
-`get` of that key returns nothing and the earlier memory keeps the value. A
-`put(..., index=False)` is compared with no memory.
+Loom then stores no row for the new key, so a `get` of that key returns nothing and
+the earlier memory keeps the value. Under a run, a value that a memory of another run
+or of no run already holds is stored, as a duplicate of it. A `put(..., index=False)`
+is compared with no memory.
 
 `LoomStore(agent, tags=[...], search_top_k_cap=50)` also stamps extra tags on every
 write and caps the rows one ranked search asks for. A ranked search ranks the bound
@@ -1808,9 +1810,9 @@ the ranked-search cap and an optional `SessionCapture`.
   `store.batch()` put keeps both: `index: false` writes an episodic memory, and `ttl`, in
   minutes, becomes `ttl_seconds`.
 - **Merges.** As in the [Python store](#langgraph), a put waits for the verdict on its
-  write: a value that says what another memory already says stores no row for the new key,
-  so a `get` of that key returns `null`. A put with `index: false` is compared with no
-  memory.
+  write: a value that says what another semantic memory already says can be judged a
+  merge, and Loom then stores no row for the new key, so a `get` of that key returns
+  `null`. A put with `index: false` is compared with no memory.
 - **`listNamespaces`.** The wrapper inherits the upstream method, which throws, so a graph
   node cannot list namespaces. Called on `LoomStore` itself it works, and it accepts
   prefixes that contain `.` or `:`.
