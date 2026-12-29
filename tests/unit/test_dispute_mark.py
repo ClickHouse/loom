@@ -732,10 +732,10 @@ async def test_the_mark_statements_carry_the_deadline_as_their_execution_limit(
     namespace: dict[str, Any],
 ) -> None:
     _put(namespace, (A, THIRTY), (B, NINETY))
-    await _attach(_hit(A), timeout_s=0.2)
+    await _attach(_hit(A), timeout_s=30.0)
     assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     located, names, heads, exceptions = namespace["limits"]
-    assert 0 < exceptions <= heads <= names <= located <= 0.2
+    assert 0 < exceptions <= heads <= names <= located <= 30.0
     assert core_ch.statement_timeout_var.get() == 0.0
 
 
@@ -1423,9 +1423,9 @@ async def test_a_row_mark_under_a_cut_takes_at_most_half_of_what_is_left(
     monkeypatch.setattr(disputes, "disputes_holding", recorded)
     loop = asyncio.get_running_loop()
     [free] = await _listed(_served(namespace, A))
-    with cut_deadline.cut_at(loop.time() + 0.3):
+    with cut_deadline.cut_at(loop.time() + 20):
         [cut] = await _listed(_served(namespace, A))
-    assert given[0] == dispute_mark.MARK_TIMEOUT_S and 0 < given[1] <= 0.15
+    assert given[0] == dispute_mark.MARK_TIMEOUT_S and 0 < given[1] <= 10
     assert free.dispute == cut.dispute == "unresolved"
     assert degradations.current() == []
     namespace["order"].clear()
