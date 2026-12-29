@@ -2123,6 +2123,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_search:_MemorySearchHit.derived_from": "id",
     "server.memory.api.models_search:_MemorySearchHit.fact_branch": "own_name",
     "server.memory.api.models_search:_MemorySearchHit.fact_scope_label": "server_text",
+    "server.memory.api.models_search:_MemorySearchHit.matched_via_superseded": "id",
     "server.memory.api.models_search:_MemorySearchHit.resolved_from": "id",
     "server.memory.api.models_search:_MemorySearchHit.score_components": "count",
     "server.memory.api.models_search:_MemorySearchHit.source": "enum",

@@ -20816,6 +20816,7 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+  matched_via_superseded?: string | null;
   entity_via?: string | null;
 }
 

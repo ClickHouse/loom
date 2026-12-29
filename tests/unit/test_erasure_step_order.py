@@ -953,6 +953,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
+    ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
         "code_search_trace.delete",
         (

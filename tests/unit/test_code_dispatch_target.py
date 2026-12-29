@@ -189,7 +189,9 @@ async def test_unavailable_import_proof_leaves_the_selection_only(
         graph.edges_for_symbols.side_effect = TimeoutError
     elif change == "failing":
         graph.edges_for_symbols.side_effect = RuntimeError("busy")
+    graph.file_rows_for_paths = AsyncMock(wraps=graph.file_rows_for_paths)
     assert not await _site(graph)
+    assert graph.file_rows_for_paths.await_args.args[2] == [_OWNER]
 
 
 async def test_drift_discards_the_candidate_and_site(graph: Any, modules: dict[str, str]) -> None:
@@ -198,6 +200,67 @@ async def test_drift_discards_the_candidate_and_site(graph: Any, modules: dict[s
         graph, "o", "n", [graph.rows[-1]], op="code.callers"
     )
     assert result == {}
+
+
+@pytest.mark.parametrize(
+    ("spec", "appears", "drift"),
+    [
+        (".work", "src/jobs/work/__init__.py", True),
+        ("jobs.work", "src/src/jobs/work.py", True),
+        ("work", "src/jobs/__init__.py", True),
+        (".work", "src/jobs/__init__.py", False),
+        ("jobs.work", "jobs/work.py", False),
+    ],
+)
+async def test_dispatch_rechecks_the_import_scope(
+    graph: Any, modules: dict[str, str], spec: str, appears: str, drift: bool
+) -> None:
+    modules[_OWNER] = _OWNER_TEXT.replace("jobs.work", spec)
+    original = graph.file_rows_for_paths
+    reads: list[set[str]] = []
+
+    async def metadata(org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        reads.append(set(paths))
+        rows: dict[str, Any] = await original(org, ns, paths)
+        if _ITEM in paths:
+            # The indexed head and generation stay fixed across the two reads.
+            modules[appears] = _ITEM_TEXT
+        return rows
+
+    graph.file_rows_for_paths = metadata
+    result = await boundaries.dispatch_boundaries(
+        graph, "o", "n", [graph.rows[-1]], op="code.callers"
+    )
+    if drift:
+        assert result == {}
+    else:
+        assert result["boundaries"][0]["selection"]["candidate"]["path"] == _ITEM
+    owner, imports, final = reads
+    assert (appears in imports) is drift
+    assert final == owner | imports
+
+
+async def test_import_cannot_treat_another_owner_as_an_absent_marker(
+    graph: Any, modules: dict[str, str]
+) -> None:
+    marker = "src/jobs/__init__.py"
+    graph.node("setup", path=marker)
+    modules[marker] = "\n" * 9 + graph.sources["setup"]
+    modules[_OWNER] = _OWNER_TEXT.replace("jobs.work", "work")
+    original = graph.file_rows_for_paths
+
+    async def metadata(org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        rows: dict[str, Any] = await original(org, ns, paths)
+        if _ITEM in paths and _OWNER not in paths:
+            rows.pop(marker)
+        return rows
+
+    graph.file_rows_for_paths = metadata
+    result = await boundaries.dispatch_boundaries(
+        graph, "o", "n", graph.rows[-2:], op="code.callers"
+    )
+    (site,) = result["boundaries"]
+    assert site["selection"] == {"name": "work", "line": 11}
 
 
 async def test_exact_verdicts_do_not_pay_for_a_location(

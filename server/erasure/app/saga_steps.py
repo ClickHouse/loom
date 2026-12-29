@@ -385,6 +385,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_search_trace_log_by_user(org: str, user_id: str) -> int:
+    """The search traces whose reader (`actor`) names the user under any of their
+    spellings (`SEARCH_TRACE_READER`)."""
+    return await ledger_steps.delete_search_trace_log_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_live_handles_by_user(org: str, user_id: str) -> int:
     """The user's stored live result pages: those filed under the user id, and those
     stored with a token of any of the user's spellings (`CODE_CALLER`)."""
@@ -2868,6 +2876,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
     ("answer_feedback.delete", _step_delete_answer_feedback_by_user),
     ("decision_strata.delete", _step_delete_decision_strata_by_user),
+    ("search_trace_log.delete", _step_delete_search_trace_log_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),

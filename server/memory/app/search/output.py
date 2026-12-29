@@ -57,6 +57,7 @@ from server.memory.app.search.payload import (
     _fill_optional_hit_fields,
     _resolve_dates,
 )
+from server.memory.app.search.promoted import recheck_promoted
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
@@ -730,6 +731,7 @@ async def _parked_slice(
                 window.append((j, hit))
             j += 1
         window_hits = [h for _, h in window]
+        await recheck_promoted(input, window_hits)  # before a check reads their similarity
         # A source relabelled or gone since page one withholds its definition here too.
         stale, definitions_withheld, refreshed, _ = await asyncio.gather(
             pg_validation.stale_flags(input.org, input.namespace, window_hits),

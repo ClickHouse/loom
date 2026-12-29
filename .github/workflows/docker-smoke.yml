@@ -217,8 +217,12 @@ jobs:
       - name: The one-line installer in clean containers
         env:
           CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+          LINE: ${{ github.base_ref || github.ref_name }}
         run: |
           version=$(python3 -c 'import server; print(server.__version__)')
+          # Until main has its own version, give only the local rehearsal bundle
+          # a forward version so it upgrades the last 1.4 patch.
+          if [[ "$LINE" == main && "$version" == 1.4.* ]]; then version=1.5.0-rc.0; fi
           python3 scripts/release/build_stack_bundle.py build --version "$version" \
             --clickhouse-image "$CLICKHOUSE_IMAGE" --output-dir "$RUNNER_TEMP/release"
           python3 scripts/gates/installer_rehearsal.py --release-dir "$RUNNER_TEMP/release" --upgrade \
