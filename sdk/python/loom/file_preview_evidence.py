@@ -152,19 +152,47 @@ class _Function(NamedTuple):
     words: set[str]
 
 
-def _declarations(path: str, text: str) -> set[tuple[str, int, int]]:
+class _Syntax(NamedTuple):
+    functions: set[tuple[str, int, int]]
+    docstrings: bytes = b""
+
+
+def _python_syntax(text: str, lines: list[str]) -> _Syntax:
+    if re.search(r"\r(?!\n)", text):
+        return _Syntax(set())
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return _Syntax(set())
+    spans = set()
+    # A docstring can span several sections. Use its actual statement boundary
+    # and keep a line shared with a definition or another statement.
+    prose = bytearray(len(lines) + 1)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.end_lineno:
+            spans.add((node.name, node.lineno, node.end_lineno))
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if ast.get_docstring(node, clean=False) is None:
+            continue
+        stmt = node.body[0]
+        if not stmt.end_lineno:
+            continue
+        first, last = stmt.lineno, stmt.end_lineno
+        if lines[first - 1].encode()[: stmt.col_offset].strip():
+            first += 1
+        if len(node.body) > 1 and node.body[1].lineno == last:
+            last -= 1
+        if first <= last:
+            prose[first : last + 1] = b"\x01" * (last - first + 1)
+    return _Syntax(spans, bytes(prose))
+
+
+def _syntax(path: str, text: str, lines: list[str]) -> _Syntax:
     """An opening checks the file, but cannot distinguish a method from a parameter."""
     extension = PurePosixPath(path).suffix
     if extension == ".py":
-        try:
-            tree = ast.parse(text)
-        except (SyntaxError, ValueError, OverflowError, RecursionError):
-            return set()
-        return {
-            (fn.name, fn.lineno, fn.end_lineno)
-            for fn in ast.walk(tree)
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.end_lineno
-        }
+        return _python_syntax(text, lines)
     if extension == ".js":
         root = file_field_comparison._parse(text, go=False)
     else:
@@ -172,13 +200,13 @@ def _declarations(path: str, text: str) -> set[tuple[str, int, int]]:
             file_stage_links._parser() if extension == ".rs" else file_behaviors._parser(extension)
         )
         if not parser:
-            return set()
+            return _Syntax(set())
         try:
             root = parser.parse(text.encode()).root_node
         except (ValueError, OverflowError):
-            return set()
+            return _Syntax(set())
     if not root or root.has_error:
-        return set()
+        return _Syntax(set())
     result: set[tuple[str, int, int]] = set()
     pending = [root]
     while pending:
@@ -189,7 +217,7 @@ def _declarations(path: str, text: str) -> set[tuple[str, int, int]]:
                 result.add((name.text.decode(), node.start_point.row + 1, node.end_point.row + 1))
         else:
             pending.extend(node.named_children)
-    return result
+    return _Syntax(result)
 
 
 def _rank(
@@ -299,9 +327,18 @@ def suggest(
             for r in group
             if r.path == path and r not in sources.catalog._contracts
         )
-        functions = (
-            _rank(rows, lines, hits, question, _declarations(path, checked[path])) if hits else []
-        )
+        syntax = _syntax(path, checked[path], lines) if hits else _Syntax(set())
+        if syntax.docstrings:
+            hits = [
+                h._replace(
+                    comment=bool(syntax.docstrings[h.number])
+                    or lines[h.number - 1].lstrip().startswith("#")
+                )
+                for h in hits
+            ]
+        functions = _rank(rows, lines, hits, question, syntax.functions) if hits else []
+        if syntax.docstrings:
+            hits = [h for h in hits if not h.comment and h.size <= _LINE_BYTES] or hits
         lead = max(functions, key=lambda f: f.weight, default=None)
         result.append(
             PreviewEvidence(path, _names(functions, question), _lines(hits, question, lead))

@@ -6,8 +6,8 @@ change of count added, the target a whole shard's run restores into and what it 
 there, the lost shard's database it drops, told from every serving shard's by its UUID,
 clears of this cell's rows where another cell's namespaces serve from it, or keeps whole
 where its `placement` does not read, a run on a replaced shard that does that step again, a
-per-org run's scratch database, the backups a run refuses, what the runs mean for the
-backups, and a restore whose status row is gone.
+per-org run's scratch database and the tables it leaves, the backups a run refuses, what the
+runs mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
 from server.erasure.app import content_masking, saga_steps
 from server.knowledge.app import content_restore as restore
-from server.knowledge.app import content_writer
+from server.knowledge.app import content_writer, org_lists
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_replay import Batch
 from server.knowledge.store import batch_logs, shard_writes
@@ -293,10 +293,12 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     monkeypatch.setattr(restore, "_next_epochs", step("epochs"))
     monkeypatch.setattr(restore.content_masking, "start_over", step("start_over"))
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
+    monkeypatch.setattr(restore.permission_feeds, "mark_restored", step("feeds"))
     monkeypatch.setattr(restore, "_vectors", step("vectors"))
     monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
     monkeypatch.setattr(restore, "_settle_queue", step("queue"))
     monkeypatch.setattr(restore, "_count_unembedded", step("unembedded"))
+    monkeypatch.setattr(restore, "_count_documents", step("documents"))
     monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", step("term_stats"))
     monkeypatch.setattr(restore.content_placement, "insert", step("placement"))
 
@@ -320,6 +322,9 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     assert order.index("epochs") < order.index("unembedded") < order.index("serves")
     # The queue rows the drain has nothing to send for go before the counts are read.
     assert order.index("epochs") < order.index("queue") < order.index("unembedded")
+    assert order.index("epochs") < order.index("documents") < order.index("serves")
+    # The feeds take their gap with the listings, before the namespace serves again.
+    assert order.index("listings") < order.index("feeds") < order.index("serves")
 
 
 async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(
@@ -376,6 +381,38 @@ async def test_each_queued_models_unembedded_count_is_moved_to_an_exact_read(
     await restore._count_unembedded(object(), entry)  # type: ignore[arg-type]
     assert reads == [("old", "old"), ("new", "new")]
     assert added == [("old", 3, "acme/docs")]
+
+
+async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The batch logs' `metering` deltas are not replayed: the count of live documents is
+    # read again from the heads, and only a drift is written, under the run's own token.
+    exact = [restore.content_postings.Count(5, 2), restore.content_postings.Count(5, 5)]
+    inserted: list[tuple[list[dict[str, Any]], str]] = []
+
+    async def documents(_c: Any, org_id: int, ns_id: int) -> Any:
+        assert (org_id, ns_id) == (7, 9)
+        return exact.pop(0)
+
+    async def insert(_c: Any, rows: list[dict[str, Any]], token: str) -> None:
+        inserted.append((rows, token))
+
+    monkeypatch.setattr(restore.content_postings, "documents", documents)
+    monkeypatch.setattr(restore.metering_store, "insert", insert)
+    await restore._count_documents(object(), _run(), _entry())  # type: ignore[arg-type]
+    ((row,), token) = inserted[0]
+    assert (row["metric"], row["value"], row["org"], row["namespace"]) == (
+        "documents",
+        3,
+        "acme",
+        "docs",
+    )
+    assert row["hour"] == restore.metering_store.COUNT_HOUR
+    assert token == f"metering:restore:{uuid.UUID(int=1)}:7:9:documents:3"
+    # A count already right writes nothing.
+    await restore._count_documents(object(), _run(), _entry())  # type: ignore[arg-type]
+    assert len(inserted) == 1
 
 
 # -- the leases ---------------------------------------------------------------------------
@@ -510,6 +547,9 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     async def nothing(*_a: Any, **_kw: Any) -> Any:
         return 0
 
+    async def no_rows(_c: Any) -> list[content_placement.Placed]:
+        return []
+
     async def on(_shard: int, _org: str = "") -> list[Entry]:
         return [_entry(state="restoring"), _entry(state="dropping")]
 
@@ -522,6 +562,8 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
     monkeypatch.setattr(content_directory, "writer_client", nothing)
     monkeypatch.setattr(restore, "_on", on)
+    monkeypatch.setattr(content_placement, "every", no_rows)
+    monkeypatch.setattr(org_lists, "after_shard_restore", nothing)
     monkeypatch.setattr(restore, "_keep_placed", nothing)
     monkeypatch.setattr(restore, "_fence", fence)
     monkeypatch.setattr(store, "finish", finish)
@@ -608,8 +650,10 @@ def lost_database(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     async def delete_pairs(c: str, tables: Any, pairs: set[tuple[int, int]], _p: Any) -> None:
         seen["deleted"].append((c, sorted(pairs)))
 
-    async def finish_drops(c: str, dropped: list[Any], *, cell_rows: bool = True) -> None:
-        seen["finished"].append((c, [p.ns_id for p in dropped], cell_rows))
+    async def finish_drops(
+        c: str, shard: int, dropped: list[Any], *, cell_rows: bool = True
+    ) -> None:
+        seen["finished"].append((c, shard, [p.ns_id for p in dropped], cell_rows))
 
     async def warehouse_client(name: str, database: str = "default") -> str:
         return name if database == "default" else f"{name}.{database}"
@@ -723,18 +767,32 @@ async def test_a_lost_database_whose_placement_does_not_read_is_reported_and_kep
 
 
 async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
-    lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    warehouses: dict[str, Any], lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A Cloud restore into shard 9, the restored service's copy of the lost database.
+    target = Shard(9, "pooled", "", "new", "shard_5", "closed", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target], old="svc-old", new="svc-new")
     entry = _entry()
-    lost_database["placed"] = [
+    placed = [
         content_placement.Placed(7, 9, 3, "active", 1, "acme", "docs"),
         _placed(1, "active", 1),
         _placed(1, "active", 2),
         _placed(1, "dropped", 4),
         # Another cell's namespace, which that cell's directory places on the lost shard.
         _placed(2, "active", 3),
+        # An erased namespace's old id of another org of this cell, another org's row an
+        # earlier run turned `dropped`, and another cell's org.
+        content_placement.Placed(8, 5, 3, "dropping", 1, "beta", "old"),
+        content_placement.Placed(9, 6, 3, "dropped", 1, "", ""),
+        content_placement.Placed(11, 7, 3, "active", 2, "gamma", "theirs"),
     ]
     named: list[set[int]] = []
+    sets: list[dict[int, str]] = []
+
+    async def after_shard_restore(orgs: dict[int, str]) -> None:
+        # Before any row of the copy changes, while each names its org.
+        assert lost_database["deleted"] == [] and lost_database["finished"] == []
+        sets.append(orgs)
 
     @contextlib.asynccontextmanager
     async def connection() -> AsyncIterator[None]:
@@ -744,16 +802,49 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
         named.append(ns_ids)
         return {2}
 
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def writer_client(shard: int) -> str:
+        assert shard == 9
+        return "new.shard_5"
+
+    async def every(c: str) -> list[content_placement.Placed]:
+        assert c == "new.shard_5"
+        return placed
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        return [entry]
+
+    async def finish(run: store.Run, step: str) -> store.Run:
+        return run
+
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(content_directory, "named_ns_ids", named_ns_ids)
-    assert await restore._keep_placed("old.shard_5", [entry]) == 3  # type: ignore[arg-type]
-    assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4)])]
-    assert named == [{1, 2}]
+    monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
+    monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_placement, "every", every)
+    monkeypatch.setattr(restore, "_on", on)
+    monkeypatch.setattr(restore, "_fence", nothing)
+    monkeypatch.setattr(store, "finish", finish)
+    report = restore.Report("r", 5)
+    await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
+    # The copy is the target's own database: the run keeps it.
+    assert warehouses["dropped"] == []
+    assert report.dropped == 5
+    # The org lists' sets of this cell's orgs with rows in the backup go; another cell's
+    # org's set is that cell's.
+    assert sets == [{7: "acme", 8: "beta"}]
+    assert lost_database["deleted"] == [
+        ("new.shard_5", [(7, 1), (7, 2), (7, 3), (7, 4), (8, 5), (9, 6), (11, 7)])
+    ]
+    assert named == [{1, 2, 5}]
     # An id no directory row names loses this cell's rows of it; one placed elsewhere in
     # this cell, and another cell's, keep theirs.
     assert lost_database["finished"] == [
-        ("old.shard_5", [1], True),
-        ("old.shard_5", [2, 3], False),
+        ("new.shard_5", 5, [1, 5], True),
+        ("new.shard_5", 5, [2, 3, 7], False),
     ]
 
 
@@ -781,7 +872,7 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     assert warehouses["dropped"] == []
     assert lost_database["deleted"] == [("old.shard_5", [(7, 1), (7, 4)])]
     # Their namespaces serve on the target: their batch logs, statistics and leases stay.
-    assert lost_database["finished"] == [("old.shard_5", [1, 4], False)]
+    assert lost_database["finished"] == [("old.shard_5", 5, [1, 4], False)]
     assert "kept: another cell's namespaces serve from it" in caplog.text
     # Once this cell's rows there are `dropped`, nothing of it is left.
     lost_database["placed"] = [_placed(1, "dropped", 1), _placed(2, "dropping", 3)]
@@ -825,6 +916,15 @@ def test_each_per_org_run_has_a_scratch_database_of_its_own() -> None:
     names = {restore._scratch_name(LOST, a), restore._scratch_name(LOST, b)}
     assert len(names) == 2
     assert all(n.startswith("shard_5_restore_") and n != "shard_5_restore" for n in names)
+
+
+def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
+    # Its `metering` rows count the usage since the backup too, which the backup's would
+    # lose; the running counts among them are moved to exact reads after the replay.
+    assert set(restore._COPIED) == set(content_masking.DROPPED_TABLES) - {
+        "writer_epochs",
+        "metering",
+    }
 
 
 # -- the backup a run restores ------------------------------------------------------------

@@ -140,6 +140,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
@@ -235,6 +236,7 @@ from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
+from server.knowledge.domain.permission_feeds import DriveReads
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -323,6 +325,11 @@ log = logging.getLogger("loom.knowledge.source_sync")
 PENDING_OLDEST = "follow_pending_oldest"
 
 WORKER = "knowledge_source_sync"
+# True through the turn of a source in a content namespace, set once by `_sync_one`, which
+# knows the pass's content namespaces: `_source_full` reads it, so such a source holds any
+# number of documents, its org's quotas holding them
+# (docs/architecture/content-shards.md#quotas).
+_in_content_namespace: ContextVar[bool] = ContextVar("source_sync_in_content", default=False)
 # The worker whose turns start from a request marker; a prompt turn is recorded under it.
 REQUEST_WORKER = "knowledge_source_requests"
 # The share of the pass deadline after which no new source is started.
@@ -947,17 +954,40 @@ class LegTime:
     left: float = 0.0
 
 
+class ListingFeed(Protocol):
+    """The permission feed a mirror turn's listing goes with, for a source whose evidence is
+    a feed (`permission_feeds.TurnFeed`): before the listing's first page the feed is
+    drained and a cursor taken, the turn's state keeps the cursor of the running cycle of
+    list reads, and a landed listing row dates the feed; `notes` holds what the turn
+    notes."""
+
+    notes: list[str]
+
+    async def before_listing(
+        self, token: Credential, detail: Mapping[str, Any], out_of_time: Callable[[], bool]
+    ) -> None: ...
+
+    def keep(self, kind_state: dict[str, Any]) -> None: ...
+
+    async def listed(self, started_at: datetime) -> None: ...
+
+
 class ContentGate(Protocol):
     """What a pass does for its sources in content namespaces (`content_sync`, which the
     sync and request workers pass): which of them are in one, the orgs whose backlogs pause
-    their turns, and one of an org's turn slots, held for a turn (False when every one is
-    held)."""
+    their turns, one of an org's turn slots, held for a turn (False when every one is held),
+    and the permission feed a mirror turn's listing goes with, which reads through the turn's
+    own `reads` (None for a mirror that is not a content namespace)."""
 
     async def placed(self, sources: Iterable[KnowledgeSource]) -> set[tuple[str, str]]: ...
 
     async def pauses(self, orgs: Collection[str]) -> dict[str, backpressure.Pause]: ...
 
     def turn_slot(self, org: str) -> AbstractAsyncContextManager[bool]: ...
+
+    async def turn_feed(
+        self, src: KnowledgeSource, mirror: str, reads: DriveReads, started: datetime
+    ) -> ListingFeed | None: ...
 
 
 @dataclass
@@ -1670,9 +1700,11 @@ async def _sync_one(
     if src.org not in run.slots_full:
         async with gate.turn_slot(src.org) as held:
             if held:
+                token = _in_content_namespace.set(True)
                 try:
                     return await _sync_kind(src, run, result, lease_wait_s=lease_wait_s)
                 finally:
+                    _in_content_namespace.reset(token)
                     run.slots_full.discard(src.org)
         run.slots_full.add(src.org)
     if run.prompt:
@@ -3080,7 +3112,11 @@ def index_with_room(turn: TurnResult, copies: list[dict[str, str]]) -> dict[str,
 
 async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
     """Whether the source holds its bound, so a new item is held back unfetched: from
-    the turn's read of every copy, else from one count a turn."""
+    the turn's read of every copy, else from one count a turn; never in a content
+    namespace, where a sync reads its stored copies by key and the writer's batch checks
+    its org's quotas, so nothing is counted."""
+    if _in_content_namespace.get():
+        return False
     if turn.room is _Unread.UNREAD:
         turn.room = max(0, turn.bound - await store.count_documents(src.org, *home(src)))
     return turn.room <= 0

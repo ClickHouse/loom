@@ -1516,8 +1516,9 @@ class TableReader:
         return self._session.kit
 
     def contract_summary(self) -> dict[str, Any]:
-        """The table contract the profile declares and what this turn's checks found,
-        as the turn's last commit reports them (`sync_types.ReportsContract`)."""
+        """The table contract the profile declares, what it does with the table's access
+        columns (`acl_columns`) and what this turn's checks found, as each commit of the
+        turn reports them (`sync_types.ReportsContract`)."""
         config, kit = self._config, self.kit
         return {
             "contract": config.contract,
@@ -1525,6 +1526,7 @@ class TableReader:
             "access": config.access,
             "deletion_mode": config.deletion_mode,
             "permission_lag_s": config.permission_lag_s,
+            "acl_columns": config.acl_columns,
             "kit": None if kit is None else dataclasses.asdict(kit),
         }
 

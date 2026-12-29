@@ -1446,12 +1446,19 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | A removed assignment of that name whose retirement entry is pending            | 409 `SOURCE_RETIRING`: retry once it is cleared, or use another name           |
 | A removed assignment of that name whose retirement entry is cleared            | as for no source of that name: one row with a new `source_id`; `created: true` |
 | An assignment another subject made                                             | 403 `SOURCE_MANAGED_BY_REGISTRANT`                                             |
-| The same assignment again                                                      | no row; `changed: false`                                                       |
+| The same assignment again, clearing nothing                                    | no row; `changed: false`                                                       |
+| The same assignment again, clearing an unneeded acknowledgement or due stamp   | one version row without it; `changed: true` (below the table)                  |
 | Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay            |
 | Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source, then assign the new one              |
 
 An assigned source counts against the namespace's source quota
 (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+
+The same assignment sent again clears what a source no longer needs once it needs neither
+an acknowledgement nor a declaration: the acknowledgement it holds on any call, and its
+due stamp only on a person's call over HTTP, so the same assignment from a bot, a service
+account or an agent over MCP leaves a withheld source withheld
+([a collection-wide copy of per-item content](#a-collection-wide-copy-of-per-item-content)).
 
 `knowledge.source.worker_assign_preview` (experimental;
 `loom knowledge source assign --dry-run`) takes the assignment's input, makes every
@@ -1461,7 +1468,10 @@ Otherwise it answers what the assignment would do and who would read the result:
 stored source would then show, `stores_copy`, `includes_later_matches` (true only for a
 `listed` source) and `item_count`, and for a mirrored source the deployment's limits on
 its bound: `permission_lag_bound_min_s`, `permission_lag_bound_max_s` and
-`permission_lag_bound_default_s` (0 for a namespace source). It writes no row, no sync
+`permission_lag_bound_default_s` (0 for a namespace source). Its `changed` counts what
+the same caller's assignment clears, so a person's preview over HTTP of an assignment
+sent again answers `changed: true` where that assignment clears a due stamp, and the
+dashboard's **Edit assignment** saves it. The preview writes no row, no sync
 state, no audit entry and no idempotency record. It takes no lease either, so it
 describes the moment it read: the assignment makes every check again under the lease,
 and a source another call changed in between is answered by the assignment, not by the
@@ -5185,6 +5195,76 @@ so the selection they can admit is bounded by that timeout too, at a size not ye
 against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised to at most
 25 seconds; a selection over what it allows answers `BACKEND_UNAVAILABLE`.
 
+### Permission feeds
+
+A mirrored source in a content namespace (Postgres authority only) whose upstream reports
+permission changes in a resumable feed keeps its evidence in that feed instead of an hourly
+listing: where the listing must read many files' permission lists one at a time, those reads
+do not fit an hour. Drive is the one such kind (`permission_feeds.declares_feed`): its
+change list resumes from page tokens and refuses a token it no longer honours, which the
+feed reads as a gap. Every other source, every source in any other namespace,
+ClickHouse-only and Lite keep the listing rule above, and their mirror legs read no feed
+row.
+
+A feed source's state is one row of `loom.permission_feeds` per (mirror, source): the cursor
+the feed resumes from, the start of its last complete permissions listing (`t0`), how far
+the feed is drained, and when a gap was found since. It holds evidence while `t0` is at most
+`knowledge_source_feed_listing_max_age_seconds` (7 days) old, the feed is drained to within
+`knowledge_source_acl_stale_seconds` of now, and no gap was recorded since the listing.
+Missing or older evidence admits nobody. A mirror leg reads the rows of its feed sources in
+one Postgres statement each time it reads its evidence, beside the listing rows of its other
+sources, with no cache: a gap recorded on any process refuses the next mirrored read
+everywhere. A read of the rows that fails admits nobody to any copy of the leg, as a failed
+listing read does. A source's recheck age is judged by how far its feed is drained. Group
+observation stays a listing within the bound, as for any source.
+
+Each mirror turn of a feed source drains the feed first, for at most half of what is left of
+the pass, so a backlog longer than a pass still leaves the turn's listing and the other
+sources their time. It reads the change list from the row's cursor, a page of
+`knowledge_source_feed_changes_per_page` changes at a time, with each changed file's
+permissions where Drive gives them (it leaves them out for a shared drive's files and for a
+file the account may not share, whose list is read on its own then), and has the namespace's
+writer write a head row for the copy's live content version with the new list's access
+group. A removed file's copy takes `unread`. A rate limit or a refused credential on a list
+read, a list read that gets no answer, or one answered with a 5xx while the feed is drained
+to within half of `knowledge_source_acl_stale_seconds` leaves its page unapplied and ends
+the drain, and the next turn reads the page again. No answer is the store's state, not the
+file's, so it ends the page at its first read whatever the feed's age: a stalled permissions
+endpoint costs a turn one read's timeout. Past half the bound a 5xx is asked once more after
+the pace; a second one, like a list the store refuses (a 4xx, a redirect, a body that is not
+JSON), leaves the copy with no list (`unread`, or a connected source's owner alone) until a
+later read of its list, counted in the turn's note: a file whose read keeps answering a 5xx
+holds the page back only until the feed is half the bound behind, not until the source's
+evidence lapses. Only once the writer acknowledged every head row of a page (the batch's
+head insert landed and its lease was still held) does one statement move the row's cursor
+and drained time past it. A batch whose outcome is unknown, or one a writer refused, leaves
+both where they were, and the next turn reads the page again, so the feed never counts a
+revocation as drained before its head row is written. A read of the change list ends with
+its drained time at the read's start only when every corpus answered its end; a read cut at
+the page bound moves the cursor alone. A refused token, a shared drive the account no longer
+sees, or a cursor that lacks a token of a corpus the source reads now records a gap in the
+statement that finds it.
+
+The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
+feed before its list reads, so a change made while they run is drained after them. A cycle
+of list reads may span turns, and the turn that completes one starts the next, so listings
+run back to back; the turn's state keeps the cursor of the turn that started the running
+cycle, under that turn's start. When the listing row lands, one statement moves `t0` to the
+listing's start and clears a gap recorded before that start; a feed it clears, or one with
+no cursor yet, resumes from the cursor taken in the turn whose start the row carries,
+drained to that start, and stays without evidence when that turn took none (a cycle that
+began before its mirror was a content namespace). A gap recorded after the listing started
+stays until a later listing. Only the list reads span turns: the file enumeration a listing
+starts with must finish within one pass, in what the drain leaves of it, or the turn writes
+no listing row. So the feed serves a source whose enumeration fits a pass but whose list
+reads do not fit an hour: those reads must finish within 7 days of the previous listing's
+start, 3.5 days each when listings follow each other. A source whose enumeration does not
+fit a pass, or whose list reads cannot keep that pace, holds no evidence. A content restore
+([content shards](content-shards.md#restore)) marks every feed row of the namespaces it
+brings back with a gap, so their mirrored reads admit nobody until a listing that started
+after it completes. A namespace erasure deletes the rows of the content namespaces it drops,
+and org deletion deletes the org's rows among its Postgres batches.
+
 ### Observed access
 
 Some page stores answer an account the items it can open and never an item's permission
@@ -5487,13 +5567,20 @@ lets a person make it only knowingly, and keeps the count of readers they accept
 `server/knowledge/app/collection_wide_ack.py` decides it. `exposure.needs_ack` holds for
 a source stored collection-wide that holds its own credential and whose kind's
 `document_permissions` capability says the upstream can restrict items (a chat or
-tracker source with no private container excepted), and for a source assigned to a
-worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
-or carries mail. A dry run answers what it exposes (read through the source's credential
-for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's
-mailboxes, each with the member count its worker last reported complete and the threads
-it holds, `mail_access.exposure`; else the roots its items name and the copies it
-stores, `exposure.stored_exposure`), its readers
+tracker source with no private container, and a code host source no person attested
+private repositories for, `github.attested`, excepted), and for a source assigned to a
+worker (its reader a worker, a push or a table) that runs a mapped spec
+(`assigned_source.runs_mapped_spec`), declared `per_item` upstream rights, or whose card
+says it carries mail or reads a table past its access columns
+(`exposure.card_needs_ack`). A mapped spec's source declares nothing
+(`needs_declaration`), since its spec, not the upstream, decides what each item exposes.
+A code host add's dry run is judged as the add stores it once its probe finds a private
+repository (`sources._as_attested`), attested, since that add must carry the statement.
+A dry run answers what it exposes (read through the source's credential for a kind
+`_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's mailboxes,
+each with the member count its worker last reported complete and the threads it holds,
+`mail_access.exposure`; else the roots its items name and the copies it stores,
+`exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
 collections above it as `sharing.reach_map` reads them, each group expanded through its
 members, a grant whose role ranks no read left out, a grant to `everyone` read as every
@@ -5586,13 +5673,19 @@ source's channels) stamps the source due in the same row (`regrown`), since an u
 takes no acknowledgement beside another change; a card edit that adds a mailbox stamps
 it under the same lease, before its card write (`stamp_mailboxes`), so a card write that
 fails after the stamp leaves the source stamped, and its answer's `applied` names the
-stamp. Removing roots keeps the acknowledgement. Every such stamp, a registration's and
-a grant's too, goes through `stored_due`: once every live process keeps acknowledgements
-it stores `ack_due_at` now, which withholds the source at once, so a card edit that adds
-a mailbox hides the source from every reader until a person renews the acknowledgement;
-before that it stores no deadline and drops the acknowledgement the source outgrew,
-since one held with no deadline reads `ok`, so no replica withholds a source an older
-one serves, and the first stamp pass after the mark gives it the grace deadline.
+stamp. Removing roots keeps the acknowledgement. An update that makes a source need an
+acknowledgement it did not (`sources._newly_needs`: an attestation of a code host
+source's private repositories) is the one exception: it runs the registration rule on
+the row it writes (`sources._acknowledged_update`, `register`), so a person's call
+carries its own dry run's hash beside the attestation and the items, and any other call
+stores the row due now, withheld with no grace period. Every such stamp, a
+registration's and a grant's too, goes through `stored_due`: once every live process
+keeps acknowledgements it stores `ack_due_at` now, which withholds the source at once,
+so a card edit that adds a mailbox hides the source from every reader until a person
+renews the acknowledgement; before that it stores no deadline and drops the
+acknowledgement the source outgrew, since one held with no deadline reads `ok`, so no
+replica withholds a source an older one serves, and the first stamp pass after the mark
+gives it the grace deadline.
 
 `access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
 alone, whether a collection-wide source takes an acknowledgement and where it stands:
@@ -5607,6 +5700,55 @@ a root's title is the upstream's content and the person accepts the count.
 `tests/unit/test_grant_writes_ack.py` walks the server's code for every grant write,
 into ClickHouse or the Postgres authority's grant rows, and fails on one that is not
 listed with the class it takes.
+
+What the server cannot see in a worker source's row it reads from the source's card
+(`loom.knowledge_source_cards`): `mail`, which an assignment writes, and `acl_columns`,
+which a table reader's commits report in `table_contract` with every commit of a turn. A
+turn whose profile reads none of the access columns sends a commit before its first upload
+(`loom_source_worker.sync`), so the report lands before any copy.
+`collection_wide_ack.table_reported` runs under the commit's sources lease before the
+commit writes anything else: a report that the profile reads none of the access columns
+(`exposure.ignores_acl`, which counts any value but `use` or none as ignoring) of a
+collection-wide source that holds no acknowledgement and no deadline that has come stores
+it due (`stored_due`): withheld at once with no grace period once every live process keeps
+acknowledgements, and before that due with no deadline, said only by its card, from which
+the stamp pass gives it the grace deadline (`_carded`) until its worker's next such commit
+withholds it. Builds that cannot be read refuse the commit (`keeping`, 503 `fleet_unread`)
+with nothing written. The card records the value whenever what it decides changes; an
+empty one reports nothing, so a card that records `ignore` keeps it, where a declaration
+of `none` would otherwise clear the stamp. A source that declares `none` takes no
+acknowledgement before that first report (`update_answer` answers none, `acknowledge`
+refuses 422 `nothing_to_acknowledge`), so the report withholds it until a person renews
+it; one declared `per_item` holds the acknowledgement its assignment's review stored, and
+the report stamps nothing (`_unacknowledged`). The source row write ends the turn, as any
+does, so the turn uploads nothing after a commit that withheld its source. Every decision
+that counts the card reads both columns: a declaration and a Renew through
+`collection_wide_ack.stored_says`, an assignment through `_held_card` (the card the call
+read, else the stored one), each a `CardSays` with the mail fields, whose mailboxes are
+the roots the source exposes, and whether the access columns are ignored, and the stamp
+pass through `_carded` and, under the lease, `_card_needs` (`card_needs_ack`). A card that
+cannot be read raises there or fails the namespace's stamps, so no registration,
+declaration or stamp decides without it; the `access_rule` a list or an inspect answers
+reads them through `catalog_admin.cards_of`, which notes `cards_unread` in `degraded`
+instead, and its `acknowledgement_needed`, whether the source needs the acknowledgement as
+it stands (`collection_wide_ack.needs`, the card counted), so the source card names the
+declaration of `none` that ends a stamp nothing needs now only where it is false. It is
+false only for a source assigned to a worker that needs the acknowledgement for none of
+its declaration, a mapped spec or its card's mail or ignored access columns: one that
+lacks nothing but a declaration, or holds only an acknowledgement or a due stamp nothing
+needs now. Such a source whose card `cards_of` could not read (`Cards.read`) answers no
+`acknowledgement_needed`, since the unread card would count as saying nothing and the
+answer false where its mail or access columns make it true. An assignment drops the due
+stamp of a source that needs neither an acknowledgement nor a declaration only on a
+person's call over HTTP (`_unneeded_cleared`, `document_rules.person_over_http`): the
+same assignment sent again by a bot, a service account or an agent over MCP keeps it, so
+only a person ends a withhold. A switch to
+`mirrored` keeps it on those calls too: the stamp withholds nothing there
+(`exposure.takes_ack`), and a bot's later switch back to namespace access, which needs no
+acknowledgement, would otherwise store the source served with no person having acted.
+An older build (N-1) ignores the report (an extra key of the commit's model) and
+never reads the column, which `rmt_carry` keeps through its card writes; its assignment or
+declaration can clear a stamp, and N's next commit stores it again.
 
 ### Threat model
 
@@ -6155,11 +6297,13 @@ settle a request while one channel lacks the app.
 A Slack turn starts behind the [sync gate](source-governance.md#the-sync-gate) like every
 served source's: when the namespace's legal holds, the source's controls, its exclusion
 rules or the namespace's speaker suppression cannot be read, nothing is listed or written
-and the source reads `blocked`. The turn reads none of them itself: it takes the bound
-gate (`source_gate.current()`), its held set and its cut-off, and fails `gate_missing`
-before any request when none is bound. A token that lost `reactions:read` while an
-opt-out reaction is set ends the turn `credential_invalid` before any read, since every
-listing would then answer no reaction.
+and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
+its held set and its cut-off, and fails `gate_missing` before any request when none is
+bound. Of the four it reads only the legal holds again, by address: before each of its
+purge calls and before it writes a thread without its messages past retention
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
+that lost `reactions:read` while an opt-out reaction is set ends the turn
+`credential_invalid` before any read, since every listing would then answer no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 

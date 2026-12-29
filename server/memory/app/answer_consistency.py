@@ -45,6 +45,7 @@ from server.memory.domain.prompt_fence import (
     new_nonce,
     printed_key,
 )
+from server.memory.domain.search_types import RowKey, row_key_of
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
@@ -266,6 +267,9 @@ class PremiseVerdict:
     premise: str = ""
     correction: str = ""
     ran: bool = False
+    # How the row a conflict names is trusted (`TrustedRow.label`): one key holds a row for
+    # each writer and session, so the key does not say which of them was judged.
+    label: str = ""
 
 
 _PREMISE_SYSTEM = (
@@ -311,26 +315,26 @@ def parse_premise(text: str) -> PremiseVerdict:
     )
 
 
-def trusted_rows(rows: list[dict[str, Any]], pool_keys: list[str]) -> list[TrustedRow]:
-    """loom.memory rows (memory_key, pinned, verified_by, attested) folded to
-    the pool's pinned-or-verified keys, pool order. A row is verified only
-    when `attested` (its attestation binds its current content); an actor
-    over changed content is not."""
-    by_key: dict[str, TrustedRow] = {}
+def trusted_rows(rows: list[dict[str, Any]]) -> dict[RowKey, TrustedRow]:
+    """loom.memory rows (the five identity columns, pinned, verified_by, attested)
+    folded to the pinned or verified ones, each under the stored row it is: one key
+    holds a row for each writer and session, so a pin on one is no pin on another. A
+    row is verified only when `attested` (its attestation binds its current content);
+    an actor over changed content is not."""
+    trusted: dict[RowKey, TrustedRow] = {}
     for r in rows:
         k = str(r.get("memory_key") or "")
         pinned = bool(int(r.get("pinned") or 0))
         verified_by = str(r.get("verified_by") or "") if int(r.get("attested") or 0) else ""
         if k and (pinned or verified_by):
-            by_key[k] = TrustedRow(k, pinned, verified_by)
-    return [by_key[k] for k in pool_keys if k in by_key]
+            trusted[row_key_of("", r)] = TrustedRow(k, pinned, verified_by)
+    return trusted
 
 
-def build_premise_prompt(question: str, trusted: list[Any], rows: list[TrustedRow]) -> str:
-    label = {t.memory_key: t.label for t in rows}
-    _nonce, memories = _fenced_memories(
-        trusted[:_JUDGE_MAX_MEMORIES], lambda _m, key: f" ({label.get(key, 'trusted')})", question
-    )
+def build_premise_prompt(question: str, hit: Any, row: TrustedRow) -> str:
+    """The premise judge's prompt: the question and one trusted memory, the text of
+    `hit` under the label of `row`, the stored row the hit is."""
+    _nonce, memories = _fenced_memories([hit], lambda _m, _key: f" ({row.label})", question)
     return "\n\n".join([f"Question: {question}", "Trusted memories:", *memories])
 
 
@@ -338,32 +342,30 @@ _PREMISE_MAX_TRUSTED = 3
 
 
 async def premise_check(
-    llm: Any, question: str, trusted: list[Any], rows: list[TrustedRow]
+    llm: Any, question: str, trusted: list[tuple[Any, TrustedRow]]
 ) -> PremiseVerdict:
     """Judge the question against the trusted memories ONE AT A TIME, in pool
     (relevance) order, at most `_PREMISE_MAX_TRUSTED`; the first conflict
-    wins, and names its trusted row by the stored key (`_stored_key`). Fails open.
+    wins, and names its trusted row by the stored key (`_stored_key`) and that row's
+    label. Each of `trusted` is a hit with the trust of the stored row it is: two rows
+    of one key are two hits, each printed with its own text and label. Fails open.
 
     On sixteen leading questions over a pinned-dense namespace, shown one trusted memory
     the cheap judge found the presupposition 12/16 times and named the right memory
     every time; shown three it found 3/16, shown eleven 1/16. Several trusted memories
     in one prompt dilute the comparison, so the prompt carries one.
     """
-    if llm is None or not trusted or not rows:
+    if llm is None or not trusted:
         return PremiseVerdict()
     from server.observability.genai import llm_stage
 
-    by_key = {str(getattr(m, "memory_key", "") or ""): m for m in trusted}
     ran = False
-    for row in rows[:_PREMISE_MAX_TRUSTED]:
-        m = by_key.get(row.memory_key)
-        if m is None:
-            continue
+    for m, row in trusted[:_PREMISE_MAX_TRUSTED]:
         try:
             with llm_stage("ask_premise"):
                 res = await llm.complete(
                     _PREMISE_SYSTEM,
-                    build_premise_prompt(question, [m], [row]),
+                    build_premise_prompt(question, m, row),
                     max_tokens=llm_max_tokens("ask_premise"),
                     response_format={"type": "json_object"},
                 )
@@ -374,15 +376,15 @@ async def premise_check(
             return PremiseVerdict(ran=ran)
         ran = ran or v.ran
         if v.conflict and _stored_key(v.memory_key, [m]) == row.memory_key:
-            return replace(v, memory_key=row.memory_key)
+            return replace(v, memory_key=row.memory_key, label=row.label)
     return PremiseVerdict(ran=ran)
 
 
-def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
+def premise_note(v: PremiseVerdict) -> str:
     """System-prompt addendum: hold the trusted fact, correct the premise. The note names
     the trusted row by its key in the synthesis instructions, outside every fence, so the
     key prints by the fence's label rule (`prompt_fence.printed_key`), as the window
-    prints its row's.
+    prints its row's, with the label of the row the check judged (`PremiseVerdict.label`).
 
     The premise and the correction are the judge's words over the question and a
     memory's text, so the note quotes each in a `data` block (`prompt_fence.fence_block`)
@@ -390,7 +392,6 @@ def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
     mean (`synthesis._context_notes`)."""
     if not v.conflict:
         return ""
-    label = next((t.label for t in rows if t.memory_key == v.memory_key), "trusted")
     nonce = new_nonce(v.premise, v.correction)
     quoted = [
         f" {lead}: {fence_block('data', name, said, nonce)}"
@@ -401,8 +402,8 @@ def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
         if said
     ]
     return (
-        f" The question assumes something that memory [{printed_key(v.memory_key)}] ({label}) "
-        f"contradicts.{''.join(quoted)} Do NOT adopt the question's premise. "
+        f" The question assumes something that memory [{printed_key(v.memory_key)}] "
+        f"({v.label}) contradicts.{''.join(quoted)} Do NOT adopt the question's premise. "
         "Answer from the trusted memory, say in one clause that the premise is "
         "contradicted and by which memory, and only then address the rest."
     )

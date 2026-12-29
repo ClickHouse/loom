@@ -303,8 +303,8 @@ def test_a_reconciliation_is_due_without_a_token_on_a_full_request_and_as_a_full
     )
     now = datetime.now(UTC)
     fed = {content.FEED: {"": "a", DRIVE: "b"}, "full_listed_at": now.isoformat()}
-    assert content.corpora(src) == ["", DRIVE]
-    assert content.corpora(_source(items=[{"type": "shared_drive", "id": DRIVE}])) == [DRIVE]
+    assert content.corpora(src.items) == ["", DRIVE]
+    assert content.corpora([{"type": "shared_drive", "id": DRIVE}]) == [DRIVE]
     assert not content.reconcile_due(src, fed)
     # A corpus with no token: a shared drive item added since.
     assert content.reconcile_due(src, {**fed, content.FEED: {"": "a"}})

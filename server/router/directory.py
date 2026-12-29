@@ -123,6 +123,7 @@ _SESSION = {
     "synchronous_commit": "on",
     "default_transaction_isolation": "read committed",
     **pg.DEAD_CLIENT_CHECKS,
+    **pg.UTC_SESSION,
 }
 
 

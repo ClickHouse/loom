@@ -21,9 +21,16 @@ import type { WorklistEntry } from "./assistant";
 /** What a decision waits for, as the queue's `kind` filter names it: a pending proposed
  *  revision, a kept version re-derived from the collection's other sources when its
  *  source stopped being read by the whole collection, a mined decision no person
- *  confirmed, an owner or decision maker no person confirmed, or an open decision whose
- *  owner left (listed only under that filter). */
-export type ReviewKind = "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive";
+ *  confirmed, an owner or decision maker no person confirmed, an open decision whose
+ *  owner left, or a private decision whose owner its item's list no longer admits (the
+ *  last two listed only under that filter). */
+export type ReviewKind =
+  | "proposed_revision"
+  | "returned"
+  | "unconfirmed"
+  | "people_lead"
+  | "owner_inactive"
+  | "owner_unadmitted";
 
 /** Who had confirmed a version a narrowing re-derived: the actor, as the review history
  *  names it ("" when it was kept for another reason), and whether it was you. */
@@ -94,6 +101,9 @@ export interface QueueRow extends DecisionPeople {
   /** While `kinds` holds `returned`: who had confirmed the version re-derived. Absent from
    *  an older server. */
   returned?: ReturnedOut | null;
+  /** `per_item` for a private decision, read under its item's list and served with its
+   *  collection's namespace; '' or absent otherwise. */
+  access?: "" | "per_item";
 }
 
 export interface ReviewQueuePage {
@@ -103,6 +113,11 @@ export interface ReviewQueuePage {
   participant_items: number;
   /** On an empty first page with a window: how many wait outside it. */
   older_total: number;
+  /** For an admin of the collection, on the default view's first page: its private
+   *  decisions no person their item's list admits may review; 0 otherwise. */
+  no_reviewer_count?: number;
+  /** True when `no_reviewer_count` is a floor: more private decisions follow those read. */
+  no_reviewer_capped?: boolean;
   next_cursor: string;
   degraded?: string[];
 }
@@ -154,12 +169,16 @@ export async function listReviewQueue(
 }
 
 /** The worklist kinds whose entries the Decisions tab lists above its rows: one entry per
- *  person who left with open decisions they own, and, for an admin, one for the collection
- *  when it holds decisions no one can read. */
-export const DECISION_ENTRY_KINDS = ["decision_owner_inactive", "decision_orphaned"];
+ *  person who left with open decisions they own, for an admin one for the collection when it
+ *  holds decisions no one can read, and one for its private decisions whose owner can no
+ *  longer read them. */
+export const DECISION_ENTRY_KINDS = ["decision_owner_inactive", "decision_orphaned", "decision_owner_unadmitted"];
 /** The entry of a collection whose per-item decisions no one can read: the item each came
  *  from is no longer listed. Its `open_count` counts them. */
 export const ORPHANED_KIND = "decision_orphaned";
+/** The entry of a collection's private decisions whose owner its item's list no longer
+ *  admits. Its `open_count` counts them. */
+export const UNADMITTED_KIND = "decision_owner_unadmitted";
 /** The most entries of each such kind the tab lists; the rest are counted. */
 export const DECISION_ENTRY_LIMIT = 20;
 

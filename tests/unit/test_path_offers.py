@@ -97,13 +97,13 @@ async def test_observed_waits_for_its_gate_and_namespace_stays(
 
 async def test_a_worker_preview_waits_for_the_access_lists_gate(fleet: _Fleet) -> None:
     row = _source("mcp", credential_mode="worker", worker_subject="sa:acme:reader")
-    assert _access(await cwa.assign_paths(row, mail=False, mirrors_on=True)) == ["namespace"]
+    assert _access(await cwa.assign_paths(row, by_card=False, mirrors_on=True)) == ["namespace"]
     fleet.add(domain.ACCESS_LISTS_MIGRATION)
-    assert _access(await cwa.assign_paths(row, mail=False, mirrors_on=True)) == [
+    assert _access(await cwa.assign_paths(row, by_card=False, mirrors_on=True)) == [
         "namespace",
         "mirrored",
     ]
-    assert _access(await cwa.assign_paths(row, mail=False, mirrors_on=False)) == ["namespace"]
+    assert _access(await cwa.assign_paths(row, by_card=False, mirrors_on=False)) == ["namespace"]
 
 
 async def test_one_fleet_read_per_gated_migration(fleet: _Fleet) -> None:
@@ -125,5 +125,5 @@ async def test_a_worker_declaring_per_item_rights_needs_the_acknowledgement(
         worker_subject="sa:acme:reader",
         upstream_rights={"value": "per_item"},
     )
-    offers = await cwa.assign_paths(row, mail=False, mirrors_on=False)
+    offers = await cwa.assign_paths(row, by_card=False, mirrors_on=False)
     assert [(o.access, o.needs_ack) for o in offers] == [("namespace", True)]

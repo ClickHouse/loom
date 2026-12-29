@@ -75,6 +75,7 @@ from server.knowledge.domain import access_list, audience_admission, email_threa
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
+    MAX_STORED_CONFIG_BYTES,
     assigned_prefix,
     copy_source_sql,
     decode_assigned_source,
@@ -207,11 +208,16 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# What a grant's check reads of an acknowledged source (`acknowledged_in`): its address,
-# kind, mode, worker and options, which hold the acknowledgement; no secret, config or item.
+# What a grant's check and the stamp pass read of a source read collection-wide
+# (`acknowledged_in`, `collection_wide_page`): its address, kind, mode, worker, options,
+# which hold the acknowledgement, and an assigned one's config, which names the reader that
+# decides whether it needs one (`exposure.needs_ack`), up to the longest a stored
+# assignment holds. No secret or item is read.
 _ACKNOWLEDGED_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
-    "worker_subject, options_json, active"
+    "worker_subject, options_json, active, "
+    f"if(credential_mode = 'worker' AND length(config_json) <= {MAX_STORED_CONFIG_BYTES}, "
+    "config_json, '') AS config_json"
 )
 # What a list of sources names each by (`index_sources_of`, `active_with_access`): its
 # address, kind and access, whether it is a worker's, and when it was registered. No
@@ -732,7 +738,7 @@ async def acknowledged_in(
 ) -> list[KnowledgeSource]:
     """The active sources of `namespaces` read collection-wide whose options hold a
     collection-wide acknowledgement, by namespace and name, with only
-    `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. A grant's
+    `_ACKNOWLEDGED_COLUMNS`: their secrets and items are left empty. A grant's
     check reads them to count readers; a write reads the source again under its lease."""
     if not namespaces:
         return []
@@ -760,7 +766,7 @@ async def collection_wide_page(
 ) -> list[KnowledgeSource]:
     """Every org's active sources read collection-wide whose options hold a due stamp
     (`stamped`) or hold none, by (org, namespace, name) after `after`, at most `limit`,
-    with only `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. The
+    with only `_ACKNOWLEDGED_COLUMNS`: their secrets and items are left empty. The
     acknowledgement's stamp pass reads them; its write reads each source again under its
     lease."""
     if pg.enabled():

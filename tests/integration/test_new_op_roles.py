@@ -253,6 +253,21 @@ def _answer_run(ctx: Ctx) -> dict[str, Any]:
     return {"run_id": answer.run_id}
 
 
+def _decision_of_a(ctx: Ctx) -> dict[str, Any]:
+    """A decision of namespace A an agent recorded, and the content hash a confirm of it
+    names: the census body's action, which its admin may take."""
+    writer = ctx.token("writer", namespaces=[ctx.ns_a])
+    ident = {"org": ctx.org, "namespace": ctx.ns_a, "agent": "a"}
+    scenario = f"census {uuid.uuid4().hex[:8]}"
+    body = {**ident, "category": "census", "scenario": scenario, "reasoning": scenario}
+    r = _post(ctx.base, writer, "decision.record", {**body, "outcome": "held"})
+    assert r.status_code == 200, r.text
+    got = _post(ctx.base, writer, "memory.get", {**ident, "memory_key": r.json()["memory_key"]})
+    assert got.status_code == 200, got.text
+    row = got.json()
+    return {"memory_id": row["memory_id"], "if_match_sha256": row["content_sha256"]}
+
+
 def _memory_of_a(ctx: Ctx) -> dict[str, Any]:
     """A memory of namespace A, written by its admin."""
     admin = ctx.token("admin", namespaces=[ctx.ns_a], person=True)
@@ -297,6 +312,7 @@ def _presented_source(ctx: Ctx) -> dict[str, Any]:
 _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {
     "assistant.feedback.close": _answer_run,
     "assistant.feedback.submit": _answer_run,
+    "decision.review": _decision_of_a,
     "erasure.status": _erasure_of_a_session,
     "memory.get_by_id": _memory_of_a,
     "knowledge.source.presenter_set": _presented_source,

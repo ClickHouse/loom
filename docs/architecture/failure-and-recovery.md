@@ -1938,6 +1938,15 @@ and before it clears the mark leaves the namespace marked; the next pass inserts
 clears the mark, and leaves `term_df` equal to the recount from live postings ([the daily
 recount](content-shards.md#the-daily-recount)).
 
+The permission feed's cases run the same way
+(`scripts/gates/testsupport/fault_gate/feed_cases.py`), each draining a feed into a mirrored
+source's copies: a Drive cursor with no token of a shared drive the source now reads, and a
+cursor a stub upstream no longer honours, are gaps, after which the source's mirrored reads
+admit nobody until a permissions listing that started after the gap completes, and the feed
+resumes from the cursor that listing took; a revocation whose head row the writer did not
+acknowledge leaves the feed's cursor and drained time, and the next drain applies it
+([permission feeds](document-sources.md#permission-feeds)).
+
 The full timelines run each night and on dispatch, from about one hour on Lite and an hour
 and a half on content shards to about three under the Postgres authority. A pull request
 that changes the gate runs `--self-check` on each profile, which plants a violation of each

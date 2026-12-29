@@ -3077,6 +3077,24 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(tabNames()).toEqual(["Decisions2"]), WAIT);
   });
 
+  // Fails if the Decisions tab leaves out the private decisions whose owner lost access, or
+  // counts them by their number rather than as the collection's one entry, or leaves them
+  // out for a viewer who reviews them as a participant, whose role does not settle the kind.
+  it("counts on Decisions the private decisions whose owner lost access once", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(
+      counted({ discussion_decision: 2, decision_owner_unadmitted: 1 }, "writer"),
+    );
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Decisions3"]), WAIT);
+    cleanup();
+    resetReviewWork();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ decision_owner_unadmitted: 1 }, "writer"));
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Decisions1"]), WAIT);
+  });
+
   // Fails if the Decisions tab's kind filter follows the reader to another tab.
   it("clears the Decisions tab's kind filter on a tab change", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });

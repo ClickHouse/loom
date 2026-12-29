@@ -42,10 +42,15 @@ export const unreadableCited = (n: number): string => `${n} cited item${n === 1 
 /** The title of a notice before a write that would be kept in its writer's own scope. */
 export const KEPT_TITLE = "Kept in your own scope";
 
-/** "Drawn from: A, B", the items a kept write draws on, named only to a writer every item's
- *  list admits (`withheld.items`); null when the server names none. */
-export const keptItems = (items: readonly string[] | null | undefined): string | null =>
-  items && items.length > 0 ? `Drawn from: ${items.join(", ")}` : null;
+/** "Drawn from: A, B", the items a kept write draws on (`withheld.items`) or a refusal of
+ *  text drawn from restricted items names, each named only to a writer every item's list
+ *  admits, and "and N more" for those `total` counts past them; null when the server names
+ *  none. */
+export function drawnFromLine(items: readonly string[] | null | undefined, total?: number | null): string | null {
+  if (!items || items.length === 0) return null;
+  const more = (total ?? 0) - items.length;
+  return `Drawn from: ${items.join(", ")}${more > 0 ? ` and ${fmtInt(more)} more` : ""}`;
+}
 
 /** The line for an answer the reader is not served: one kept for its answerer, or one whose
  *  items the reader's check refuses. */
