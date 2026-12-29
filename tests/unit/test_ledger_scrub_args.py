@@ -13,7 +13,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, ConfigDict, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from server.core.errors import ValidationError
 from server.core.request_work import RequestWork
@@ -1084,9 +1084,11 @@ def test_every_kept_name_an_op_declares_as_text_is_rewritten_or_reviewed() -> No
         # A name `_REVIEWED` holds for other ops on each side, and one the scrub rewrites.
         format: str = ""
         scope: str = ""
+        # A field read under an alias that is a kept name, where its own name is none.
+        shown: str = Field(default="", alias="fresh")
 
     made_up = _text_under_a_kept_name([("made.up", "", MadeUp), ("made.up", RESULT_PREFIX, MadeUp)])
-    kept = ("top_k", "depth", "offset", "order", "sections", "format")
+    kept = ("top_k", "depth", "offset", "order", "sections", "format", "fresh")
     assert made_up.keys() == {p + n for n in (*kept, "scope") for p in ("", RESULT_PREFIX)}
     assert _unread(made_up) == sorted(
         f"{p}{n} of made.up" for n in kept for p in ("", RESULT_PREFIX)
