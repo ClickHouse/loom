@@ -338,6 +338,7 @@ server/knowledge/app/mcp_worker_authorize.py::start::1                          
 server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers
 server/knowledge/app/mcp_worker_enrollment_flow.py::_spend::1                          write  # spending a failed enrollment's challenge; the enrollment's own error is raised either way
 server/knowledge/app/media_projection.py::project::timeout::1                          deadline  # cut at what the probe's bound left, or at a rate limit; the projection answers cut, its hours a floor
+server/knowledge/app/media_projection.py::unserved::timeout::1                         deadline  # the route read past what the probe's bound left: a connected source's answer carries no transcription, as for a route that transcribes
 server/knowledge/app/mirror_access_sets.py::after_lists::1                             write  # a stored list's move of its mirror copy rows to the list's new access set: the document write stands, and the next sync turn's audit moves the rows
 server/knowledge/app/mirror_access_sets.py::upkeep::1                                  logged_only_nonanswer  # a sync turn's audit of its mirror's access sets; the next turn runs it again
 server/knowledge/app/mirror_access_sets.py::upkeep::2                                  logged_only_nonanswer  # a sync turn's count of its mirror's access sets; a later turn counts them again
