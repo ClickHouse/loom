@@ -5696,6 +5696,24 @@ type OrgModelCallsOutput = wire.OrgModelCallsOutput
 // OrgOntologyEntry is a model used by Loom operations.
 type OrgOntologyEntry = wire.OrgOntologyEntry
 
+// OrgOwner is a model used by Loom operations.
+type OrgOwner = wire.OrgOwner
+
+// OrgOwnerGetInput is the request to org.owner.get.
+type OrgOwnerGetInput = wire.OrgOwnerGetInput
+
+// OrgOwnerGetOutput is the response from org.owner.get.
+type OrgOwnerGetOutput = wire.OrgOwnerGetOutput
+
+// OrgOwnerSet is a model used by Loom operations.
+type OrgOwnerSet = wire.OrgOwnerSet
+
+// OrgOwnerSetInput is the request to org.owner.set.
+type OrgOwnerSetInput = wire.OrgOwnerSetInput
+
+// OrgOwnerSetOutput is the response from org.owner.set.
+type OrgOwnerSetOutput = wire.OrgOwnerSetOutput
+
 // OrgPlanOntologyInput is the request to org.plan_ontology.
 type OrgPlanOntologyInput = wire.OrgPlanOntologyInput
 
@@ -15159,6 +15177,27 @@ func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCalls
 	return callOperation[OrgModelCallsOutput](s.client, ctx, "org.model_calls", in)
 }
 
+// OwnerGet calls org.owner.get.
+// Use WithInput to supply additional request fields.
+func (s OrgService) OwnerGet(ctx context.Context, opts ...Option[OrgOwnerGetInput]) (*OrgOwnerGetOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgOwnerGetOutput](s.client, ctx, "org.owner.get", in)
+}
+
+// OwnerSet calls org.owner.set.
+// Use WithInput to supply additional request fields.
+func (s OrgService) OwnerSet(ctx context.Context, ownerEmail string, opts ...Option[OrgOwnerSetInput]) (*OrgOwnerSetOutput, error) {
+	in := applyOptions(opts)
+	in.OwnerEmail = ownerEmail
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgOwnerSetOutput](s.client, ctx, "org.owner.set", in)
+}
+
 // PlanOntology calls org.plan_ontology.
 // Use WithInput to supply additional request fields.
 func (s OrgService) PlanOntology(ctx context.Context, opts ...Option[OrgPlanOntologyInput]) (*OrgPlanOntologyOutput, error) {
@@ -17419,6 +17458,8 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
+	"org.owner.get":                          {idempotent: true, readOnly: false, replays: true},
+	"org.owner.set":                          {idempotent: true, readOnly: false, replays: true},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.register_ontology":                  {idempotent: true, readOnly: false, replays: true},

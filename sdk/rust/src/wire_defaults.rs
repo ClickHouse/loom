@@ -2410,6 +2410,9 @@ fn default_memory_search_hit_score_components() -> std::collections::HashMap<Str
 fn default_memory_search_hit_resolved_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_matched_via_superseded() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_search_hit_entity_via() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -23788,6 +23791,9 @@ fn default_org_claimed_deleting_at() -> Option<String> {
 }
 fn default_org_claimed_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_claimed_emailed() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_org_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

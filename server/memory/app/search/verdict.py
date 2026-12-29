@@ -99,6 +99,9 @@ def _flag_below_threshold(hits: list[Any], abstain_threshold: float) -> int:
             sim = 1.0 - float(getattr(h, "distance", 1.0))
         except (TypeError, ValueError):
             continue
+        match = getattr(h, "_superseded_match", None)
+        if match and (match.similarity or 0.0) < abstain_threshold:
+            h._superseded_match = match._replace(weak=True)
         if sim < abstain_threshold:
             try:
                 h.below_threshold = True
@@ -152,11 +155,18 @@ def _finalize_abstain(
         )
     ):
         # The key is part of the row (`finding_h_pr116016` names its PR); grounding reads it
-        # beside the excerpt, as the identifier pin already does.
+        # beside the excerpt, as the identifier pin already does. A hit promoted for the
+        # names of the memory it replaced is grounded by them.
         grounding_reason = identifier_grounding_missing(
             query_text,
             [
-                f"{getattr(h, 'memory_key', '') or ''} {getattr(h, 'content_excerpt', '') or ''}"
+                " ".join(
+                    (
+                        getattr(h, "memory_key", "") or "",
+                        getattr(h, "content_excerpt", "") or "",
+                        *getattr(h, "_superseded_names", ()),
+                    )
+                )
                 for h in hits
             ],
         )

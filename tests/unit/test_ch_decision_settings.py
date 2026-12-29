@@ -132,6 +132,7 @@ from server.erasure.store import (
     steps_held,
     steps_index_vectors,
     steps_knowledge_sources,
+    steps_ledgers,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -662,6 +663,12 @@ async def _link_check(client: _SettingsRecorder) -> None:
         await source_locate.handle_knowledge_source_locate(body)
     assert any("AS whole_hits" in sql for sql, _ in client.sent)
     assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
+
+
+async def _user_search_traces(client: _SettingsRecorder) -> None:
+    """A zero count skips the deletion of the user's search traces."""
+    assert await steps_ledgers.delete_search_trace_log_by_user("acme", ["ada"]) == 0
+    assert any("FROM loom.search_trace_log" in sql for sql, _ in client.sent)
 
 
 async def _conversation_marks(client: _SettingsRecorder) -> None:
@@ -3673,6 +3680,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure's pending index drops": lambda c: index_state.pending_drops(
         CLASS_INDEXES["conversations"], "acme"
     ),
+    "erased user's search traces": _user_search_traces,
     "erased user's conversation index marks": _conversation_marks,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),

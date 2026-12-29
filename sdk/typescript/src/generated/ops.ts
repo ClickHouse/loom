@@ -20735,6 +20735,7 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+  matched_via_superseded?: string | null;
   entity_via?: string | null;
 }
 
@@ -28151,6 +28152,8 @@ export interface OrgCreateInput {
   name: string;
   /** The name shown for the org; empty shows `name`. */
   display_name?: string;
+  /** The org's owner address: the claim is bound to it and mailed there, never answered (409 where the server sends no mail); empty answers the claim. */
+  owner_email?: string;
 }
 
 export interface OrgClaimed {
@@ -28184,10 +28187,12 @@ export interface OrgClaimed {
   deleting_at?: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
   deleted_at?: string | null;
-  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
+  /** The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. */
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
+  /** Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). */
+  emailed?: boolean;
 }
 
 export interface OrgDeleteInput {
@@ -28523,6 +28528,34 @@ export interface OrgModelCallsOutput {
   locked_by?: string;
 }
 
+export interface OrgOwnerGetInput {
+  /** The org: the caller's own. */
+  org: string;
+}
+
+export interface OrgOwnerGetOutput {
+  /** The org. */
+  org: string;
+  /** The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. */
+  owner_email: string;
+}
+
+export interface OrgOwnerSetInput {
+  /** The org: the caller's own. */
+  org: string;
+  /** The org's new owner address, stored trimmed and lowercased. */
+  owner_email: string;
+}
+
+export interface OrgOwnerSetOutput {
+  /** The org. */
+  org: string;
+  /** The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. */
+  owner_email: string;
+  /** Whether the call changed the address: false when it was already the one set, which writes nothing. */
+  changed: boolean;
+}
+
 export interface OrgPlanOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -28835,6 +28868,8 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
+  /** With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. */
+  owner_email?: string;
   /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
   state?: "active" | "suspended" | null;
   /** An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. Empty makes none. */
@@ -33654,6 +33689,8 @@ export type OpName =
   | "org.list"
   | "org.list_ontology"
   | "org.model_calls"
+  | "org.owner.get"
+  | "org.owner.set"
   | "org.plan_ontology"
   | "org.platform_grants"
   | "org.register_ontology"
@@ -34299,6 +34336,8 @@ export interface OpMap {
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.list_ontology": { input: OrgListOntologyInput; output: OrgListOntologyOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
+  "org.owner.get": { input: OrgOwnerGetInput; output: OrgOwnerGetOutput };
+  "org.owner.set": { input: OrgOwnerSetInput; output: OrgOwnerSetOutput };
   "org.plan_ontology": { input: OrgPlanOntologyInput; output: OrgPlanOntologyOutput };
   "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
   "org.register_ontology": { input: OrgRegisterOntologyInput; output: OrgRegisterOntologyOutput };
@@ -34944,6 +34983,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.list_ontology", group: "org", method: "listOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.owner.get", group: "org", method: "ownerGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.register_ontology", group: "org", method: "registerOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

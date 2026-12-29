@@ -58,10 +58,15 @@ class Org(BaseModel):
 
 class OrgClaimed(Org):
     owner_claim: str = Field(
-        description="The one-time owner claim its owner posts at `claim_url` to become org "
-        "admin. A replayed create answers it again while unredeemed and unexpired; else empty."
+        description="The owner claim to post at `claim_url` to become org admin; empty with "
+        "`owner_email`, and when the call issued none or replayed a spent or expired one."
     )
     claim_url: str = Field(description="Where the owner posts the claim.")
+    emailed: bool = Field(
+        default=False,
+        description="Whether the claim was mailed to `owner_email`: false when none was named, "
+        "a resent create had no live claim, or a reissue's mail failed (reissue at `version`).",
+    )
 
 
 class OrgCreateInput(BaseModel):
@@ -77,6 +82,12 @@ class OrgCreateInput(BaseModel):
         default="",
         max_length=DISPLAY_NAME_MAX_BYTES,
         description="The name shown for the org; empty shows `name`.",
+    )
+    owner_email: str = Field(
+        default="",
+        max_length=320,
+        description="The org's owner address: the claim is bound to it and mailed there, "
+        "never answered (409 where the server sends no mail); empty answers the claim.",
     )
 
 
@@ -101,6 +112,12 @@ class OrgUpdateInput(BaseModel):
         default=False,
         description="Issue a new owner claim, which replaces any unredeemed one; on a claimed "
         "org its redeem adds one more org admin.",
+    )
+    owner_email: str = Field(
+        default="",
+        max_length=320,
+        description="With reissue_owner_claim: the email the new claim is bound to and "
+        "mailed to, never answered (409 without mail); the org's owner address stays as it is.",
     )
     state: OrgState | None = Field(
         default=None,
