@@ -92,11 +92,13 @@ import {
   AllowPartial,
   IngestProgress,
   MAIL_FORMAT,
+  MAIL_UPLOAD_WORDS,
   MailTargetPicker,
   mailAddedLine,
   mailFields,
   PickedFile,
   readableFormats,
+  refuseMail,
   useKnowledgeFormatsRead,
   useMailPick,
 } from "./FileIngest";
@@ -318,7 +320,9 @@ export function AddDocumentDialog({
   );
   const [stopping, setStopping] = useState(false);
   const { formats, settled: formatsRead } = useKnowledgeFormatsRead(identity, open);
-  const verdict = file ? fileVerdict(file, formats) : null;
+  // Replace writes the file as the document's next revision, and a mail file is one a thread.
+  const readAs = file ? fileVerdict(file, formats) : null;
+  const verdict = readAs && replaceMode ? refuseMail(readAs, MAIL_UPLOAD_WORDS.notReplaced) : readAs;
   // The options go with a file the server transcribes and nothing else: on any other it
   // names them as ignored, which would read as a server that does not take them.
   const optionsShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
@@ -910,7 +914,7 @@ export function AddDocumentDialog({
       onOpenChange(false);
     }
   };
-  const readable = readableFormats(formats);
+  const readable = readableFormats(formats, replaceMode ? [MAIL_FORMAT] : []);
   // Pasted text needs no address of its own: the hint says the one it gets, or what makes one.
   const uriHint =
     mode !== "paste" || sourceUri.trim()

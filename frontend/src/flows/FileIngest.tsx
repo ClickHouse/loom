@@ -54,12 +54,13 @@ export function useKnowledgeFormatsRead(
   return read;
 }
 
-/** The formats a person can pick, in words: "markdown, pdf, …" (the available ones), with the
- *  extensions of one whose name is none of them ("transcript (.vtt, .transcript.json)"). */
-export function readableFormats(formats: KnowledgeFormats | null): string {
+/** The formats a person can pick, in words: "markdown, pdf, …" (the available ones, less
+ *  those the form refuses, `refused`), with the extensions of one whose name is none of
+ *  them ("transcript (.vtt, .transcript.json)"). */
+export function readableFormats(formats: KnowledgeFormats | null, refused: readonly string[] = []): string {
   if (!formats) return "";
   return formats.formats
-    .filter((f) => f.available)
+    .filter((f) => f.available && !refused.includes(f.format))
     .map((f) =>
       f.extensions.length && !f.extensions.includes(f.format)
         ? `${f.format} (${f.extensions.map((e) => `.${e}`).join(", ")})`
@@ -134,7 +135,18 @@ export const MAIL_UPLOAD_WORDS = {
   ownHelp: "Only you can read a thread uploaded as your own",
   noSource: "To upload a team mailbox's mail, add its mail source first: Add a source, then Mailbox or list archive",
   adminOnly: "Only an admin of this place picks a team mailbox to upload its mail for",
+  notReplaced:
+    "A mail file becomes one document a thread, not the next revision of this one: add it with Add document.",
+  notRepoDoc:
+    "A mail file becomes one document a thread, not one repository document: add it with the Library's Add document.",
 } as const;
+
+/** `verdict`, refused with `refusal` when the file is mail: for a form that writes a file
+ *  as one document at its one address, where the server makes a mail file one document a
+ *  thread. */
+export function refuseMail(verdict: FileVerdict, refusal: string): FileVerdict {
+  return verdict.format === MAIL_FORMAT && !verdict.refusal ? { ...verdict, refusal } : verdict;
+}
 
 /** One mailbox a mail file can be uploaded for: the address and the mail source naming it. */
 export interface MailTarget {

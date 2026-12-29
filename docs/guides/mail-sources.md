@@ -454,6 +454,9 @@ title, description or partial box: each thread takes its subject. In **Add a sou
 written, the threads with no message of the uploader's (`not_own`), those whose every
 message is automated mail or from a sender left out (`skipped_automated`), and the
 messages sent only as HTML that no extractor read, kept with no body (`html_unread`).
+A form that writes one document at one address refuses a mail file before sending it,
+and names no mail among the formats it reads: **Replace content** points to
+**Add document**, and a repository's **Add a document** to the Library's.
 
 ## Your own mail, live
 

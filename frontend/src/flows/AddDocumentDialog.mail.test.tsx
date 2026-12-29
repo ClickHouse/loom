@@ -4,8 +4,9 @@
  * `own_mail`, and the finished job says how many threads it wrote. Each thread takes its
  * subject, so no title, description or partial box is asked for or sent. Opened from a
  * mail source's Upload, a mail file starts on the first mailbox. A job a server a release
- * behind queued without who the file is for is cancelled.
+ * behind queued without who the file is for is cancelled. Replace refuses a mail file.
  */
+import type { ComponentProps } from "react";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +47,7 @@ import { AddDocumentDialog } from "./AddDocumentDialog";
 
 const realSleep = ingestClock.sleep;
 
-function mount(forMailbox = false) {
+function mount(forMailbox = false, replaceMode?: ComponentProps<typeof AddDocumentDialog>["replaceMode"]) {
   const onAdded = vi.fn();
   render(
     <AddDocumentDialog
@@ -55,6 +56,7 @@ function mount(forMailbox = false) {
       identity={{ org: "o", namespace: "n" }}
       forMailbox={forMailbox}
       onAdded={onAdded}
+      replaceMode={replaceMode}
     />,
   );
   return { dialog: screen.getByRole("dialog"), onAdded };
@@ -236,5 +238,24 @@ describe("AddDocumentDialog mail files", () => {
     ).toBeInTheDocument();
     expect(cancelIngestion).toHaveBeenCalledWith({ org: "o", namespace: "n" }, "job-1");
     expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  // Fails when Replace sends a mail file, which the server threads at addresses of their
+  // own, leaving the document it was opened for as it was.
+  it("refuses a mail file in Replace, and names no mail among what Replace reads", async () => {
+    const live = { revision: 3, ingested_at: "2026-09-20T10:00:00Z", title: "Notes", tags: [] };
+    const { dialog } = mount(false, { sourceUri: "kb://notes", listedAt: live.ingested_at, live, title: "Notes" });
+    const user = await pick(dialog, "help.mbox");
+    expect(
+      await within(dialog).findByText(
+        "A mail file becomes one document a thread, not the next revision of this one: add it with Add document.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/^The server reads the file \(text \(\.txt\)\);/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("radio", { name: "Your own thread" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await user.upload(within(dialog).getByLabelText("Choose a file to upload"), new File(["notes"], "notes.txt"));
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(uploadKnowledgeFile).not.toHaveBeenCalled();
   });
 });

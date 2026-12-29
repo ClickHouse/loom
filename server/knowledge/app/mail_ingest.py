@@ -232,11 +232,12 @@ def _readings(
 
 
 class _Composed(NamedTuple):
-    """A thread composed for its write, and how many of its bodies sent only as HTML no
-    extractor read, kept with no text (`Counts.html_unread`, counted once the job reaches
-    the thread)."""
+    """A thread composed for its write at `address`, the document id it is composed as,
+    and how many of its bodies sent only as HTML no extractor read, kept with no text
+    (`Counts.html_unread`, counted once the job reaches the thread)."""
 
     thread: email_thread.Thread
+    address: str
     html_unread: int
 
 
@@ -270,7 +271,7 @@ async def _composed(
     )
     composed = await asyncio.to_thread(compose)
     assert composed is not None  # within the parts bound: its reading was decided the same way
-    return _Composed(composed, sum(t is None for t in read))
+    return _Composed(composed, document_id, sum(t is None for t in read))
 
 
 async def _read_ahead[T, R](
@@ -412,13 +413,12 @@ async def _write_mailbox(
                 counts.refused.append(rules.refusal(thread, "retention"))
                 continue
             counts.html_unread += composed.html_unread
-            document_id = rules.mailbox_document_id(str(job["source_uri"]), thread.key)
-            copy = _copy(job, turn, document_id, composed.thread, access, wanted)
+            copy = _copy(job, turn, composed.address, composed.thread, access, wanted)
             try:
                 answer = await worker_mail.write(
                     turn,
                     copy,
-                    document_id,
+                    composed.address,
                     composed.thread,
                     write_labels.Declared.implicit_empty(),
                     now,
@@ -793,8 +793,9 @@ async def _own(
                     counts.skipped_automated += 1
                     continue
                 counts.html_unread += composed.html_unread
-                address = rules.own_address(str(job["source_uri"]), actor, thread.key)
-                status = await _write_own(job, target, label, stamp, address, composed.thread)
+                status = await _write_own(
+                    job, target, label, stamp, composed.address, composed.thread
+                )
                 if status:
                     counts.refused.append(rules.refusal(thread, status))
                 else:
