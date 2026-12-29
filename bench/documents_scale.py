@@ -486,8 +486,12 @@ def load_documents(
     `corpus`: chunk `n` takes corpus row `n`'s text and vector. `uri_prefix`: document
     `d` is at `<uri_prefix>doc<d>` instead. `chunk_columns` and `document_columns` set or
     replace columns as `insert_rows` takes them, as SQL over the loader's row: its
-    document `d`, chunk `c`, chunk number `n` and `text`."""
-    big = docs if largest is None else largest
+    document `d`, chunk `c`, chunk number `n` and `text`. The supersession rows are those
+    of documents 0 to `docs - 1` of `src00/`, so retired versions refuse `first` and
+    `uri_prefix`."""
+    if versions > 1 and (first or uri_prefix):
+        raise ValueError("retired versions are loaded from document 0 of src00/ only")
+    big = first + docs if largest is None else largest
     chunks = {**(corpus_chunk_columns(corpus) if corpus else {}), **(chunk_columns or {})}
     prefix = uri_prefix.replace("\\", "\\\\").replace("'", "\\'")
     last = first + docs

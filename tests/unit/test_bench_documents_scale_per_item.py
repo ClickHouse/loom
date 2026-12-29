@@ -72,6 +72,9 @@ class _World:
     kept_in: bool = True
     over_limit: bool = False
     leak: bool = False
+    unfound: bool = False  # a by-id `knowledge.get` answers 200 `found: false`, as for no row
+    short: str = ""  # a writer whose bulk writes store every entry of a call but its last
+    uncounted: bool = False  # the outsider's folder listing answers no count
     runs: int = 0
     item_readers: set[str] = field(default_factory=set)  # who read items of `pi-src`
 
@@ -127,13 +130,19 @@ class _World:
             )
         return httpx.Response(200, json={"written": written})
 
+    def _entries(self, who: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+        """The entries a write stores: a short writer's call answers 200 and stores all but
+        its last."""
+        entries: list[dict[str, Any]] = body["entries"]
+        return entries[:-1] if who == self.short else entries
+
     def on_memory_bulk_set(self, who: str, body: dict[str, Any]) -> httpx.Response:
         if refused := self._refused(who):
             return refused
         outcome = body.get(dpi.OUTCOME)
         ns = self._stored_in(who, body["namespace"])
         rows = []
-        for e in body["entries"]:
+        for e in self._entries(who, body):
             mid = str(uuid.uuid4())
             self.memories[ns][e["memory_key"]] = mid
             rows.append({"memory_key": e["memory_key"], "memory_id": mid, "version": 1})
@@ -145,7 +154,7 @@ class _World:
         outcome = body.get(dpi.OUTCOME)
         ns = self._stored_in(who, body["namespace"])
         rows = []
-        for e in body["entries"]:
+        for e in self._entries(who, body):
             self.docs[ns].add(e["source_uri"])
             rows.append({"source_uri": e["source_uri"], "doc_id": "d", "chunks_created": 1})
         return self._written(who, outcome, rows)
@@ -157,12 +166,14 @@ class _World:
             return httpx.Response(200, json={"items": items})
         if who == dpi.OUTSIDER:
             return httpx.Response(404, json=MISSING)
-        return httpx.Response(200, json={"found": True, "source_uri": body["source_uri"]})
+        found = not self.unfound
+        return httpx.Response(200, json={"found": found, "source_uri": body["source_uri"]})
 
     def on_memory_get_by_id(self, who: str, body: dict[str, Any]) -> httpx.Response:
         if who == dpi.OUTSIDER:
             return httpx.Response(404, json=MISSING)
-        return httpx.Response(200, json={"memory_id": body["memory_id"], "value": "v"})
+        answer = {"found": True, "memory_id": body["memory_id"], "value": "v"}
+        return httpx.Response(200, json=answer)
 
     def _hits(self, who: str, body: dict[str, Any], key: str) -> list[dict[str, Any]]:
         shown = dpi.CANARY in body.get("query", "") and who != dpi.OUTSIDER or self.leak
@@ -170,9 +181,8 @@ class _World:
         return [hit] if shown else [{key: "base/1", "content": "words"}]
 
     def on_search_query(self, who: str, body: dict[str, Any]) -> httpx.Response:
-        out: dict[str, Any] = {"results": self._hits(who, body, "source_uri")}
-        if body.get("facet_counts"):
-            out["facet_counts"] = {dpi.COUNT_FIELD: {"values": [], "missing": 900}}
+        applied = {"field": "include_per_item", "requested": True, "served": True, "left_out": 0}
+        out = {"results": self._hits(who, body, "source_uri"), "applied": [applied]}
         return httpx.Response(200, json=out)
 
     def on_memory_search(self, who: str, body: dict[str, Any]) -> httpx.Response:
@@ -182,6 +192,11 @@ class _World:
         return httpx.Response(200, json={"total": 90, "memories": [{"memory_key": "base/1"}]})
 
     def on_knowledge_list(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        if body.get("delimiter"):
+            folder = {"namespace": dpi.DOCS_NS, "prefix": "base/", "documents": 900}
+            return httpx.Response(
+                200, json={"rows": [], "prefixes": [] if self.uncounted else [folder]}
+            )
         return httpx.Response(200, json={"rows": [{"source_uri": "base/doc1"}]})
 
     def ops(self, op: str, who: str | None = None) -> list[dict[str, Any]]:
@@ -301,8 +316,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(dpi, "bench_people", people)
     monkeypatch.setattr(rm, "install_mirror", install)
+    monkeypatch.setattr(rm, "with_server_client", lambda write: w.events.append("listing-written"))
     monkeypatch.setattr(rm, "Listing", listing)
-    monkeypatch.setattr(rm, "served_store", lambda run: "")
+    monkeypatch.setattr(rm, "served_store", lambda base_url, env: "")
     monkeypatch.setattr(ds, "load_documents", load)
     return w
 
@@ -362,6 +378,45 @@ async def test_the_arm_writes_each_share_as_thirds_and_tops_up_from_what_is_stor
     assert row["measured"]["kept"] == kept
 
 
+async def test_a_writer_that_stores_less_than_its_share_leaves_the_phase_unresolved(
+    world: _World, tmp_path: Path
+) -> None:
+    world.short = "writer8"
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "unresolved"
+    assert row["unresolved"] == [
+        "per-item-10: writer8 stored 2 of 3 memories",
+        "per-item-50: writer8 stored 29 of 30 memories",
+    ]
+    # Its documents are made up by copies of the 32 and then 99 the server stored.
+    shadow = shadow_of(dpi.DOCS_NS)
+    copies = [e for e in world.events if e.startswith(f"load {shadow} per-item/writer8/")]
+    assert copies == [f"load {shadow} per-item/writer8/copy/ {n}" for n in (1, 200)]
+    assert row["measured"]["phases"]["per-item-50"]["rows"]["writer8"]["documents"] == 300
+
+
+async def test_an_error_that_stops_the_measure_leaves_the_row_so_far(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, args = _run(world), _args(tmp_path)
+    window = run.mix_window
+
+    async def capped(name: str, seconds: float, extra: Any) -> Any:
+        if name == "per-item-50":
+            raise RuntimeError("the spend cap")
+        return await window(name, seconds, extra)
+
+    monkeypatch.setattr(run, "mix_window", capped)
+    assert dpi.row_so_far(run) is None
+    assert await dpi.preflight(run, args) is None
+    with pytest.raises(RuntimeError, match="the spend cap"):
+        await dpi.measure(run, args)
+    row = dpi.row_so_far(run)
+    assert row is not None and list(row["measured"]["phases"]) == ["per-item-10"]
+    assert row["measured"]["first_rows"]["writer1"]["withheld_from_readers"] == 1
+    assert world.ops("admin/settings.set")[-1]["expected"] == dpi.KEPT_ITEMS
+
+
 # --- the order ----------------------------------------------------------------------------
 
 
@@ -416,7 +471,8 @@ async def test_the_baseline_comes_before_the_probe_and_the_probe_before_any_kept
         for i in b.get("items") or []
     }
     assert len(keeper) == dpi.KEPT_ITEMS
-    assert world.events.index("listing-enter") < world.events.index("read-src")
+    written = world.events.index("listing-written")
+    assert written < world.events.index("listing-enter") < world.events.index("read-src")
     last_read = len(world.events) - 1 - world.events[::-1].index("read-src")
     assert last_read < world.events.index("listing-exit")
     assert world.hosts == {HOST}, "no request leaves for an upstream"
@@ -606,6 +662,15 @@ def test_a_shadow_copy_takes_its_label_columns_and_its_copy_rows_the_label_set()
     assert "CAST(['pi-src'] AS Array(String))" in documents and "'r'" in documents
 
 
+def test_documents_loaded_from_first_stay_in_the_largest_source_and_take_no_versions() -> None:
+    ch = _Commands()
+    ds.load_documents(ch, "ns", 5, first=10)
+    assert all("if(d < 15, 0," in c for c in ch.commands), "documents 10 to 14 are src00/'s"
+    for kw in ({"first": 10}, {"uri_prefix": "per-item/"}):
+        with pytest.raises(ValueError, match="retired versions"):
+            ds.load_documents(_Commands(), "ns", 5, versions=2, **kw)
+
+
 # --- answer shapes ------------------------------------------------------------------------
 
 
@@ -678,7 +743,8 @@ async def test_a_keeper_refused_over_the_limit_is_a_miss_naming_the_harness(
 
 
 def _calls(world: _World, tmp_path: Path, http: httpx.AsyncClient) -> dpi.PerItem:
-    return dpi.PerItem(_run(world), _args(tmp_path), dpi.Held(64, {}), arms.ArmResult(), http)
+    held = dpi.Held(64, {}, 0.0)
+    return dpi.PerItem(_run(world), _args(tmp_path), held, arms.ArmResult(), http)
 
 
 async def test_a_transport_error_is_sent_again_and_withholds_on_the_last_attempt(
@@ -775,7 +841,7 @@ async def test_each_search_is_paired_in_a_loop_of_its_own(world: _World, tmp_pat
 
 def _judged(world: _World, tmp_path: Path) -> tuple[dpi.PerItem, dpi.Window]:
     run = _run(world)
-    pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, {}), arms.ArmResult(), None)  # type: ignore[arg-type]
+    pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, {}, 0.0), arms.ArmResult(), None)  # type: ignore[arg-type]
     pi.seeded_memories, pi.seeded_docs = ["m-1"], ["per-item/writer1/doc0"]
     pi.ids = frozenset({"m-1", "per-item/writer1/doc0"})
     asked = "missing"
@@ -870,22 +936,37 @@ def test_the_admitted_reader_served_no_canary_fails(world: _World, tmp_path: Pat
 def test_a_count_unlike_the_baseline_fails() -> None:
     answer = {
         "total": 90,
-        "facet_counts": {"pi_unset": {"values": [], "missing": 900}},
+        "prefixes": [{"namespace": "pi-docs", "prefix": "base/", "documents": 900}],
         "applied": [{"field": "include_per_item", "left_out": 0, "requested": True}],
         "results": [{"score": 3}],
-        "coverage": {"scanned": 5},
+        "coverage": {"legs": [{"leg": "knowledge", "hits": 5, "ms": 41}]},
     }
     figures = dpi.count_figures(answer)
     assert figures == {
         "total": 90,
-        "facet_counts.pi_unset.missing": 900,
+        "prefixes[0].documents": 900,
         "applied[0].left_out": 0,
-        "coverage.scanned": 5,
-    }
+        "coverage.legs[0].hits": 5,
+    }, "a leg's time is no count"
     baseline = {"search": {"status": 200, **figures}}
     assert dpi.count_changes(baseline, baseline) == []
-    moved = {"search": {**baseline["search"], "facet_counts.pi_unset.missing": 901}}
-    assert dpi.count_changes(baseline, moved) == ["search:facet_counts.pi_unset.missing"]
+    moved = {"search": {**baseline["search"], "prefixes[1].documents": 3}}
+    assert dpi.count_changes(baseline, moved) == ["search:prefixes[1].documents"]
+    # A read refused, or answered with no count, compares nothing.
+    assert not dpi.counted({"status": 422}) and not dpi.counted({"status": 200})
+    assert not dpi.counted({"status": 500, "total": 1}) and not dpi.counted(None)
+    assert dpi.count_changes({"search": {"status": 422}}, {"search": {"status": 200}}) == []
+
+
+async def test_a_count_read_that_counts_nothing_leaves_the_count_check_unresolved(
+    world: _World, tmp_path: Path
+) -> None:
+    world.uncounted = True
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "unresolved"
+    assert "the outsider's baseline holds no count of documents" in row["unresolved"]
+    assert "per-item-10: the outsider's reads hold no count of documents" in row["unresolved"]
+    assert not row["misses"]
 
 
 async def test_the_arm_fails_when_the_outsider_is_served_per_item_rows(
@@ -895,6 +976,26 @@ async def test_the_arm_fails_when_the_outsider_is_served_per_item_rows(
     row = await _arm(world, _args(tmp_path))
     assert row["verdict"] == "fail"
     assert any("per-item rows served to the outsider" in m for m in row["misses"])
+
+
+async def test_a_by_id_answer_that_finds_no_row_serves_none_and_fails_the_keepers_plane(
+    world: _World, tmp_path: Path
+) -> None:
+    world.unfound = True
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "fail"
+    # The fake's list pages hold no kept row, so `pi-docs` serves the keeper none at all.
+    assert row["misses"] == ["per-item-kept: kept rows not served to their person (pi-docs)"]
+    served = row["measured"]["keeper"]["kept_served"]
+    assert served[dpi.DOCS_NS] == 0 < served[dpi.MEM_NS]
+    admitted = row["measured"]["phases"]["per-item-10"][dpi.ADMITTED]
+    assert admitted["knowledge.get"]["per_item_served"] == 0
+    assert admitted["memory.get_by_id"]["per_item_served"] > 0
+    pi, window = _judged(world, tmp_path)
+    _served(
+        window, pi, dpi.ADMITTED, "memory.get_by_id", {"found": False, "memory_id": ""}, 200, "m-1"
+    )
+    assert not window.served[(dpi.ADMITTED, "memory.get_by_id")]
 
 
 # --- the setting --------------------------------------------------------------------------
@@ -931,10 +1032,19 @@ async def test_the_kept_limit_is_put_back_with_expected_even_when_the_arm_raises
 
 
 async def test_the_kept_limit_is_put_back_when_cancelled_while_it_is_served(
-    world: _World, tmp_path: Path
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = _run(world)
     entry = world.settings[dpi.KEPT_MAX]
+    waiting = asyncio.Event()
+    sleep = asyncio.sleep
+
+    async def refresh_wait(seconds: float, *args: Any) -> Any:
+        if seconds == 60.0:  # the refresh wait, which begins once the limit is raised
+            waiting.set()
+        return await sleep(seconds, *args)
+
+    monkeypatch.setattr(asyncio, "sleep", refresh_wait)
     async with httpx.AsyncClient(base_url=BASE, transport=run.transport) as http:
         held = dpi.Held(64, dict(entry), 60.0)
         pi = dpi.PerItem(run, _args(tmp_path), held, arms.ArmResult(), http)
@@ -944,7 +1054,7 @@ async def test_the_kept_limit_is_put_back_when_cancelled_while_it_is_served(
                 raise AssertionError("cancelled in the refresh wait, before the block")
 
         task = asyncio.create_task(raised())
-        await asyncio.sleep(0.1)  # the limit is raised, and the refresh wait has begun
+        await asyncio.wait_for(waiting.wait(), 10)
         assert len(world.ops("admin/settings.set")) == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

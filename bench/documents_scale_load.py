@@ -1431,7 +1431,7 @@ def mirror_reader(
         write_principals,
     )
 
-    if refused := served_store(run.docs):
+    if refused := served_store(run.docs.base_url, run.docs.env):
         return refused
     if spec is None:
         # The permissioned leg's own generated corpus, so a mirror it left is read as it is.

@@ -1576,20 +1576,20 @@ def evidence_of(run: ds.Run) -> str:
     return ""
 
 
-def served_store(run: ds.Run) -> str:
-    """Why the served cells cannot be measured on this server, or ''. They find the
-    server's mirror candidate statements by their access key filter, which only the
-    ClickHouse authority sends, and the mirror's source rows are written with the
-    server's client, which must reach the run's own ClickHouse."""
+def served_store(base_url: str, env: Mapping[str, str]) -> str:
+    """Why the served cells cannot be measured on the server at `base_url`, or ''. They
+    find the server's mirror candidate statements by their access key filter, which only
+    the ClickHouse authority sends, and the mirror's source rows are written with the
+    server's client, which must reach the run's own ClickHouse, the one `env` names."""
     from server.core.ch_target import connection_kwargs
 
-    authority = httpx.get(f"{run.base_url}/v1/health", timeout=30).json().get("storage_authority")
+    authority = httpx.get(f"{base_url}/v1/health", timeout=30).json().get("storage_authority")
     if authority != "clickhouse":
         return (
             f"the server runs the {authority} storage authority, whose mirror candidate "
             "statement sends no access key filter to find it by"
         )
-    theirs, ours = connection_kwargs(), ch_kwargs(run.env)
+    theirs, ours = connection_kwargs(), ch_kwargs(dict(env))
     if (str(theirs["host"]), int(theirs["port"])) != (ours["host"], ours["port"]):
         return (
             f"this checkout's settings name ClickHouse {theirs['host']}:{theirs['port']}, "
@@ -1772,7 +1772,7 @@ def permissioned_leg(run: ds.Run, keep: ds.Keep) -> dict[str, Any]:
     choice. Its row misses when the index row does or a planted row leaked."""
     if not run.tokens.on:
         return {"not_built": "mirror reads need auth on"}
-    if refused := served_store(run):
+    if refused := served_store(run.base_url, run.env):
         return {"not_built": refused}
     opts = run.permissioned
     spec = opts.corpus or cf.random_corpus(EMBED_MODEL, EMBED_DIM, opts.mirror_rows, opts.queries)

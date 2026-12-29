@@ -5142,8 +5142,14 @@ def governance(run: ClassRun, put: Put) -> None:
 
 def per_item(run: ClassRun, put: Put) -> None:
     """The cutover load test's per-item arm as a leg, on a loop of its own: its row is
-    stored as `run_arm` returns it."""
-    put("leg", asyncio.run(arms.run_arm(dpi.ARM, run, run.args)))
+    stored as `run_arm` returns it. The spend cap, reached in one of its mix windows, stops
+    it: the row it built until then is saved first, which `run_legs` withholds."""
+    try:
+        put("leg", asyncio.run(arms.run_arm(dpi.ARM, run, run.args)))
+    except SpendCapReached:
+        if (partial := dpi.row_so_far(run)) is not None:
+            run.result.setdefault("legs", {}).setdefault(dpi.NAME, {})["leg"] = partial
+        raise
 
 
 # Run only when named, after every other leg: the governance leg erases the largest

@@ -893,6 +893,34 @@ def test_a_leg_stopped_at_the_spend_cap_keeps_the_misses_and_figures_it_saved(
     assert run.result["legs"]["failover"]["leg"] == {**saved, **dsc.row("withheld", dsc.SPEND_CAP)}
 
 
+def test_the_per_item_leg_stopped_at_the_spend_cap_keeps_the_row_the_arm_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run(_Ch(usd=[1.0, 50.0]))
+    miss = "per-item-10 admitted search.query p95 1501 ms > 1500 ms"
+
+    async def signs_in(_run: Any) -> None:
+        return None
+
+    async def preflight(r: Any, args: argparse.Namespace) -> None:
+        r.held[dpi.NAME] = dpi.Held(64, {}, 0.0)
+
+    async def measure(r: Any, args: argparse.Namespace) -> dict[str, Any]:
+        result = r.held[dpi.NAME].result
+        result.measured["phases"] = {"per-item-10": {"share": 0.1}}
+        result.miss(miss)
+        r.charge()  # the next phase's mix window reaches the cap
+        pytest.fail("the arm went on past the spend cap")
+
+    monkeypatch.setattr(arms, "people_preflight", signs_in)
+    monkeypatch.setattr(dpi, "ARM", arms.Arm(preflight, measure, lambda args: 1.0))
+    assert dsc.run_legs(run, [dpi.NAME], admitted=True) == "withheld"
+    leg = run.result["legs"][dpi.NAME]["leg"]
+    assert (leg["verdict"], leg["reason"]) == ("withheld", dsc.SPEND_CAP)
+    assert leg["misses"] == [miss]
+    assert leg["measured"] == {"phases": {"per-item-10": {"share": 0.1}}}
+
+
 def test_a_run_that_does_not_admit_marks_every_row_not_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

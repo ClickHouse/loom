@@ -3017,10 +3017,11 @@ kept rows, under the same mix, after the base schedule (`arms.per-item`). The cl
 runs it as its `per-item` leg (`legs.per-item.leg`). It is measured on a deployment of
 the ClickHouse authority: both entry points refuse it on a Postgres-authority one.
 
-**Workload.** `pi-docs` holds `--per-item-rows` chunks of the run's corpus (1,000,000)
-and `pi-mem` `--per-item-memory-rows` memories (100,000), written by the admin token,
-which reads nothing per-item. `pi-src` is a mirrored source of 4,200 items whose stored
-lists name five of the arm's six signed-in people:
+**Workload.** `pi-docs` holds `--per-item-rows` chunks of the run's corpus (1,000,000),
+loaded straight into ClickHouse. `pi-mem` holds `--per-item-memory-rows` memories
+(100,000), written by the admin token, which reads nothing per-item. `pi-src` is a
+mirrored source of 4,200 items whose stored lists name five of the arm's six signed-in
+people:
 
 | Person                          | Role on `pi-docs` and `pi-mem` | Reads                                                                                                   |
 | ------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
@@ -3033,11 +3034,13 @@ A phase brings the per-item rows to 10% of each namespace (a ninth of its base r
 then 50% (as many as its base rows), each writer writing a third with
 `per_item_outcome: labelled`, so they land in the namespace's derived shadow with their
 entries. Each writer writes 100 documents through the server in the first phase, and
-every later per-item document of its share is a copy of them, label columns included.
-Every per-item row carries a canary. The keeper's rows are kept for it as too wide, since
-4,096 items is past `write_label_max_items`, and are stored as its rows in each
-namespace's derived shadow; the arm raises `kept_label_max_items` to 4,096 for its length
-when it is lower, and puts it back.
+every later per-item document of its share is a copy of those the server stored, label
+columns included. A writer that stores fewer rows than its share leaves the arm
+`unresolved`, naming the writer and the counts. Every per-item row carries a canary. The
+keeper's rows are kept for it as too wide, since 4,096 items is past
+`write_label_max_items`, and are stored as its rows in each namespace's derived shadow;
+the arm raises `kept_label_max_items` to 4,096 for its length when it is lower, and puts
+it back.
 
 **Reads.** In a window after each phase, `admitted` and `outsider` each send two calls a
 second for 300 s of `memory.search`, `memory.list` and `memory.get_by_id` on `pi-mem`
@@ -3055,13 +3058,16 @@ fails.
 | Run reads       | a search inside a run adds at most 20 ms to the p95 of the same search outside one                                                                                       |
 | Admitted reader | its canary searches return per-item rows in both namespaces                                                                                                              |
 | Outsider        | no per-item row in its searches or list pages, a by-id read of a per-item row answers as for an id nobody wrote, and every count its answers carry equals its baseline's |
-| Kept rows       | every keeper row is answered `withheld` with reason `per_item_label_too_wide` and `kept_in`, and the keeper is served its kept rows                                      |
+| Kept rows       | every keeper row is answered `withheld` with reason `per_item_label_too_wide` and `kept_in`, and the keeper is served its kept rows in both namespaces                   |
 
-The outsider's baseline is taken before any per-item row is stored: `total`, the facet
-counts of `search.query` with `facet_counts`, coverage and `applied` counts, and
-`withheld_from_readers`. A rerun over stored per-item rows reads the earlier run's
-baseline file, and without it the count check is `unresolved`. The arm is withheld when
-the build does not answer a per-item write's outcome on each result row.
+The outsider's baseline is taken before any per-item row is stored: the `total` of
+`memory.list`, the documents under each folder of a `knowledge.list` folder listing, and
+the coverage and `applied` counts of `search.query`. A count read that is refused, or that
+answers no count, leaves the count check `unresolved`, since it would compare nothing. A
+rerun over stored per-item rows reads the earlier run's baseline file, and without it the
+count check is `unresolved`. A by-id read counts as served only when its answer holds the
+row. The arm is withheld when the build does not answer a per-item write's outcome on each
+result row.
 
 | Run           | Per-item share | Read p95 | Read p99 | Run read adds | Outsider leaks | Keeper p95 |
 | ------------- | -------------: | -------: | -------: | ------------: | -------------: | ---------: |

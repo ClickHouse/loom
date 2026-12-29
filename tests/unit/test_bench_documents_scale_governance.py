@@ -1474,7 +1474,7 @@ def _pairs(inside: list[float], outside: list[float]) -> arms.Paired:
 
 def test_the_run_read_cost_misses_past_its_added_p95() -> None:
     cheap = _pairs([100.0 + i % 10 for i in range(500)], [95.0] * 500)
-    # The figures the leg kept before its pairs moved to the shared loop.
+    # The labelled leg's figures on these samples: p95 inside 109, outside 95.
     assert (cheap.p95_a_ms, cheap.p95_b_ms, cheap.delta_ms) == (109.0, 95.0, 14.0)
     assert arms.run_read_miss(cheap) == ""
     dear = _pairs([150.0] * 500, [100.0] * 500)

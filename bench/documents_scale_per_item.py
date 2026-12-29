@@ -5,12 +5,12 @@ It holds the read bars and the run-read bound with 10% and then 50% of a namespa
 and knowledge rows carrying per-item label entries, and over a person's kept rows of 4,096
 items:
 
-- `pi-docs` holds `--per-item-rows` chunks of the run's corpus and `pi-mem`
-  `--per-item-memory-rows` memories, written by the admin token, which reads nothing
-  per-item. `pi-src` is a mirrored source of `SRC_ITEMS` items whose stored lists name
-  every persona but `outsider`, installed as the remedy harness installs its mirror and
-  its listing kept fresh by that harness's `Listing` while the arm runs. No upstream
-  serves it.
+- `pi-docs` holds `--per-item-rows` chunks of the run's corpus, loaded straight into
+  ClickHouse, and `pi-mem` `--per-item-memory-rows` memories, written by the admin token,
+  which reads nothing per-item. `pi-src` is a mirrored source of `SRC_ITEMS` items whose
+  stored lists name every persona but `outsider`, installed as the remedy harness installs
+  its mirror, its listing written before the first read and kept fresh by that harness's
+  `Listing` while the arm runs. No upstream serves it.
 - Six signed-in people: `writer1`, `writer8` and `writern` read 1, 8 and
   `write_label_max_items` items of `pi-src` in a run and write their share of rows with
   `per_item_outcome: labelled`, so the rows land in each target's derived shadow with
@@ -20,8 +20,9 @@ items:
 - A phase brings the per-item share to 10% (b / 9 rows over a base of b) and then 50% (b
   rows), written additively: each writer writes a third, its memories through
   `memory.bulk_set` and `WRITER_DOCS` documents through `knowledge.bulk_add`, and the rest
-  of its documents are copied from what the server wrote for it, label columns included
-  (`label_values`). A rerun tops up from the stored rows.
+  of its documents are copied from what the server stored for it, label columns included
+  (`label_values`). A writer that stores less than its share leaves the phase unresolved.
+  A rerun tops up from the stored rows.
 - In each phase, beside the load mix, `admitted` and `outsider` read both namespaces for
   `READ_S` seconds (search, list and by-id reads, each held to the read bars), and
   `admitted`'s searches inside its run are paired with the same searches outside one,
@@ -48,7 +49,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final
 
 import httpx
 
@@ -91,6 +92,8 @@ CONCURRENCY: Final = 8  # seeding calls in flight at once
 ATTEMPTS: Final = 5  # a call answered 429 or 503 is sent again after its Retry-After
 RETRY_S: Final = 2.0  # the wait before a call is sent again, when no Retry-After names one
 DISK_SLACK: Final = 1.2  # free disk the run needs, over its projected growth
+# The overrides' refresh a server runs when `settings.list` does not name it: its default.
+REFRESH_DEFAULT_S: Final = 10.0
 SEEDED_SAMPLE: Final = 200  # stored per-item ids a by-id read draws from
 PAGE: Final = 50
 DEFAULT_ROWS: Final = 1_000_000
@@ -99,8 +102,6 @@ BASELINE_FILE: Final = "per_item_baseline.json"
 OUT_DIR: Final = "bench/out/documents_scale"
 CANARY: Final = "pi-canary-"
 AGENT: Final = "bench-agent"
-# A facet no item holds: its count is every readable item that passes the filters.
-COUNT_FIELD: Final = "pi_unset"
 WRITE_MAX: Final = "write_label_max_items"
 KEPT_MAX: Final = "kept_label_max_items"
 REFRESH: Final = "runtime_overrides_refresh_seconds"
@@ -144,12 +145,13 @@ HIT_FIELDS: Final = frozenset(
         "title",
     }
 )
-# Whole numbers under these keys are counts, and so is each whole number of these sections.
+# Whole numbers under these keys are counts, and so is each whole number of these sections:
+# a folder listing's `prefixes` count the documents under each.
 COUNT_KEYS: Final = frozenset({"total", "withheld_from_readers"})
-COUNTED: Final = frozenset({"facet_counts", "coverage", "applied"})
-# Fields that differ between two answers to the same read.
+COUNTED: Final = frozenset({"coverage", "applied", "prefixes"})
+# Fields that differ between two answers to the same read: a coverage leg's `ms` too.
 VOLATILE: Final = frozenset(
-    {"request_id", "trace_id", "took_ms", "elapsed_ms", "duration_ms", "server_ms", "timing"}
+    {"request_id", "trace_id", "took_ms", "elapsed_ms", "duration_ms", "server_ms", "timing", "ms"}
 )
 
 Row = dict[str, Any]
@@ -238,9 +240,7 @@ def label_values(
 # --- answers ------------------------------------------------------------------------------
 
 
-def answer_of(r: httpx.Response | None) -> dict[str, Any]:
-    if r is None:
-        return {}
+def answer_of(r: httpx.Response) -> dict[str, Any]:
     try:
         got = r.json()
     except ValueError:
@@ -332,13 +332,14 @@ def per_item_hits(answer: Any, seeded: frozenset[str] = frozenset()) -> int:
 
 def count_figures(answer: Any) -> dict[str, int]:
     """Every count an answer carries, by its path: `total`, `withheld_from_readers`, and the
-    whole numbers of `facet_counts`, `coverage` and `applied`."""
+    whole numbers of `coverage`, `applied` and `prefixes`, but no timing."""
     out: dict[str, int] = {}
 
     def walk(node: Any, path: str, counted: bool) -> None:
         if isinstance(node, dict):
             for k, v in node.items():
-                walk(v, f"{path}.{k}" if path else str(k), counted or k in COUNTED)
+                if k not in VOLATILE:
+                    walk(v, f"{path}.{k}" if path else str(k), counted or k in COUNTED)
         elif isinstance(node, list):
             for i, v in enumerate(node):
                 walk(v, f"{path}[{i}]", counted)
@@ -350,13 +351,33 @@ def count_figures(answer: Any) -> dict[str, int]:
     return out
 
 
+def counted(figures: Any) -> bool:
+    """Whether a count read's figures (`PerItem.counts`) compare anything: the read was
+    answered 2xx with at least one count."""
+    if not isinstance(figures, Mapping):
+        return False
+    return 200 <= int(figures.get("status") or 0) < 300 and figures.keys() > {"status"}
+
+
 def count_changes(baseline: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
-    """The reads and count paths whose figures differ from the baseline's."""
+    """The reads and count paths whose figures differ from the baseline's, of the reads
+    both hold counts of (`counted`)."""
     out: list[str] = []
-    for read in sorted({*baseline, *now}):
-        before, after = baseline.get(read) or {}, now.get(read) or {}
-        out += [f"{read}:{p}" for p in sorted({*before, *after}) if before.get(p) != after.get(p)]
+    for read in sorted(baseline.keys() & now.keys()):
+        before, after = baseline[read], now[read]
+        if counted(before) and counted(after):
+            paths = sorted({*before, *after})
+            out += [f"{read}:{p}" for p in paths if before.get(p) != after.get(p)]
     return out
+
+
+def holds_row(kind: str, answer: Mapping[str, Any], asked: str) -> bool:
+    """Whether a by-id answer holds the row asked for: both reads answer 200 for a row
+    they do not serve, `knowledge.get` with `found: false` and `memory.get_by_id` with no
+    id echoed back."""
+    if kind == "memory.get_by_id":
+        return answer.get("memory_id") == asked
+    return bool(answer.get("found"))
 
 
 def normalized(status: int, answer: Any, asked: str) -> Any:
@@ -408,12 +429,15 @@ def paired_figures(paired: Paired, by_op: Mapping[str, Paired]) -> dict[str, Any
 
 @dataclass
 class Held:
-    """What the preflight read: the deployment's per-item write limits, and the setting
-    entry (`value`, `source`) of `kept_label_max_items` and of the overrides' refresh."""
+    """What the preflight read: the deployment's per-item write limit, the setting entry
+    (`value`, `source`) of `kept_label_max_items` and the overrides' refresh; and the row
+    the measure builds, which keeps what it measured when an error stops it
+    (`row_so_far`)."""
 
     write_max: int
     kept: dict[str, Any]
-    refresh_s: float = 10.0
+    refresh_s: float
+    result: ArmResult = field(default_factory=ArmResult)
 
 
 @dataclass
@@ -745,23 +769,19 @@ class PerItem:
     # --- the baseline, the probe and the kept rows ----------------------------------------
 
     def count_reads(self) -> list[tuple[str, str, dict[str, Any]]]:
-        """The outsider's reads whose counts the baseline holds: the same bodies each time."""
+        """The outsider's reads whose counts the baseline holds, the same bodies each time:
+        `memory.list`'s `total`, the documents under each top folder of a `knowledge.list`
+        folder listing, and what `search.query` counts in `applied` and its coverage."""
         org = self.run.org
         mem = {"org": org, "namespace": MEM_NS, "agent": AGENT, "include_per_item": True}
         docs = {"org": org, "namespace": DOCS_NS, "include_per_item": True}
-        facet = {"top_k": ds.TOP_K, "facet_counts": [COUNT_FIELD], "namespace_scope": "this"}
+        search = {**docs, "top_k": ds.TOP_K, "namespace_scope": "this"}
         return [
             ("memory-count", "memory.list", {**mem, "count_only": True}),
             ("memory-per-item", "memory.list", {**mem, "prefix": PER_ITEM, "count_only": True}),
-            ("memory-search", "memory.search", {**mem, "query": canary("writer1", 0)}),
-            ("documents", "knowledge.list", {**docs, "limit": PAGE}),
-            (
-                "documents-per-item",
-                "knowledge.list",
-                {**docs, "limit": PAGE, "uri_prefix": [PER_ITEM]},
-            ),
-            ("search", "search.query", {**docs, **facet, "query": words(0)}),
-            ("search-canary", "search.query", {**docs, **facet, "query": canary("writer1", 0)}),
+            ("documents", "knowledge.list", {**docs, "limit": PAGE, "delimiter": "/"}),
+            ("search", "search.query", {**search, "query": words(0)}),
+            ("search-canary", "search.query", {**search, "query": canary("writer1", 0)}),
         ]
 
     async def counts(self, step: str) -> dict[str, Any]:
@@ -770,6 +790,11 @@ class PerItem:
             r = await self.post_ok(OUTSIDER, op, body, step, allow=answered)
             out[name] = {"status": r.status_code, **count_figures(answer_of(r))}
         return out
+
+    def uncounted(self, counts: Mapping[str, Any]) -> str:
+        """The count reads `counts` holds no count of (refused, answered with none, or not
+        read), joined; '' when it holds a count of each."""
+        return ", ".join(n for n, _op, _body in self.count_reads() if not counted(counts.get(n)))
 
     async def stored_per_item(self) -> int:
         from server.core.naming import shadow_of
@@ -784,7 +809,8 @@ class PerItem:
     async def take_baseline(self) -> None:
         """The outsider's counts before any per-item row is stored, saved under the run's
         `out`; a rerun that finds per-item rows reads the earlier run's file from
-        `--per-item-baseline`, and without one the count check is unresolved."""
+        `--per-item-baseline`, and without one the count check is unresolved. So is the
+        check of a read the baseline holds no count of: it would compare nothing."""
         if await self.stored_per_item():
             path = self.args.per_item_baseline
             try:
@@ -793,11 +819,14 @@ class PerItem:
                 raise Withhold(f"--per-item-baseline {path} is not a baseline: {e}") from e
             if self.baseline is None:
                 self.result.unresolved.append("no baseline from before the per-item rows")
-            return
-        self.baseline = await self.counts("baseline")
-        out = baseline_path(self.args)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"counts": self.baseline}, indent=1, sort_keys=True))
+                return
+        else:
+            self.baseline = await self.counts("baseline")
+            out = baseline_path(self.args)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps({"counts": self.baseline}, indent=1, sort_keys=True))
+        if empty := self.uncounted(self.baseline):
+            self.result.unresolved.append(f"the outsider's baseline holds no count of {empty}")
 
     async def probe(self) -> None:
         """`writer1`'s first seeded write, in a run of its own: the one item its seed reads,
@@ -891,21 +920,24 @@ class PerItem:
 
     # --- the phases -----------------------------------------------------------------------
 
-    async def seed(self, share: float) -> dict[str, Any]:
-        """The per-item rows of a phase, topped up to `share` of each namespace: each writer
-        reads its items in a run of its own and writes a third."""
+    async def seed(self, step: str, share: float) -> dict[str, Any]:
+        """The per-item rows of phase `step`, topped up to `share` of each namespace: each
+        writer reads its items in a run of its own and writes a third. A bulk write answers
+        200 while it refuses an entry, so what each writer stored is counted: short of its
+        third, the phase is unresolved."""
         from server.core.naming import shadow_of
 
+        mem_ns, docs_ns = shadow_of(MEM_NS), shadow_of(DOCS_NS)
         mems = thirds(share_rows(self.base_memories, share))
         docs = thirds(share_rows(self.base_docs, share))
         items = writer_items(self.held.write_max)
         figures: dict[str, Any] = {}
         for w, mem_want, doc_want in zip(WRITERS, mems, docs, strict=True):
             run_id = await self.begin(w, f"per-item rows at {share:.0%}")
-            step = f"seed-{w}"
+            seeding = f"seed-{w}"
             await self.read_items(w, run_id, items[w])
             prefix = f"{PER_ITEM}{w}/"
-            held = await self.stored_memories(shadow_of(MEM_NS), prefix)
+            held = await self.stored_memories(mem_ns, prefix)
 
             def first(r: httpx.Response, sent: int, w: str = w) -> None:
                 self.first_rows.setdefault(w, first_row(answer_of(r)))
@@ -915,26 +947,34 @@ class PerItem:
                 MEM_NS,
                 prefix,
                 range(held, mem_want),
-                step,
+                seeding,
                 run_id=run_id,
                 outcome="labelled",
                 check=first,
             )
-            # Documents: `WRITER_DOCS` through the server, the rest copied from them.
+            # Documents: up to `WRITER_DOCS` through the server, the rest copies of those
+            # it stored.
+            written = f"{prefix}doc"
+            held = await self.stored_docs(docs_ns, written)
             own = min(WRITER_DOCS, doc_want)
-            held = await self.stored_docs(shadow_of(DOCS_NS), f"{prefix}doc")
             await self.documents(
-                w, prefix, range(held, own), step, run_id=run_id, outcome="labelled"
+                w, prefix, range(held, own), seeding, run_id=run_id, outcome="labelled"
             )
+            stored = await self.stored_docs(docs_ns, written)
             copies = f"{prefix}copy/"
-            held = await self.stored_docs(shadow_of(DOCS_NS), copies)
-            if doc_want - own > held:
-                await self.copy(w, f"{prefix}doc", copies, held, doc_want - own - held)
+            held = await self.stored_docs(docs_ns, copies)
+            if doc_want - stored > held:
+                await self.copy(w, written, copies, held, doc_want - stored - held)
             figures[w] = {
                 "items": len(items[w]),
-                "memories": await self.stored_memories(shadow_of(MEM_NS), prefix),
-                "documents": await self.stored_docs(shadow_of(DOCS_NS), prefix),
+                "memories": await self.stored_memories(mem_ns, prefix),
+                "documents": await self.stored_docs(docs_ns, prefix),
             }
+            for plane, want in (("memories", mem_want), ("documents", doc_want)):
+                if figures[w][plane] < want:
+                    self.result.unresolved.append(
+                        f"{step}: {w} stored {figures[w][plane]} of {want} {plane}"
+                    )
         return figures
 
     async def copy(self, who: str, sample_prefix: str, prefix: str, first: int, docs: int) -> None:
@@ -1035,14 +1075,15 @@ class PerItem:
     def judge(
         self, window: Window, who: str, kind: str, body: Mapping[str, Any], r: httpx.Response
     ) -> None:
-        """What `who` was served: per-item rows, and for the outsider a by-id answer unlike
-        a missing id's."""
+        """What `who` was served: per-item rows, a by-id read's only when its answer holds
+        the row (`holds_row`), and for the outsider a by-id answer unlike a missing id's."""
         answer = answer_of(r)
         if kind in BY_ID:
             asked = str(body.get("memory_id") or body.get("source_uri") or "")
-            if who == OUTSIDER and normalized(r.status_code, answer, asked) != self.never.get(kind):
-                window.differs[kind] += 1
-            elif who != OUTSIDER and r.is_success:
+            if who == OUTSIDER:
+                if normalized(r.status_code, answer, asked) != self.never.get(kind):
+                    window.differs[kind] += 1
+            elif r.is_success and holds_row(kind, answer, asked):
                 window.served[(who, kind)] += 1
             return
         window.served[(who, kind)] += bool(per_item_hits(answer, self.ids))
@@ -1135,11 +1176,28 @@ class PerItem:
             "outsider_by_id_differs": differs,
         }
 
+    def judge_keeper(self, step: str, window: Window) -> dict[str, int]:
+        """The keeper is served its kept rows of both namespaces by its list and by-id
+        reads, whose bodies name only kept rows; a search of its can also be served the
+        writers' rows, whose lists name it."""
+        served = {
+            ns: sum(window.served[(KEEPER, k)] for k in (*LISTS, *BY_ID) if namespace_of(k) == ns)
+            for ns in (MEM_NS, DOCS_NS)
+        }
+        for ns, hits in served.items():
+            if not hits:
+                self.result.miss(f"{step}: kept rows not served to their person ({ns})")
+        return served
+
     async def judge_counts(self, step: str) -> list[str] | None:
-        """The outsider's counts against the baseline's; None when there is no baseline."""
+        """The outsider's counts against the baseline's; None when there is no baseline. A
+        read now answered with no count compares nothing, and leaves the check unresolved."""
         if self.baseline is None:
             return None
-        changed = count_changes(self.baseline, await self.counts(f"{step}-counts"))
+        now = await self.counts(f"{step}-counts")
+        if empty := self.uncounted(now):
+            self.result.unresolved.append(f"{step}: the outsider's reads hold no count of {empty}")
+        changed = count_changes(self.baseline, now)
         if changed:
             self.result.miss(
                 f"{step}: per-item rows counted to a reader the entries do not admit: "
@@ -1189,8 +1247,8 @@ async def preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
     from bench.documents_scale_remedy import served_store
 
     # `pi-src` is registered through the server's own client, which must reach this run's
-    # ClickHouse. The check reads the run's `base_url` and `env` alone.
-    if why := await asyncio.to_thread(served_store, cast("ds.Run", run)):
+    # ClickHouse.
+    if why := await asyncio.to_thread(served_store, run.base_url, run.env):
         return why
     try:
         await asyncio.to_thread(
@@ -1211,7 +1269,7 @@ async def preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
     run.held[NAME] = Held(
         int(write_max["value"]),
         dict(kept),
-        float(refresh["value"]) if refresh else 10.0,
+        float(refresh["value"]) if refresh else REFRESH_DEFAULT_S,
     )
     return None
 
@@ -1264,7 +1322,7 @@ async def measure(run: ArmRun, args: argparse.Namespace) -> Row:
     held = run.held.get(NAME)
     if not isinstance(held, Held):
         return ArmResult(withheld="the per-item preflight did not run").row()
-    result = ArmResult()
+    result = held.result
     async with client(run) as http:
         pi = PerItem(run, args, held, result, http)
         try:
@@ -1279,11 +1337,24 @@ async def measure(run: ArmRun, args: argparse.Namespace) -> Row:
     return result.row()
 
 
+def row_so_far(run: ArmRun) -> Row | None:
+    """The row of the arm's measure as far as it went, None when the preflight withheld it:
+    what an entry point keeps when an error of its own, raised through the measure, stops
+    the arm."""
+    held = run.held.get(NAME)
+    return held.result.row() if isinstance(held, Held) else None
+
+
 async def _measure(pi: PerItem) -> None:
     """The base rows, `pi-src` and the people; the outsider's baseline; the probe; the kept
     rows; each phase's rows and reads; and the keeper's reads, with `pi-src`'s listing kept
     fresh throughout."""
-    from bench.documents_scale_remedy import Listing, install_mirror
+    from bench.documents_scale_remedy import (
+        Listing,
+        install_mirror,
+        refresh_listing,
+        with_server_client,
+    )
 
     run, measured = pi.run, pi.result.measured
     await pi.base_rows()
@@ -1301,8 +1372,15 @@ async def _measure(pi: PerItem) -> None:
     measured.update(
         base={"documents": pi.base_docs, "memories": pi.base_memories},
         write_label_max_items=pi.held.write_max,
+        first_rows=pi.first_rows,
     )
-    with Listing(mirror, [cf.Reader(p, (email(p),), 0.0) for p in LISTED]):
+    readers = [cf.Reader(p, (email(p),), 0.0) for p in LISTED]
+    # Written before the first read: `Listing` writes it again in a thread of its own,
+    # which that read would race, and a mirror with no fresh listing admits nobody.
+    await asyncio.to_thread(
+        with_server_client, lambda server: refresh_listing(server, mirror, readers)
+    )
+    with Listing(mirror, readers):
         await pi.sign_in()
         await pi.take_baseline()
         await pi.probe()
@@ -1311,7 +1389,7 @@ async def _measure(pi: PerItem) -> None:
         measured["phases"] = phases
         for share in SHARES:
             step = f"per-item-{round(share * 100)}"
-            rows = await pi.seed(share)
+            rows = await pi.seed(step, share)
             await pi.seeded()
             await pi.never_written()
             got = await pi.phase(step, (ADMITTED, OUTSIDER), ADMITTED)
@@ -1327,10 +1405,8 @@ async def _measure(pi: PerItem) -> None:
             pi.result.miss("per-item-kept: a namespace holds no kept row to read")
         else:
             got = await pi.phase("per-item-kept", (KEEPER,), KEEPER)
-            if not any(got["window"].served[(KEEPER, k)] for k in (*LISTS, *BY_ID)):
-                pi.result.miss("per-item-kept: kept rows not served to their person")
-            measured["keeper"] = got["figures"]
-    measured["first_rows"] = pi.first_rows
+            served = pi.judge_keeper("per-item-kept", got["window"])
+            measured["keeper"] = {**got["figures"], "kept_served": served}
 
 
 def wall_s(args: argparse.Namespace) -> float:

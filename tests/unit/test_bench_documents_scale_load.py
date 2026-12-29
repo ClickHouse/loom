@@ -303,7 +303,7 @@ def test_the_mirror_is_listed_before_the_probe_searches_it(monkeypatch: pytest.M
     async def listed(server: str, mirror: str, readers: list[Any]) -> None:
         wrote.append(("listing", server, mirror, [r.name for r in readers]))
 
-    monkeypatch.setattr(remedy, "served_store", lambda docs: "")
+    monkeypatch.setattr(remedy, "served_store", lambda base_url, env: "")
     monkeypatch.setattr(dsl.cf, "random_corpus", lambda *args: "spec")
     monkeypatch.setattr(dsl.cf, "stage", lambda ch, spec: None)
     monkeypatch.setattr(remedy, "install_mirror", lambda ch, kind, rows, spec: "mirror")
