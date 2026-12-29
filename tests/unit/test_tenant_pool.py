@@ -1062,10 +1062,11 @@ OUTSIDE_RESERVE = {
     "pass judges at once (`_Pass`): one worker pass's own gate",
     ("server/cli/code_backfill.py", "args.concurrency"): "the files one backfill command "
     "embeds at once: one command's own gate",
-    # Taken before an org is verified.
-    ("server/auth/attempts.py", "_sem = (loop,"): "the sign-in checks a process runs at once "
-    "(`auth_attempts_concurrency`): taken before a token is verified, so there is no org "
-    "to count under; its own limits are a key's attempts",
+    # Taken before an org is verified, or held for one check.
+    ("server/auth/attempts.py", "_sem = (loop,"): "the auth checks a process runs at once "
+    "(`auth_attempts_concurrency`): an auth route takes one before a token is verified, so "
+    "there is no org to count under, and a mail limit (`invites._may_mail`) holds one for a "
+    "single check; its own limits are a key's attempts",
     ("server/router/directory.py", "_lookups"): "the directory lookups a router replica runs "
     "at once (LOOKUP_SLOTS): a lookup carries no verified org",
     # Held to a part by an org's own cap.
@@ -1196,8 +1197,10 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     `server/` that OUTSIDE_RESERVE does not name with its reason, and on an entry no such
     line matches; and on a connection beside the Postgres pool that OWN_CONNECTIONS does
     not name with its reason. The finder does not see a semaphore built as a function's
-    plain local and stored or returned afterwards, nor a bound that is not a semaphore (a
-    counter, a lock, a queue, a thread pool)."""
+    plain local and stored or returned afterwards, one built from the class handed
+    uncalled as a factory (`defaultdict(asyncio.Semaphore)`) or called under another
+    name, nor a bound that is not a semaphore (a counter, a lock, a queue, a thread
+    pool)."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
@@ -1269,13 +1272,14 @@ def of_the_loop():
     _pair = (asyncio.get_running_loop(), asyncio.Semaphore(2))  # kept: in a tuple
     _gate = Semaphore(2)  # kept: a name declared global
     slots = loop_semaphore(_registry, 2)  # kept: the loop's registry
+    turn = None
 
     class Turns:
         slot = asyncio.Semaphore(1)  # kept: a class attribute
 
     def later():
-        nonlocal slots
-        slots = asyncio.Semaphore(2)  # kept: a name declared nonlocal
+        nonlocal turn
+        turn = asyncio.Semaphore(2)  # kept: a name declared nonlocal
 
     return slots, Turns, later
 

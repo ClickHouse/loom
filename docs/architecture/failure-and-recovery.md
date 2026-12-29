@@ -1224,7 +1224,8 @@ slot.
 - **What keeps none.** A gate one request, job, pass or command builds for itself; a pool of
   one slot; a pool of which a cap of its own lets an org hold a part (the `knowledge.grep`
   slots, the group reads of `cost.summary`, the blacklist matcher threads), and an org's own
-  turns on those threads; the sign-in check slots and the router's lookups, taken before an
+  turns on those threads; the auth check slots, which an auth route takes before an org is
+  verified and an op's mail limit holds for one check; the router's lookups, taken before an
   org is verified; the process's own heartbeat and proof slots; a turn held for one step by
   work that runs in arrival order (a walk of the code ingest, a step of a live source's
   cards); the set counts of the catalogue, which nothing waits on; and the statement gate of
