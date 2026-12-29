@@ -529,7 +529,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         </div>
         {namespace.kind === "memory" && !namespace.own && policy.promotion !== undefined ? (
           <TeamPromotionEditor
-            key={JSON.stringify(policy)}
+            key={JSON.stringify([org, namespace.namespace, policy.promotion])}
             ns={namespace}
             policy={policy}
             locked={!admin || policyLocked}

@@ -26,14 +26,16 @@ export function TeamPromotionEditor({
   const [prefix, setPrefix] = useState<string>(current?.key_prefix ?? LESSONS[0].key_prefix);
   const [passes, setPasses] = useState(String(current?.min_passes ?? Math.max(2, policy.min_passes)));
   const [people, setPeople] = useState(String(current?.min_contributors ?? 1));
-  const [consent, setConsent] = useState(false);
+  const [confirmedPasses, setConfirmedPasses] = useState<number | null>(null);
   const rule = { key_prefix: prefix, topic, min_passes: Number(passes), min_contributors: Number(people) };
+  const requiredPasses = Math.max(policy.min_passes, rule.min_passes);
+  const consent = confirmedPasses === requiredPasses;
   const valid = validPromotion(rule);
   const hold = promotionHold(ns);
   const modeOff = !ns.curator_mode || ns.curator_mode === "off";
   const choose = LESSONS.find((x) => x.topic === topic && prefix === x.key_prefix);
   const update = (change: () => void) => {
-    setConsent(false);
+    setConfirmedPasses(null);
     change();
   };
   const blocked = locked || !!hold || modeOff;
@@ -151,7 +153,7 @@ export function TeamPromotionEditor({
           <Checkbox
             checked={consent}
             disabled={blocked || !valid}
-            onCheckedChange={(v) => setConsent(v === true)}
+            onCheckedChange={(v) => setConfirmedPasses(v === true ? requiredPasses : null)}
             label="I trust this team’s grading process. Publish matching copies without human verification."
           />
           <div className="flex flex-wrap gap-2">

@@ -278,6 +278,38 @@ describe("NamespaceSettingsDialog proposal policy", () => {
     expect(screen.queryByText(MANUAL_REVIEW)).toBeNull();
   });
 
+  it("keeps a publication draft when a proposal count saves and confirms the effective pass count", async () => {
+    await open({
+      kind: "memory",
+      own: false,
+      curator_mode: "findings",
+      memory_protection: "off",
+      proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0, promotion: null },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Set up publication" }));
+    fireEvent.change(field("Key starts with"), { target: { value: "ops/" } });
+    fireEvent.change(field("Required topic tag"), { target: { value: "outage" } });
+    const consent = () => screen.getByRole("checkbox", { name: /I trust this team/ });
+    await userEvent.click(consent());
+    await type(FAILS, "1");
+    expect(field("Required topic tag")).toHaveValue("outage");
+    expect(consent()).toBeChecked();
+    await type(PASSES, "4");
+    expect(field("Key starts with")).toHaveValue("ops/");
+    expect(screen.getByText(/4 passed runs/)).toBeVisible();
+    const submit = screen.getByRole("button", { name: "Save publication rule" });
+    expect(submit).toBeDisabled();
+    await userEvent.click(consent());
+    await userEvent.click(submit);
+    await settle();
+    expect(registered().at(-1)?.proposal_policy).toMatchObject({
+      max_fails: 1,
+      min_passes: 4,
+      promotion: { key_prefix: "ops/", topic: "outage" },
+    });
+    expect(screen.getByRole("button", { name: "Edit rule" })).toBeVisible();
+  });
+
   it("a refused save shows the server's message and returns to the stored value", async () => {
     await open();
     refusal = "this namespace takes no proposal policy";
