@@ -23,7 +23,7 @@ from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
 
-from core.turns import both_passes, put, turn
+from core.turns import both_passes, in_channel, mention, put, turn
 
 # The turn cases run on the embedded store; the lookup cases need none.
 embedded = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -177,10 +177,10 @@ async def test_a_guest_asker_is_refused(
 async def test_a_mention_in_a_public_channel_is_answered_in_its_thread_for_everyone(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    info = ConversationInfo("public", external=False)
-    done, posts = await refused_in(store, platform, make_runner(), info, kind="mention")
+    in_channel(platform, "public")
+    done = await mention(store, platform, make_runner())
     assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "thread")
-    [answer] = posts
+    [answer] = platform.posts
     assert (answer.payload.entry, answer.target) == ("answer", Target("channel-1", "m1"))
     assert fake_loom.options[-1]["audience"] == "everyone"
 
