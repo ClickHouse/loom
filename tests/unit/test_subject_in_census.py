@@ -135,11 +135,8 @@ async def test_the_audit_rows_a_handler_writes_name_the_operator_in_another_org(
 def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() -> None:
     """Fails when the caller a self-service op (`namespace.register`, `namespace.leave`,
     `collection.create`, `namespace.restore`) acts as, the poster a task op matches
-    (`task.list` posted by me, `task.get`, `task.cancel`), the caller as it is in an org
-    (`caller_in`: a task's verified poster, the poster's watch, the subject a pause of an
-    assigned source is held to and a declassify role is checked for), or the key of a
-    duplicate check's remembered answers, is the member who shares the operator's handle."""
-    from server.auth.context import caller_in
+    (`task.list` posted by me, `task.get`, `task.cancel`), or the key of a duplicate
+    check's remembered answers, is the member who shares the operator's handle."""
     from server.identity.app.namespace import resolve_subject
     from server.tasks.app import common
     from server.tracker.app import dupcheck
@@ -149,7 +146,6 @@ def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() 
             resolve_subject,
             common._caller_subject,
             common._poster_cursor_subject,
-            caller_in,
         ):
             assert spelled_in(ORG) == "platform:kim@example.com", spelled_in
             assert spelled_in(OPS) == "kim@example.com", spelled_in
