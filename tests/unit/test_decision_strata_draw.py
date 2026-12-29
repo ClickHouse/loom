@@ -920,9 +920,13 @@ async def test_a_precision_item_names_the_document_it_was_first_said_in(
         0,
     )
     # A per-item decision, held in the mirror its item is in: a removal there reaches it,
-    # and its review is read there.
+    # and its review is the one read there, which the stored figures do not count.
     assert (drop["item_namespace"], drop["per_item"]) == (MIRROR, 1)
-    assert app.review_refs("policies", drop) == [("policies", "m2"), (MIRROR, "m2")]
+    reviews = app.Reviews("policies", MIRROR, {(MIRROR, "m2"): Review("wrong")})
+    assert (reviews.of(drop), reviews.of(drop, stored=True)) == (
+        Review("wrong"),
+        Review("pending"),
+    )
     assert json.loads(drop["body"]) == {"maker": False, "owner": False, "due": False}
     assert not _items(drawn["rows"], "labelling")
 
@@ -1041,7 +1045,7 @@ async def test_a_decision_moved_from_the_mirror_is_drawn_as_the_namespaces(
     # Its item is the mirror's copy it was first said in; its review is the namespace's.
     assert (item["item_namespace"], item["per_item"], item["memory_id"]) == (MIRROR, 1, "m4")
     reviews = {("policies", "m4"): Review("correct"), (MIRROR, "m4"): Review("pending")}
-    assert app.review_of(reviews, "policies", item) == Review("correct")
+    assert app.Reviews("policies", MIRROR, reviews).of(item) == Review("correct")
 
 
 @pytest.mark.parametrize(
@@ -1074,8 +1078,9 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
     `decision.review`, which finds it in the mirror for a writer of the collection the
     item's list admits and stores the review there. Fails when the review cannot reach the
     drawn decision, is stored anywhere but the mirror, counts in the stored report, or
-    counts in no report's answer to a caller the item's list admits, or in the answer to a
-    caller the list refuses."""
+    counts in no report's answer or progress to a caller the item's list admits; when it
+    counts in the answer or progress of a caller the list refuses; or when that caller's
+    `decision.review` of the decision answers anything but a missing decision."""
     drawn_by_stub = app.decision_sample.mined_candidates
 
     async def mined_candidates(*args: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -1099,6 +1104,14 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
     op = _Op(_World(monkeypatch), monkeypatch)
     op.held.clear()
     op.world.heads[MID] = review_decision(org="acme", namespace=MIRROR, memory_key="decision:drop")
+    inserted: list[dict[str, Any]] = []
+    insert_records = dr.store.insert_records
+
+    async def kept_records(rows: Sequence[dict[str, Any]], **kw: Any) -> None:
+        inserted.extend(dict(r) for r in rows)
+        await insert_records(rows, **kw)
+
+    monkeypatch.setattr(dr.store, "insert_records", kept_records)
 
     async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
         return ("policies", MIRROR) if memory_id == MID else None
@@ -1112,17 +1125,22 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
     review = DecisionReviewInput(
         org="acme", namespace="policies", memory_id=MID, action="confirm", if_match_sha256=SHA
     )
-    try:
-        review_as(BEN)
-        with (
-            request_work.bind(request_work.RequestWork()),
-            per_item_scope.bound(per_item_scope.PerItemScope(Items.ADMITTED, Rows.ADMITTED)),
-        ):
-            out = await dr.handle_decision_review(review)
-    finally:
-        set_current_auth(None)
+
+    async def reviewed() -> Any:
+        try:
+            review_as(BEN)
+            with (
+                request_work.bind(request_work.RequestWork()),
+                per_item_scope.bound(per_item_scope.PerItemScope(Items.ADMITTED, Rows.ADMITTED)),
+            ):
+                return await dr.handle_decision_review(review)
+        finally:
+            set_current_auth(None)
+
+    out = await reviewed()
     assert (out.namespace, out.review_rule, out.changed) == ("policies", "writer", True)
     assert [(r.memory_id, r.action, r.actor) for r in op.world.records] == [(MID, "confirm", BEN)]
+    assert [(r["namespace"], r["memory_id"]) for r in inserted] == [(MIRROR, MID)]
 
     # The report: the review is read where the decision is stored, the mirror.
     async def task_sets(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
@@ -1148,8 +1166,13 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
     refused = await app.report(_input("report"), task)
     assert refused.figures["meeting"].decision_precision.n == 0
     assert (refused.by_source, refused.per_item_counted) == ({}, 0)
+    assert refused.origins["meeting"].precision_reviewed == 0
     stored = [json.loads(r["body"]) for r in drawn["rows"] if r["row_kind"] == "report"]
     assert [body["figures"]["meeting"]["decision_precision"]["n"] for body in stored] == [0, 0]
+    # The refused caller's own review of the decision answers as for an id nobody holds.
+    with pytest.raises(NotFoundError):
+        await reviewed()
+    assert [(r.memory_id, r.action) for r in op.world.records] == [(MID, "confirm")]
 
 
 async def test_the_candidate_read_takes_the_live_mirror_beside_the_namespace() -> None:
@@ -1584,13 +1607,11 @@ async def test_a_decision_moved_from_the_mirror_is_read_and_reviewed_in_the_name
     monkeypatch.setattr(app.store, "progress", progress)
     out = await app.get(_input(), _task_row(rule=_rule(origins=("meeting",))))
     assert out.origins["meeting"].precision_reviewed == 2
+    # Each in the namespace; in the mirror, only the one the mirror stores and whose
+    # item's list admits the caller.
     assert asked == [
-        [
-            ("policies", "id-decision:moved"),
-            (MIRROR, "id-decision:moved"),
-            ("policies", "id-decision:held"),
-            (MIRROR, "id-decision:held"),
-        ]
+        [("policies", "id-decision:moved"), ("policies", "id-decision:held")],
+        [(MIRROR, "id-decision:held")],
     ]
 
 

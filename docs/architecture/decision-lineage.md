@@ -1658,7 +1658,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** A decision moved from the mirror into the namespace keeps its key. A
+- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
   new decision whose key the namespace's other store holds (the mirror for a decision of
   the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
   of its scope's digest, from the extractor and from `decision.record` alike, so the
@@ -1682,12 +1682,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision there is compared as a stored row, never revised blind. A run that cannot
   read the keys stops before it keeps the window's candidates, and writes and retires
   nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
-  other store holds a decision at the plain key. Decisions move only from the mirror
-  into the namespace, with their keys ([path changes](#path-changes)), never into a
-  mirror, and every key in a mirror carries its list origin's digest, so no mirror holds
-  a key of the whole namespace and no wire record is answered a `~s` key. A path that
-  moves decisions into a mirror must not let that answer tell a writer what the mirror
-  holds.
+  other store holds a decision at the plain key. Decisions move both ways with their keys:
+  a widening moves a kept decision from the mirror into the namespace
+  ([path changes](#path-changes)), and a narrowing moves into the mirror, whole, with its
+  memory id, a kept decision whose every version the source's items alone support
+  ([narrowing a source](#narrowing-a-source)). Every other key in a mirror carries its
+  list origin's digest, so a mirror holds a key of the whole namespace only for a decision
+  a narrowing moved there, and a `~s` key in a `decision.record` answer then tells its
+  writer that the mirror holds a decision at the plain key.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
@@ -1918,12 +1920,17 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   widening moved into the collection with its key are filed alike, over HTTP and MCP.
 - **Counts.** No figure counts a per-item decision for a reader of the namespace its
   item's list leaves out, an admin included, except a decision stratum task's counts of
-  its drawn items: each origin's `precision_drawn`, `precision_reviewed`, `claimed` and
-  `short`, and `hidden_items` on a page of its items, reflect the per-item decisions the
-  lists admitted its drawer to, for every admin of the namespace. They state the sample
-  as the drawer's reads served it, as they do for a decision whose record the drawer's
-  label reads and another admin's does not; no key, text or id of such a decision is
-  shown to an admin its list refuses. No read names one it serves in an exposure
+  its drawn items: each origin's `precision_drawn`, `claimed` and `short`, and
+  `hidden_items` on a page of its items, reflect the per-item decisions the lists
+  admitted its drawer to, for every admin of the namespace. They state the sample as the
+  drawer's reads served it, as they do for a decision whose record the drawer's label
+  reads and another admin's does not; no key, text or id of such a decision is shown to
+  an admin its list refuses. Its `precision_reviewed` counts a review as the caller reads
+  it: a review of a decision the mirror stores is read, as private work, only for a
+  caller the list of the item it governs from admits (and, for an item drawn from a
+  per-item copy, that copy's list too), and counts for no one else, as a review of a
+  decision of the namespace whose row an admin's label leaves out counts for no such
+  admin. No read names one it serves in an exposure
   row (`memory.get`, `memory.list`, `decision.precedents`, `search.query`): the call files
   its row of the other keys it served, so `memory.exposure_summary` and a
   `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
