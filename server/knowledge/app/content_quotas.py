@@ -1,0 +1,165 @@
+"""The quotas a content namespace's writer checks in its batch
+(docs/architecture/content-shards.md#quotas). Postgres mode only: ClickHouse-only and Loom
+Lite never import this module.
+
+An org's content namespaces are held to its documents limit (`org_quota`, its own or
+`org_default_max_documents`), to `content_org_max_bytes` stored and to
+`content_org_max_written_bytes_per_hour` written in a UTC hour, checked against its usage
+as this process last read it plus what this process's batches admitted since: its live
+documents, the running count of its namespaces plus what `loom.org_usage_counts` counts of
+its other namespaces; its stored bytes at each shard's newest metered hour; and the bytes
+its writers wrote in the current hour. A process reads an org's usage once every
+`content_quota_read_seconds`, in a task of its own that the writer's bucket start waits for
+and a batch only starts, so no batch sends a statement for it, and an org can pass a limit
+by what other processes write in that time. A read that fails is tried again after
+`content_quota_retry_seconds`, twice that after the next failure, up to the read interval.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+
+from server.core import background, content_directory, org_quota
+from server.core.ttl_cache import TtlCache
+from server.knowledge.domain import content_metering as cm
+from server.knowledge.domain.content_batch import Entry, Op, Refusal, StoredHead
+from server.knowledge.store import content_metering as store
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class _Org:
+    """This process's view of an org's usage: as last read plus what its batches admitted
+    since, None until a read lands; the UTC hour whose bytes its `written_bytes` counts;
+    when (monotonic) the next read is due; the wait after the last failed read, 0 after one
+    that landed; and the read running."""
+
+    usage: cm.Usage | None = None
+    hour: datetime | None = None
+    due: float = 0.0
+    backoff: float = 0.0
+    reading: asyncio.Task[None] | None = None
+
+
+_orgs: TtlCache[str, _Org] = TtlCache(
+    math.inf,
+    name="knowledge.content_quota_usage",
+    # not a setting: a guard on process memory; an org dropped from it is only read again
+    maxsize=10_000,
+)
+
+
+def _of(org: str) -> _Org:
+    found = _orgs.get(org)
+    if found is None:
+        found = _Org()
+        _orgs.put(org, found)
+    return found
+
+
+async def read(org: str, hour: datetime) -> cm.Usage:
+    """`org`'s usage, read now, with the bytes it wrote in `hour`: one statement on each
+    shard that holds its content namespaces, all at once, and its count of documents in
+    other namespaces."""
+    org_id, places = await content_directory.org_places(org)
+
+    async def on_shard(shard: int, ns_ids: list[int]) -> dict[int, tuple[int, int, int]]:
+        client = await content_directory.writer_client(shard)
+        return await store.usage(client, org_id or 0, ns_ids, hour)
+
+    # An org with no content namespace has no id and no shard.
+    found = await asyncio.gather(*(on_shard(s, n) for s, n in places.items())) if org_id else []
+    rows = [r for usage in found for r in usage.values()]
+    elsewhere = await org_quota.counted_usage(org, org_quota.DOCUMENTS)
+    return cm.Usage(
+        sum(docs for docs, _, _ in rows) + (elsewhere or 0),
+        sum(size for _, size, _ in rows),
+        sum(wrote for _, _, wrote in rows),
+    )
+
+
+async def _refresh(org: str, state: _Org) -> None:
+    hour = store.this_hour()
+    try:
+        usage = await read(org, hour)
+    except Exception as e:  # noqa: BLE001 — a failed read leaves the last one; the next waits
+        state.backoff = (
+            min(2 * state.backoff, settings.content_quota_read_seconds)
+            if state.backoff
+            else settings.content_quota_retry_seconds
+        )
+        state.due = time.monotonic() + state.backoff
+        log.warning("content quotas: usage of an org unread: %s: %s", type(e).__name__, e)
+        return
+    state.usage, state.hour, state.backoff = usage, hour, 0.0
+    state.due = time.monotonic() + settings.content_quota_read_seconds
+
+
+def _refreshing(org: str, state: _Org) -> asyncio.Task[None]:
+    """The read of `org`'s usage that runs, started when none does."""
+    if state.reading is None or state.reading.done():
+        # A task of the process's own: the read belongs to no batch.
+        state.reading = background.detached_task(_refresh(org, state), name=f"content-quotas:{org}")
+    return state.reading
+
+
+async def prime(org: str) -> None:
+    """Read `org`'s usage when its next read is due: what a writer's bucket start waits for.
+    A read that fails is logged, and the org's batches check what was read before, or
+    nothing, until a later read lands."""
+    state = _of(org)
+    if time.monotonic() >= state.due:
+        # Shielded: a start that gives up leaves the read to the batches after it.
+        await asyncio.shield(_refreshing(org, state))
+
+
+def limits(org: str) -> cm.Limits:
+    return cm.Limits(
+        documents=org_quota.limit(org, org_quota.DOCUMENTS),
+        stored_bytes=settings.content_org_max_bytes,
+        written_bytes_per_hour=settings.content_org_max_written_bytes_per_hour,
+    )
+
+
+def refused(
+    org: str,
+    entries: Sequence[Entry],
+    refusals: Sequence[Refusal | None],
+    docs: Mapping[bytes, Sequence[StoredHead]],
+) -> dict[int, Refusal]:
+    """The refusal of each of `entries` that the org's quotas refuse, by index
+    (`content_metering.past_quota`), of those `refusals` leaves admitted; erasure steps
+    never. Checked against the usage this process last read plus what its batches admitted
+    since, which the admitted entries are added to. The org's next read starts here when it
+    is due, with no wait: nothing is refused while the org was never read."""
+    state = _of(org)
+    if time.monotonic() >= state.due:
+        _refreshing(org, state)
+    if state.usage is None:
+        return {}
+    adds = [
+        None
+        if r is not None or e.op is Op.ERASE
+        else (cm.entry_documents(e, docs.get(e.doc_key, [])), cm.entry_bytes(e))
+        for e, r in zip(entries, refusals, strict=True)
+    ]
+    hour = store.this_hour()
+    usage = state.usage if state.hour == hour else replace(state.usage, written_bytes=0)
+    found, state.usage = cm.past_quota(usage, limits(org), adds)
+    state.hour = hour
+    return found
+
+
+def seed(org: str, usage: cm.Usage) -> None:
+    """Test hook: `usage` as this process's read of `org`, made now."""
+    state = _of(org)
+    state.usage, state.hour = usage, store.this_hour()
+    state.due = time.monotonic() + settings.content_quota_read_seconds

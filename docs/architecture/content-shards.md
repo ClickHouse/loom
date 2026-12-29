@@ -775,6 +775,30 @@ deadline. A path marks after the last attempt of the write it covers, so no reco
 read before that attempt landed clears its mark. The pass holds no lease of its own and runs
 no mutation.
 
+The pass also keeps two `metering` counts ([metering](#metering)) exact. A marked
+namespace's live documents (its versions whose newest head is `live`) are read beside their
+running `documents` count with the first step of its walk in the pass, and that step's check
+decides the count as it decides the step's corrections: with no head written since the
+settle time before the step's first read, the pass inserts the difference as a correcting
+row; a held step holds the count too, and the next step read after its check reads it
+again. The mark is cleared only once a count is decided.
+
+Each `recount` mark comes with a mark of pass `unembedded` for the namespace's count of
+chunks without a vector, which a batch that ends a live version writes too. Once every
+walk's checks, and the marks they clear, are in, the pass reads the count of each namespace
+so marked that is `active`, of an org that takes work and changing no model, under its
+serving model, and while the count is not 0 and no chunk of the namespace is queued under
+the model, its live chunks without a vector beside it. A namespace is read only while the
+pass has the settle wait left, and one whose read fails leaves the others read. The
+difference goes in under the same check after the settle wait, and the mark is cleared
+once the count is right or corrected. A namespace with a chunk queued under the model keeps
+its mark for a later pass: a drain batch may be landing its vectors. So a chunk outside its
+org's cap whose version ended stops counting within a day of its queue draining, and a
+count that never reaches 0 is read again only after a write that can leave it off. The
+count corrections' tokens name the namespace, the measure, the read and the difference, and
+are sent under a fresh workers lease as the term corrections are. A pass reports the rows it
+inserted (`counted`) and the counts it held (`held_counts`).
+
 ## Vectors of record
 
 A content namespace embeds with `content_embedding_model`, read only under the Postgres
@@ -2020,13 +2044,101 @@ the writer dropped or whose version ended before it was sent. A switch's exact r
 both models' counts to what it found ([a change of model](#a-change-of-model)), and a
 [restore](#restore) moves each model's count of every namespace it brings back to an exact
 read; the counts are approximate otherwise, and a chunk outside the cap whose version ended
-keeps its count until a recount.
+keeps its count until the daily recount corrects it
+([the daily recount](#the-daily-recount)).
 
 A search reads the serving model's count in its slices' plan statement, which the process
 keeps with the slice's statistics (`vector_codes.slice_stats`), and names the namespaces
 that count chunks in its `coverage`: the knowledge leg's `partial` entry, reason
 `unembedded`, with those namespaces, some of whose chunks only their words find. The search
 reads no `embed_queue` row and adds nothing to its candidate statement.
+
+## Metering
+
+Each content shard's `metering` rows hold its namespaces' usage, per namespace and UTC
+hour, as ids and numbers: a SummingMergeTree sums each `(org_id, ns_id, hour, metric)`.
+ClickHouse-only and Loom Lite have no content shard and keep their own counts and measures.
+
+| Measure                     | Kind          | Written by                                                              |
+| --------------------------- | ------------- | ----------------------------------------------------------------------- |
+| `documents`                 | running count | each writer batch, corrected by [the daily recount](#the-daily-recount) |
+| `written_bytes`             | per hour      | each writer batch: the text bytes of its new versions                   |
+| `stored_bytes`              | level         | the metering worker, once an hour: its bytes in every table             |
+| `search_cpu_us`             | per hour      | the metering worker, from the search service's query log                |
+| `unembedded_chunks:<model>` | running count | writer batches and the drain ([unembedded chunks](#unembedded-chunks))  |
+| `embedding_tokens:<model>`  | per hour      | the drain ([fair shares and budgets](#fair-shares-and-budgets))         |
+| `recall_*:<model>`          | per hour      | the recall check ([the recall check](#the-recall-check))                |
+
+A running count is a signed delta under one fixed hour, as the count of
+[unembedded chunks](#unembedded-chunks) is, so a read of it is a read by key. A writer batch
+inserts its namespace's `documents` delta with its other rows, before its heads and under
+the batch's deduplication token: +1 for a new document or a restore, -1 for a deletion, a
+take-back or an erasure of a live version, 0 for a new version or a metadata change. A
+batch retried past the table's deduplication window, or one whose outcome is unknown, marks
+its namespace for the recount, which brings the count back to the namespace's live heads.
+
+The `content_metering` worker runs under the Postgres authority every
+`content_metering_interval_seconds` (`server/knowledge/app/content_metering.py`), on each
+shard's writer service. For each full hour of the search service's query log once it is
+`content_metering_log_lag_seconds` old, it writes the ClickHouse CPU of the selects that
+read the shard's database, the candidate statements' vector legs included, to the org of
+their quota key, which carries `<org>:<subject>`. A content statement's query tag names the
+namespaces it reads after the operation and the request id (`ns=<id>,<id>`,
+`ch.namespaces_tag`); a statement over several is split over them in proportion to their
+chunks on the shard (their `segments` rows), and one that names none of the org's
+namespaces there, such as one run under the private-work rule, whose tag is empty, is split
+so over every one of them. While the chunks cannot be read the split is even. A writer's
+batch sends no quota key, so a shard whose search service is its writer's meters none of
+the writer's statements as a caller's. A first pass reads the last
+`content_metering_backfill_hours` hours of the log, and a pass at most that many.
+
+Then, once an hour, it reads every table of the shard that holds namespaces' rows (a
+MergeTree table with `org_id` and `ns_id` columns), `vectors`, `vector_codes`,
+`vector_centres` and `access_principal_groups` among them, and writes each namespace's bytes
+on disk, summed over them, as the hour's level: each active part's `bytes_on_disk` times
+the share of its rows that are the namespace's, as the usage reads apportion a part. Each
+table's read runs at most `content_metering_scan_seconds`. An hour whose read fails is not
+metered and is tried again the next hour. Either measure is metered whatever the other
+does.
+
+Each hour's rows of a measure go out in one insert with the worker's own marker row of that
+hour (`org_id` and `ns_id` 0, metric `metered:<measure>`), under a token of the shard,
+measure and hour, so a pass reads which hours are metered and writes none twice, and a
+runner past its workers lease writes nothing. A search sends no `metering` insert. A
+namespace that is `dropping` or `dropped`, or whose org takes no work, is not metered.
+
+## Quotas
+
+A content namespace's writer checks its org's quotas in each batch, before any insert
+(`server/knowledge/app/content_quotas.py`, [the batch](content-writers.md#the-batch)): the
+documents limit of [org quotas](org-quotas.md) (the org's own, else
+`org_default_max_documents`), `content_org_max_bytes` stored and
+`content_org_max_written_bytes_per_hour` written in a UTC hour. An entry that would take the
+org past one of them is refused `QUOTA_EXCEEDED` with the unit it passes (`documents`,
+`stored_bytes` or `written_bytes_per_hour`) and nothing of it is written; one that adds no
+document and no bytes (a deletion, a metadata change, a new version past the documents limit
+alone) is admitted whatever the org holds, and an erasure step never counts.
+
+The check reads the org's usage as this process last read it, plus what its batches
+admitted since: its live documents, the running count of its content namespaces plus the
+count `loom.org_usage_counts` keeps of its other namespaces; its stored bytes at each
+shard's newest metered hour; and the bytes it wrote in the current UTC hour, from 0 once the
+hour turns. A deletion admitted gives its document back. Content namespaces write no
+`loom.org_usage_counts` row. A process reads an org's usage, one statement on each shard
+that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
+bucket's start waits for the read, and a batch that finds it due starts the next one and
+checks the last, so a batch sends no statement for it and keeps its two Postgres
+statements, the key read and the lease re-check. An org can pass a limit by what other
+processes write in that time. Until a first read lands, as when the shards do not answer, a process checks nothing.
+A failed read is logged and tried again after `content_quota_retry_seconds`, twice that
+after each further failure, up to the read interval.
+
+These quotas replace `knowledge_source_max_documents` in content namespaces: a source there
+holds any number of documents, since its sync reads its stored copies by key. A Notion
+workspace source still records at most that many page ids in its sync state, and a Slack
+source keeps at most that many of the bot threads it left out. The per-document
+`knowledge_ingest_max_chunks` stays. The knowledge writes' early document checks and the
+usage reads keep reading `loom.org_usage_counts` until content namespaces serve writes.
 
 ## Change feeds
 

@@ -1136,6 +1136,17 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_content_recount_behind_interval_seconds",
         max_pass_setting="knowledge_content_recount_pass_seconds",
     ),
+    # Meters each content shard per namespace (Postgres authority: content shards): its
+    # stored bytes once an hour, and the search CPU of each full hour of its search
+    # service's query log once it has flushed. A pass with nothing due reads one row a
+    # shard.
+    _Worker(
+        "content_metering",
+        "server.knowledge.workers.content_metering",
+        None,
+        "content_metering_interval_seconds",
+        runs_under="postgres",
+    ),
     # Copies the term counts content shards changed, an hour at a time, into the cell's
     # term statistics, which the lexical leg plans from (Postgres authority: content
     # shards). A pass that runs out of time with hours left is followed by the next after
@@ -1815,6 +1826,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "content_recount": _picks(
         "server.knowledge.app.content_recount.recount",
         "server.knowledge.app.content_recount._marked",
+    ),
+    "content_metering": _picks(
+        "server.knowledge.app.content_metering.meter",
+        "server.knowledge.app.content_metering._namespaces",
     ),
     "content_term_stats": _picks(
         "server.knowledge.app.content_term_stats.refresh",

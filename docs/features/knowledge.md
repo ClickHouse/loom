@@ -5296,7 +5296,9 @@ periodic one, or `sync_now` with `full`). The count is of the new files the turn
 try, so it includes any that might never be written (a format no extractor reads), and
 only a turn that lists them notes it, so a clean status between full listings does not
 mean every file is in. The turn reads the stored copies in pages by address, so a source
-over the bound (a lowered setting) still compares every file and retires as usual.
+over the bound (a lowered setting) still compares every file and retires as usual. A source
+in a content namespace has no such bound: its org's quotas hold it
+([content shards](../architecture/content-shards.md#quotas)).
 
 Trouble with one file is that file's:
 
