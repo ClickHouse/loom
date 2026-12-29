@@ -860,9 +860,7 @@ async def update_card(
         )
         applied: list[Applied] = []
         if ctx.mail is not None:
-            # A mailbox added to what an acknowledgement covered stores the source due,
-            # before the card names it: withheld until a person renews the
-            # acknowledgement once every live process keeps acknowledgements.
+            # Before the card write: `stamp_mailboxes` says why.
             applied = await collection_wide_ack.stamp_mailboxes(
                 live, ctx.mail.before, ctx.mail.after
             )
