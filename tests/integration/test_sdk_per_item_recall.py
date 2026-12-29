@@ -450,8 +450,8 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
                 whole = await tool(copy.owner, "loom_fetch", read, profile)
                 assert whole["found"] and whole["complete"] is True, whole
                 assert copy.secret in whole["content"]
-                # The copy is served for the setting the read leaves out, which the tool
-                # reads: sent `false`, the same read finds no document.
+                # `loom_fetch` reads `include_per_item`, which its listing leaves out: sent
+                # `false`, the same read finds no document.
                 at_false = {**read, "include_per_item": False}
                 closed = await tool(copy.owner, "loom_fetch", at_false, profile)
                 assert closed["found"] is False, (profile, closed)

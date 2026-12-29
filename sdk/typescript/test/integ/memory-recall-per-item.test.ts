@@ -62,8 +62,9 @@ const RECALLS: Recall[] = [
     },
   },
   {
-    // It reads one user's memories, and a memory it returns names no key. Its text is the hit's
-    // excerpt, which ends with the row's key as ` (#key)`: a row is matched on that suffix alone.
+    // It reads one user's memories. A memory has an `id`, which holds its key, only for a fact or
+    // anchor hit that names its writer. The text of each memory made from a memory hit is that
+    // hit's excerpt, which ends with the row's key as ` (#key)`: a row is matched on that suffix.
     name: "Google ADK's memory service",
     reaches: (row, w) => row.user_id === w.user,
     keys: async (agent, query, w) => {
