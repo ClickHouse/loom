@@ -54,7 +54,7 @@ def modules(graph: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
             path: dict(
                 indexed_commit=SHA,
                 blob_sha=blob_sha(texts[path].encode()),
-                loc=texts[path].count("\n"),
+                loc=texts[path].count("\n") + 1,
                 chunk_count=1,
                 index_error="",
                 lang="python",
@@ -189,3 +189,9 @@ async def test_exact_verdicts_do_not_pay_for_a_location(
 ) -> None:
     assert not await _site(graph, "code.verify")
     graph.edges_for_symbols.assert_not_awaited()
+
+
+async def test_module_ending_without_a_newline(graph: Any, modules: dict[str, str]) -> None:
+    modules[_OWNER] = _OWNER_TEXT.rstrip("\\n")
+    modules[_ITEM] = _ITEM_TEXT.rstrip("\\n")
+    assert await _site(graph) == dict(path=_ITEM, line=3, import_line=2, head=SHA)

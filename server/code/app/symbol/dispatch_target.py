@@ -36,11 +36,8 @@ async def _source(read: _Read, git_dir: str, path: str, file: Row) -> bytes:
         git_dir, path, file["indexed_commit"], file["blob_sha"], max_bytes=_MAX_BYTES
     )
     read.blob_bytes_left -= spent
-    if (
-        not raw
-        or len(raw) > _MAX_BYTES
-        or raw.count(b"\n") + int(not raw.endswith(b"\n")) != file["loc"]
-    ):
+    # Ingest counts the line after a final LF, including an empty one.
+    if not raw or len(raw) > _MAX_BYTES or raw.count(b"\n") + 1 != file["loc"]:
         return b""
     return raw
 
