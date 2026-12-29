@@ -345,6 +345,9 @@ contains a `path`, up to three function or method `names` and up to three
 one-based `lines`. The names and lines are independent hints for that file.
 Check the definition and its callers before drawing a conclusion. The
 method verifies the file contents and the opening shown in the preview.
+Names require a matching declaration and line range in the source.
+Python uses its standard parser. Go, Java, JavaScript, Rust and TypeScript
+use the optional parser grammars in the `scip` extra.
 An empty result leaves the original preview available.
 
 For a Python decorator, the comparison can show a default option and

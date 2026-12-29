@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
 from math import log1p
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_behaviors, file_field_comparison, file_stage_links
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
 from loom.file_candidate_lines import _verified
@@ -65,13 +68,21 @@ def _question(query: str, sources: SourceCatalog) -> _Question | None:
     before, after = query[:-1].split("?")
     context, _, first = before.rpartition(". ")
     first, second = first.strip(), after.strip()
-    if not context or any(
-        not passages._ASK.match(part)
-        or len(part.split()) < 3
-        or passages._DIRECTIVE.search(part)
-        or passages._SCOPE.search(part)
-        or passages._DIFFERENT_REQUEST.search(part)
-        for part in (first, second)
+    # A negative observation can report a symptom. Leave imperatives
+    # such as "don't" and "do not" intact for the scope check.
+    report = re.sub(r"\b(does|did)n['’]t\b", r"\1", context, flags=re.I)
+    if (
+        not context
+        or re.search(r"[.;!](?=\s|$)", context)
+        or not passages._observed(report)
+        or any(
+            not passages._ASK.match(part)
+            or len(part.split()) < 3
+            or passages._DIRECTIVE.search(part)
+            or passages._SCOPE.search(part)
+            or passages._DIFFERENT_REQUEST.search(part)
+            for part in (first, second)
+        )
     ):
         return None
     observed, left, right = map(_words, (context, first, second))
@@ -133,8 +144,52 @@ class _Function(NamedTuple):
     words: set[str]
 
 
+def _declarations(path: str, text: str) -> set[tuple[str, int, int]]:
+    """An opening checks the file, but cannot distinguish a method from a parameter."""
+    extension = PurePosixPath(path).suffix
+    if extension == ".py":
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, OverflowError, RecursionError):
+            return set()
+        return {
+            (fn.name, fn.lineno, fn.end_lineno)
+            for fn in ast.walk(tree)
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.end_lineno
+        }
+    if extension == ".js":
+        root = file_field_comparison._parse(text, go=False)
+    else:
+        parser = (
+            file_stage_links._parser() if extension == ".rs" else file_behaviors._parser(extension)
+        )
+        if not parser:
+            return set()
+        try:
+            root = parser.parse(text.encode()).root_node
+        except (ValueError, OverflowError):
+            return set()
+    if not root or root.has_error:
+        return set()
+    result: set[tuple[str, int, int]] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type in file_behaviors._METHODS or node.type == "function_item":
+            name = node.child_by_field_name("name")
+            if name and name.text and node.child_by_field_name("body"):
+                result.add((name.text.decode(), node.start_point.row + 1, node.end_point.row + 1))
+        else:
+            pending.extend(node.named_children)
+    return result
+
+
 def _rank(
-    rows: Iterable[_Declaration], lines: list[str], hits: list[_Line], question: _Question
+    rows: Iterable[_Declaration],
+    lines: list[str],
+    hits: list[_Line],
+    question: _Question,
+    declarations: set[tuple[str, int, int]],
 ) -> list[_Function]:
     numbers = [hit.number for hit in hits]
     functions = []
@@ -146,10 +201,11 @@ def _rank(
             or not (1 <= row.start <= row.end <= len(lines))
             or not _NAME.fullmatch(row.name)
             or _TEST.match(row.name)
+            or (row.name, row.start, row.end) not in declarations
         ):
             continue
         start, end = row.start, row.end
-        lo, hi = bisect_left(numbers, start - 2), bisect_right(numbers, end)
+        lo, hi = bisect_left(numbers, start), bisect_right(numbers, end)
         if lo == hi:
             continue
         budget -= hi - lo
@@ -157,17 +213,11 @@ def _rank(
             return []
         if start > 1 and lines[start - 2][: terms._MAX_LINE].strip() == "#[test]":
             continue
-        # Show only a name present at the supplied declaration.
-        if not any(
-            re.search(r"(?<![\w$])" + re.escape(row.name) + r"(?![\w$])", s[:2048])
-            for s in lines[start - 1 : min(end, start + 2)]
-        ):
-            continue
         matched: set[str] = set()
         code: set[str] = set()
         for hit in hits[lo:hi]:
             matched.update(hit.words)
-            if not hit.comment and hit.number >= start:
+            if not hit.comment:
                 code.update(hit.words)
         name = _words(row.name).intersection(question.weights)
         weight = 0.4 * question.score(matched) + 0.6 * question.score(code) + question.score(name)
@@ -241,7 +291,9 @@ def suggest(
             for r in group
             if r.path == path and r not in sources.catalog._contracts
         )
-        functions = _rank(rows, lines, hits, question)
+        functions = (
+            _rank(rows, lines, hits, question, _declarations(path, checked[path])) if hits else []
+        )
         lead = max(functions, key=lambda f: f.weight, default=None)
         result.append(
             PreviewEvidence(path, _names(functions, question), _lines(hits, question, lead))

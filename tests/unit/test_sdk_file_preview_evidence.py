@@ -8,8 +8,11 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from loom import file_behaviors
+from loom import file_preview_evidence as evidence
 from loom.file_selection import PreviewEvidence
 
+from tests.unit.test_sdk_file_handoffs import _catalog as _calls
 from tests.unit.test_sdk_file_linked_preview import (
     _FILES,
     _HEAD,
@@ -111,6 +114,11 @@ async def test_evidence_requires_the_original_request_and_every_source() -> None
     "question",
     [
         "Where is the value checked? Which operation returns zero?",
+        "Do not return names. " + _QUERY,
+        "Search in billing. " + _QUERY,
+        "Don't return method names. " + _QUERY,
+        _QUERY.replace("A parcel amount turned negative.", "Don't return any names."),
+        _QUERY.replace("A parcel amount turned negative.", "Search in billing records."),
         _QUERY.replace("checked?", "checked and"),
         _QUERY.replace("zero?", "zero? Why?"),
         _QUERY.replace("zero?", "zero"),
@@ -179,3 +187,59 @@ async def test_many_overlapping_declarations_cannot_multiply_the_work() -> None:
     other = replace(index, catalog=replace(index.catalog, _owners=owners))
     choice = await _choice(_QUERY)
     assert not choice.preview_evidence(_QUERY, sources=other, texts=_FILES, expected_commit=_HEAD)
+
+
+async def test_an_unrelated_routine_cannot_inherit_a_previous_match() -> None:
+    files = _FILES | {_TARGET: _FILES[_TARGET] + "\ndef unrelated(): return 1\n"}
+    catalog = replace(_calls(files), org="org", namespace="code-a").with_sources(
+        files, expected_commit=_HEAD
+    )
+    assert catalog
+    choice = await _choice(_QUERY)
+    hints = choice.preview_evidence(_QUERY, sources=catalog, texts=files, expected_commit=_HEAD)
+    assert hints[1].names == ("tariff",)
+
+
+async def test_a_parameter_or_local_variable_cannot_substitute_for_a_declared_name() -> None:
+    other = _FILES | {
+        _ORIGIN: _FILES[_ORIGIN].replace("submit", "charge"),
+        _TARGET: _FILES[_TARGET].replace("tariff", "amount"),
+    }
+    catalog = replace(_calls(other), org="org", namespace="code-a").with_sources(
+        _FILES, expected_commit=_HEAD
+    )
+    assert catalog
+    choice = await _choice(_QUERY)
+    assert not choice.preview_evidence(_QUERY, sources=catalog, texts=_FILES, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("ext", "module", "declaration"),
+    [
+        ("rs", "rust", "pub fn credit(amount: i32) -> i32 { amount }"),
+        ("go", "go", "package accounts\nfunc credit(amount int) int { return amount }"),
+        ("ts", "typescript", "export function credit(amount:number) { return amount; }"),
+        ("js", "javascript", "export function credit(amount) { return amount; }"),
+        ("java", "java", "class Ledger { int credit(int amount) { return amount; } }"),
+    ],
+)
+async def test_only_names_with_a_matching_parser_span_count(
+    ext: str, module: str, declaration: str
+) -> None:
+    pytest.importorskip("tree_sitter_" + module)
+    line = 1 + declaration.count("\n")
+    assert evidence._declarations("ledger." + ext, declaration) == {("credit", line, line)}
+
+
+async def test_missing_or_invalid_syntax_offers_no_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda ext: None)
+    assert not evidence._declarations("ledger.ts", "function credit() {}")
+    assert not evidence._declarations("ledger.py", "def credit(")
+
+
+@pytest.mark.parametrize("negative", ["didn't", "doesn’t"])
+async def test_a_negative_observation_can_still_describe_a_symptom(negative: str) -> None:
+    query = _QUERY.replace("turned negative", f"{negative} change")
+    choice = await _choice(query)
+    hints = choice.preview_evidence(query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD)
+    assert hints[1].names == ("tariff",)
