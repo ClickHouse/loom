@@ -49,6 +49,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import (
+    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -578,6 +579,35 @@ async def hand_back(org: str, namespace: str, bucket: int) -> None:
         await leases.release_writer_row(lease)
 
 
+@contextlib.asynccontextmanager
+async def operation_leases(
+    org: str, namespace: str, buckets: int
+) -> AsyncIterator[list[leases.RowLease]]:
+    """The leases of `namespace`'s first `buckets` buckets, all taken at once for an
+    operation (`take_for_operation`), so it waits for its slowest take alone, and handed
+    back when the block ends. Every take ends before any failure is raised, so each lease
+    taken is handed back."""
+    taken: list[int] = []
+
+    async def take_one(bucket: int) -> leases.RowLease:
+        lease = await take_for_operation(org, namespace, bucket)
+        taken.append(bucket)
+        return lease
+
+    try:
+        found = await asyncio.gather(*map(take_one, range(buckets)), return_exceptions=True)
+        _raise_first(found)
+        yield [f for f in found if isinstance(f, leases.RowLease)]
+    finally:
+        for bucket in taken:
+            try:
+                await hand_back(org, namespace, bucket)
+            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+                log.warning(
+                    "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
+                )
+
+
 async def change_buckets(org: str, namespace: str, count: int) -> content_directory.Entry:
     """Change `namespace`'s writer-bucket count to `count`. Every writer lease of the
     namespace is handed to this operation (`take_for_operation`), all at once, so the
@@ -589,12 +619,6 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
     namespace cannot take."""
     entry = await content_directory.read_for_write(org, namespace)
     content_directory.bucket_change(entry, count)
-    taken: list[int] = []
-
-    async def take_one(bucket: int) -> leases.RowLease:
-        lease = await take_for_operation(org, namespace, bucket)
-        taken.append(bucket)
-        return lease
 
     async def close(bucket: int, lease: leases.RowLease) -> None:
         stopped = Bucket(entry, bucket, lease)
@@ -605,23 +629,13 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
             # close's too.
             await _sends_over(stopped)
 
-    buckets = range(entry.writer_buckets)
-    try:
-        found = await asyncio.gather(*map(take_one, buckets), return_exceptions=True)
-        _raise_first(found)
-        held = [f for f in found if isinstance(f, leases.RowLease)]
+    async with operation_leases(org, namespace, entry.writer_buckets) as held:
         # Every close ends before a lease is handed back, a failed one's included.
-        _raise_first(await asyncio.gather(*map(close, buckets, held), return_exceptions=True))
+        closes = map(close, range(entry.writer_buckets), held)
+        _raise_first(await asyncio.gather(*closes, return_exceptions=True))
         async with content_directory.writing() as w:
-            return await content_directory.set_writer_buckets(w, entry, count)
-    finally:
-        for bucket in taken:
-            try:
-                await hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning(
-                    "content writer bucket change: hand-back failed: %s: %s", type(e).__name__, e
-                )
+            changed = await content_directory.set_writer_buckets(w, entry, count)
+    return changed
 
 
 def _raise_first(answers: Iterable[object]) -> None:

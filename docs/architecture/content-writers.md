@@ -184,17 +184,17 @@ bug leaves.
 1. **Heads.** One statement reads the newest head of every version of the batch's
    documents, and of each document an entry carries columns from (`built_from`), on its
    shard. An entry is refused `DocumentErased` when its own revision or content hash, the
-   version it read or a `built_from` version has an `erased` head; `HeadMoved` when the
-   document's head is past the one it read (`over`), or another entry of the batch writes
-   the same document first; and `conflict` when its `expected_revision` is not the live
-   revision. An erasure step is refused only for a version with no head. Every other entry
-   that acts on a stored version is refused for one whose newest head is `withdrawn` or
-   `taken_back`, as for a version with no head, and refused `HeadMoved` unless the head it
-   read is of that version: a row of another version would sort above the head and replace
-   it. A document's head is the newest row of its newest version, as readers take it, so an
-   erasure step's row of an older version leaves it in place; a write built on an `erased`
-   head read the document after its erasure, and is refused only for its own revision or
-   hash.
+   version it acts on, the version it read or a `built_from` version has an `erased` head;
+   `HeadMoved` when the document's head is past the one it read (`over`), or another entry
+   of the batch writes the same document first; and `conflict` when its
+   `expected_revision` is not the live revision. An erasure step is refused only for a
+   version with no head. Every other entry that acts on a stored version is refused for
+   one whose newest head is `withdrawn` or `taken_back`, as for a version with no head, and
+   refused `HeadMoved` unless the head it read is of that version: a row of another version
+   would sort above the head and replace it. A document's head is the newest row of its
+   newest version, as readers take it, so an erasure step's row of an older version leaves
+   it in place; a write built on an `erased` head read the document after its erasure, and
+   is refused only for its own revision or hash.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
    version, the keys of the stored versions the batch opens and the namespace's active
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their

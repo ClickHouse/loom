@@ -1484,9 +1484,10 @@ cell.
 `content_shards.erase_by_user`, a user erasure's step after `pg_knowledge.delete`, reads on
 each shard, `content_erasure_page_versions` at a time, the versions of the org's namespaces
 whose newest head row is the user's, or names one of the user's spellings in
-`published_by`, `protected_by` or `hidden_visible_by`
-(`server/knowledge/store/shard_erasure.py`). Each namespace's writer then runs, ahead of
-its queued batches:
+`published_by`, `protected_by` or `hidden_visible_by`, each compared as a principal,
+without its `human:`, `human:user:` or `process:` kind and lower-cased, as
+`document_people.scrub` compares it (`server/knowledge/store/shard_erasure.py`). Each
+namespace's writer then runs, ahead of its queued batches:
 
 - for each of the user's versions, an `erased` head. From its commit the head check refuses
   every row of the version. It keeps the version's keys, address, revision and content
@@ -1495,9 +1496,9 @@ its queued batches:
   tag, link, identity or person, and group 0 for its access group
   (`content_batch.ERASED_COLUMNS`). An erasure of a version older than the document's head
   leaves the head in place.
-- for each other writer's version that names the user, a head row of the same version, in
-  the same state, with each such column `<erased>` (a scrub), as `document_people.scrub`
-  rewrites a document's people in the cell.
+- for each other writer's version that names the user, a `withdrawn` one included, a head
+  row of the same version, in the same state, with each such column `<erased>` (a scrub),
+  as `document_people.scrub` rewrites a document's people in the cell.
 
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
 completes leaves none to find. A writer's refusal fails the step, which runs again. The
@@ -1510,27 +1511,31 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
 1. It takes every writer lease of the namespace, handed over by a live holder or taken once
    it expired ([a change of bucket count](content-writers.md#a-change-of-bucket-count) takes
    them the same way); a write meanwhile answers `writer_starting`.
-2. Under the namespace's directory row claim, the lock a hold placement writes under, one
-   Postgres transaction reads the namespace's active holds and sets its `key_step`
+2. Under the directory row claim of the namespace whose holds keep it (a shadow's target, a
+   mirror's namespace, or itself), the claim a hold placement there writes under, one
+   Postgres transaction reads those active holds and sets the namespace's `key_step`
    ([content directory](content-directory.md#reads)).
 3. Each shard's `placement` row of the namespace turns `dropping` one generation above the
    `active` one, read back: no head of the old id lands from here, and no read serves it.
 4. Under the claim again, one Postgres transaction reads the holds again, gives the name a
    fresh `ns_id`, `active`, with released lease rows and `key_step` cleared (`renumber`),
-   records the step in the erasure's ledger row and deletes the namespace's source keys,
-   last. The fresh id's `active` `placement` rows go in after it; a write that comes first
-   is refused by the head-insert guard and retried. The namespace is writable and empty at
-   once.
+   for the scope's last namespace records the step in the erasure's ledger row, and deletes
+   the namespace's source keys, last. The fresh id's `active` `placement` rows go in after
+   it; a write that comes first is refused by the head-insert guard and retried. The
+   namespace is writable and empty at once.
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until a pass removes
 them, and so do its lease rows. A namespace being moved or restored fails the step, which
-runs again. The step marks itself in the ledger row in the transaction that deletes the keys,
-or alone when no namespace of the scope is on a shard, so a Postgres restore's replay runs it
-again only for an erasure whose mark the restore lost.
+runs again. The step marks itself in the ledger row in the transaction that deletes the last
+namespace's keys, or alone when no namespace of the scope is on a shard, so a Postgres
+restore that keeps the mark keeps every namespace's drop, and its replay runs the step again
+only for an erasure whose mark the restore lost.
 
 Until the hold reads on content shards exist, a step that would change a namespace with an
-active hold fails with `HOLDS_UNREADABLE` before it changes anything, and the saga runs it
-again.
+active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
+the saga runs it again without counting the attempt. A hold read that refuses clears the
+namespace's `key_step` in its transaction, so another hold can be placed while the step
+waits.
 
 ## Registries
 

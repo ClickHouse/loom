@@ -449,8 +449,8 @@ def live_revision(heads: Sequence[StoredHead]) -> int:
 
 def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
     """Whether an erasure removed what `entry` was built on: its own revision or content
-    hash has an erased head, or so does the version it read or one it carries columns
-    from."""
+    hash has an erased head, or so does the version it acts on, the version it read or one
+    it carries columns from."""
     own = docs.get(entry.doc_key, ())
     gone = [h for h in own if h.state == "erased"]
     if entry.revision and any(h.revision == entry.revision for h in gone):
@@ -459,9 +459,13 @@ def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
     if entry.content_sha256 and entry.content_sha256 in hashes:
         return True
     pairs = list(entry.built_from)
+    if entry.op is not Op.WRITE:
+        pairs.append((entry.doc_key, entry.content_version))
     # A write over the `erased` head itself read the document after its erasure, as one
     # that finds no head: only its own revision and hash are checked.
-    read_after = any(Read(h.content_version, h.head_version) == entry.over for h in gone)
+    read_after = entry.op is Op.WRITE and any(
+        Read(h.content_version, h.head_version) == entry.over for h in gone
+    )
     if entry.over is not None and not read_after:
         pairs.append((entry.doc_key, entry.over.content_version))
     erased = {
@@ -485,9 +489,7 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
         # A withdrawn version was never acknowledged, and a taken-back one has no head:
         # only an erasure step acts on either.
         versions = {
-            h.content_version
-            for h in own
-            if h.state not in (WITHDRAWN, TAKEN_BACK) or e.op is Op.ERASE
+            h.content_version for h in own if h.state not in (WITHDRAWN, TAKEN_BACK) or e.erasure
         }
         if e.op is not Op.WRITE and e.content_version not in versions:
             out.append(Refusal.ABSENT)

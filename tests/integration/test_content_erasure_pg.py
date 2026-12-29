@@ -2,11 +2,12 @@
 test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#erasure): a
 namespace step leaves the old id `dropping` on its shard, an `active` re-insert at its old
 generation included, gives the name a fresh id that takes writes at once, and deletes its
-source keys; a hold placement meanwhile is refused by the key step; a user step ends the
-user's versions with an erased head that keeps no key, group or person, scrubs the user's
-name from another writer's version, and a second run finds nothing; a write of an erased
-revision is refused, a new one over the erased head lands; and an active hold leaves the
-namespace and its documents as they were."""
+source keys; a hold placement's check refuses while the namespace is in its key step; a
+user step ends the user's versions with an erased head that keeps no key, group or person,
+scrubs the user's name, under any principal kind and case, from other writers' versions,
+a withdrawn one included, and a second run finds nothing; a write of an erased revision is
+refused, a new one over the erased head lands; and an active hold leaves the namespace and
+its documents as they were, its key step cleared."""
 
 from __future__ import annotations
 
@@ -19,14 +20,14 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRefused
+from server.core.errors import ErasureRunningError, HoldsUnreadableError
 from server.erasure.domain.scopes import ERASED
-from server.knowledge.app import content_erasure, writer_client
+from server.knowledge.app import content_erasure, legal_holds, writer_client
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
-from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import shard_writes
 from tests.integration._content_shards import Shards, writer_shards
@@ -147,20 +148,20 @@ async def test_a_namespace_step_drops_the_old_id_and_the_name_takes_writes_at_on
     assert head.state == "live" and await _keys(org) == 1
 
 
-async def test_a_hold_placement_is_refused_while_the_namespace_is_in_its_key_step(
+async def test_a_placements_check_refuses_from_the_key_step_until_the_renumber(
     shards: Shards,
 ) -> None:
     entry = await _namespace("ce-key-step")
     org = entry.org
     async with content_directory.writing() as w:
         await content_directory.begin_key_step(w, entry)
-    async with pg.connection() as conn:
-        assert await content_directory.in_key_step(conn, org, "docs")
-        assert not await content_directory.in_key_step(conn, org, "other")
+    # The check a placement runs under the namespace's directory row.
+    with pytest.raises(ErasureRunningError):
+        await legal_holds._refuse_key_step(org, "docs")
+    await legal_holds._refuse_key_step(org, "other")
     async with content_directory.writing() as w:
         await content_directory.renumber(w, org, "docs")
-    async with pg.connection() as conn:
-        assert not await content_directory.in_key_step(conn, org, "docs")
+    await legal_holds._refuse_key_step(org, "docs")
     # A step that read the row before the renumber marks nothing.
     with pytest.raises(ShardRefused):
         async with content_directory.writing() as w:
@@ -173,7 +174,7 @@ async def test_a_user_step_ends_the_users_versions_and_scrubs_the_name_on_others
     entry = await _namespace("ce-user")
     org = entry.org
     mine = _write(entry, MINE, "ann's notes", user_id="ann", actor="user:ann", title="Notes")
-    theirs = _write(entry, THEIRS, "bob's report", user_id="bob", published_by="Ann")
+    theirs = _write(entry, THEIRS, "bob's report", user_id="bob", published_by="human:Ann")
     assert await cw.submit(entry, [mine, theirs]) == [None, None]
     [before] = await _heads(entry, THEIRS)
 
@@ -201,6 +202,47 @@ async def test_a_user_step_ends_the_users_versions_and_scrubs_the_name_on_others
     assert head is not None and head.state == "live"
 
 
+async def test_a_user_step_finds_the_name_under_any_principal_kind_and_case(
+    shards: Shards,
+) -> None:
+    entry = await _namespace("ce-kinds")
+    org = entry.org
+    named = {
+        "doc://a": {"published_by": "human:ÉMILE"},
+        "doc://b": {"protected_by": "human:user:Émile"},
+        "doc://c": {"hidden_visible_by": "process:émile"},
+        "doc://d": {"published_by": "émile"},
+    }
+    other = {"doc://e": {"published_by": "human:émilie"}}
+    writes = [
+        _write(entry, uri, uri, user_id="bob", **cols) for uri, cols in {**named, **other}.items()
+    ]
+    assert await cw.submit(entry, writes) == [None] * len(writes)
+    # Another writer's batch that did not land named her too: its `withdrawn` head, below
+    # the head version of the writer's next batch, as a close writes it.
+    [live] = await _heads(entry, "doc://e")
+    row = {**live.row, "org_id": entry.org_id, "ns_id": entry.ns_id}
+    withdrawn = {
+        **row,
+        "content_version": live.content_version + 1,
+        "state": "withdrawn",
+        "hidden_visible_by": "human:Émile",
+    }
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    await shard_writes.insert(shard, "heads", [cb.head_row(withdrawn)])
+
+    assert await content_erasure.erase_user(org, "e-1", ["émile"]) == len(named) + 1
+    for uri, cols in named.items():
+        [head] = await _heads(entry, uri)
+        assert {c: head.row[c] for c in cols} == dict.fromkeys(cols, ERASED)
+        assert (head.state, head.row["user_id"]) == ("live", "bob")
+    [kept, scrubbed] = await _heads(entry, "doc://e")
+    assert (kept.state, kept.row["published_by"]) == ("live", "human:émilie")
+    assert (scrubbed.state, scrubbed.row["hidden_visible_by"]) == ("withdrawn", ERASED)
+    assert scrubbed.row["published_by"] == "human:émilie"
+    assert await content_erasure.erase_user(org, "e-1", ["émile"]) == 0
+
+
 async def test_an_active_hold_leaves_the_namespace_and_its_documents_as_they_were(
     shards: Shards,
 ) -> None:
@@ -212,13 +254,16 @@ async def test_an_active_hold_leaves_the_namespace_and_its_documents_as_they_wer
     async def mark(conn: Any) -> None:
         raise AssertionError("a held namespace's step records nothing")
 
-    with pytest.raises(HoldsUnreadable):
+    # A key step an earlier attempt left is cleared by the read that refuses.
+    async with content_directory.writing() as w:
+        await content_directory.begin_key_step(w, entry)
+    with pytest.raises(HoldsUnreadableError):
         await content_erasure.drop_namespaces(org, ["docs"], mark=mark)
     row = await _row(org)
     assert (row["ns_id"], row["state"], row["key_step"]) == (entry.ns_id, "active", False)
     assert await _placement(entry) == ("active", entry.generation)
     assert await _keys(org) == 1 and cw._writers.operations == {}
-    with pytest.raises(HoldsUnreadable):
+    with pytest.raises(HoldsUnreadableError):
         await content_erasure.erase_user(org, "ann", ["ann"])
     [head] = await _heads(entry, MINE)
     assert head.state == "live"

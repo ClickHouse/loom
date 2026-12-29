@@ -12,12 +12,27 @@ from typing import Final
 
 from server.core import ch
 from server.knowledge.domain.content_batch import PERSON_COLUMNS
+from server.memory.domain.trust import PRINCIPAL_KINDS
 
 NAMING: Final = "/* content:erasure_naming */"
 
-# A version names a person by its writer's `user_id`, or by a person column, compared
-# lower-cased with the person's spellings.
-_PERSON = " OR ".join(f"lower({c}) IN {{names:Array(String)}}" for c in PERSON_COLUMNS)
+
+def _names(column: str) -> str:
+    """A person column (`kind:subject`) naming the user under one of their spellings
+    (`spellings`, lower-cased), as the erasure's `predicates.names_user` compares it."""
+    return (
+        "has({spellings:Array(String)},"
+        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
+    )
+
+
+# A flag for each person column of a version's newest head row that names the user
+# (`named_<column>`), and whether a head row names them in any.
+_NEWEST_NAMED = ", ".join(
+    f"{_names(f'argMax({c}, head_version)')} AS named_{c}" for c in PERSON_COLUMNS
+)
+_ANY_NAMED = " OR ".join(map(_names, PERSON_COLUMNS))
+_NAMED = " OR ".join(f"named_{c}" for c in PERSON_COLUMNS)
 # The versions of `$ns` whose newest head row is the user's, or names them in a person
 # column, but erased ones: the versions any head row of which names them, read by their
 # key, then each one's newest row. A version a user erasure ended or scrubbed is not read
@@ -28,18 +43,17 @@ SELECT * FROM (
            argMax(source_uri, head_version) AS uri,
            toString(argMax(state, head_version)) AS newest_state,
            argMax(user_id, head_version) AS writer,
-           {", ".join(f"argMax({c}, head_version) AS newest_{c}" for c in PERSON_COLUMNS)}
+           {_NEWEST_NAMED}
     FROM heads
     WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}
       AND (ns_id, doc_key, content_version) IN (
           SELECT ns_id, doc_key, content_version FROM heads
           WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}
-            AND (user_id = {{user_id:String}} OR {_PERSON}))
+            AND (user_id = {{user_id:String}} OR {_ANY_NAMED}))
     GROUP BY ns_id, doc_key, content_version
 )
-WHERE newest_state != 'erased' AND (writer = {{user_id:String}} OR (
-    newest_state != 'withdrawn'
-    AND ({" OR ".join(f"lower(newest_{c}) IN {{names:Array(String)}}" for c in PERSON_COLUMNS)})))
+WHERE newest_state != 'erased'
+  AND (writer = {{user_id:String}} OR {_NAMED})
 ORDER BY ns_id, doc_key, content_version
 LIMIT {{limit:UInt32}}
 """
@@ -63,23 +77,22 @@ async def naming(
     org_id: int,
     ns_ids: Sequence[int],
     user_id: str,
-    names: Sequence[str],
+    spellings: Sequence[str],
     limit: int,
 ) -> list[Naming]:
     """Up to `limit` versions of `ns_ids` on the shard behind `c` whose newest head row
-    is `user_id`'s, or names one of `names` (lower-cased) in a person column, in key order;
-    no erased version, and no withdrawn one that is not the user's."""
+    is `user_id`'s, or names one of `spellings` (lower-cased) in a person column, in key
+    order; no erased version."""
     rows = await c.query_all(
         _NAMING,
         {
             "org_id": org_id,
             "ns": sorted(ns_ids),
             "user_id": user_id,
-            "names": sorted(names),
+            "spellings": sorted(spellings),
             "limit": limit,
         },
     )
-    wanted = set(names)
     return [
         Naming(
             int(r["ns_id"]),
@@ -87,7 +100,7 @@ async def naming(
             int(r["content_version"]),
             str(r["uri"]),
             str(r["writer"]) == user_id,
-            tuple(c for c in PERSON_COLUMNS if str(r[f"newest_{c}"]).lower() in wanted),
+            tuple(c for c in PERSON_COLUMNS if r[f"named_{c}"]),
         )
         for r in rows
     ]

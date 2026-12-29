@@ -19,12 +19,11 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
 
 Under a legal hold a namespace's documents are kept whole: every step that would change
 one refuses, as unread holds do, until the hold reads on content shards exist
-(`HoldsUnreadable`), and the saga runs it again.
+(`HoldsUnreadableError`), and the saga runs it again without counting the attempt.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
@@ -33,12 +32,11 @@ from typing import Any
 from server.auth.grant_claims import account_change
 from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry, ShardRefused
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.logging_config import log_value
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import pg_legal_holds, shard_erasure, source_keys
 from server.knowledge.store.legal_holds import hold_owners
 from server.settings import settings
@@ -49,16 +47,20 @@ log = logging.getLogger(__name__)
 Mark = Callable[[Any], Awaitable[None]]
 
 
-async def _refuse_held(conn: Any, entry: Entry) -> None:
-    """HoldsUnreadable when the namespace whose holds keep `entry`'s documents has an
-    active hold, read on `conn`: the step changes none of them and runs again."""
+async def _hold_owner(entry: Entry) -> str:
+    """The namespace whose holds keep `entry`'s documents: a shadow's target, a mirror's
+    namespace, or the namespace itself. A placement on it writes under its claim."""
     owners = await hold_owners(entry.org, [entry.namespace])
-    owner = owners.get(entry.namespace, entry.namespace)
-    if await pg_legal_holds.active_on(conn, entry.org, [owner]):
-        raise HoldsUnreadable(
-            f"content namespace {entry.namespace!r} has an active legal hold: its documents "
-            "are kept until the hold reads on content shards exist"
-        )
+    return owners.get(entry.namespace, entry.namespace)
+
+
+def _under_hold(entry: Entry) -> HoldsUnreadableError:
+    """The refusal of a step on a namespace with an active hold: it changes none of its
+    documents, and the saga runs it again."""
+    return HoldsUnreadableError(
+        f"content namespace {entry.namespace!r} has an active legal hold: its documents are "
+        "kept until the hold reads on content shards exist"
+    )
 
 
 # -- the user step -----------------------------------------------------------------------
@@ -106,8 +108,10 @@ async def _erase_user_on(
             by_ns[v.ns_id].append(_user_entry(v))
         for ns_id, changes in by_ns.items():
             entry = by_id[ns_id]
+            owner = await _hold_owner(entry)
             async with pg.connection() as conn:
-                await _refuse_held(conn, entry)
+                if await pg_legal_holds.active_on(conn, entry.org, [owner]):
+                    raise _under_hold(entry)
             # A version refused would be read again on every page: the step fails instead.
             if any(await content_writer.submit(entry, changes)):
                 raise BackendUnavailableError(
@@ -140,37 +144,44 @@ async def drop_namespaces(
     org: str, namespaces: Sequence[str], *, mark: Mark, saga: str = ""
 ) -> int:
     """The namespace step for each of `namespaces` of `org` that has a directory row
-    (`_drop`): the namespaces dropped. With none, the step's mark alone, so a Postgres
-    restore's replay leaves a namespace placed after the erasure as it is."""
+    (`_drop`), one after another: the namespaces dropped. The step's mark goes in the last
+    one's key transaction, so a Postgres restore that keeps the mark keeps every drop; with
+    no namespace, the mark alone, so a restore's replay leaves a namespace placed after the
+    erasure as it is."""
     entries = await content_directory.org_entries(org, namespaces)
-    for entry in entries:
-        await _drop(entry, mark=mark, saga=saga)
     if not entries:
         async with pg.transaction() as conn:
             await mark(conn)
+        return 0
+    for entry in entries[:-1]:
+        await _drop(entry, mark=None, saga=saga)
+    await _drop(entries[-1], mark=mark, saga=saga)
     return len(entries)
 
 
-async def _drop(entry: Entry, *, mark: Mark, saga: str) -> None:
+async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     """The namespace step for `entry`:
 
     1. Every writer lease of the namespace is taken, handed over by its live holder or taken
-       once it expired (`content_writer.take_for_operation`); a write meanwhile answers
-       `writer_starting`. The row is read again with them held: a change of its `ns_id` or
-       bucket count since the first read fails the step.
-    2. Under the namespace's directory row claim, the lock a hold placement writes under,
-       one Postgres transaction reads its holds and marks its key step, so a placement
-       answers ERASURE_RUNNING until the keys are deleted.
+       once it expired (`content_writer.operation_leases`); a write meanwhile answers
+       `writer_starting`.
+    2. Under the directory row claim of the namespace whose holds keep its documents, the
+       claim a hold placement on it writes under, one Postgres transaction reads those
+       holds and marks the key step, refused when the row no longer has the `ns_id` or
+       the bucket count first read: a placement answers ERASURE_RUNNING until the keys
+       are deleted.
     3. Each shard's `placement` row turns `dropping` one generation up, read back: no head
        of the old id lands from here, a writer's re-insert of `active` at the old
        generation included, and no read serves it.
     4. Under the claim again, one Postgres transaction reads the holds again, gives the
        name a fresh `ns_id`, `active`, with its leases released and its key step cleared
-       (`content_directory.renumber`), records the step (`mark`) and deletes the
-       namespace's source keys, last; then the fresh id's `placement` rows go in. A hold the
-       second read finds that the first did not fails the step, which runs again.
+       (`content_directory.renumber`), records the step (`mark`, when given) and deletes
+       the namespace's source keys, last; then the fresh id's `placement` rows go in.
 
-    A namespace with an active hold, being moved or restored, refuses before step 3."""
+    A namespace with an active hold, being moved or restored, refuses before step 3, and
+    one whose hold the second read finds refuses before any key goes. A hold read that
+    refuses clears the key step in the same transaction, so a placement is taken again
+    while the step waits for the hold."""
     org, namespace = entry.org, entry.namespace
     if entry.state != "active":
         raise BackendUnavailableError(
@@ -178,40 +189,48 @@ async def _drop(entry: Entry, *, mark: Mark, saga: str) -> None:
             reason=f"namespace_{entry.state}",
             retry_after_s=30,
         )
-    taken: list[int] = []
-
-    async def take(bucket: int) -> None:
-        await content_writer.take_for_operation(org, namespace, bucket)
-        taken.append(bucket)
-
-    try:
-        # Every take ends before any fails the step, so each one taken is handed back.
-        for found in await asyncio.gather(
-            *map(take, range(entry.writer_buckets)), return_exceptions=True
-        ):
-            if isinstance(found, BaseException):
-                raise found
-        async with account_change(org, namespace), content_directory.writing() as w:
-            await _refuse_held(w.conn, entry)
-            await content_directory.begin_key_step(w, entry)
+    owner = await _hold_owner(entry)
+    async with content_writer.operation_leases(org, namespace, entry.writer_buckets):
+        async with account_change(org, owner), content_directory.writing() as w:
+            held = await _held(w, entry, owner)
+            if not held:
+                await content_directory.begin_key_step(w, entry)
+        if held:
+            raise _under_hold(entry)
         await _mark_dropping(entry)
-        async with account_change(org, namespace), content_directory.writing() as w:
-            await _refuse_held(w.conn, entry)
-            old, fresh = await content_directory.renumber(w, org, namespace)
-            if old.ns_id != entry.ns_id:
-                raise ShardRefused("the namespace changed while its writers were stopped")
-            await mark(w.conn)
-            await source_keys.delete_namespace_keys(w.conn, org, [namespace], saga)
+        async with account_change(org, owner), content_directory.writing() as w:
+            held = await _held(w, entry, owner)
+            fresh = None if held else await _renumber(w, entry, mark, saga)
+        if fresh is None:
+            raise _under_hold(entry)
         try:
             await content_placement.insert_placement([fresh])
         except Exception as e:  # noqa: BLE001 — the fresh id's first writer inserts its row
             log.warning("content erasure: placement rows not inserted yet: %s", log_value(e))
-    finally:
-        for bucket in taken:
-            try:
-                await content_writer.hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning("content erasure: hand-back failed: %s", log_value(e))
+
+
+async def _held(w: content_directory.Writing, entry: Entry, owner: str) -> bool:
+    """Whether `owner` has an active hold, read in `w`'s transaction. When it has, a key
+    step on `entry`'s namespace, marked by this attempt's first read or an earlier
+    attempt's, is cleared in it."""
+    if not await pg_legal_holds.active_on(w.conn, entry.org, [owner]):
+        return False
+    await content_directory.end_key_step(w, entry)
+    return True
+
+
+async def _renumber(
+    w: content_directory.Writing, entry: Entry, mark: Mark | None, saga: str
+) -> Entry:
+    """Step 4's writes in `w`'s transaction: the fresh `ns_id`, the step's mark and the
+    namespace's source keys deleted, last. The fresh row."""
+    old, fresh = await content_directory.renumber(w, entry.org, entry.namespace)
+    if old.ns_id != entry.ns_id:
+        raise ShardRefused("the namespace changed while its writers were stopped")
+    if mark is not None:
+        await mark(w.conn)
+    await source_keys.delete_namespace_keys(w.conn, entry.org, [entry.namespace], saga)
+    return fresh
 
 
 async def _mark_dropping(entry: Entry) -> None:

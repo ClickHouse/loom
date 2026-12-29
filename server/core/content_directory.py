@@ -619,8 +619,9 @@ async def set_state(
 async def begin_key_step(w: Writing, entry: Entry) -> None:
     """Mark `entry`'s namespace as in a namespace erasure's key step, in the transaction
     that read its holds: from its commit until the key transaction clears it (`renumber`),
-    a hold placement on the namespace answers ERASURE_RUNNING (`in_key_step`). ShardRefused
-    when the row no longer has the `ns_id` and the bucket count `entry` read."""
+    or a later hold read refuses the erasure (`end_key_step`), a hold placement on the
+    namespace answers ERASURE_RUNNING (`in_key_step`). ShardRefused when the row no longer
+    has the `ns_id` and the bucket count `entry` read."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
     _check_unchanged(row, entry)
     await w.conn.execute(
@@ -628,6 +629,19 @@ async def begin_key_step(w: Writing, entry: Entry) -> None:
         "WHERE org = $1 AND namespace = $2",
         entry.org,
         entry.namespace,
+    )
+
+
+async def end_key_step(w: Writing, entry: Entry) -> None:
+    """Clear the key step an erasure marked on `entry`'s namespace, at the `ns_id` it read,
+    in the transaction whose hold read refuses the erasure: a placement is taken again
+    while the erasure waits for the hold."""
+    await w.conn.execute(
+        "UPDATE loom.content_namespaces SET key_step = false, version = version + 1 "
+        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND key_step",
+        entry.org,
+        entry.namespace,
+        entry.ns_id,
     )
 
 

@@ -14,14 +14,13 @@ import pytest
 from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import ShardRange, ShardRefused
-from server.core.errors import BackendUnavailableError
-from server.erasure.app import saga_steps
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations, steps_pg
 from server.knowledge.app import content_erasure as ce
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import pg_legal_holds, shard_erasure, source_keys
 from server.settings import settings
 
@@ -48,6 +47,8 @@ class _Fakes:
         self.placed: dict[int, content_placement.Placed] = {}
         self.renumbered = (TEAM, FRESH)
         self.take_fails: int | None = None
+        # The namespace whose holds keep each one, where it is not itself.
+        self.owners: dict[str, str] = {}
 
 
 @pytest.fixture
@@ -66,8 +67,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append(f"hand_back:{bucket}")
 
     @contextlib.asynccontextmanager
-    async def claim(_org: str, _ns: str) -> AsyncIterator[None]:
-        f.calls.append("claim")
+    async def claim(_org: str, ns: str) -> AsyncIterator[None]:
+        f.calls.append(f"claim:{ns}")
         yield
 
     @contextlib.asynccontextmanager
@@ -80,7 +81,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         yield "conn"
 
     async def hold_owners(_org: str, names: Any) -> dict[str, str]:
-        return {}
+        return {n: f.owners[n] for n in names if n in f.owners}
 
     async def active_on(_conn: Any, _org: str, owners: Any) -> int:
         f.calls.append(f"holds:{','.join(owners)}")
@@ -88,6 +89,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
 
     async def begin_key_step(_w: Any, entry: Directory) -> None:
         f.calls.append("key_step")
+
+    async def end_key_step(_w: Any, entry: Directory) -> None:
+        f.calls.append("key_step cleared")
 
     async def writer_client(shard_id: int) -> str:
         return f"shard{shard_id}"
@@ -100,9 +104,10 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     async def rows(_c: Any, _org_id: int, ns_ids: Any) -> dict[int, Any]:
         return {n: f.placed[n] for n in ns_ids if n in f.placed}
 
-    async def renumber(_w: Any, _org: str, _ns: str) -> tuple[Directory, Directory]:
+    async def renumber(_w: Any, _org: str, ns: str) -> tuple[Directory, Directory]:
         f.calls.append("renumber")
-        return f.renumbered
+        old = next(e for e in f.entries if e.namespace == ns)
+        return f.renumbered if old is TEAM else (old, Directory(**{**old.__dict__, "ns_id": 99}))
 
     async def delete_keys(_conn: Any, _org: str, names: Any, saga: str) -> int:
         f.calls.append(f"keys:{','.join(names)}:{saga}")
@@ -122,6 +127,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(ce, "hold_owners", hold_owners)
     monkeypatch.setattr(pg_legal_holds, "active_on", active_on)
     monkeypatch.setattr(content_directory, "begin_key_step", begin_key_step)
+    monkeypatch.setattr(content_directory, "end_key_step", end_key_step)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_placement, "insert", insert)
     monkeypatch.setattr(content_placement, "rows", rows)
@@ -149,13 +155,13 @@ async def test_a_namespace_step_stops_the_writers_then_drops_the_old_id_and_renu
         "take:0",
         "take:1",
         # Its holds read with the key step marked, under the placement's lock.
-        "claim",
+        "claim:team",
         "holds:team",
         "key_step",
         # The old id dropping one generation up, read back.
         "placement:11:dropping:4",
         # The holds read again; the fresh id, the step's mark and the keys, last.
-        "claim",
+        "claim:team",
         "holds:team",
         "renumber",
         "mark:conn",
@@ -170,20 +176,73 @@ async def test_a_held_namespace_is_left_whole_and_its_writers_handed_back(
     fakes: _Fakes,
 ) -> None:
     fakes.holds = [1]
-    with pytest.raises(HoldsUnreadable):
+    with pytest.raises(HoldsUnreadableError):
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
-    assert fakes.calls == ["take:0", "take:1", "claim", "holds:team", "hand_back:0", "hand_back:1"]
+    # The refusing read clears a key step an earlier attempt left, in its transaction.
+    assert fakes.calls == [
+        "take:0",
+        "take:1",
+        "claim:team",
+        "holds:team",
+        "key_step cleared",
+        "hand_back:0",
+        "hand_back:1",
+    ]
 
 
 async def test_a_hold_placed_between_the_two_reads_fails_the_step_before_any_key_goes(
     fakes: _Fakes,
 ) -> None:
     fakes.holds = [0, 1]
-    with pytest.raises(HoldsUnreadable):
+    with pytest.raises(HoldsUnreadableError):
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
     assert "placement:11:dropping:4" in fakes.calls
     assert not [c for c in fakes.calls if c.startswith(("renumber", "mark", "keys"))]
-    assert fakes.calls[-2:] == ["hand_back:0", "hand_back:1"]
+    # The key step is cleared where the second read refuses: a placement is taken again.
+    assert fakes.calls[-5:] == [
+        "claim:team",
+        "holds:team",
+        "key_step cleared",
+        "hand_back:0",
+        "hand_back:1",
+    ]
+
+
+def test_a_step_under_a_hold_runs_again_without_counting_its_attempt() -> None:
+    held = ce._under_hold(TEAM)
+    assert isinstance(held, HoldsUnreadableError) and held.code == "HOLDS_UNREADABLE"
+    assert saga._gives_back_attempt(saga_steps.ErasureStepError("content_shards.drop", held))
+
+
+async def test_a_shadow_or_a_mirror_is_dropped_under_its_owners_claim_and_holds(
+    fakes: _Fakes,
+) -> None:
+    mirror = Directory(**{**TEAM.__dict__, "namespace": "team-mirror", "writer_buckets": 1})
+    fakes.entries = [mirror]
+    fakes.owners = {"team-mirror": "team"}
+    assert await ce.drop_namespaces("acme", ["team-mirror"], mark=_marker(fakes)) == 1
+    assert [c for c in fakes.calls if c.startswith(("claim", "holds"))] == [
+        "claim:team",
+        "holds:team",
+    ] * 2
+
+
+async def test_the_step_is_marked_with_the_last_namespaces_keys_alone(
+    fakes: _Fakes,
+) -> None:
+    lab = Directory(**{**TEAM.__dict__, "namespace": "lab", "ns_id": 21, "writer_buckets": 1})
+    fakes.entries = [lab, TEAM]
+    fakes.holds = [0] * 4
+    assert await ce.drop_namespaces("acme", ["lab", "team"], mark=_marker(fakes), saga="s") == 2
+    keys = [c for c in fakes.calls if c.startswith(("keys", "mark"))]
+    # A restore that keeps the mark keeps both namespaces' drops.
+    assert keys == ["keys:lab:s", "mark:conn", "keys:team:s"]
+    # The last namespace's hold fails the step: the first is dropped, and nothing marked.
+    fakes.calls.clear()
+    fakes.holds = [0, 0, 0, 1]
+    with pytest.raises(HoldsUnreadableError):
+        await ce.drop_namespaces("acme", ["lab", "team"], mark=_marker(fakes))
+    assert "keys:lab:" in fakes.calls and "mark:conn" not in fakes.calls
 
 
 async def test_a_namespace_renumbered_since_the_first_read_deletes_nothing(
@@ -296,7 +355,7 @@ async def test_a_user_step_fails_on_a_held_namespace_or_a_refused_entry(
     monkeypatch.setattr(shard_erasure, "naming", naming)
     monkeypatch.setattr(content_writer, "submit", refused)
     fakes.holds = [1]
-    with pytest.raises(HoldsUnreadable):
+    with pytest.raises(HoldsUnreadableError):
         await ce.erase_user("acme", "ann", ["ann"])
     assert sent == []
     fakes.holds = [0]
