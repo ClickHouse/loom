@@ -323,15 +323,17 @@ async def test_the_bound_counts_a_handle_the_fold_then_leaves_out(
     """Fails when a ClickHouse read of a name's handles that returns one more than
     `WHOLE_TIE_ROWS` is answered as the whole because the fold in Python left one out:
     the handle it drops took a place of the statement's LIMIT, so the store may hold more.
-    The statement lowers each letter alone, and `str.lower` writes a last capital sigma
-    as the final form."""
+    Each fold follows its own Unicode data: `lowerUTF8` of ClickHouse 26.12 lowers U+A7DC
+    to U+019B and `str.lower` of Python 3.12 keeps it, so the statement returns a handle
+    the fold leaves out. A Python that lowers it keeps the handle, which the bound then
+    cuts as the last in order: the answer is the same."""
     monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
-    name = "\u03cc\u03c3\u03bf\u03c3"  # in lower case, its last letter no final sigma
-    stored = ["\u038c\u03a3\u039f\u03a3", "\u038c\u03c3\u03bf\u03c3", name]
-    assert [h.lower() == name for h in stored] == [False, True, True]
+    name = "\u019bee"
+    stored = ["\u019bEe", name, "\ua7dcee"]  # in the statement's order
+    assert stored == sorted(stored) and [h.lower() == name for h in stored[:2]] == [True, True]
     ch = RecordingCH().on("FROM loom.namespaces FINAL", [{"owner_email": h} for h in stored])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    assert await al.account_handles("acme", name) == (stored[1:], True)
+    assert await al.account_handles("acme", name) == (stored[:2], True)
 
 
 def _accounts_at(address: str, count: int) -> list[dict[str, str]]:
