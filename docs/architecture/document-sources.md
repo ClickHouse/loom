@@ -2113,7 +2113,8 @@ proved turn's put queued, and a namespace admin's mail upload for a mailbox ([ma
 sources](../guides/mail-sources.md#uploading-mail)). Each holds the source's turn lease
 while it writes, so no turn writes beside it, and writes as the sync worker's actor. A
 mail upload's copy is the source's own: the reads scoped to that actor, the renewal of
-its list at a turn's end once its mailbox's list moves, and the source's removal treat it
+its list at a turn's end once it is off its mailbox's members or half the source's bound
+old, and the source's removal treat it
 as every other copy, and a document a member wrote at its address keeps the member's
 actor, so the upload's write there is refused (`source_address_taken`). The uploader is
 recorded in the audit log instead: one `knowledge.ingest` row for each part the job

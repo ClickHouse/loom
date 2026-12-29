@@ -9610,6 +9610,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.ingest": {
         "mail_source": "",
         "mailbox": "",
+        "own_mail": "",
         "recheck_hidden": "",
         "transcription": "",
     },
@@ -27084,6 +27085,7 @@ class KnowledgeIngestInput(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     mailbox: NotRequired[str]
     mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 
@@ -27129,6 +27131,7 @@ class KnowledgeIngestBody(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     mailbox: NotRequired[str]
     mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 

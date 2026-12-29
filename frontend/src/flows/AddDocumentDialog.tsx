@@ -620,7 +620,7 @@ export function AddDocumentDialog({
   };
 
   // A job a server a release behind queued without the transcription options, or without
-  // a mail file's mailbox (as one text document every reader of the namespace reads), is
+  // who a mail file is for (as one text document every reader of the namespace reads), is
   // cancelled rather than read without them; the form keeps them for after the upgrade.
   const cancelUnapplied = async (queued: string, uri: string, fields: readonly string[]) => {
     setStep("");

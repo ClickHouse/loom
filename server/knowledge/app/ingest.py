@@ -337,7 +337,7 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         return await _queue_mail(input, upload, author, await writer_author_kind(author) or "")
     author_kind = await writer_author_kind(author) or ""
     # Read only for a mail upload; on any other file they have no effect.
-    not_mail = [f for f in ("mailbox", "mail_source") if getattr(input, f)]
+    not_mail = [f for f in ("mailbox", "mail_source", "own_mail") if getattr(input, f)]
     if fmt in MEDIA_FORMATS:
         return await _queue_media(input, upload, author, fmt, author_kind, not_mail)
     ignored = ["transcription"] if input.transcription is not None else []
@@ -390,22 +390,30 @@ def _mailbox_unnamed_text(namespace: str, name: str, mailbox: str) -> str:
 
 async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
     """What a mail upload's job is written for: the mailbox and the mail source it names,
-    checked now, or else the caller's person, whose own threads it writes. 422 when
-    `mailbox` and `mail_source` are not sent together; for a mailbox, 403 for a caller who
-    is no admin of the namespace, before any source is read, as the source list shows a
-    source's mailboxes to an admin alone; then 422 when the namespace has no mail source
-    of that name, and when that source does not name the mailbox, whatever another mail
-    source names. The guard and the mailbox's list are read again when the job runs."""
+    checked now, or with `own_mail` the caller's person, whose own threads it writes. 422
+    when `mailbox` and `mail_source` are not sent together, and when a file is sent with
+    both or neither of a mailbox and `own_mail`; for a mailbox, 403 for a caller who is no
+    admin of the namespace, before any source is read, as the source list shows a source's
+    mailboxes to an admin alone; then 422 when the namespace has no mail source of that
+    name, and when that source does not name the mailbox, whatever another mail source
+    names. The guard and the mailbox's list are read again when the job runs."""
     from server.auth.context import current_auth
     from server.auth.own_namespace import person_behind
 
     if bool(input.mailbox) != bool(input.mail_source):
         raise ValidationError(
             "mailbox and mail_source: send both, the mailbox and the name of the mail "
-            "source that names it, or neither for a thread of your own",
+            "source that names it",
             reason="mailbox_needs_source",
         )
-    if not input.mailbox:
+    if bool(input.mailbox) == input.own_mail:
+        raise ValidationError(
+            "a mail file is written for a mailbox or as your own: send mailbox with "
+            "mail_source, or own_mail, and not both",
+            reason="mail_owner_needed",
+            field="own_mail",
+        )
+    if input.own_mail:
         return mail_rules.MailOptions(person=person_behind(current_auth(), input.org).lower())
     # The threads become the source's copies, which every member of the mailbox reads.
     await source_ops.require_source_admin(

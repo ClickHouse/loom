@@ -1114,6 +1114,7 @@ class KnowledgeClient:
         transcription: dict[str, Any] | None = None,
         mailbox: str = "",
         mail_source: str = "",
+        own_mail: bool = False,
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
@@ -1127,11 +1128,14 @@ class KnowledgeClient:
         `recording_link`, `started_at`). Sent with any other file, or to a server that
         does not transcribe, it is not applied: the job is queued without it and then
         `NotAppliedError` is raised (`stored` True), so a retry queues a second job.
-        For a `.eml` or `.mbox` file, `mailbox` and `mail_source`, sent together by a
-        namespace admin (403 for anyone else), write its threads as the copies of the
-        mail source that names the mailbox; with neither, each thread one of your
-        verified addresses took part in is written as your own, which only you read.
-        Each thread's address starts with `source_uri`."""
+        A `.eml` or `.mbox` file takes one of two targets (422 for both or neither):
+        `mailbox` and `mail_source`, sent together by a namespace admin (403 for anyone
+        else), write its threads as the copies of the mail source that names the
+        mailbox; `own_mail` writes each thread one of your verified addresses took part
+        in as your own, which only you read. A server that does not thread mail stores
+        the file as one text document every reader of the namespace reads and
+        `NotAppliedError` is raised (`stored` True): cancel that job with
+        `ingest_cancel`. Each thread's address starts with `source_uri`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -1155,6 +1159,8 @@ class KnowledgeClient:
             payload["mailbox"] = mailbox
         if mail_source:
             payload["mail_source"] = mail_source
+        if own_mail:
+            payload["own_mail"] = True
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:
@@ -1220,7 +1226,8 @@ class KnowledgeClient:
         else its name; a `.eml` or `.mbox` file is sent with none, since each of its
         threads takes its subject. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
-        `source_link`, `source_modified_at` and `source_class` among them.
+        `source_link`, `source_modified_at` and `source_class` among them, and for a
+        mail file `mailbox` with `mail_source`, or `own_mail`.
 
         `language`, `diarize`, `vocabulary` and `participants` set how an audio or
         video file is transcribed (`ingest`'s `transcription`, merged over one given

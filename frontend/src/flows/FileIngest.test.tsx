@@ -64,7 +64,7 @@ describe("MailTargetPicker", () => {
     await user.click(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.own }));
     expect(seen.at(-1)).toBeNull();
     expect(mailFields(HELP)).toEqual({ mailbox: "help@example.com", mail_source: "help-mail" });
-    expect(mailFields(null)).toEqual({});
+    expect(mailFields(null)).toEqual({ own_mail: true });
   });
 
   it("offers an admin with no mail source their own thread and how to add a mail source", async () => {

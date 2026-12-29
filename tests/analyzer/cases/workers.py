@@ -1179,9 +1179,10 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement over the source's key range, grouped by the mailbox each thread names.
     await sources.count_mailbox_threads(ORG, NS, item.source_id, ch=ch)
     # The copies mail uploads wrote for one mailbox whose list a turn's end renews, those
-    # off its list first, a page of them.
+    # off its entries first, then the oldest, a page of them.
+    entries = '{"anyone":false,"emails":["help@example.com"],"unread":false}'
     await sources.uploaded_threads(
-        ORG, item.home, item.source_id, "b" * 64, '{"emails":["help@example.com"]}', 500, ch=ch
+        ORG, item.home, item.source_id, "b" * 64, entries, 1_770_109_200_000, 500, ch=ch
     )
     # The copies at a batch's addresses, as a put_batch reads them, the addresses sent as
     # an external table.

@@ -384,9 +384,10 @@ describe("runBatch", () => {
     expect(row).toMatchObject({ state: "not_sent", line: "Stopped" });
   });
 
-  // Fails when a server a release behind that queued a mail file without its mailbox, as
-  // one text document every reader of the namespace reads, is followed as a success.
-  it("cancels a mail file's job a server queued without its mailbox, saying so", async () => {
+  // Fails when a server a release behind that queued a mail file without its mailbox, or
+  // without its being the uploader's own, as one text document every reader of the
+  // namespace reads, is followed as a success.
+  it("cancels a mail file's job a server queued without who it is for, saying so", async () => {
     const mail = { format: "mail", extensions: ["eml", "mbox"], media_types: [], available: true };
     const mailPlan = (names: string[]) =>
       planBatch(
@@ -399,7 +400,7 @@ describe("runBatch", () => {
       ingestion_id: o.source_uri,
       state: "pending",
       source_uri: o.source_uri,
-      ignored_args: o.mailbox ? ["mailbox", "mail_source"] : [],
+      ignored_args: [...(o.mailbox ? ["mailbox", "mail_source"] : []), ...(o.own_mail ? ["own_mail"] : [])],
     }));
     vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready"));
     vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: true, state: "cancelled" });
@@ -425,6 +426,19 @@ describe("runBatch", () => {
       onRow: (r) => rows.set(r.sourceUri, r),
     });
     expect(rows.get("help.mbox")).toMatchObject({ state: "done", line: "Added without mailbox and mail source." });
+    // The uploader's own threads, the same.
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: true, state: "cancelled" });
+    await runBatch(mailPlan(["mine.eml"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: () => ({ own_mail: true }),
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(cancelIngestion).toHaveBeenLastCalledWith(ID, "mine.eml");
+    expect(rows.get("mine.eml")).toMatchObject({
+      state: "failed",
+      line: "Not applied by this server: own mail. The upload was cancelled; nothing was stored.",
+    });
   });
 
   it("calls a transcript added when Stop finds it published and writing its turns", async () => {

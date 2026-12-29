@@ -7,8 +7,9 @@ server converts a `.vtt` or `.transcript.json` transcript itself) and
 publish the document's next revision. This CLI parses nothing: what a
 format becomes (sections, tables, page locators) is the extractor's,
 and a format no configured extractor serves fails the job with
-`format_unavailable`. By default it waits for each job and prints how
-it ended.
+`format_unavailable`. A `.eml` or `.mbox` file is threaded as the
+uploader's own mail, which only they read. By default it waits for each
+job and prints how it ended.
 
 Supported sources:
   - Local filesystem path
@@ -277,7 +278,8 @@ def _plan(args: argparse.Namespace) -> list[str]:
 
 # The ends of the names of the files the server titles itself: a JSON transcript by its
 # own `title`, else by its name, and each thread of a mail file by its subject.
-_SERVER_TITLED = (".transcript.json", ".eml", ".mbox")
+_MAIL = (".eml", ".mbox")
+_SERVER_TITLED = (".transcript.json", *_MAIL)
 
 
 def _default_title(name: str) -> str:
@@ -287,7 +289,8 @@ def _default_title(name: str) -> str:
 
 
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
-    """`knowledge.ingest`'s fields for one file, past its upload_id."""
+    """`knowledge.ingest`'s fields for one file, past its upload_id. A mail file's threads
+    are the uploader's own (`own_mail`), which only they read."""
     return {
         "source_uri": args.source_uri or file.source_uri,
         "title": args.title or _default_title(file.filename),
@@ -295,6 +298,7 @@ def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
         "metadata": {"ingested_from": file.source_uri},
         "allow_partial": args.allow_partial,
         "options": {"format": args.format} if args.format else {},
+        **({"own_mail": True} if file.filename.casefold().endswith(_MAIL) else {}),
     }
 
 

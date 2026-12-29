@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Collection, Iterable, Mapping
+from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core.datetimes import parse_iso_aware
 from server.core.hashing import sha256_text
+from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.email_thread import MAX_PARTS, SenderRules, apply_senders
 from server.knowledge.domain.extract.artifact import Coverage, Failure
 from server.knowledge.domain.ingest_states import JobFailed
@@ -32,13 +35,13 @@ MAIL_UPLOAD_MIGRATION: Final = 526
 MAX_MBOX_THREADS: Final = 1_000
 # The metadata key of a mail source's copy an upload wrote: its mailbox's hash. The
 # worker's listing of the source's copies leaves such a copy out, since no upstream holds
-# it, and its list is renewed from the mailbox's at a turn's end once that one moves.
+# it, and its list is renewed from the mailbox's at a turn's end (`UploadedLists`).
 MAIL_UPLOAD_KEY: Final = "mail_upload_mailbox"
 # The key of a mirrored mail source's sync state that names the mailboxes mail uploads
-# wrote copies for, set before the first copy is written, each with the hash of the list
-# every one of its copies carries ('' for not one list): a turn's end renews the lists of
-# a mailbox's uploaded copies once its list moved from that one, reads nothing for a
-# source that names none, and no longer names a mailbox with no copy left.
+# wrote copies for, set before the first copy is written, each with what every one of
+# its copies' lists holds (`UploadedLists`). A turn's end reads nothing for a source that
+# names none, and no longer names a mailbox the card no longer names or one with no copy
+# left.
 UPLOADED_MAILBOXES_KEY: Final = "mail_uploaded_mailboxes"
 # The longest suffix the id of a mailbox's thread adds to the upload's `source_uri`:
 # `#thread-<16 hex>`, then a later part's `#part-<n>` within MAX_PARTS. The id is the
@@ -116,6 +119,55 @@ class MailOptions(BaseModel):
         return cls.model_validate(raw) if isinstance(raw, dict) else None
 
 
+def older(a: str, b: str) -> str:
+    """The earlier of two times a list was read, as an access list stores them; '' when
+    either is none, or no time with an offset."""
+    at, bt = parse_iso_aware(a), parse_iso_aware(b)
+    if at is None or bt is None:
+        return ""
+    return a if at <= bt else b
+
+
+class UploadedLists(NamedTuple):
+    """What every list of a mailbox's uploaded copies holds, as the sync state records it
+    (`UPLOADED_MAILBOXES_KEY`): the hash of their members (`mail_access.members_sha256`),
+    '' when they may not all name the same, and when the oldest of them was read, '' when
+    that is not known."""
+
+    members: str
+    checked_at: str
+
+    @classmethod
+    def of(cls, value: Any) -> UploadedLists:
+        """The record a sync state holds; one this build cannot read holds nothing known,
+        so the next turn's end reads the mailbox's copies."""
+        if not isinstance(value, Mapping):
+            return cls("", "")
+        members, checked_at = value.get("members"), value.get("checked_at")
+        return cls(
+            members if isinstance(members, str) else "",
+            checked_at if isinstance(checked_at, str) else "",
+        )
+
+    def as_json(self) -> dict[str, str]:
+        return {"members": self.members, "checked_at": self.checked_at}
+
+    def current(self, reported: str, *, bound_s: int, now: datetime) -> bool:
+        """Whether a turn's end leaves every copy as it is, reading none: each list names
+        `reported`, the members hash of its mailbox's latest complete report, and the
+        oldest is within half the source's bound on a list (`bound_s`), past which a
+        worker reads a copy's list again too."""
+        read = parse_iso_aware(self.checked_at)
+        return bool(reported) and self.members == reported and fresh(read, now, bound_s // 2)
+
+    def uploaded(self, members: str, checked_at: str) -> UploadedLists:
+        """The record once an upload wrote copies whose lists hold the members hashed as
+        `members`, read at `checked_at`."""
+        return UploadedLists(
+            self.members if self.members == members else "", older(self.checked_at, checked_at)
+        )
+
+
 class UploadThread(NamedTuple):
     """One thread of an upload: its key (`c:<conversation id>` or `r:<root message id>`),
     its messages, oldest first, and its place among the file's threads (1-based), which a
@@ -180,15 +232,24 @@ def html_only(m: EmailMessage) -> bool:
     return bool(m.body_html) and not m.body_text.strip()
 
 
-def html_to_read(
+class Reading(NamedTuple):
+    """What composing a thread reads (`email_thread.compose_messages`), decided before any
+    body is read: the ids of its messages whose body, sent only as HTML, it reads, and the
+    time of the last message it keeps, the date of its copy (None when it keeps none, and
+    the thread is composed with no part)."""
+
+    html: frozenset[str]
+    last_at: datetime | None
+
+
+def reading_of(
     thread: UploadThread, senders: SenderRules, *, window_days: int, per_thread_max: int
-) -> frozenset[str] | None:
-    """The ids of the messages of `thread` whose body, sent only as HTML, its composition
-    reads (`email_thread.compose_messages`): those the sender rules and the automated mail
-    rule keep, and those the sender rules leave out, whose text the quote strip reads so no
-    reply keeps it. An automated message left out and a body the rules omit are read by
-    nothing. None for a thread past the composer's parts bound, which is composed from no
-    body."""
+) -> Reading | None:
+    """What composing `thread` under `senders` reads (`Reading`): the messages the sender
+    rules and the automated mail rule keep, and those the sender rules leave out, whose
+    text the quote strip reads so no reply keeps it. An automated message left out and a
+    body the rules omit are read by nothing. None for a thread past the composer's parts
+    bound, which is composed from no body."""
     kept = apply_senders(in_conversation(thread.messages, thread.key), senders)
     records = mail.thread_records(
         kept.messages,
@@ -199,7 +260,8 @@ def html_to_read(
     if len(records) > MAX_PARTS:
         return None
     read = (*kept.left_out, *(m for r in records for m in r.messages))
-    return frozenset(m.message_id for m in read if html_only(m) and not m.body_omitted)
+    html = frozenset(m.message_id for m in read if html_only(m) and not m.body_omitted)
+    return Reading(html, records[-1].messages[-1].sent_at if records else None)
 
 
 @dataclasses.dataclass
@@ -290,14 +352,17 @@ __all__ = [
     "Cancelled",
     "Counts",
     "MailOptions",
+    "Reading",
     "UploadThread",
+    "UploadedLists",
     "html_only",
-    "html_to_read",
     "in_conversation",
     "mailbox_document_id",
     "members_unknown_text",
+    "older",
     "own_address",
     "own_messages",
+    "reading_of",
     "refusal",
     "refused_text",
     "source_gone_text",

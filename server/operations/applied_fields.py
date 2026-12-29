@@ -410,10 +410,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # audio or video upload as text and names `transcription` in `ignored_args`, as a
     # current one does for a file that is not audio or video, and a `.eml` or `.mbox`
     # upload as one text document every reader of the namespace reads, naming `mailbox`
-    # and `mail_source` there, as a current one does for a file that is not mail.
+    # and `mail_source`, or `own_mail`, one of which a current one requires of a mail
+    # file, there, as a current one does for a file that is not mail.
     "knowledge.ingest": {
         "mail_source": "",
         "mailbox": "",
+        "own_mail": "",
         "recheck_hidden": "",
         "transcription": "",
     },

@@ -9,7 +9,13 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
-import { type Identity, type KnowledgeFormats, type KnowledgeIngestStatus, knowledgeFormats } from "../api";
+import {
+  type Identity,
+  type KnowledgeFormats,
+  type KnowledgeIngestFields,
+  type KnowledgeIngestStatus,
+  knowledgeFormats,
+} from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { formatBytesShort } from "../lib/format";
@@ -184,9 +190,10 @@ export function useMailPick(id: Pick<Identity, "org" | "namespace">, open: boole
   return { targets, role, choice, pick: setPicked, clear: () => setPicked(undefined) };
 }
 
-/** The ingest fields of a mail choice: the mailbox and its source, or none for one's own. */
-export function mailFields(choice: MailChoice): Partial<MailTarget> {
-  return choice ? { mailbox: choice.mailbox, mail_source: choice.mail_source } : {};
+/** The ingest fields of a mail choice: the mailbox and its source, or `own_mail` for one's
+ *  own, so a server a release behind names one of them in `ignored_args`. */
+export function mailFields(choice: MailChoice): Pick<KnowledgeIngestFields, "mailbox" | "mail_source" | "own_mail"> {
+  return choice ? { mailbox: choice.mailbox, mail_source: choice.mail_source } : { own_mail: true };
 }
 
 const keyOf = (t: MailTarget) => `${t.mail_source}\u0000${t.mailbox}`;

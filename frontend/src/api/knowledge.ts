@@ -2244,10 +2244,12 @@ export interface KnowledgeIngestFields extends RevisionGuard {
   /** An audio or video file's speech-to-text options; no effect on any other format. */
   transcription?: KnowledgeIngestTranscription;
   /** A `.eml` or `.mbox` file's mailbox and the mail source that names it, sent together:
-   *  its threads become that source's. Neither: each thread of the uploader's is their
-   *  own, which only they read. No effect on any other format. */
+   *  its threads become that source's. Or `own_mail`: each thread of the uploader's is
+   *  their own, which only they read. A mail file takes one of the two; no effect on any
+   *  other format. */
   mailbox?: string;
   mail_source?: string;
+  own_mail?: boolean;
 }
 
 /** `knowledge.ingest`'s `transcription`: how an audio or video file is transcribed. */
@@ -2284,6 +2286,7 @@ export async function ingestKnowledge(
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.transcription ? { transcription: opts.transcription } : {}),
     ...(opts.mailbox && opts.mail_source ? { mailbox: opts.mailbox, mail_source: opts.mail_source } : {}),
+    ...(opts.own_mail ? { own_mail: true } : {}),
     ...guardOf(opts),
   });
 }

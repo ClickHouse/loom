@@ -4187,34 +4187,45 @@ async def count_mailbox_threads(
     return {str(r["mailbox"]): int(r["n"]) for r in rows}
 
 
+# A copy's list as `access_list.to_json` stores one with no time it was read: the keys are
+# sorted, so `checked_at` is always followed by another key.
+_LIST_ENTRIES = 'replaceRegexpOne(access_json, \'"checked_at":"[^"]*",\', \'\')'
+
+
 async def uploaded_threads(
     org: str,
     namespace: str,
     source_id: str,
     mailbox_sha256: str,
-    access_json: str,
+    entries_json: str,
+    due_ms: int,
     limit: int,
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live copies of the assigned source `source_id` at `namespace`
     (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
-    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address and whether its list is not
-    `access_json` (`stale`), with the title, tags and metadata its renewal writes again
-    only for a stale one (empty for the others), at most `limit`, those off the list
-    first, then in address order. One statement: no row says no such copy is left, and a
-    row at the list says every one off it was read. A decision read, after the turn's own
-    writes of the mailbox's threads: its answer decides which copies take the mailbox's
-    list."""
+    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address, when its list was read, and
+    whether it is to be renewed (`stale`): its list, less that time, is not `entries_json`,
+    or was read before `due_ms` (epoch milliseconds, a list with no time read at 0); with
+    the title, tags and metadata its renewal writes again only for a stale one (empty for
+    the others). At most `limit`, those off the entries first, then the oldest, then in
+    address order, so each page renews the copies the one before left. One statement: no
+    row says no such copy is left, and a row not stale says every stale one was read, the
+    first such the oldest. A decision read, after the turn's own writes of the mailbox's
+    threads: its answer decides which copies take the mailbox's list."""
     with sequential_reads(), decision_reads():
         # Aliased apart from the columns, which the filter reads.
         rows = await (ch or _default_client()).query_all(
-            "SELECT source_uri, access_json != {access_json:String} AS stale, "
+            f"SELECT source_uri, {_LIST_ENTRIES} != {{entries:String}} AS moved, "
+            f"{_LIST_CHECKED_MS} AS checked_ms, "
+            "JSONExtractString(access_json, 'checked_at') AS list_checked_at, "
+            "moved OR checked_ms < {due_ms:Int64} AS stale, "
             "if(stale, title, '') AS stale_title, "
             "if(stale, tags, emptyArrayString()) AS stale_tags, "
             f"if(stale, metadata, '') AS stale_metadata {_ASSIGNED_COPIES} "
             "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "
-            "ORDER BY stale DESC, source_uri LIMIT {limit:UInt32}",
+            "ORDER BY moved DESC, stale DESC, checked_ms, source_uri LIMIT {limit:UInt32}",
             params={
                 "org": org,
                 "ns": namespace,
@@ -4222,13 +4233,15 @@ async def uploaded_threads(
                 "actor": SYNC_WORKER_ACTOR,
                 "upload_key": MAIL_UPLOAD_KEY,
                 "mailbox": mailbox_sha256,
-                "access_json": access_json,
+                "entries": entries_json,
+                "due_ms": due_ms,
                 "limit": limit,
             },
         )
     return [
         {
             "source_uri": str(r["source_uri"]),
+            "checked_at": str(r["list_checked_at"] or ""),
             "title": str(r["stale_title"]),
             "tags": [str(t) for t in r["stale_tags"]],
             "metadata": json_object(str(r["stale_metadata"] or "")),

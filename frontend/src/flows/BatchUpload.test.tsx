@@ -1927,6 +1927,7 @@ describe("BatchUpload", () => {
         allow_partial: false,
       });
       expect(sent.get("notes.md")?.mailbox).toBeUndefined();
+      expect(sent.get("notes.md")?.own_mail).toBeUndefined();
     });
 
     it("offers an admin with no mail source only their own thread and how to add one", async () => {

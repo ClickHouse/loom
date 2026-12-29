@@ -4364,7 +4364,8 @@
           "source_class",
           "transcription",
           "mailbox",
-          "mail_source"
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"

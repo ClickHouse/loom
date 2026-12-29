@@ -412,20 +412,33 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
 - An upload for a mailbox writes the threads as the source's own copies, under the
   mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)), so
   only a namespace admin sends one: anyone else is refused 403. On a mirrored source each
-  thread takes the list of the mailbox's newest copy, and a turn of the source renews it
-  once that mailbox's list moves, so the upload waits for the source's next sync of the
-  mailbox when its members changed or nothing of it is synced yet, and for a worker that
-  reports members (`mail_members`): the job fails `mailbox_members_unknown` and writes
-  nothing. A mailbox the guard no longer admits
-  fails it `mailbox_refused`. A thread the source's exclusion list names is not written
-  (`excluded` in the job's coverage), nor one its retention or first-run window keeps
-  out (`retention`), and one a write refuses is named by the refusal's code, such as
-  `source_address_taken` for a member's document at its address. Each copy carries the
+  thread takes the list of the mailbox's newest copy, so the upload waits for the
+  source's next sync of the mailbox when its members changed or nothing of it is synced
+  yet, and for a worker that reports members (`mail_members`): the job fails
+  `mailbox_members_unknown` and writes nothing. The end of each turn of the source sends
+  an uploaded copy the list its worker read for the mailbox when the copy's list names
+  other members or is older than half the source's `permission_lag_bound_s`, as the
+  worker sends its own threads: those off the members first, then the oldest, a page at
+  a turn. A mailbox whose members are unchanged and whose uploaded lists are not yet due
+  is not read. Once the card stops naming a mailbox, its uploaded copies keep the list
+  they hold, so past the bound a read leaves them out (`acl_stale`) and the source's
+  `access_stale` counts them. While the source is withheld for an acknowledgement it
+  lacks ([the acknowledgement](#attestations-and-the-acknowledgement)), the job waits and
+  writes nothing. A mailbox the guard no longer admits fails it `mailbox_refused`. A
+  thread the source's exclusion list names is not written (`excluded` in the job's
+  coverage), nor one its retention or first-run window keeps out (`retention`), and one a
+  write refuses is named by the refusal's code, such as `source_address_taken` for a
+  member's document at its address. Each copy carries the
   source's actor, as the threads its worker sends do; the audit log names the admin who
   uploaded it, one row for each part, written as soon as the part is stored.
-- With neither `mailbox` nor `mail_source`, the file is the uploader's own: each thread
+- With `own_mail=true` in place of them, the file is the uploader's own: each thread
   keeps the messages one of their verified addresses sent or received, and it is read
-  only by its uploader. A file with no thread of theirs fails `mail_not_own`.
+  only by its uploader. A file with no thread of theirs fails `mail_not_own`. A mail file
+  sent with neither, or with both, is refused 422 `mail_owner_needed`.
+- A server a release behind does not thread mail: it stores the file as one text document
+  every reader of the namespace reads and names `mailbox`, `mail_source` or `own_mail` in
+  the answer's `ignored_args`. The SDKs raise their not-applied error for it; cancel that
+  job with `knowledge.ingest_cancel`, as the dashboard does.
 
 In the dashboard, **Add document** shows **Who the threads are for** when the file, or a
 file of a folder or batch, is mail: **For mailbox**, with a mailbox of the namespace's

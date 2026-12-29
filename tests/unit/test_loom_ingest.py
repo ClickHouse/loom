@@ -211,6 +211,18 @@ def test_a_file_is_titled_by_its_name_less_its_extension(name: str, title: str) 
     assert loom_ingest._default_title(name) == title
 
 
+def test_a_mail_file_is_ingested_as_the_uploaders_own_threads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a mail file goes without `own_mail`, which the server requires of one
+    sent for no mailbox, or a document that is not mail goes with it."""
+    server = _Server(monkeypatch)
+    for name in ("mine.EML", "spec.md"):
+        (tmp_path / name).write_bytes(b"From: ana@example.com\n\nHello.\n")
+        assert loom_ingest.main([str(tmp_path / name), *_ID]) == 0
+    assert [body.get("own_mail") for body in server.ingests] == [True, None]
+
+
 def test_the_document_flags_reach_the_ingest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

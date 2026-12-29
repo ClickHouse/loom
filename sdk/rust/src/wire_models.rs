@@ -3631,6 +3631,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("mail_source", ""),
             ("mailbox", ""),
+            ("own_mail", ""),
             ("recheck_hidden", ""),
             ("transcription", ""),
         ],
@@ -68748,6 +68749,12 @@ pub struct KnowledgeIngestInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub own_mail: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub recheck_hidden: Option<bool>,
 }
 impl KnowledgeIngestInput {
@@ -68772,6 +68779,7 @@ impl KnowledgeIngestInput {
             source_class: None,
             mailbox: None,
             mail_source: None,
+            own_mail: None,
             recheck_hidden: None,
         }
     }
@@ -68865,6 +68873,10 @@ impl KnowledgeIngestInput {
     }
     pub fn mail_source(mut self, mail_source: impl Into<String>) -> Self {
         self.mail_source = Some(mail_source.into());
+        self
+    }
+    pub fn own_mail(mut self, own_mail: bool) -> Self {
+        self.own_mail = Some(own_mail);
         self
     }
     pub fn recheck_hidden(mut self, recheck_hidden: bool) -> Self {

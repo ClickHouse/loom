@@ -1,10 +1,10 @@
 /**
  * Add document with a `.eml` or `.mbox` file: who its threads are for is asked for that
- * file only, the mailbox picked goes as `mailbox` with its `mail_source`, and the finished
- * job says how many threads it wrote. Each thread takes its subject, so no title,
- * description or partial box is asked for or sent. Opened from a mail source's Upload, a
- * mail file starts on the first mailbox. A job a server a release behind queued without
- * the mailbox is cancelled.
+ * file only, the mailbox picked goes as `mailbox` with its `mail_source`, one's own as
+ * `own_mail`, and the finished job says how many threads it wrote. Each thread takes its
+ * subject, so no title, description or partial box is asked for or sent. Opened from a
+ * mail source's Upload, a mail file starts on the first mailbox. A job a server a release
+ * behind queued without who the file is for is cancelled.
  */
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -205,13 +205,36 @@ describe("AddDocumentDialog mail files", () => {
     expect(onAdded).not.toHaveBeenCalled();
   });
 
-  it("sends neither field for the uploader's own threads", async () => {
+  it("sends own_mail and no mailbox for the uploader's own threads", async () => {
     const { dialog, onAdded } = mount();
     const user = await pick(dialog, "help.mbox");
     await user.click(within(dialog).getByRole("button", { name: "Upload" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
     const sent = vi.mocked(ingestKnowledge).mock.calls[0][1];
+    expect(sent.own_mail).toBe(true);
     expect(sent.mailbox).toBeUndefined();
     expect(sent.mail_source).toBeUndefined();
+  });
+
+  // Fails when a server a release behind, which queued the file as one text document every
+  // reader of the namespace reads, is followed as the uploader's own threads added.
+  it("cancels a job a server queued without own_mail, and says nothing was stored", async () => {
+    vi.mocked(ingestKnowledge).mockResolvedValue({
+      ingestion_id: "job-1",
+      state: "pending",
+      source_uri: "help.mbox",
+      ignored_args: ["own_mail"],
+    });
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, state: "cancelled", cancelled: true });
+    const { dialog, onAdded } = mount();
+    const user = await pick(dialog, "help.mbox");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    expect(
+      await within(dialog).findByText(
+        "Not applied by this server: own mail. The upload was cancelled; nothing was stored.",
+      ),
+    ).toBeInTheDocument();
+    expect(cancelIngestion).toHaveBeenCalledWith({ org: "o", namespace: "n" }, "job-1");
+    expect(onAdded).not.toHaveBeenCalled();
   });
 });

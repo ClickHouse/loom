@@ -901,6 +901,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
 | `mailbox` | `str` | `''` | For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from, written as the threads of the mail source `mail_source`, which must name it. |
 | `mail_source` | `str` | `''` | The name of the mail source that names `mailbox`; required with `mailbox`. |
+| `own_mail` | `bool` | `False` | For a `.eml` or `.mbox` upload, in place of `mailbox`: true writes each thread one of the caller's verified addresses sent or received as the caller's own, which only the caller reads. |
 | `recheck_hidden` | `bool` | `False` | Re-extract this live document from its stored original to check it for hidden text, in place of an upload: nothing is published when the extracted text differs from the live revision (the job fails `text_changed`). |
 
 | Output field | Type | Meaning |
@@ -909,7 +910,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `state` | `str` | `pending` until a worker takes it; `failed` for an audio or video upload this deployment does not transcribe: no transcriber takes it, or it is past the byte bound (`knowledge.ingest_status` says why). |
 | `source_uri` | `str` |  |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video, `mailbox` and `mail_source` on a file that is not mail, and on a mail file those its job reads nothing of). |
+| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video, `mailbox`, `mail_source` and `own_mail` on a file that is not mail, and on a mail file those its job reads nothing of). |
 
 ## `knowledge.ingest_cancel`
 

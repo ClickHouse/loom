@@ -352,12 +352,12 @@ export function skipRepeats(rows: BatchRow[], where: (r: BatchRow) => string): B
 const SENT: ReadonlySet<RowState> = new Set(["done", "partial", "working", "goes_on"]);
 
 /** What one row's file takes over a batch's fields (`BatchOptions.fieldsOf`). */
-type RowFields = Pick<KnowledgeIngestFields, "mailbox" | "mail_source" | "allow_partial">;
+type RowFields = Pick<KnowledgeIngestFields, "mailbox" | "mail_source" | "own_mail" | "allow_partial">;
 
 export interface BatchOptions {
   fields: { tags: string[]; allow_partial: boolean };
-  /** What one row's file takes over `fields`: a mail file's mailbox and mail source, and
-   *  no `allow_partial`, which a mail job does not read. */
+  /** What one row's file takes over `fields`: a mail file's mailbox and mail source, or
+   *  `own_mail`, and no `allow_partial`, which a mail job does not read. */
   fieldsOf?: (row: BatchRow) => RowFields;
   /** Sends no more files. A job already queued goes on, unless `cancelling` says the
    *  person stopped the batch, when its row cancels it. */
@@ -385,7 +385,7 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
   };
   const fresh = !!row.fresh;
   const own: RowFields = opts.fieldsOf?.(row) ?? {};
-  // A mail file's mailbox, which a server a release behind does not read (`cancelUnapplied`).
+  // Who a mail file is for, which a server a release behind does not read (`cancelUnapplied`).
   const required = MAIL_FIELDS.filter((f) => own[f]);
   // A row sent again (Retry failed) may carry the job of its last run: that one is over.
   set({ state: "sending", line: "Uploading…", ingestionId: undefined, failedJob: undefined });

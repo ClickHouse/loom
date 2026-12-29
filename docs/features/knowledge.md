@@ -13140,7 +13140,12 @@ written. `knowledge.ingest_cancel` stops a running job before its next thread: i
 counts `threads` written, `not_own`, `skipped_automated` (threads whose every message is
 automated mail or from a sender the rules leave out) and `html_unread`: a message sent
 only as HTML is read as text by the extractor when its thread keeps it, and one the
-extractor cannot read is kept with no body and named in a warning.
+extractor cannot read is kept with no body and named in a warning. A mail file is sent
+either for a mailbox or as the uploader's own, and the submit refuses one sent with both
+or neither (422 `mail_owner_needed`). A server a release behind, which does not thread
+mail, names `mailbox`, `mail_source` and `own_mail` in `ignored_args` and stores the file
+as one text document every reader of the namespace reads: a caller that sees them there
+cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
 
 - **For a mailbox.** With `mailbox` and `mail_source`, sent together by a namespace admin,
   the threads become the copies of that mail source, read as its own threads are: by the
@@ -13155,7 +13160,7 @@ extractor cannot read is kept with no body and named in a warning.
   carry the source's actor and none of the upload's `metadata`, `source_link` or
   `source_modified_at`, which the answer names in `ignored_args`; a `knowledge.ingest`
   audit row for each part stored, written as soon as the part is, names the uploader.
-- **The uploader's own.** With neither, each thread keeps the messages one of the
+- **The uploader's own.** With `own_mail`, each thread keeps the messages one of the
   uploader's verified addresses sent or received in `To` or `Cc`, and the others are
   left out. A thread left with none is counted `not_own`; a file with no thread of theirs
   fails `mail_not_own`. Each thread is written as the uploader's document, class

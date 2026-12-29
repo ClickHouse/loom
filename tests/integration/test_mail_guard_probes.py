@@ -826,6 +826,7 @@ def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothi
             "namespace": HOME,
             "upload_id": _mail_upload(base, person, org, _eml(_box("ana"), shared)),
             "source_uri": "mail/own",
+            "own_mail": True,
         },
     )
     status = _ended(base, person, org, nobody)
@@ -875,6 +876,7 @@ def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unch
                 "namespace": HOME,
                 "upload_id": _mail_upload(base, kim, org, data),
                 "source_uri": "mail/kim",
+                "own_mail": True,
             },
         )
         status = _ended(base, kim, org, asked)

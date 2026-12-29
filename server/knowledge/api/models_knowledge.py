@@ -3261,12 +3261,16 @@ class KnowledgeIngestInput(BaseModel):
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
     # For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from,
-    # written as the threads of the mail source `mail_source`, which must name it. Without
-    # it, each thread one of the caller's verified addresses sent or received is written
-    # as the caller's own, which only the caller reads.
+    # written as the threads of the mail source `mail_source`, which must name it. A mail
+    # file takes this or `own_mail`.
     mailbox: str = Field(default="", max_length=320)
     # The name of the mail source that names `mailbox`; required with `mailbox`.
     mail_source: str = Field(default="", max_length=200)
+    # For a `.eml` or `.mbox` upload, in place of `mailbox`: true writes each thread one of
+    # the caller's verified addresses sent or received as the caller's own, which only the
+    # caller reads. A server that does not thread mail names it in ignored_args, as it
+    # stores the file as one text document every reader of the namespace reads.
+    own_mail: bool = False
     # Re-extract this live document from its stored original to check it for hidden text, in
     # place of an upload: nothing is published when the extracted text differs from the live
     # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
@@ -3283,8 +3287,8 @@ class KnowledgeIngestOutput(BaseModel):
     source_uri: str
     namespace: str = ""
     # Arguments sent that have no effect on this upload (`transcription` on a file that
-    # is not audio or video, `mailbox` and `mail_source` on a file that is not mail, and
-    # on a mail file those its job reads nothing of).
+    # is not audio or video, `mailbox`, `mail_source` and `own_mail` on a file that is not
+    # mail, and on a mail file those its job reads nothing of).
     ignored_args: list[str] = Field(default_factory=list)
 
 
