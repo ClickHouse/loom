@@ -194,7 +194,7 @@ def test_the_arm_judges_the_p95_admission_adds_what_the_bot_is_served_and_empty_
         "admission served an item a member's listing lacks: 1"
     ]
     assert misses([_pair(0, [], shared[:1]), *ok], 0.0) == [
-        "admission not applied: 1 bot searches answered no hit"
+        "admission not applied: bot searches with no hit: 1"
     ]
     figures, _ = dsa.judge_admission(_paired([_pair(0, [], shared[:1]), *ok], 0.0), admitted)
     assert (figures["bot_hits"], figures["no_hit"], figures["served_outside"]) == (2, 1, 0)
@@ -203,10 +203,20 @@ def test_the_arm_judges_the_p95_admission_adds_what_the_bot_is_served_and_empty_
 def test_a_side_with_no_call_answered_fails_the_arm() -> None:
     shed = arms.Sent(10.0, httpx.Response(503, json={"detail": {"code": "OVERLOADED"}}))
     person = arms.Sent(5.0, httpx.Response(200, json=_hits([20])))
-    paired = arms.Paired(0.0, 5.0, -5.0, 2, 2, 0, 0, ((0, shed, person), (1, shed, person)))
+    paired = arms.Paired.of([(0, shed, person), (1, shed, person)])
     assert dsa.judge_admission(paired, lambda item: True)[1] == [
-        "bot searches: none of 2 calls was answered"
+        "bot searches: none of 2 calls was answered",
+        "no pair was answered on both sides",
     ]
+
+    # Each side answers, under 1% errors as 429s are none, but never in the same pair.
+    limited = arms.Sent(1.0, httpx.Response(429, json={"detail": {"code": "RATE_LIMITED"}}))
+    bot = arms.Sent(10.0, httpx.Response(200, json=_hits([20])))
+    paired = arms.Paired.of([(0, bot, limited), (1, limited, person)])
+    assert (paired.errors_a, paired.errors_b, paired.judged) == (0, 0, 0)
+    figures, misses = dsa.judge_admission(paired, lambda item: True)
+    assert misses == ["no pair was answered on both sides"]
+    assert (figures["judged"], figures["delta_ms"]) == (0, 0.0)
 
 
 # --- the setup and the window -------------------------------------------------------------
@@ -428,12 +438,13 @@ async def test_the_arm_binds_the_bot_to_the_readers_and_measures_each_pair(
     assert reads[0] < world.order.index(present.path) < reads[2]
     assert reads[2] < world.order.index(f"claim:{dsa.GROUP_ID}")
 
-    # The group holds the readers' accounts, above a deleted group's version, and the
-    # group and the bot each read the collection by a grant the admin token sends.
+    # The group holds each reader as the end-user principal the group route stores, above
+    # a deleted group's version, and the group and the bot each read the collection by a
+    # grant the admin token sends.
     [(group, event)] = world.groups
     assert group["group_id"] == dsa.GROUP_ID and event == "scim.group_created"
     assert group["version"] == world.deleted_version + 1
-    assert group["members"] == sorted(f"sub-{p}" for p in world.readers)
+    assert group["members"] == [f"user:{e}" for e in emails]
     grants = world.sent("/v1/grants.create")
     assert [g.body for g in grants] == [
         {"org": ds.ORG, "namespace": dso.OBS_NS, "subject": subject, "role": "viewer"}
@@ -557,7 +568,9 @@ async def test_a_refused_bot_grant_withholds_the_arm_before_the_enrolment(
     run = world.run()
     row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
     assert row["verdict"] == "withheld"
-    assert row["reason"] == f"grants.create of viewer for sa:{dsa.BOT} answered 403:FORBIDDEN: no"
+    assert row["reason"] == (
+        f"grants.create of viewer on {dso.OBS_NS} for sa:{dsa.BOT} answered 403:FORBIDDEN"
+    )
     assert not world.sent(f"/v1/{dsa.UPDATE}") and world.evidence == [] and run.windows == []
 
 
@@ -581,7 +594,7 @@ async def test_a_reader_presenting_again_and_never_listed_withholds_before_the_g
     run = world.run()
     row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
     assert row["verdict"] == "withheld"
-    assert row["reason"] == "1 readers have no complete listing after -1 s"
+    assert row["reason"] == "readers with no complete listing after -1 s: 1"
     assert len(world.sent("/v1/knowledge.source.presenter_set")) == 1
     assert world.groups == [] and world.evidence == [] and run.windows == []
 

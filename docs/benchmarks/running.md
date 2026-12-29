@@ -2183,9 +2183,9 @@ Before its window the arm writes, in the bench org:
 - a present for each reader the source holds as stopped, after which the arm waits up
   to an hour for the reader's first complete listing, since admission counts a member
   only while they present with one;
-- the group `obs-readers` with the readers' accounts, written in the bench process
-  through the server's own group writer, and its `viewer` grant on `col-obs`, which the
-  `admin` token sends;
+- the group `obs-readers`, with each reader as the end-user principal
+  `user:<address>`, written in the bench process through the server's own group writer,
+  and its `viewer` grant on `col-obs`, which the `admin` token sends;
 - the source's group evidence, one membership row naming the readers' verified
   addresses, stamped as read a minute before it is written, so a replica whose clock
   trails the bench host's still reads it as fresh, and written again right before the

@@ -3021,17 +3021,18 @@ alone or beside them.
 complete listing: admission counts a member only then, so a reader the source holds as
 stopped presents again and the arm waits for their first listing. The source's group
 evidence holds one membership row naming their verified addresses, written again right
-before the window, so it is fresh for the whole window. The org holds the group with
-their accounts and a `viewer` grant on `col-obs`: a request names a group audience only
-when the org holds that group with a member, and a group audience reads only the shared
-collections its grants name. A bench bot registered with a key holds its own `viewer`
+before the window, so it is fresh for the whole window. The org holds the group, with
+each reader as the end-user principal `user:<address>`, and a `viewer` grant on
+`col-obs`: a request names a group audience only when the org holds that group with a
+member, and a group audience reads only the shared collections its grants name. A bench bot registered with a key holds its own `viewer`
 grant on `col-obs`, since a collection opens to its grants alone, and is enrolled on the
 source and bound to the group, host-enforced, with the first reader accountable, by the
 collection admin's `knowledge.source.update` with `audience_admission`: a dry run, whose
 counts the report keeps, then the confirm with its `preview_sha256`. A dry run that
 counts a member or the accountable person not presenting with a fresh listing withholds
-the arm before the confirm, naming its warnings, as does a confirm whose answer stores
-no binding, or a refused search of the bot's under the audience before the window.
+the arm before the confirm, naming its warnings. A confirm whose answer stores no
+binding, or a refused search of the bot's under the audience, withholds it before the
+window.
 
 **The arm** sends 500 pairs of `search.query` calls over `col-obs`, one call a second:
 the bot's under the audience `group:obs-readers`, on the token its key's assertion is
@@ -3047,7 +3048,7 @@ baseline.
 | Applied      | every answered call of the bot's returns a hit                                          |
 
 Either side with no call answered, or with more than 1% of its calls failing other than
-by a 429, fails it. It is withheld before the base schedule when 50 lies outside the
+by a 429, fails it, and so does a window with no pair answered on both sides. It is withheld before the base schedule when 50 lies outside the
 deployment's `knowledge_audience_admission_min_members` and
 `knowledge_audience_admission_max_members`, or when the build does not take
 `audience_admission`. A server of a release that serves a bot none of the source's items

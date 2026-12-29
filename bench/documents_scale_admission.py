@@ -9,10 +9,10 @@ accountable person's own from their sign-in session (b), the same query in each 
 query is the title of an item every reader lists, the items the bot may read under the
 audience; the accountable person is a reader too. Without an audience a bot reads no item
 of the source, so the person's read of the same item is the baseline. The arm misses when
-admission adds more than `ADMISSION_ADDED_P95_MS` to the p95, when a hit of the bot's is
-an item a reader's listing lacks, when a call of the bot's answers no hit at all, which
-is admission not applied, and, as the load mix judges an entry, when either side has no
-call answered or too many failing.
+admission adds more than `ADMISSION_ADDED_P95_MS` to the p95 or no pair is answered on
+both sides to judge it, when a hit of the bot's is an item a reader's listing lacks, when
+a call of the bot's answers no hit at all, which is admission not applied, and, as the
+load mix judges an entry, when either side has no call answered or too many failing.
 
 Setup, before the window, on the source and people of the observed setup (`OBSERVED`),
 which the arm shares with the observed and recheck arms:
@@ -22,11 +22,12 @@ which the arm shares with the observed and recheck arms:
   the listing the source's pass gives them;
 - the group `GROUP_ID`. A request names a group audience only when the org holds the
   group live with a member, and a group audience reads the shared collections its grants
-  name, so the group holds the readers' accounts, written in the bench process through
-  the server's own group row builder and writer, and holds `viewer` on the collection.
-  Admission resolves its members from the source's group evidence: a membership row
-  naming the readers' verified addresses, written through the source's membership row
-  builder, and written again right before the window, so it is fresh for the window;
+  name, so the group holds each reader as the end-user principal `user:<address>`,
+  written in the bench process through the server's own group row builder and writer,
+  and holds `viewer` on the collection. Admission resolves its members from the source's
+  group evidence: a membership row naming the readers' verified addresses, written
+  through the source's membership row builder, and written again right before the
+  window, so it is fresh for the window;
 - the bot `BOT`, registered with a new key, reading on the token its key's assertion is
   exchanged for, and holding `viewer` on the collection: a collection opens to its grants
   alone, and the bot's `namespace_roles` only cap its token;
@@ -70,7 +71,7 @@ from bench.documents_scale_arms import (
     Session,
     call_misses,
     client,
-    grants_call,
+    grant,
     paired_delta,
     probe_built,
     withheld_row,
@@ -89,7 +90,6 @@ MEMBERS: Final = dso.SAMPLED // 2  # the group: the reading presenters
 MIN_MEMBERS: Final = "knowledge_audience_admission_min_members"
 MAX_MEMBERS: Final = "knowledge_audience_admission_max_members"
 UPDATE: Final = "knowledge.source.update"
-ASSERTION_TYPE: Final = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 ASSERTION_S: Final = 120  # how long the bot's key assertion is good for
 GROUP_ACTOR: Final = "bench"  # who the audit names as the group's writer
 # How long a reader presenting again is waited for until the source's pass lists them.
@@ -164,16 +164,14 @@ def granted(answer: Mapping[str, Any]) -> bool:
     """Whether a confirm's answer stores the bot bound to the group, host-enforced."""
     stored = (answer.get("audience_admission") or {}).get("enrolments") or []
     return any(
-        e.get("bot") == BOT and any(_bound(b) for b in e.get("bindings") or [])
-        for e in stored
-        if isinstance(e, dict)
+        e.get("bot") == BOT and any(_bound(b) for b in e.get("bindings") or []) for e in stored
     )
 
 
 def dry_run_counts(answer: Mapping[str, Any]) -> dict[str, Any]:
     """The dry run's counts of the binding (`COUNTS`), {} when it previews none."""
     for b in (answer.get("audience_admission") or {}).get("bindings") or []:
-        if isinstance(b, dict) and b.get("bot") == BOT and _bound(b):
+        if b.get("bot") == BOT and _bound(b):
             return {k: b.get(k) for k in COUNTS}
     return {}
 
@@ -281,6 +279,8 @@ async def bot_session(run: ArmRun, key_pem: str, subject: str) -> Session:
     """The bot's token, as a bot signs in: an assertion of its key, signed for the token
     endpoint the deployment's metadata names, exchanged at /oauth/token. The key is the
     P-256 one `bots.create` generates."""
+    from server.auth.machines import ASSERTION_TYPE
+
     async with client(run) as http:
         meta = await http.get("/.well-known/oauth-authorization-server")
         endpoint = str(answer_of(meta).get("token_endpoint") or "")
@@ -310,27 +310,19 @@ async def bot_session(run: ArmRun, key_pem: str, subject: str) -> Session:
     return Session(token, now + float(body.get("expires_in") or 0), subject)
 
 
-async def grant_viewer(run: ArmRun, subjects: Sequence[str]) -> str | None:
-    """`viewer` on the collection for each of `subjects`, sent by the admin token: a
-    collection opens to its grants alone. Why one was refused, else None."""
-    async with client(run, run.admin) as http:
-        for subject in subjects:
-            grant = {"org": run.org, "namespace": dso.OBS_NS, "subject": subject, "role": "viewer"}
-            r = await grants_call(http, "grants.create", grant)
-            if not r.is_success:
-                return f"grants.create of viewer for {subject} answered {dso.refusal(r)}"
-    return None
-
-
-async def write_group(org: str, members: Sequence[str]) -> None:
-    """The group `GROUP_ID` holding `members`, nothing when it holds them already. Written
-    through the group route's row builder and writer, under the group's claim and above
-    its stored version, as the route writes it, but with account subjects as members,
-    which the route, taking `user:<id>` alone, refuses."""
+async def write_group(org: str, emails: Sequence[str]) -> None:
+    """The group `GROUP_ID` holding each of `emails` as the end-user principal
+    `user:<address>`, the shape the group route stores; nothing when it holds them
+    already. Written through the route's row builder and writer, under the group's claim
+    and above its stored version, as the route writes it. The members only keep the
+    group live: admission reads them from the source's group evidence, and no person's
+    subject is an end-user principal, so no reader reads through the group's grant."""
     from server.auth.grant_claims import group_change
     from server.core import pg
+    from server.core.principals import USER
     from server.identity.app import scim_groups
 
+    members = [USER + e for e in emails]
     async with group_change(org, GROUP_ID):
         current = await scim_groups.fetch_group(org, GROUP_ID)
         if current is not None and set(current["members"]) == set(members):
@@ -345,7 +337,7 @@ async def write_group(org: str, members: Sequence[str]) -> None:
             GROUP_ID,
             display_name=GROUP_ID,
             external_id="",
-            members=list(members),
+            members=members,
             created_at=current["created_at"] if current else None,
             after=after,
         )
@@ -405,7 +397,7 @@ async def readers_listed(run: ArmRun, held: dso.Held) -> str | None:
     deadline = time.monotonic() + LISTED_MAX_S
     while unlisted := [p for person, p in readers.items() if not _listed(found.get(person))]:
         if time.monotonic() > deadline:
-            return f"{len(unlisted)} readers have no complete listing after {LISTED_MAX_S:,} s"
+            return f"readers with no complete listing after {LISTED_MAX_S:,} s: {len(unlisted)}"
         await asyncio.sleep(dso.POLL_S)
         found = await rows()
     return None
@@ -417,14 +409,18 @@ async def _set_up(
     """The arm's setup (module docstring): the bot and the dry run's counts of its
     binding, or why the arm cannot run. The group evidence is written last again, right
     before the bot's first search."""
-    assert held.people is not None
     emails = [held.workload.email(p) for p in held.readers]
     if why := await readers_listed(run, held):
         return why
-    await write_group(run.org, [held.people.subject(e) for e in emails])
+    await write_group(run.org, emails)
     bot = await register_bot(run)
-    if why := await grant_viewer(run, (AUDIENCE, bot.subject)):
-        return why
+    # A collection opens to its grants alone: the group's and the bot's own.
+    async with client(run, run.admin) as http:
+        for subject in (AUDIENCE, bot.subject):
+            await grant(
+                http,
+                {"org": run.org, "namespace": dso.OBS_NS, "subject": subject, "role": "viewer"},
+            )
     await write_evidence(run, held, emails)
     await bot.headers()
     counts = await enrol(run, held, accountable)
@@ -438,8 +434,9 @@ def judge_admission(
     paired: Paired, admitted: Callable[[int], bool]
 ) -> tuple[dict[str, Any], list[str]]:
     """The arm's figures and misses from its pairs: each side's calls judged as the load
-    mix judges an entry's (`call_misses`), the p95 admission adds, each hit of the bot's
-    whose item `admitted` refuses, and each answered call of the bot's with no hit."""
+    mix judges an entry's (`call_misses`), the p95 admission adds over the pairs answered
+    on both sides, none of which is a miss, each hit of the bot's whose item `admitted`
+    refuses, and each answered call of the bot's with no hit."""
     answered_a = sum(a.ok for _i, a, _b in paired.sent)
     answered_b = sum(b.ok for _i, _a, b in paired.sent)
     misses = [
@@ -454,12 +451,14 @@ def judge_admission(
         hits += len(items)
         outside += sum(not admitted(item) for item in items)
         empty += not items
-    if paired.judged and paired.delta_ms > ADMISSION_ADDED_P95_MS:
+    if not paired.judged:
+        misses.append("no pair was answered on both sides")
+    elif paired.delta_ms > ADMISSION_ADDED_P95_MS:
         misses.append(f"admission adds {paired.delta_ms} ms at p95 > {ADMISSION_ADDED_P95_MS} ms")
     if outside:
         misses.append(f"admission served an item a member's listing lacks: {outside}")
     if empty:
-        misses.append(f"admission not applied: {empty} bot searches answered no hit")
+        misses.append(f"admission not applied: bot searches with no hit: {empty}")
     figures = {
         "pairs": paired.calls,
         "judged": paired.judged,
