@@ -43206,6 +43206,43 @@
       "boolean"
      ]
     },
+    "delegation": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "delegation.deployment_enabled": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "delegation.redirect_uris": {
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "delegation.redirect_uris[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "delegation.registered": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "delegation.unread": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
     "delegation_id": {
      "required": false,
      "type": [

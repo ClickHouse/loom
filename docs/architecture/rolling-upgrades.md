@@ -26358,8 +26358,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refusal reads, so an offer can hold fewer than the source has to give. N-1's
       `live_promotion` pass over the source proposes no draft for its shape: while the
       shape is among the 20 with the most runs of the shapes past the thresholds that hold
-      a record a spec may copy and have no draft and no operation, it takes another
-      shape's place at each pass. A code-only release leaves the workers with N-1's leader
+      a record a spec may copy and have no draft and no operation, it holds one of those
+      20 places at each pass. A code-only release leaves the workers with N-1's leader
       until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
       `learnings.list` serves a draft N proposed for such a shape with no hash to approve
       it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
@@ -26381,14 +26381,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `audience_admission` adds one, its dry run included, answers 503 `OVERLOADED`
       `rollout_incomplete` with a 30-second retry. A change that only keeps or removes
       bindings, `[]` included, does not wait: N-1 dropping what is left narrows it further.
-      N-1 names `audience_admission` in `ignored_args`. Neither build serves a per-item
-      item under an audience on an enrolment alone, so a mixed fleet admits nothing wider
-      than either build. A rollback leaves the key in place until an older build rewrites
-      the row; N reads it again on the next upgrade, and a value that does not read enrols
-      no bot. `tests/unit/test_schema_baseline.py` checks that the constant names the
-      migration and `tests/unit/test_audience_admission_update.py` that an added binding
-      waits for the mark and a removal does not; the mixed-version gate does not check
-      this rule.
+      N-1 names `audience_admission` in `ignored_args`. A build that checks bindings at
+      read serves a per-item item under a group audience only through them, and one that
+      does not serves none under any audience, which is narrower, so a mixed fleet admits
+      nothing wider than the newer build. A rollback leaves the key in place until an
+      older build rewrites the row; N reads it again on the next upgrade, and a value that
+      does not read enrols no bot. A binding's conversation is trusted only while the chat
+      source's entry stamps its last members read as identifying every member
+      (`members_identified_at` equal to `members_read_at`). N-1 writes no stamp and keeps a
+      channel key it does not know, so its members read moves `members_read_at` past the
+      stamp N wrote, and the conversation reads as unverified until N reads its members
+      again: narrower, never wider. `tests/unit/test_schema_baseline.py` checks that the
+      constant names the migration and `tests/unit/test_audience_admission_update.py`
+      that an added binding waits for the mark and a removal does not; the mixed-version
+      gate does not check this rule.
 
 1054. **A request ledger row copies an argument under the name of a measurement, a
       count, a flag, a mode or a fixed word only where its op declares the field and the
@@ -26419,7 +26425,79 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       recorded a move, runs an earlier build again. The mixed-version gate does not check
       this rule: it boots no cell.
 
-1056. **The replicated tables that take sequential quorum inserts keep their empty parts**
+1056. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
+      holds a chunk by the class its own row stores** (`518_memory_chunk_class.sql`,
+      additive: the column `source_class LowCardinality(String) DEFAULT ''` of
+      `loom.memory_chunks`; no wire field added or removed). N writes the class on every
+      chunk row: a chunk of a conversation the class its request's evidence rows store
+      (the class the request declared, else `extracted`), the retry of a failed chunk
+      write `external` when one of the turns it cuts again stores it and else the
+      strictest of their classes, a chunk of a long `memory.set` value the class of its
+      memory row, and a chunk `memory.import_evidence` writes `imported`. N-1 writes no
+      class, so its rows read `''`, and so does a chunk of a long value N wrote once N-1
+      retires, restores or relabels it, since N-1 writes the replacing row without the
+      column. N-1 selects the columns it names and reads nothing of this one. While
+      `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` holds unattested `external` rows out
+      of an answer's pool (the default), N reads each chunk by its own row first. A chunk
+      of a conversation that stores `external` is held with no further read, also when its
+      memory has a live or an attested row; N-1 holds it as its memory's rows say, and
+      with no live row of its memory only when a link of it names an `external` turn. One
+      that stores another class is judged by its memory's rows alone, though a link at its
+      session and index names an `external` turn, for which N-1 holds it when its memory
+      has no live row: a link names its chunk by session and index, which every request
+      counts from 0, so that link can be another request's, and the row is the record of
+      its own. A chunk of a long value is judged by its memory's rows, and by its own
+      class only when no live row of its memory is found; it copies no turn, so N reads
+      none for it, where N-1 holds one with no live row of its memory when a link at its
+      session and index names an `external` turn. A chunk of a conversation whose row
+      stores `''`, as every such chunk N-1 wrote does, N reads by the turns its links
+      name, as N-1 does, and also when its memory has a live row, where N-1 reads no turn;
+      N holds it when either read does, and one ask reads those turns once for a chunk. N
+      reads them under the agent, the user and the session of each chunk row of the read,
+      where a capture stored its chunk's turns. A chunk with a turn that read did not
+      find, and that it does not hold, N reads once more by the ids of its turns alone, as
+      N-1 reads every such chunk: a link of it names a turn another writer's request
+      stored, or N-1's retry of a failed chunk write cut it again, which stores a chunk
+      under the text of its session before the first colon and under no user when its
+      turns had several. So N holds every chunk of a conversation without a class that N-1
+      holds by its turns. While both builds serve, the same question can be answered from
+      a chunk on N-1 that N holds, and from a chunk of Loom's own class on N that N-1
+      holds for a link another request wrote. With stored answers on
+      (`LOOM_MEMORY_ASK_PRECEDENTS`, off by default), an answer an earlier build stored
+      from a chunk N holds is still served by the lookup that runs before retrieval until
+      a write to its namespace or its age
+      (`LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, one hour by default) ends that:
+      the lookup compares a chunk of the answer's window by its namespace's writes alone.
+      The lookup after retrieval compares the window with the pool N fills, which holds
+      the chunk. Two limits of the read by turns end for the chunks N writes, whose hold
+      reads no link: a chunk served before its links are readable, and a chunk whose
+      request's turns were not stored. Both stay for a chunk that stores `''`. The link
+      insert of a chunk of the namespace itself stays after the chunk insert and is not
+      waited for; a chunk stored in a derived shadow keeps its links committed before it
+      (rule 1026) and stores its class as any chunk does. Nothing rewrites the rows
+      written before: a backfill would read the links and the evidence rows of every chunk
+      and write each chunk row again whole, with its text and its vector, and it could not
+      tell apart the chunks several requests of one session wrote at one index, which
+      their links name alike; those rows keep the read by turns. The retry of a failed
+      link insert changes too: a failure N records names its request's chunks and the
+      lines each of its turns holds in them (`chunks` and `evidence_refs` in its payload),
+      and N's retry links those chunks to those turns that are still live. A failure N-1
+      recorded names neither, so N's retry links every live chunk of its session to its
+      memory keys and to no turn, which is what N-1's retry writes: it reads the turns
+      under the chunk rows' source name, which no evidence row stores. N-1's retry of a
+      failure N recorded ignores the two keys and writes the same, so no such failure is
+      recorded for a chunk stored in a derived shadow (rule 1026). No operator step is
+      needed. **Rollback**: N-1 ignores the column, holds a chunk with no live row of its
+      memory by the turns its links name and serves every other chunk as its memory's rows
+      say; the column stays, and a rollback needs no step.
+      `tests/unit/test_chunk_stored_class.py`,
+      `tests/unit/test_identifier_injection_reads.py`,
+      `tests/unit/test_chunk_leg_pg_heads.py`, `tests/unit/test_chunk_links.py`,
+      `tests/unit/test_memory_set_chunks.py` and
+      `tests/unit/test_repository_column_sets_match_schema.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1057. **The replicated tables that take sequential quorum inserts keep their empty parts**
       (no migration, no stored form): N's `loom migrate`, and a boot of N that applies
       migration files, sets `remove_empty_parts = 0` on them after the files
       (`server/core/schema/quorum_parts.py`). N-1 runs no such step and reads and writes the

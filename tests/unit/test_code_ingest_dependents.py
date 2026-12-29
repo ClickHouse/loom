@@ -28,7 +28,7 @@ from server.code.store.index import CodeRepo, ScipSite
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import NODE_SCRIPT, repo_config
 
 SHA = "c" * 40
 
@@ -982,6 +982,47 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
     # every file's edge moves, a refused or failed one's included, for the risk refresh
     assert sorted(res.caller_moves) == [_MOVE, _gone("src/failed.cpp"), _gone("src/refused.cpp")]
     assert sorted(res.call_sources) == ["caller", "old", "old"]
+
+
+def test_a_dependents_round_reads_as_an_edges_only_round() -> None:
+    """Each re-extraction is edges-only, so its round reads no file row of a path no parser
+    reads: that read serves only the tombstone a full ingest makes."""
+
+    class _Reads:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def __getattr__(self, name: str) -> Any:
+            async def read(*args: Any, **kw: Any) -> dict[str, Any]:
+                self.calls.append(name)
+                return {}
+
+            return read
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return NODE_SCRIPT
+
+    async def ingest_file(repo, org, ns, *, path, source, commit_sha, **kw):
+        assert kw["edges_only"]
+        return SimpleNamespace(skipped=True)
+
+    repo = _Reads()
+    res = asyncio.run(
+        d.reextract_paths(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            ["bin/grep"],
+            commit_sha=SHA,
+            git_dir="/g",
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert res.skipped == 1
+    assert "live_edges_for_paths" in repo.calls
+    assert "live_files_for_paths" not in repo.calls
 
 
 def test_drain_pending_respects_budget_and_writes_the_rest_back() -> None:

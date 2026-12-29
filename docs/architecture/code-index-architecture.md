@@ -814,13 +814,13 @@ the name table the same way, so it runs the same step over the files it changed,
 same caps. Before each write, a commit's round of files and a reconciliation's batch record
 those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
 writer rewrites, adding to any record already there. A backfill writes files the index has
-no row for. Once a round's files are read, it records only those that ingest may index: it
-leaves out a file the denylist refuses other than as generated and, when the round is parsed
-ahead, one its parse reads as no language, as neither writes a symbol. The step reads the
-change from the rows against that record, then drops the files it ran over from it. A worker
-that dies between the writes and the step, a commit sliced across passes, or a step that
-fails leaves them for the next commit's step or the next reconciliation. The watermark moves
-with the commit's last file whether or not its step ran.
+no row for. It records every path of a round before the round reads them: an indexed file
+rewrites its symbols, and a refused file (an oversize one included, as its blob is read) or
+one read as no language may retire those of its earlier content. The step reads the change
+from the rows against that record, then drops the files it ran over from it. A worker that
+dies between the writes and the step, a commit sliced across passes, or a step that fails
+leaves them for the next commit's step or the next reconciliation. The watermark moves with
+the commit's last file whether or not its step ran.
 
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
 finish an earlier record before writing new files. Each retries at the recorded revision,
@@ -1072,15 +1072,19 @@ writes a new one and tombstones one the parse no longer yields; the folder-inher
 dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
 runs that step for every file `is_contract_path` admits, outside the rule that lets the
 test facets ride the symbol stage: a file whose last call is removed has the row
-tombstoned. A round reads the live contract rows of those files only, one statement per
-100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
-fact, reads none. A file that is not parsed again goes through `tombstone_file` in
-`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
-reports a rename as a delete and an add), and one the denylist now refuses. It
-tombstones every live contract row of the path before the file row. Unlike the
-caller-guard and declined-site steps, that step is not best effort: a row left live
-names a caller at a path that no longer exists, so a failed read or insert fails the
-delete, and the next pass deletes the file again.
+tombstoned. A round reads the live contract rows of those files, one statement per 100 paths
+(`RoundReads`), with those of the paths whose rows `ingest_file` may retire; an edges-only
+round, whose files reconcile no contract fact, reads only the latter. A file that is not
+parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted at the
+head, the old path of a rename (git reports a rename as a delete and an add), one the
+denylist now refuses, and one whose new content no parser reads. It tombstones every live
+contract row of the path before the file row. Unlike the caller-guard and declined-site
+steps, that step is not best effort: a row left live names a caller at a path that no longer
+exists, so a failed read or insert fails the delete, and the next pass deletes the file
+again. Each flush of a batched round writes a table's rows in one INSERT, in the order its
+buffer first took them, so a failed INSERT can drop a path's contract tombstones while its
+file-row tombstone lands; the reconcile then finds a refused path, or one no parser reads,
+missing, and the backfill's ingest retires what is left.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -1892,10 +1896,11 @@ row, such as a widened prefix list or a file the commit walk never reached. They
 check's budget first: a path with no row answers nothing, a stale one answers older content,
 and a commit walk that trails the branch writes such a path at the older commit's content. A
 file read there that ingest refuses (a binary, a file of no language) is recorded in
-`code_ingest_refusals`, one row a path naming the blob it refused. The next check leaves the
-path out while the head holds it at that blob, and retires the row once the head no longer
-holds the path, the path has a file row or the scope excludes it. A path whose blob changed
-is tried again.
+`code_ingest_refusals`, one row a path naming the blob it refused; a round whose writes were
+dropped records none of its paths, since a refused file's retire may be among them. The next
+check leaves the path out while the head holds it at that blob, and retires the row once the
+head no longer holds the path, the path has a file row or the scope excludes it. A path
+whose blob changed is tried again.
 
 ## Watermarks and coverage
 

@@ -12,6 +12,7 @@ from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.memory.domain import probation
 from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.search_types import split_chunk_key
+from server.memory.domain.set_chunk_session import CAPTURE_SOURCE, set_chunk_session_id
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
 #
@@ -188,12 +189,12 @@ async def with_parent_classes(
     (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds,
     and `parent_unattested_external`: whether one of those rows is an `external` row no
     attestation covers (`verified`), which memory.ask's probation reads for the chunk, as
-    the chunk leg names it. For a chunk whose parent the read finds no row of it is false,
-    unless the ask's pool holds such rows out and the chunk copies an `external` turn
-    (`held_by_copied_turns`). One keyed read over the parent keys `rows` name, after the
-    chunk reads: the parent keys bound as constants let the `memory_key` skip index prune,
-    where a join keyed by a chunk read's subquery would run its scan of the chunks' text a
-    second time.
+    the chunk leg names it. For a chunk whose parent the read finds no row of it is false.
+    While the ask's pool holds such rows out it is also true for a chunk the hold takes by
+    the class its own row stores or by the turns it copies (`held_by_copied_turns`). One
+    keyed read over the parent keys `rows` name, after the chunk reads: the parent keys
+    bound as constants let the `memory_key` skip index prune, where a join keyed by a
+    chunk read's subquery would run its scan of the chunks' text a second time.
 
     Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
     the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
@@ -238,11 +239,60 @@ async def with_parent_classes(
     return await held_by_copied_turns(out, org=org, namespace=namespace, ch=ch)
 
 
-# The chunks among `{chunks}` that copy a turn whose evidence row stores the class
-# memory.ask's probation holds. A link names its chunk by the lead of its table's sorting
-# key and is read under FINAL, where a retired link's tombstone wins. The turns are read
-# by id in the chunks' namespaces with no FINAL, each by the class of its latest version,
-# and no text column is read: the statement serves no row.
+# The chunks among `{chunks}`, those whose own row stores no class, each with what the
+# read found of the turns its links name: whether the evidence row of one of them stores
+# the class memory.ask's probation holds (`held`), how many of its links name a turn
+# (`links`) and how many of those turns were found (`found`). A link names its chunk by
+# the lead of its table's sorting key and is read under FINAL, where a retired link's
+# tombstone wins; one that names no turn is left out: the turn's id is selected as
+# `turn`, since under the column's own name the alias would shadow it in this filter. A
+# turn the read did not find joins a row of defaults, whose id is no turn's and whose
+# class holds nothing: the statement pins `join_use_nulls = 0`, so it answers the same
+# types under any server profile. A capture stores its turns under the agent, the user
+# and the session of its chunks, which lead the evidence table's sorting key after the
+# namespace, so the turns are read by id under `{writers}`, those three of each chunk's
+# own row: the read opens the granules of those sessions, where an id alone would read
+# the id of every turn of the namespace. They are read with no FINAL, each by the class
+# of its latest version. No text column is read: the statement serves no row.
+_COPIED_TURNS_SQL = f"""
+    SELECT s.namespace AS namespace, s.session_id AS session_id,
+           s.chunk_index AS chunk_index, max(t.held) AS held,
+           count() AS links, countIf(t.evidence_id = s.turn) AS found
+    FROM (
+        SELECT namespace, session_id, chunk_index, assumeNotNull(evidence_id) AS turn
+        FROM loom.memory_chunk_sources FINAL
+        WHERE org = {{org:String}}
+          AND namespace IN {{nss:Array(String)}}
+          AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+          AND tombstoned_at IS NULL
+          AND evidence_id IS NOT NULL
+    ) AS s
+    LEFT JOIN (
+        SELECT namespace, evidence_id,
+               argMax(source_class, created_at) = '{probation.HELD_TURN_CLASS}' AS held
+        FROM loom.memory_evidence
+        WHERE org = {{org:String}}
+          AND namespace IN {{nss:Array(String)}}
+          AND (agent, user_id, session_id)
+              IN {{writers:Array(Tuple(String, String, String))}}
+          AND evidence_id IN (
+              SELECT evidence_id
+              FROM loom.memory_chunk_sources
+              WHERE org = {{org:String}}
+                AND namespace IN {{nss:Array(String)}}
+                AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+                AND evidence_id IS NOT NULL
+          )
+        GROUP BY namespace, evidence_id
+    ) AS t
+    ON t.namespace = s.namespace AND t.evidence_id = s.turn
+    GROUP BY namespace, session_id, chunk_index
+    SETTINGS join_use_nulls = 0
+"""
+# The chunks among `{chunks}` that copy a held turn, each turn read by its id alone, which
+# reads the id of every turn of the namespaces. It is the read of the chunks the
+# statement above left a turn of unfound: a link names a turn stored under another
+# agent, user or session than its chunk's row.
 _COPIED_HELD_SQL = f"""
     SELECT namespace, session_id, chunk_index
     FROM loom.memory_chunk_sources FINAL
@@ -270,54 +320,124 @@ _COPIED_HELD_SQL = f"""
 """
 
 
+def _chunk_of(row: dict[str, Any]) -> probation.CopiedChunk:
+    return (str(row["namespace"]), str(row["session_id"]), int(row["chunk_index"]))
+
+
 async def held_by_copied_turns(
     rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _Reads | None = None
 ) -> list[dict[str, Any]]:
-    """`rows`, chunk rows that carry `parent_classes`, as memory.ask's probation reads them
-    while its pool holds `external` rows out (`probation.held_out`). A chunk the parent
-    read found no live row for stands behind no memory, so it is read by the turns it
-    copies: its `parent_unattested_external` is set when the evidence row of one of them
-    stores `external`, as that turn is held on every other path. A chunk with a live
-    parent stays as its parent read it. One keyed read over the parentless chunks of
-    `rows`, in ClickHouse under both authorities, where the chunks, their links and the
-    turns are stored; none when `rows` hold no such chunk or the hold is off. A row that
-    names no `namespace` is one of `namespace`.
+    """`rows`, chunk rows that carry the class their own row stores (`source_class`) and
+    their `parent_classes`, as memory.ask's probation reads them while its pool holds
+    `external` rows out (`probation.held_out`): `parent_unattested_external` is set on
+    each chunk the hold takes that its parent's read did not. With the hold off the rows
+    stay as they are and nothing is read.
 
-    The turns a chunk copies are known only from its links (`loom.memory_chunk_sources`),
-    so a chunk is kept while no live link of it names an `external` turn's evidence row:
-    one served before its links are readable (they are written after the chunk and their
-    insert is not waited for), and one whose links name no turn, as when the request's
-    evidence rows were not written or the chunk was imported. A link names its chunk by
-    session and index, and every request numbers its chunks from 0, so a chunk is held
-    by the turns any chunk of its session and index copies in its namespace: an
-    `external` request holds the parentless chunks the same session's other requests
-    wrote at its indexes, under any writer, and the chunks a retry writes for requests
-    of no session share the session `-`. That only adds holds, as a chunk takes the
-    classes of its parent key's rows under any identity. A key whose last field is no
-    `UInt32`, the type of a chunk's index, names no chunk and is left out of the read."""
+    A chunk is read by its own row first (`probation.chunk_held_by_row`). A chunk of a
+    conversation whose row stores `external` is held with no further read, whatever rows
+    its parent key has, as the turns it copies are held on every other path. One that
+    stores another class Loom knows, and a chunk of a long value, stay as their parent's
+    read left them, except that a chunk of a long value that stores `external` is held
+    when that read found no live row of its parent. One whose row stores no class, or
+    one this build does not know, is read by the turns it copies, also when its parent
+    key has a live row: it is held when the evidence row of one of them stores
+    `external`. That is one keyed read over those chunks of `rows` the parent's read did
+    not hold and no earlier read of the same ask answered
+    (`probation.copied_turn_holds`), in ClickHouse under both authorities, where the
+    chunks, their links and the turns are stored; none when `rows` hold no such chunk.
+    The turns are read under the agent, the user and the session of the chunk's own row
+    (`agent`, `user_id`, which every read of a chunk for memory.ask selects), where its
+    capture stored them. A chunk with a turn that read did not find, and that it does
+    not hold, is read once more, by the ids of its turns alone: a build without the
+    column that cut a failed write's chunks again stored them under the first field of
+    their session, and under no user when their turns had several. A row that names no
+    `namespace` is one of `namespace`. A chunk of a long value is one stored in the
+    session of its parent key (`set_chunk_session_id`) whose source is no capture's
+    (`CAPTURE_SOURCE`): a capture that names such a session still writes chunks of a
+    conversation.
+
+    The turns a chunk copies are known only from its links
+    (`loom.memory_chunk_sources`), so a chunk whose row stores no class is kept while no
+    live link of it names an `external` turn's evidence row: one served before its links
+    are readable (they are written after the chunk and their insert is not waited for),
+    and one whose links name no turn, as when its request's evidence rows were not
+    written. A link names its chunk by session and index, and every request numbers its
+    chunks from 0, so such a chunk is held by the turns any chunk of its session and
+    index copies in its namespace: an `external` request holds the chunks without a
+    class the same session's other requests wrote at its indexes, under any writer, and
+    those cut again for requests of no session share the session `-`. That only adds
+    holds, and the second read is theirs too: a link another writer's request stored
+    names a turn that is not under the row's own. A chunk whose row stores a class has
+    neither limit: its hold reads no link. A key whose last field is no `UInt32`, the
+    type of a chunk's index, names no chunk: its row is a memory row keyed as a chunk
+    is, which copies no turn and is held as a fact is, when it stores `external` and
+    nobody attested it (`probation.read_row_is_probationary`)."""
     if not probation.held_out():
         return rows
-    parentless: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    known = probation.copied_turn_holds()
+    unclassed: dict[probation.CopiedChunk, list[dict[str, Any]]] = {}
+    writers: set[tuple[str, str, str]] = set()
     for r in rows:
         session, index = split_chunk_key(str(r.get("memory_key") or ""))
-        if index is not None and 0 <= index < 2**32 and not r.get("parent_classes"):
-            stored = str(r.get("namespace") or namespace)
-            parentless.setdefault((stored, session, index), []).append(r)
-    if not parentless:
+        if index is None or not 0 <= index < 2**32:
+            # A memory row keyed as a chunk is: it copies no turn, and is held as a fact is.
+            if probation.read_row_is_probationary(r):
+                r["parent_unattested_external"] = True
+            continue
+        if r.get("parent_unattested_external"):
+            continue
+        parent = str(r.get("parent_memory_key") or "")
+        held = probation.chunk_held_by_row(
+            str(r.get("source_class") or ""),
+            # A capture may name its session as a key's chunks are named: its source
+            # tells its chunks, the text of its turns, from a long value's.
+            long_value=bool(parent)
+            and session == set_chunk_session_id(parent)
+            and not str(r.get("source_url") or "").startswith(CAPTURE_SOURCE),
+            parent_found=bool(r.get("parent_classes")),
+        )
+        if held is None:
+            # A read that selects no writer fails here: the chunk leg then serves none of
+            # its rows, and a read by identifier or by session date holds its chunks.
+            writer = (str(r["agent"]), str(r["user_id"]), session)
+            chunk = (str(r.get("namespace") or namespace), session, index)
+            if (held := known.get(chunk)) is None:
+                unclassed.setdefault(chunk, []).append(r)
+                writers.add(writer)
+        if held:
+            r["parent_unattested_external"] = True
+    if not unclassed:
         return rows
     ch = ch or _default_client()
-    copies = await ch.query_all(
-        _COPIED_HELD_SQL,
+    turns = await ch.query_all(
+        _COPIED_TURNS_SQL,
         params={
             "org": org,
-            "nss": sorted({stored for stored, _session, _index in parentless}),
-            "chunks": sorted({(session, index) for _stored, session, index in parentless}),
+            "nss": sorted({stored for stored, _, _ in unclassed}),
+            "chunks": sorted({(session, index) for _, session, index in unclassed}),
+            "writers": sorted(writers),
         },
     )
-    for c in copies:
-        held = (str(c["namespace"]), str(c["session_id"]), int(c["chunk_index"]))
-        for r in parentless.get(held, ()):
-            r["parent_unattested_external"] = True
+    held_chunks = {_chunk_of(t) for t in turns if t["held"]}
+    # The read answers every namespace of the call for each session and index: a chunk
+    # the call did not ask about costs no read by id.
+    short = {_chunk_of(t) for t in turns if int(t["found"]) < int(t["links"])}
+    unfound = (short & unclassed.keys()) - held_chunks
+    if unfound:
+        by_id = await ch.query_all(
+            _COPIED_HELD_SQL,
+            params={
+                "org": org,
+                "nss": sorted({stored for stored, _, _ in unfound}),
+                "chunks": sorted({(session, index) for _, session, index in unfound}),
+            },
+        )
+        held_chunks |= {_chunk_of(c) for c in by_id}
+    for chunk, chunk_rows in unclassed.items():
+        known[chunk] = chunk in held_chunks
+        if known[chunk]:
+            for r in chunk_rows:
+                r["parent_unattested_external"] = True
     return rows
 
 
@@ -353,9 +473,10 @@ async def find_chunks_by_identifier(
     the question when a vector is given, else longest first. Rows come back in
     the hit shape the injector reads: `memory_key` is the chunk key
     `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the namespace
-    the chunk is stored in, its trace (`source_url`) and its `parent_memory_key`, whose
-    classes `with_parent_classes` reads once over every chunk an answer took
-    (`provenance.chunk_class`)."""
+    the chunk is stored in, its trace (`source_url`), the class its row stores
+    (`source_class`, which memory.ask's probation reads first) and its
+    `parent_memory_key`, whose classes `with_parent_classes` reads once over every chunk
+    an answer took (`provenance.chunk_class`)."""
     ch = ch or _default_client()
     ids = [str(i).strip().lstrip("@") for i in (identifiers or []) if str(i).strip().lstrip("@")][
         :8
@@ -412,7 +533,7 @@ async def find_chunks_by_identifier(
                content AS content_excerpt,
                toString(created_at) AS created_at,
                toString(created_at) AS valid_at,
-               source_url
+               source_url, source_class, agent, user_id
         FROM loom.memory_chunks FINAL
         WHERE {where_sql}
           AND ({_CHUNK_KEY}) IN (
@@ -448,8 +569,8 @@ async def find_chunks_by_session_date(
     chunk leg (agent under scope `private` with an agent named, user when one
     is named). Rows come back
     in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`, with the
-    namespace the chunk is stored in, its `source_url` and its `parent_memory_key`, as
-    `find_chunks_by_identifier` gives them."""
+    namespace the chunk is stored in, its `source_url`, its `source_class` and its
+    `parent_memory_key`, as `find_chunks_by_identifier` gives them."""
     ch = ch or _default_client()
     if int(limit) <= 0 or not start_date or not end_date:
         return []
@@ -500,7 +621,8 @@ async def find_chunks_by_session_date(
                c.content AS content_excerpt,
                toString(ss.session_date) AS created_at,
                toString(ss.session_date) AS valid_at,
-               c.source_url AS source_url
+               c.source_url AS source_url, c.source_class AS source_class,
+               c.agent AS agent, c.user_id AS user_id
         FROM loom.memory_chunks AS c FINAL
         INNER JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date

@@ -167,9 +167,6 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
     async def bot_row(name: str) -> Any:
         return w.bots.get(name)
 
-    async def resolve_reader(org: str, subject: str, **_: Any) -> ReaderIdentity | None:
-        return w.people.get(subject.strip().lower())
-
     async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
         return {s: w.people.get(s.strip().lower()) for s in subjects}
 
@@ -188,7 +185,6 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.lists
 
     monkeypatch.setattr(authz, "bot_row", bot_row)
-    monkeypatch.setattr(reader_identity, "resolve_reader", resolve_reader)
     monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
     monkeypatch.setattr(admission_app, "source_store", fake)
@@ -280,14 +276,17 @@ def test_an_observed_source_counts_the_fresh_presenters_its_sets_name(
             person=person, state=state, complete_pass="p1", last_complete_listing_at=at
         )
 
-    async def source_rows(org: str, source_id: str) -> list[Any]:
+    async def people_rows(org: str, source_id: str, persons: Any) -> list[Any]:
+        # Only the rows of the people asked about are read.
         stale = AT - timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 1)
-        return [presenter(ANN, listed), presenter(BO, listed), presenter(CY, stale)]
+        rows = [presenter(ANN, listed), presenter(BO, listed), presenter(CY, stale)]
+        rows.append(presenter("outsider@example.com", listed))
+        return [r for r in rows if r.person in persons]
 
     async def sets_holding(org: str, mirror: str, ids: Any, spellings: Any) -> Any:
         return {i: sets[i] & set(spellings) for i in ids}
 
-    monkeypatch.setattr(admission_app.presenter_store, "source_rows", source_rows)
+    monkeypatch.setattr(admission_app.presenter_store, "people_rows", people_rows)
     monkeypatch.setattr(admission_app.presenter_store, "sets_holding", sets_holding)
     (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
     assert (binding.items, binding.items_members, binding.items_accountable) == (7, 0, 4)
@@ -354,8 +353,8 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
 ) -> None:
     """Fails when each accountable person costs reads of their own, which the confirm
     runs under the sources lease: the people resolve in one batch and their addresses are
-    checked in one read, and only a deactivated one is looked for person by person, to
-    name them."""
+    checked in one read, and only when one is deactivated are they looked for person by
+    person, to name them."""
     asked: list[list[str]] = []
     checked: list[list[str]] = []
 
@@ -377,7 +376,7 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
     world.deactivated.add(BO)
     e = _refusal(_admit(*teams, dry_run=True))
     assert _reason(e) == "binding_incomplete" and BO in str(e) and ANN not in str(e)
-    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO]]
+    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO], [CY]]
 
 
 def test_an_unknown_key_of_a_binding_is_refused_by_name() -> None:
