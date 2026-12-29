@@ -66,7 +66,14 @@ MARKED_SITES = {
     ),
 }
 # The sites that name a receipt table and delete other rows only, each with why.
-OTHER_DELETES: dict[str, str] = {}
+_SHARD_TABLES = (
+    "deletes from the content shard tables of `content_passes.DROPPED`, which the module that "
+    "names the receipt tables lists too"
+)
+OTHER_DELETES: dict[str, str] = {
+    "server.erasure.app.content_masking.mask_shard": _SHARD_TABLES,
+    "server.erasure.app.content_compaction._rewrite": _SHARD_TABLES,
+}
 _Def = ast.FunctionDef | ast.AsyncFunctionDef
 _Ref = tuple[str, str]  # (module, name)
 
