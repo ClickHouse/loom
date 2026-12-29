@@ -27739,9 +27739,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       optional and left out for a row written in Loom. So during the upgrade the same call
       names the class or not, and the same MCP reply holds those markers or not, by the
       build that serves it, and a row that names no class is no sign that it was written
-      in Loom until every replica runs N. A rollback needs no step.
-      `tests/unit/test_conflicts_list.py`, `tests/unit/test_high_rows_sql.py`,
-      `tests/unit/test_untrusted_fence.py` and
+      in Loom until every replica runs N. A `cut.next` of a `conflicts.list` reply names
+      the digest of its rows (`reply_set`), which holds every field of every row, so a
+      continuation of a page one build cut is served by the other with `set_changed: true`
+      where a row names a class or the call names `fields`, though no row changed. A
+      rollback needs no step. `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_high_rows_sql.py`, `tests/unit/test_untrusted_fence.py` and
       `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
       does not check this rule.
 

@@ -857,11 +857,11 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     A decision's people field whose basis is no writer's, or that names no basis on
     a decision's record, is fenced whatever the class (`WRITER_BASES`), and so is one
     beside any basis under a key of `UNCLASSED_PEOPLE_UNDER`, and one with no basis on a
-    row the table tells there by its memory. The `label` of an untrusted
-    worklist entry whose kind quotes text there is fenced (`QUOTED_LABEL_KINDS`). A list
-    of records under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table
-    of items is fenced as the items its rows stand for, each row as the same item
-    written as an object under the key that serves it (`_fenced_table`). The fields of
+    row the table tells there by its memory. The `label` of an untrusted worklist entry
+    whose kind quotes text there is fenced (`QUOTED_LABEL_KINDS`). A list of records
+    under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table of items is
+    fenced as the items its rows stand for, each row as the same item written as an
+    object under the key that serves it (`_fenced_table`). The fields of
     `UNTRUSTED_ANY_CLASS_FIELDS`, on a record under a key of
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on a record under a pair of
     keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, are fenced on a

@@ -102,7 +102,7 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     # The class the row's text is read by when its memory was copied from outside Loom
     # (`imported`, `external`), as a `memory.list` entry names it: `imported` for a memory
     # that stores no class or one this build does not know (`provenance.copied_of`),
-    # joined on a decision's row with its record's (`prompt_fence.UNCLASSED_PEOPLE_UNDER`).
+    # joined on a decision's row with its record's (`decision_trust.class_with_people`).
     # Left out for a row written in Loom. The prompt fence tells the row's value and type
     # by it, under every projection.
     source_class: str = Field(default="", exclude_if=operator.not_)

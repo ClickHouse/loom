@@ -658,7 +658,9 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     and the older row's higher standing refuses its retirement: both rows are flagged.
     `conflicts.list` then names the class of the copied row and none for the row written
     in Loom, whole and under `fields`, where each row keeps its `memory_id`.
-    Fails when the write answers `active` for the row it stored as `conflicted`."""
+    Fails when the write answers `active` for the row it stored as `conflicted`, or when
+    the listing names a class for the row written in Loom, none for the copied row, or
+    leaves `memory_id` out under `fields`."""
     from loom import Agent
 
     ns = f"conf-{uuid.uuid4().hex[:6]}"
@@ -690,7 +692,13 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
         listing = {"org": ORG, "namespace": ns, "fresh": True}
-        whole = await a.transport.post("/v1/conflicts.list", listing)
+
+        # The queue follows publication.
+        async def both_listed():
+            found = await a.transport.post("/v1/conflicts.list", listing)
+            return found if len(found["rows"]) == 2 else None
+
+        whole = await eventually(both_listed, description="both conflict rows in the queue")
         lean = await a.transport.post("/v1/conflicts.list", {**listing, "fields": ["value"]})
     (suggestion,) = advice["suggestions"]
     assert suggestion["decision"] == "revise"

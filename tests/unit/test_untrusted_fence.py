@@ -4710,6 +4710,7 @@ _CHECKED = "the text the request sends (`check_texts`), checked and not stored"
 # that each name their class (`source_class`), so the fence reaches them.
 CLASSED_READS = frozenset(
     {
+        "conflicts.list",
         "knowledge.inspect",
         "knowledge.covering",
         "knowledge.list",
