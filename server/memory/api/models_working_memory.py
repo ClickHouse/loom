@@ -45,15 +45,33 @@ class WorkingMemoryAppendInput(_Identity, LabelFields, PerItemOutcomeField):
     addition: str = Field(..., min_length=1, max_length=MAX_CHAR_LIMIT)
     # Put between the existing text and `addition`; unused when either is empty.
     separator: str = "\n"
-    # Behavior when appending would exceed `char_limit`: `"error"` (default) refuses
-    # with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`; `"compact"` archives the oldest prefix
-    # to `context.offload`, prepends its pointer bookmark, and appends atomically.
-    on_overflow: Literal["error", "compact"] = "error"
-    # Optional one-line summary for the archived prefix when `on_overflow="compact"` triggers.
-    compact_summary: str = Field(default="", max_length=2000)
-    # How long the archived blob stays fetchable when `on_overflow="compact"` triggers,
-    # in seconds (1 minute to 90 days).
-    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
+    on_overflow: Literal["error", "compact"] = Field(
+        default="error",
+        description=(
+            "What an append that would pass the block's `char_limit` does: `error` (the "
+            "default) refuses it with 422; `compact` archives the block's oldest text, "
+            "leaves a pointer to it in the block and appends."
+        ),
+    )
+    compact_summary: str = Field(
+        default="",
+        max_length=2000,
+        description=(
+            "One line on the text an overflowing append archives under `on_overflow: "
+            "compact`, written after its pointer; empty (the default) takes the start of "
+            "that text."
+        ),
+    )
+    ttl_seconds: int = Field(
+        default=DEFAULT_TTL_SECONDS,
+        ge=60,
+        le=90 * 86_400,
+        description=(
+            "How long the text an overflowing append archives under `on_overflow: compact` "
+            "stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by "
+            "default."
+        ),
+    )
 
 
 class WorkingMemoryReplaceInput(_Identity, LabelFields, PerItemOutcomeField):

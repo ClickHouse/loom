@@ -524,6 +524,12 @@ _INSTEAD: dict[str, str] = {
         "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
         "the CLI's `loom call` with this operation from the person's own `loom login`",
     ),
+    # An org admin consolidates registrations of one upstream from the dry run's list of
+    # who loses reach.
+    "knowledge.source.consolidate": person_decision(
+        "in the dashboard's Health → Sources → Duplicates, Consolidate…",
+        "the CLI's `loom call` with this operation, dry_run=true then the confirm",
+    ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
         "in the dashboard's Settings → Identity, Org identity source",
@@ -987,6 +993,14 @@ _PERSON_FIELD_INSTEAD = {
         'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
+    ),
+    "audience_admission": (
+        "A namespace admin enrols a bot on a source and binds it to group audiences on their "
+        "own sign-in, in the dashboard (the source's Access → Answer in team channels) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> "
+        "--audience-admission <bot>=group:<id>@<conversation> --dry-run`, then the same "
+        "command with `--preview-sha256 <hash>` in place of `--dry-run`. Tell the user "
+        f"which bot, group and conversation to bind. {_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

@@ -1,0 +1,11 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- copies a derived shadow's memories into loom.memory_ivf in their label sets, clusters
+-- them within those sets, and deletes the clusters a shadow's target holds of them on
+-- every erasure that reaches its copy rows (MEMORY_SHADOW_MIGRATION in
+-- server/memory/domain/vector_copy.py). An older build writes a shadow's memories with
+-- no copy row, which a clustered read of the shadow would miss, and its erasure leaves
+-- the shadow's centroids, which can hold the mean of an erased vector. So a set of `ivf`
+-- on the memory scope `derived` is accepted, the index worker clusters a shadow's
+-- memories (server/memory/app/shadow_clusters.py), and a memory search reads them by
+-- their clusters, only while every live process of every deployment runs this version
+-- (instances.read_below, instances.fleet_at_cached).

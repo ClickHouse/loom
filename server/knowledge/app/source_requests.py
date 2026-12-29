@@ -20,12 +20,12 @@ files routed to it (`source_sync._fetchable`).
 
 All prompt turns together handle `knowledge_source_sync_documents_per_turn` documents
 per sync interval, counted in this process, however many sources are asked for: one
-turn's share of the sync worker's. A prompt turn mines nothing: the source's next turn
-in the sync worker's pass mines what it wrote, and a workers pod does not count a prompt
-turn as a recent one (`source_sync._turned_lately`), so the next pass to reach the source
-runs that turn. A pass's archive import legs share `source_sync.ARCHIVE_PROMPT_LEG_MAX_S`,
-so a marker behind an import still starts within a minute. A github prompt turn lists only
-the boards whose last listing started a sync interval before (`github_boards.step`).
+turn's share of the sync worker's. A pass's archive import legs share
+`source_sync.ARCHIVE_PROMPT_LEG_MAX_S`, so a marker behind an import still starts within a
+minute. A github prompt turn lists only the boards whose last listing started a sync
+interval before (`github_boards.step`). A prompt turn is therefore a reduced turn, which a
+workers pod does not count as a recent one (`source_sync._turned_lately`): the next pass
+to reach the source runs the sync worker's turn on it.
 
 The worker stopped, or a marker lost, costs latency only: the request is
 `requested_at` in the source's sync state, which the sync worker's pass serves.

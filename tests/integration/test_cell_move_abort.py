@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from server.cli import cell_move, cell_move_copy
+from server.cli import cell_move_fence as fence
 from server.core import cell_triggers, pg
 from server.core.ch import ExternalCHClient
 from server.core.schema import pg_migrate
@@ -209,12 +210,16 @@ async def test_an_abort_takes_the_move_over_empties_the_target_and_releases_both
         cells = cell_move.Cells(source, source_pg, target_pg, source_ch, target_ch)  # type: ignore[arg-type]
 
         # The run that precopy started, in another process: the move opened, both rows
-        # marked, the org's rows and unit records at the target, and a session left open.
+        # owned, the org's rows and unit records at the target, its fence on a table of the
+        # source's ClickHouse, and a session left open.
         run = moves.Owner(secrets.token_hex(16), "run", f"loom-participant/{uuid.uuid4().hex}")
         opened = await moves.open_move(ORG, c1, c2, run)
-        await cell_move.mark_source(source_pg, ORG, opened.move_id, run.owner)
-        await cell_move.mark_target(target_pg, ORG, opened.move_id, run.owner, c1)
         copied = cell_move_copy.Move(opened.move_id, run.owner, ORG)
+        await cell_move.own_rows(cells, copied, {"owners": {}})
+        await source_ch.execute(
+            f"ALTER TABLE {source_db}.agent_events ADD CONSTRAINT "
+            f"{fence.name(opened.move_id, run.owner)} CHECK org != 'x'"
+        )
         async with target_pg.transaction():
             await cell_move_copy.as_move(target_pg, copied)
             await target_pg.execute(
@@ -289,7 +294,8 @@ async def test_an_abort_takes_the_move_over_empties_the_target_and_releases_both
         )
         assert [(r["org"], int(r["n"])) for r in events] == [("y", 1)]
         assert await cell_move_copy.staging_tables(target_ch, [target_db]) == []
-        # The source holds the org as before, with no move's mark.
+        # The source holds the org as before, with no move's mark or fence.
+        assert await fence.shown(fence.Side(source_ch), [source_db], opened.move_id) == {}
         mark = await source_pg.fetchrow(
             "SELECT state, move_id, owner FROM loom.tenancy WHERE org = $1", ORG
         )

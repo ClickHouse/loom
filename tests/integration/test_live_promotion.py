@@ -8,7 +8,8 @@ A hash of other golden parameters is refused; the listed one adds the operation 
 source's approved spec, which a viewer then runs by its address, and the next pass
 proposes nothing. Once the person whose record gave the golden parameters is erased, the
 draft is listed and approved with another person's. Two people's records propose
-nothing."""
+nothing, also once a third person pins one of them, and three people's records propose
+their shape once one person pinned or revised each of them."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     store,
     token,
 )
+from tests.integration._proven import records
 from tests.integration.test_live_registration_ready import _approved, _registered, _spec
 
 pytestmark = pytest.mark.lite_differs(
@@ -42,6 +44,8 @@ PEOPLE = ("ana@example.com", "ben@example.com", "cleo@example.com")
 # The statement each person's answer cited: one shape, whose one literal becomes `p1`.
 SQL = "SELECT service, count() AS n FROM errors WHERE service = '{service}' GROUP BY service"
 COLUMNS = (("service", "String"), ("n", "UInt64"))
+# Another shape of the same source and columns, whose literal is a message.
+BY_MESSAGE = "SELECT service, count() AS n FROM errors WHERE message = '{service}' GROUP BY service"
 
 
 @pytest.fixture
@@ -99,14 +103,16 @@ async def _source(served: Any, mint: Any, targets: LiveTargets) -> tuple[str, st
     return org, admin
 
 
-async def _kept(org: str, people: Sequence[str], service: str = "api") -> None:
-    """Each of `people` cites `SQL` of `service` in an answer of their own that read this
-    live source alone, which keeps its record."""
+async def _kept(
+    org: str, people: Sequence[str], service: str = "api", statement: str = SQL
+) -> None:
+    """Each of `people` cites `statement` of `service` in an answer of their own that read
+    this live source alone, which keeps its record."""
     from server.live.app import proven
     from server.live.domain import digests
     from server.live.domain.proven import CitedStatement
 
-    sql = SQL.format(service=service)
+    sql = statement.format(service=service)
     cited = CitedStatement(
         namespace=NS,
         source_name=NAME,
@@ -118,6 +124,58 @@ async def _kept(org: str, people: Sequence[str], service: str = "api") -> None:
     for person in people:
         with asking(org, person):
             await proven.keep(org, f"run-{uuid.uuid4()}", [cited], {f"{NS}/{NAME}"})
+
+
+def _shape12(statement: str) -> str:
+    """The 12 hex of `statement`'s shape, as a record's key and an operation's id hold it."""
+    from server.live.domain.sqltext import parameterize
+
+    parsed = parameterize(statement.format(service="api"))
+    assert parsed is not None
+    return parsed.shape[:12]
+
+
+def _person(mint: Any, org: str, subject: str) -> str:
+    """The token of the person `subject`, a writer of `NS`."""
+    return mint(
+        org=org, namespaces=[NS], roles=["writer"], subject=subject, is_service_account=False
+    )
+
+
+async def _pinned(served: Any, bearer: str, org: str, record: dict[str, Any]) -> None:
+    """`bearer` pins `record` as ClickHouse holds it: its type, value and tags and no
+    trace, so the record keeps the live plane's."""
+    from server.live.domain.proven import record_tags
+
+    pinned = await post(
+        served,
+        bearer,
+        "memory.pin",
+        {
+            "org": org,
+            "namespace": NS,
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": record["memory_key"],
+            "memory_type": "proven_query",
+            "value": record["value"],
+            "tags": record_tags(NAME, record["value"]["tables"]),
+        },
+    )
+    assert pinned.status_code == 200, pinned.text[:800]
+
+
+async def _revised(served: Any, bearer: str, org: str, record: dict[str, Any]) -> None:
+    """`bearer` revises `record`'s tags and keeps its text, so the record keeps the live
+    plane's trace."""
+    revised = await post(
+        served,
+        bearer,
+        "memory.update_by_id",
+        {"org": org, "memory_id": record["memory_id"], "tags": ["reviewed"]},
+    )
+    assert revised.status_code == 200, revised.text[:800]
 
 
 async def _pass(org: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
@@ -301,6 +359,69 @@ async def test_two_people_propose_nothing(
     assert await _drafts(served, admin, org) == []
     kind = _kind(await _worklist(served, admin, org))
     assert kind is not None and kind["total"] == 0
+
+
+async def test_a_record_counts_for_the_person_whose_answer_kept_it(
+    served: Any,
+    store: Any,
+    live_targets: LiveTargets,
+    mint_test_token: Any,
+    thresholds: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a record counts for the writer of its newest version: the shape two
+    people ran would be proposed once a third pinned one of its records, and the shape
+    three people ran would not be once one person pinned or revised each of its records."""
+    from server.live.app import registrations
+    from server.live.domain.proven import key_shape
+    from server.live.store import proven as counts
+
+    org, admin = await _source(served, mint_test_token, live_targets)
+    ana, ben, cleo = PEOPLE
+    dee = "dee@example.com"
+    by_two, by_three = _shape12(SQL), _shape12(BY_MESSAGE)
+    # Three runs of one shape by two people, and one run each of another by three.
+    await _kept(org, (ana, ana, ben))
+    await _kept(org, PEOPLE, "timeout", BY_MESSAGE)
+    kept = {
+        shape: [r for r in await records(store, org) if key_shape(r["memory_key"]) == shape]
+        for shape in (by_two, by_three)
+    }
+    assert sorted(r["actor"] for r in kept[by_two]) == [f"human:{p}" for p in (ana, ana, ben)]
+    assert sorted(r["actor"] for r in kept[by_three]) == [f"human:{p}" for p in PEOPLE]
+
+    # Cleo, who ran none of the first shape, pins one of Ana's two records of it; Dee, who
+    # ran none of either, pins two records of the second shape and revises the third.
+    [anas, _] = [r for r in kept[by_two] if r["actor"] == f"human:{ana}"]
+    await _pinned(served, _person(mint_test_token, org, cleo), org, anas)
+    curator = _person(mint_test_token, org, dee)
+    for record in kept[by_three][:2]:
+        await _pinned(served, curator, org, record)
+    await _revised(served, curator, org, kept[by_three][2])
+
+    # Each of the four is the same record under the live plane's trace, its newest version
+    # the pinner's or the reviser's.
+    after = {r["memory_key"]: r for r in await records(store, org)}
+    assert len(after) == 6
+    assert all(r["source_trace"].startswith("live.proven:") for r in after.values())
+    assert after[anas["memory_key"]]["actor"] == f"human:{cleo}"
+    assert {after[r["memory_key"]]["actor"] for r in kept[by_three]} == {f"human:{dee}"}
+
+    row = await registrations.row(org, NS, NAME, fresh=True)
+    assert row is not None
+    counted = await counts.shapes_past(
+        org, NS, NAME, row.source_id, min_runs=1, min_principals=1, days=1, skip=[]
+    )
+    assert {c.shape12: (c.runs, c.principals) for c in counted} == {
+        by_two: (3, 2),
+        by_three: (3, 3),
+    }
+
+    assert await _pass(org, monkeypatch) == {"sources": 1, "proposed": 1}
+    [draft] = await _drafts(served, admin, org)
+    value = draft["proposed_value"]
+    assert value["operation"]["id"] == f"proven_{by_three}"
+    assert (value["runs"], value["principals"]) == (3, 3)
 
 
 async def test_an_erased_writers_values_never_reach_the_spec(

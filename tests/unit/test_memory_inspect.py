@@ -6,12 +6,14 @@ the activity counts leave out inspector calls and say when the ledger keeps less
 the window; the extraction policy is read only for the org's admin or an admin of the
 namespace; a failed section is
 reported in `skipped`, and a view whose counts failed is not complete; the excerpt
-comes from the listed rows' previews; nothing is written.
+comes from the listed rows' previews; a listed decision names the class its record is
+read by; nothing is written.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +24,11 @@ from server.memory.app import inspect as mi
 from server.memory.store.inspect import excerpt
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _classed_record,
+    records,
+)
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
 MID = "00000000-0000-0000-0000-000000000001"
@@ -429,6 +436,51 @@ async def test_a_high_sensitivity_row_lists_no_excerpt_and_no_hash(
     assert row.memory_id == MID and row.excerpt == "" and row.content_sha256 == ""
     # No preview is read for it.
     assert not fake.statements("value_preview")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named"),
+    [
+        ("derived", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A row that stores no class is read as copied text, `imported` over `external`.
+        ("", "external", "imported"),
+        ("", "derived", "imported"),
+        # A record that stores no class, and no record: the class the row stores.
+        ("", "", ""),
+        ("", None, ""),
+        ("derived", None, "derived"),
+    ],
+)
+async def test_a_listed_decision_names_the_class_its_record_is_read_by(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    row_class: str,
+    record_class: str | None,
+    named: str,
+) -> None:
+    """A decision row among the newest, with the people of its writer's active record.
+    Fails when the row serves the people of a record a copy wrote under the class it
+    stores, when a row that stores no class is named `external` under such a record, or
+    when a row with no record, or one whose record stores no class, names another class
+    than the one it stores."""
+    listed = {"memory_type": "decision", "source_class": row_class, "org": "o", "namespace": "ns"}
+
+    def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_newest(sql, params)[0] | listed]
+
+    if record_class is not None:
+        records.by_ns = {"ns": [_classed_record(decision("", {})[0], record_class)]}
+    fake = _ch(newest=decision)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    out = await mi.handle_memory_inspect(_inp(sample_limit=1))
+    (row,) = out.own.newest
+    assert row.source_class == named
+    assert row.owner == (None if record_class is None else "Ben Lee")
+    assert records.calls == [("ns", ["deploy/window"])] * 2  # one read per view
 
 
 @pytest.mark.asyncio

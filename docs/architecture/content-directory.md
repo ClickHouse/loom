@@ -18,7 +18,7 @@ content shards registers the hook below.
 | `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count, the embedding models it serves, switches to and retires ([a change of model](content-shards.md#a-change-of-model)) and a version raised by every write |
 | `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                                                                                                                                                   |
 | `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                                                                                                                                                 |
-| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse                                                                                                                                      |
+| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse, and the search service's least and most replicas                                                                                    |
 
 A content shard is a database in a warehouse. A warehouse holds pooled shards or one org's
 dedicated shards, never both, and each of its shards has a database of its own.
@@ -29,8 +29,9 @@ warehouse whose shards are of the other kind or of another org, and a database t
 already holds.
 
 A directory row's `shard` is a list of entries, each a range of writer buckets and the shard
-that holds them. A new namespace has one entry covering its one bucket. A document key's
-bucket is its range of the 64-bit key space, so doubling the count splits each range in two.
+that holds them. A new namespace has one entry covering its one bucket. A document's bucket
+comes from the first 8 bytes of its 16-byte `doc_key`, read big-endian (`doc_bucket`):
+buckets are equal ranges of that number, so doubling the count splits each range in two.
 `check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
 16 on one shard or 64 spread over shards; `set_state` checks a move's target with it. A
 change of count (`set_writer_buckets`, made while the namespace's [writers are
@@ -198,6 +199,21 @@ sized for the writes, not for the searches.
 single-service warehouse, such as a self-managed shard's one server, names its one endpoint
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
+
+The row also records the search service's least and most replicas (`search_replicas`, one
+and one by default), which `register_warehouse` refuses below one or with the most under the
+least. They are a record of the bounds the service's own autoscaling is set to: no Loom
+process reads them, and Loom runs no scaler. No statement names a replica, waits for one to
+start or for its cache to fill, so no answer depends on which replica serves it.
+
+Each replica's filesystem cache holds what its searches use and fills by use; the writer
+service's cache also fills as it writes, since its profile keeps
+`enable_filesystem_cache_on_write_operations` for its merges, which take the server's
+settings rather than an insert's. Nothing is prewarmed. A statement that misses the cache
+reads object storage and answers the same, only slower, so a replica that scaling adds,
+restarts or replaces answers cold until its cache fills, and loses nothing. Content services
+keep ClickHouse Cloud's distributed cache off: it can be cleared only whole, so an erasure
+could not clear an erased document's parts from it.
 
 `writer_route` and `writer_client` resolve the writer service, `search_route` and
 `search_client` the search service. `tests/unit/test_content_directory.py` pins the role

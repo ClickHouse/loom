@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- mines a rolling source and keeps none of its decisions under the provider's terms
+-- (`ROLLING_MINING_MIGRATION` in server/knowledge/domain/sources.py). Its decision cascade
+-- keeps no confirmed, pinned or restored decision for the cause `rolling_expired`, and its
+-- governance pass stamps each decision mined from a rolling copy before the copy's window
+-- ends. knowledge.source.add and knowledge.source.update turn mining on for a rolling
+-- source, and the governance pass stamps by mined revision, only once every live process
+-- runs this version (`machines.fleet_at`): an older build's cascade keeps a decision a
+-- person stood behind past the window, and releases it again once its documents are live.

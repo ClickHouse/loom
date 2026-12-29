@@ -431,6 +431,21 @@ a write read the new part from object storage. Searches scale by the search serv
 replicas; while the whole service is down, the warehouse's searches fail, and none goes to
 the writer.
 
+Set the search service's autoscaling bounds on the service itself. The warehouse's row in
+the content directory records the same bounds when the warehouse is registered, as a record
+beside its endpoints: no Loom process reads them, and Loom runs no scaler of its own. A
+replica that scaling adds answers from object storage until its cache fills, slower and with
+the same answers, so nothing needs warming first.
+
+Each content service needs two settings that Loom's statements do not send:
+
+- `enable_filesystem_cache_on_write_operations = 1` in the service's default profile, so the
+  writer service's merges, which take the server's settings rather than an insert's, write
+  their parts through its cache.
+- ClickHouse Cloud's distributed cache off (`enable_read_through_distributed_cache` and
+  `enable_write_through_distributed_cache`, set by support): it can be cleared only whole,
+  so an erasure could not clear an erased document's parts from it.
+
 A small deployment, or a self-managed shard on one server, may run one service in both
 roles: the content directory names its one endpoint as the writer and the search service,
 and its merges share that service's cache with its searches. A ClickHouse-only deployment

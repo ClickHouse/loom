@@ -29,5 +29,5 @@
     "hnsw": "HNSW",
     "ivf": "IVF"
   },
-  "read_only": ["documents/mirror", "memory/chunks", "memory/derived"]
+  "read_only": ["documents/mirror", "memory/chunks"]
 }

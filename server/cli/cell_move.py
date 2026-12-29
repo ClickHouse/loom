@@ -1,8 +1,10 @@
-"""`loom cell move plan|precopy|status|abort`: move an org X's rows from the cell that
-holds it (C1) to another cell (C2), run with C2's own configuration and C1's env file
-(`--source-env`). The steps, the exit codes and why each check exists are in
-docs/architecture/cells.md, "Precopy". `precopy` refuses in this build (`RECEIPT_HOLD`);
-its steps are `precopy` below.
+"""`loom cell move plan|precopy|apply|status|abort|backed-up|remove|recover`: move an org X
+from the cell that holds it (C1) to another cell (C2), run with C2's own configuration and
+C1's env file (`--source-env`). The steps, the exit codes and why each check exists are in
+docs/architecture/cells.md, "Precopy", "Apply", "Removal" and "Restoring a cell a move
+names"; `apply` runs in server/cli/cell_move_apply.py, `backed-up` and `remove` in
+server/cli/cell_move_remove.py and `recover` in server/cli/cell_move_recover.py. `precopy`
+refuses in this build (`RECEIPT_HOLD`); its steps are `precopy` below.
 """
 
 from __future__ import annotations
@@ -11,10 +13,12 @@ import argparse
 import asyncio
 import io
 import json
+import math
 import secrets
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -24,13 +28,16 @@ from pydantic import ValidationError
 
 from server.cli import cell as cell_cli
 from server.cli import cell_each_state, cell_move_copy
+from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
 from server.cli._ch import reads, run_connected, writes
+from server.cli._proc import cancel_on_sigterm
 from server.cli.cell_update_config import GivenSettings
 from server.cli.copy_units import READ_SETTINGS
 from server.core import (
     cell,
     cell_ch,
+    cell_triggers,
     ch,
     ch_errors,
     ch_names,
@@ -56,7 +63,7 @@ _TENANCY = "SELECT state, move_id, owner, peer_cell FROM loom.tenancy WHERE org 
 RECEIPT_HOLD = (
     "an erasure at the source cell would complete its receipt while this cell still holds "
     "the erased rows' copy; precopy runs once an erasure's receipt waits for the move's next "
-    "pass, which lands with `loom cell move apply`"
+    "pass"
 )
 # An abort's sweeps of this cell before it stops (exit 5).
 SWEEPS = 3  # not a setting: rows a third sweep finds come from a run that still writes
@@ -65,6 +72,29 @@ SWEEPS = 3  # not a setting: rows a third sweep finds come from a run that still
 class Refused(Exception):
     """A move cannot start or go on as asked (exit 2); a refusal of `plan`'s checks
     changed nothing."""
+
+
+class Lifted(Exception):
+    """`apply` lifted its window before the flip: the source serves the org again, the
+    target keeps its verified units (exit 3). The text ends with what the operator does
+    next."""
+
+    def __init__(self, reason: str, then: str = "run it again") -> None:
+        super().__init__(f"{reason}; {then}")
+
+
+class Unfinished(Exception):
+    """A step after the router's flip failed: the source no longer serves the org, and the
+    same command finishes the flip (exit 4)."""
+
+
+class Blocked(Exception):
+    """Something an operator settles holds the move, named (exit 5)."""
+
+
+class FenceLeft(Exception):
+    """A table's lock was not taken to put the move's fence on it, or to drop it: the
+    outcome is to run the same command again (exit 4)."""
 
 
 class StoreUnopened(Exception):
@@ -131,6 +161,11 @@ class Directory:
         (`server.router.moves.check`)."""
         asked = urlencode({"org": org, "from_cell": from_cell, "to_cell": to_cell})
         return dict(await self.call("GET", f"/check?{asked}"))
+
+    async def latest(self, org: str) -> dict[str, Any] | None:
+        """X's latest move, in any state."""
+        found = (await self.call("GET", f"?org={quote(org, safe='')}"))["moves"]
+        return max(found, key=lambda m: m["opened_at"], default=None)
 
 
 def new_owner(kind: str) -> dict[str, str]:
@@ -244,7 +279,7 @@ def _directory_refusal(cells: Cells, org: str, found: dict[str, Any]) -> str:
     return str(found["refusal"])
 
 
-async def _stores(cells: Cells, found: dict[str, Any]) -> None:
+async def check_stores(cells: Cells, found: dict[str, Any]) -> None:
     """Each cell's Postgres and ClickHouse record the deployment id the directory records
     for that cell: the stores the two configurations name are the cells' own."""
     databases = cells.databases()
@@ -267,10 +302,11 @@ async def _stores(cells: Cells, found: dict[str, Any]) -> None:
             raise Refused(f"cell {name}'s ClickHouse records another deployment than the router's")
 
 
-async def _versions(cells: Cells) -> dict[str, Any]:
+async def check_versions(cells: Cells) -> dict[str, Any]:
     """The two cells' Postgres majors and ClickHouse versions, refused when C2 runs an
-    older Postgres major or another ClickHouse version, or a live process of either cell
-    runs a build that does not read a move's states."""
+    older Postgres major or another ClickHouse version, while no build sends every mutation
+    of an org's rows through `ch.mutate_org`, or when a live process of either cell runs a
+    build that does not read a move's states or sends such a mutation itself."""
     majors = [await cell_move_copy.pg_major(c) for c in (cells.source_pg, cells.target_pg)]
     if majors[1] < majors[0]:
         raise Refused(f"the target runs Postgres {majors[1]}, older than the source's {majors[0]}")
@@ -282,6 +318,32 @@ async def _versions(cells: Cells) -> dict[str, Any]:
         raise Refused(
             f"the cells run ClickHouse {versions[0]} and {versions[1]}; a move needs one version"
         )
+    marker = org_move.MUTATIONS_MIGRATION
+    if marker is None:
+        raise Refused(
+            "this build still sends some mutations of an org's rows outside `ch.mutate_org`, "
+            "which a move cannot wait for (`org_move.MUTATIONS_MIGRATION`): no move starts"
+        )
+    for name, conn in ((cells.source.cell, cells.source_pg), (settings.cell, cells.target_pg)):
+        _, _, lowest = await pg_instances.below(
+            org_move.READER_MIGRATION, marker, live_s=instances.live_window_s(), conn=conn
+        )
+        if lowest is not None and lowest < org_move.READER_MIGRATION:
+            raise Refused(
+                f"a live process of cell {name} runs a build before migration "
+                f"{org_move.READER_MIGRATION}, which reads a move's states; upgrade it first"
+            )
+        if lowest is not None:
+            raise Refused(
+                f"a live process of cell {name} runs a build before migration {marker}, which "
+                "sends every mutation of an org's rows through `ch.mutate_org`; upgrade it first"
+            )
+    return {"pg_format": "binary" if majors[0] == majors[1] else "text", "majors": majors}
+
+
+async def check_readers(cells: Cells) -> None:
+    """Refused while a live process of either cell runs a build that does not read a
+    move's states."""
     for name, conn in ((cells.source.cell, cells.source_pg), (settings.cell, cells.target_pg)):
         _, _, lowest = await pg_instances.below(
             org_move.READER_MIGRATION,
@@ -294,7 +356,6 @@ async def _versions(cells: Cells) -> dict[str, Any]:
                 f"a live process of cell {name} runs a build before migration "
                 f"{org_move.READER_MIGRATION}, which reads a move's states; upgrade it first"
             )
-    return {"pg_format": "binary" if majors[0] == majors[1] else "text", "majors": majors}
 
 
 async def _holds(cells: Cells, org: str, move_id: str = "") -> None:
@@ -332,9 +393,25 @@ async def _has_rows(cells: Cells, org: str, store: str, name: str) -> bool:
     return bool(int(row["n"]))
 
 
-async def _blockers(cells: Cells, org: str) -> list[str]:
-    """X's rows in a table a move refuses, or whose copy rule this build lacks."""
+# X's upload jobs (`code_scip`, `code_paths`) whose parts are objects in C1's document
+# bucket: only the job's payload names them, and this build copies and removes no object.
+_BUCKET_PARTS = (
+    "SELECT EXISTS (SELECT 1 FROM loom.jobs WHERE org = $1 AND payload->>'parts_in' = 'bucket')"
+)
+
+
+async def blockers(cells: Cells, org: str) -> list[str]:
+    """X's rows in a table a move refuses, or whose copy rule this build lacks, and X's
+    upload jobs whose parts are in C1's bucket."""
+    from server.code.domain.index.scip_jobs import RETENTION_DAYS
+
     found = []
+    if await cells.source_pg.fetchval(_BUCKET_PARTS, org):
+        found.append(
+            f"postgres jobs: holds upload jobs of {org!r} whose parts are objects in the "
+            "document bucket, and waits on the objects rule; the retention sweep deletes "
+            f"each job and its parts {RETENTION_DAYS} days after its upload"
+        )
     for store, tables in (("postgres", inventory.POSTGRES), ("clickhouse", inventory.CLICKHOUSE)):
         waits = inventory.waiting(tables, inventory.COPIED)
         refused = {n for n, t in tables.items() if t.klass == "refused"}
@@ -347,18 +424,19 @@ async def _blockers(cells: Cells, org: str) -> list[str]:
     return found
 
 
-async def _tables(
-    cells: Cells,
+async def tables(
+    cells: Cells, klasses: frozenset[str] = inventory.PRECOPIED
 ) -> tuple[list[cell_move_copy.PgTable], list[cell_move_copy.ChTable]]:
-    """Every table precopy copies, as both cells store it."""
+    """Every table of `klasses` this build copies (precopy's by default), as both cells
+    store it."""
     pg_tables = []
-    for name in inventory.copied_now(inventory.POSTGRES, inventory.PRECOPIED):
+    for name in inventory.copied_now(inventory.POSTGRES, klasses):
         children = sorted(c for c, t in inventory.POSTGRES.items() if t.parent == name)
         pg_tables.append(
             await cell_move_copy.pg_table(cells.source_pg, cells.target_pg, name, children)
         )
     ch_tables = []
-    for name in inventory.copied_now(inventory.CLICKHOUSE, inventory.PRECOPIED):
+    for name in inventory.copied_now(inventory.CLICKHOUSE, klasses):
         staged = inventory.CLICKHOUSE[name].rule == inventory.STAGED
         ch_tables.append(
             await cell_move_copy.ch_table(
@@ -397,20 +475,20 @@ async def plan(cells: Cells, directory: Directory, org: str) -> Planned:
     found = await directory.check(org, str(cells.source.cell), str(settings.cell))
     if reason := _directory_refusal(cells, org, found):
         raise Refused(reason)
-    await _stores(cells, found)
-    versions = await _versions(cells)
+    await check_stores(cells, found)
+    versions = await check_versions(cells)
     move = found["move"]
     await _holds(cells, org, move["move_id"] if move else "")
-    if blockers := await _blockers(cells, org):
-        raise Refused("; ".join(blockers))
-    pg_tables, ch_tables = await _tables(cells)
+    if found_rows := await blockers(cells, org):
+        raise Refused("; ".join(found_rows))
+    pg_tables, ch_tables = await tables(cells)
     return Planned(move, versions["pg_format"], versions["majors"], pg_tables, ch_tables)
 
 
 # --- Tenancy rows -------------------------------------------------------------------------
 
 
-async def _write_tenancy(conn: Any, sql: str, *args: Any) -> str:
+async def write_tenancy(conn: Any, sql: str, *args: Any) -> str:
     """One write of a tenancy row, under the writer contract of `loom.orgs`: the seq lock,
     then a fresh `change_seq` ($1 of `sql`)."""
     async with conn.transaction():
@@ -419,34 +497,71 @@ async def _write_tenancy(conn: Any, sql: str, *args: Any) -> str:
         return str(await conn.execute(sql, seq, *args))
 
 
-async def mark_source(conn: Any, org: str, move_id: str, owner: str) -> None:
-    status = await _write_tenancy(
-        conn,
+async def put_fences(cells: Cells) -> None:
+    """Put the move's fence (`cell_triggers.put_fence`) on both cells' tables, C1's first:
+    from here to the move's end each write of an org there is judged by its tenancy row."""
+    for name, conn in (("source", cells.source_pg), ("target", cells.target_pg)):
+        if left := await cell_triggers.put_fence(conn):
+            raise FenceLeft(f"the move's fence is not on the {name} cell's {', '.join(left)}")
+
+
+async def drop_fences(cells: Cells) -> None:
+    """Drop the move's fence from both cells' tables, once the move holds neither."""
+    for name, conn in (("source", cells.source_pg), ("target", cells.target_pg)):
+        if left := await cell_triggers.drop_fence(conn):
+            raise FenceLeft(f"the move's fence is still on the {name} cell's {', '.join(left)}")
+
+
+def run_owners(record: dict[str, Any]) -> list[str]:
+    """Every run's owner the move's record lists: the only owners a run takes a tenancy row
+    from. An abort writes its owner on the rows before the router lists it, so a row whose
+    owner the record does not list as a run's is an abort's."""
+    return sorted(o for o, held in record["owners"].items() if held.get("kind") == "run")
+
+
+async def own_rows(cells: Cells, move: cell_move_copy.Move, record: dict[str, Any]) -> None:
+    """Write the run's owner on both cells' rows of the org, C1's first: C1's row takes the
+    move where it names none yet, C2's becomes `incoming` where it is a row an earlier move
+    left `moved`, or none. A row an abort holds refuses (exit 2), as does one of another
+    move; C2's row `held` under the move (the flip committed) is left as it is."""
+    runs = run_owners(record)
+    status = await write_tenancy(
+        cells.source_pg,
         "UPDATE loom.tenancy SET move_id = $3, owner = $4, change_seq = $1, state_at = now() "
-        "WHERE org = $2 AND state = 'held' AND (move_id IS NULL OR move_id = $3)",
-        org,
-        move_id,
-        owner,
+        "WHERE org = $2 AND ((state = 'held' AND move_id IS NULL) "
+        "OR (move_id = $3 AND owner = ANY($5::text[])))",
+        move.org,
+        move.move_id,
+        move.owner,
+        runs,
     )
     if status != "UPDATE 1":
-        raise Refused(f"the source cell's row of {org!r} changed; run `plan` again")
-
-
-async def mark_target(conn: Any, org: str, move_id: str, owner: str, source: str) -> None:
-    status = await _write_tenancy(
-        conn,
+        raise Refused(
+            f"the source cell's row of {move.org!r} names another move or an abort: run "
+            "`plan`, or `abort` to finish an abort"
+        )
+    found = await cells.target_pg.fetchrow(_TENANCY, move.org)
+    if found is not None and found["state"] == org_move.HELD and found["move_id"] == move.move_id:
+        return
+    status = await write_tenancy(
+        cells.target_pg,
         "INSERT INTO loom.tenancy AS t (org, state, move_id, owner, peer_cell, state_at, "
         "change_seq) VALUES ($2, 'incoming', $3, $4, $5, now(), $1) "
         "ON CONFLICT (org) DO UPDATE SET state = 'incoming', move_id = $3, owner = $4, "
         "peer_cell = $5, peer_host = NULL, state_at = now(), change_seq = $1 "
-        "WHERE t.state = 'moved' OR (t.state = 'incoming' AND t.move_id = $3)",
-        org,
-        move_id,
-        owner,
-        source,
+        "WHERE t.state = 'moved' OR (t.state = 'incoming' AND t.move_id = $3 "
+        "AND t.owner = ANY($6::text[]))",
+        move.org,
+        move.move_id,
+        move.owner,
+        str(cells.source.cell),
+        runs,
     )
     if status != "INSERT 0 1":
-        raise Refused(f"this cell's row of {org!r} is another move's; run `plan` again")
+        raise Refused(
+            f"this cell's row of {move.org!r} is another move's or an abort's: run `plan`, "
+            "or `abort` to finish an abort"
+        )
 
 
 async def end_sessions(conn: Any, process: str) -> int:
@@ -492,11 +607,11 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
 
 
 async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int) -> dict[str, Any]:
-    """Open the move or take it over, mark both tenancy rows, clear X at C2 on the move's
-    first pass and copy every table, each recorded unit C1 no longer lists deleted at C2;
-    a ClickHouse unit's reads take `threads`. Answers the units copied and, of them, the
-    ones left unrecorded for the next pass or the delta after the hold, as `status` counts
-    them. `cmd_precopy` refuses before it (`RECEIPT_HOLD`)."""
+    """Open the move or take it over, put its fence on both cells' tables, mark both tenancy
+    rows, clear X at C2 on the move's first pass and copy every table, each recorded unit C1
+    no longer lists deleted at C2; a ClickHouse unit's reads take `threads`. Answers the
+    units copied and, of them, the ones left unrecorded for the next pass or the delta after
+    the hold, as `status` counts them. `cmd_precopy` refuses before it (`RECEIPT_HOLD`)."""
     planned = await plan(cells, directory, org)
     owner = new_owner("run")
     if planned.move is None:
@@ -508,29 +623,46 @@ async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int)
     else:
         record = await claim(cells, directory, planned.move, owner)
     move = cell_move_copy.Move(record["move_id"], owner["owner"], org)
-    await mark_source(cells.source_pg, org, move.move_id, move.owner)
-    await mark_target(cells.target_pg, org, move.move_id, move.owner, str(cells.source.cell))
+    await put_fences(cells)
+    await own_rows(cells, move, record)
     # The staging tables of the runs it replaced, whose statements the takeover ended.
-    await _drop_staging(cells)
+    await drop_staging_tables(cells)
     if not await _recorded(cells.target_pg, move):
         await clear(cells, move)
-    units = unrecorded = 0
-    for pt in planned.pg_tables:
-        units += await cell_move_copy.copy_pg_table(
-            cells.source_pg, cells.target_pg, move, pt, fmt=planned.pg_format
-        )
-    for ct in planned.ch_tables:
-        copied, left = await cell_move_copy.copy_ch_table(
-            cells.source_ch, cells.target_ch, cells.target_pg, move, ct, threads=threads
-        )
-        units += copied
-        unrecorded += left
+    units, unrecorded = await copy_all(
+        cells, move, planned.pg_tables, planned.ch_tables, planned.pg_format, threads
+    )
     return {
         **planned.answer(org, str(cells.source.cell)),
         "move_id": move.move_id,
         "units": units,
         "unrecorded": unrecorded,
     }
+
+
+async def copy_all(
+    cells: Cells,
+    move: cell_move_copy.Move,
+    pg_tables: list[cell_move_copy.PgTable],
+    ch_tables: list[cell_move_copy.ChTable],
+    fmt: str,
+    threads: int,
+) -> tuple[int, int]:
+    """Copy every table of `pg_tables` and `ch_tables` from C1, each recorded unit C1 no
+    longer lists deleted at C2, a ClickHouse unit's reads taking `threads`; the units
+    copied and, of them, the ones left unrecorded because C1 changed them during the read."""
+    units = unrecorded = 0
+    for pt in pg_tables:
+        units += await cell_move_copy.copy_pg_table(
+            cells.source_pg, cells.target_pg, move, pt, fmt=fmt
+        )
+    for ct in ch_tables:
+        copied, left = await cell_move_copy.copy_ch_table(
+            cells.source_ch, cells.target_ch, cells.target_pg, move, ct, threads=threads
+        )
+        units += copied
+        unrecorded += left
+    return units, unrecorded
 
 
 async def _recorded(conn: Any, move: cell_move_copy.Move) -> bool:
@@ -543,10 +675,12 @@ async def _recorded(conn: Any, move: cell_move_copy.Move) -> bool:
     )
 
 
-async def clear(cells: Cells, move: cell_move_copy.Move) -> list[str]:
-    """X's rows at C2 in every table a move clears, where a read finds one, and the unit
-    records of any earlier move of X; the tables it found rows of X in. Reads C2 alone, so
-    a column C1 has and C2 lacks stops no clear."""
+async def clear(
+    cells: Cells, move: cell_move_copy.Move, *, postgres: bool = True, clickhouse: bool = True
+) -> list[str]:
+    """X's rows at C2 in every table a move clears, of the stores named, where a read finds
+    one, and the unit records of any earlier move of X; the tables it found rows of X in.
+    Reads C2 alone, so a column C1 has and C2 lacks stops no clear."""
     async with cells.target_pg.transaction():
         await cell_move_copy.as_move(cells.target_pg, move)
         await cells.target_pg.execute(
@@ -556,9 +690,11 @@ async def clear(cells: Cells, move: cell_move_copy.Move) -> list[str]:
         )
     found = [
         n
-        for n in inventory.cleared(inventory.POSTGRES)
+        for n in (inventory.cleared(inventory.POSTGRES) if postgres else [])
         if await cell_move_copy.clear_pg(cells.target_pg, move, n)
     ]
+    if not clickhouse:
+        return found
     for name in inventory.cleared(inventory.CLICKHOUSE):
         table = await cell_move_copy.ch_target(cells.target_ch, name, cells.databases().target)
         if table is not None and await cell_move_copy.clear_ch(cells.target_ch, table, move.org):
@@ -566,7 +702,7 @@ async def clear(cells: Cells, move: cell_move_copy.Move) -> list[str]:
     return found
 
 
-async def _drop_staging(cells: Cells) -> list[str]:
+async def drop_staging_tables(cells: Cells) -> list[str]:
     """Drop every staging table at C2; the ones it dropped."""
     databases = list(cells.databases().target.values())
     found = await cell_move_copy.staging_tables(cells.target_ch, databases)
@@ -581,7 +717,7 @@ async def _empty_target(cells: Cells, move: cell_move_copy.Move) -> None:
     statements the takeover ended may have sent one more before it learned of it."""
     found: list[str] = []
     for _ in range(SWEEPS):
-        found = await _drop_staging(cells) + await clear(cells, move)
+        found = await drop_staging_tables(cells) + await clear(cells, move)
         if not found:
             return
     raise cell_move_copy.CopyFailed(
@@ -607,31 +743,80 @@ async def status(target_pg: Any, directory: Directory, org: str) -> dict[str, An
 
 
 async def abort(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
-    """End X's open move: the router's record (C2's count of placed orgs given back), C2's
-    copy, C2's row (`moved`, naming C1) and C1's mark, then the move's hold on both cells.
-    Each step is one a second run repeats or finds done; a move whose cells are let go has
-    ended, and a later run refuses it."""
+    """End X's open or flipping move: C2's row taken first, so a flip that has not
+    committed there never will, then C1's and the router's; the router's record (C2's
+    count of placed orgs given back); C1's constraints and its row `held`, so C1 serves X
+    again while C2 is emptied; C2's copy and its row (`moved`, naming C1); only then C1's
+    row with no move; then the move's fence and its hold on both cells. Each step is one a
+    second run repeats or finds done; a move whose cells are let go has ended, and a later
+    run refuses it."""
     found = await directory.check(org, str(cells.source.cell), str(settings.cell))
-    await _stores(cells, found)
+    await check_stores(cells, found)
     record = found["move"]
     if record is None:
         raise Refused(f"org {org!r} has no open move")
-    if record["state"] not in ("open", "aborted"):
-        raise Refused(f"move {record['move_id']} is {record['state']}; only an open one aborts")
+    if record["state"] not in ("open", "flipping", "aborted"):
+        raise Refused(
+            f"move {record['move_id']} is {record['state']}; it flipped, and ends by removal"
+        )
     if (record["from_cell"], record["to_cell"]) != (cells.source.cell, settings.cell):
         raise Refused(f"move {record['move_id']} is not from the source cell to this one")
     owner = new_owner("abort")
-    record = await claim(cells, directory, record, owner)
+    await end_before_flip(cells, directory, record, owner)
+    released = await directory.call(
+        "POST", f"/{record['move_id']}/release", {"owner": owner["owner"]}
+    )
+    return {"org": org, "move_id": record["move_id"], "state": released["state"]}
+
+
+async def end_before_flip(
+    cells: Cells, directory: Directory, record: dict[str, Any], owner: dict[str, str]
+) -> None:
+    """`abort`'s steps under `owner`, an abort's or a `recover`'s that already took the
+    move over, all but `release`, which the caller posts: a `recover` settles the move
+    first. C2's row may also read `sealed`: a restore of C2 sealed it."""
+    org = record["org"]
     move = cell_move_copy.Move(record["move_id"], owner["owner"], org)
-    if record["state"] == "open":
-        await directory.call("POST", f"/{move.move_id}/abort", {"owner": move.owner})
-    # C2's row names the new owner before its copy is deleted in the move's own session.
-    await _write_tenancy(
+    # A run's flip at C2 compares its own owner, so from this commit it cannot flip; the
+    # read after it sees a flip that committed first.
+    await write_tenancy(
         cells.target_pg,
         "UPDATE loom.tenancy SET owner = $3, change_seq = $1 "
-        "WHERE org = $2 AND move_id = $4 AND state IN ('incoming', 'moved')",
+        "WHERE org = $2 AND move_id = $4 AND state IN ('incoming', 'moved', 'sealed')",
         org,
         move.owner,
+        move.move_id,
+    )
+    target = await cells.target_pg.fetchrow(_TENANCY, org)
+    if (
+        target is not None
+        and target["move_id"] == move.move_id
+        and target["state"] == org_move.HELD
+    ):
+        raise Refused(
+            f"this cell serves {org!r} under move {move.move_id}: the flip committed, so "
+            "`loom cell move apply` finishes it"
+        )
+    await write_tenancy(
+        cells.source_pg,
+        "UPDATE loom.tenancy SET owner = $3, change_seq = $1 WHERE org = $2 AND move_id = $4",
+        org,
+        move.owner,
+        move.move_id,
+    )
+    record = await claim(cells, directory, record, owner)
+    if record["state"] in ("open", "flipping"):
+        await directory.call("POST", f"/{move.move_id}/abort", {"owner": move.owner})
+    # No flip can commit now, so C1 serves X again before C2's delete, which can take long.
+    # Its row names the move until C2 holds nothing of X, for the receipt hold `precopy`
+    # waits for (`RECEIPT_HOLD`).
+    c1 = await fence.side(cells.source_ch, str(cells.source.ch_cluster or ""))
+    await fence.drop(c1, cells.databases().source.values(), move.move_id, fence.DROP_S)
+    await write_tenancy(
+        cells.source_pg,
+        "UPDATE loom.tenancy SET state = 'held', change_seq = $1, state_at = now() "
+        "WHERE org = $2 AND move_id = $3 AND state IN ('draining', 'moving', 'sealed')",
+        org,
         move.move_id,
     )
     await _empty_target(cells, move)
@@ -640,23 +825,31 @@ async def abort(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
         await cells.target_pg.execute(
             "DELETE FROM loom.cell_move_units WHERE org = $1 AND move_id = $2", org, move.move_id
         )
-    await _write_tenancy(
+        # The registry row the flip wrote here (`apply`'s 9a); C2's row refuses X anyway.
+        await cells.target_pg.execute("DELETE FROM loom.orgs WHERE org = $1", org)
+    await write_tenancy(
         cells.target_pg,
         "UPDATE loom.tenancy SET state = 'moved', peer_cell = $3, state_at = now(), "
-        "change_seq = $1 WHERE org = $2 AND move_id = $4",
+        "change_seq = $1 WHERE org = $2 AND move_id = $4 "
+        "AND state IN ('incoming', 'moved', 'sealed')",
         org,
         str(cells.source.cell),
         move.move_id,
     )
-    await _write_tenancy(
+    await write_tenancy(
         cells.source_pg,
         "UPDATE loom.tenancy SET move_id = NULL, owner = NULL, change_seq = $1, "
         "state_at = now() WHERE org = $2 AND move_id = $3 AND state = 'held'",
         org,
         move.move_id,
     )
-    released = await directory.call("POST", f"/{move.move_id}/release", {"owner": move.owner})
-    return {"org": org, "move_id": move.move_id, "state": released["state"]}
+    # The marks a write that read `draining` or `moving` committed during C2's delete too.
+    async with cells.source_pg.transaction():
+        for table in ("cell_move_dirty", "cell_move_claimed"):
+            await cells.source_pg.execute(
+                f"DELETE FROM loom.{table} WHERE move_id = $1", move.move_id
+            )
+    await drop_fences(cells)
 
 
 # --- Wiring -------------------------------------------------------------------------------
@@ -734,11 +927,15 @@ def _run(
             print(f"{name}: stopped: {e}; run the same command again", file=sys.stderr)
             return 4
         try:
-            result = await step(cells, Directory(router))
+            # SIGTERM stops the step as Ctrl-C does, so `apply` lifts what it fenced.
+            result = await cancel_on_sigterm(step(cells, Directory(router)))
         except (Refused, cell_move_copy.NotCopyable) as e:
             print(f"{name}: refused: {e}", file=sys.stderr)
             return 2
-        except cell_move_copy.CopyFailed as e:
+        except Lifted as e:
+            print(f"{name}: lifted: {e}", file=sys.stderr)
+            return 3
+        except (cell_move_copy.CopyFailed, Blocked) as e:
             print(f"{name}: stopped: {e}", file=sys.stderr)
             return 5
         except asyncio.CancelledError:
@@ -774,6 +971,21 @@ def cmd_precopy(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_apply(args: argparse.Namespace) -> int:
+    from server.cli import cell_move_apply
+
+    if args.threads <= 0:
+        print("loom cell move apply: --threads is a positive number", file=sys.stderr)
+        return 2
+    limits = cell_move_apply.Limits(
+        max_window=args.max_window, drain_timeout=args.drain_timeout, wait=args.wait
+    )
+    return _run(
+        args,
+        lambda cells, d: cell_move_apply.apply(cells, d, args.org, limits, threads=args.threads),
+    )
+
+
 def cmd_abort(args: argparse.Namespace) -> int:
     if args.statement_timeout <= 0:
         print(
@@ -786,6 +998,61 @@ def cmd_abort(args: argparse.Namespace) -> int:
         args,
         lambda cells, d: abort(cells, d, args.org),
         statement_timeout=args.statement_timeout,
+    )
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    from server.cli import cell_move_remove
+
+    return _run(args, lambda cells, d: cell_move_remove.remove(cells, d, args.org))
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    from server.cli import cell_move_recover
+
+    return _run(args, lambda cells, d: cell_move_recover.recover(cells, d, args.org))
+
+
+def _router_only(
+    args: argparse.Namespace,
+    name: str,
+    step: Callable[[Directory], Awaitable[dict[str, Any]]],
+    org_free: Any,
+) -> int:
+    """A command that reads or writes the router's record alone, with C2's configuration."""
+    if reason := _args_problem(args.org, args.to):
+        print(f"{name}: {reason}", file=sys.stderr)
+        return 2
+    router = cell_cli.operator_router(args)
+    if isinstance(router, str):
+        print(f"{name}: {router}", file=sys.stderr)
+        return 2
+
+    async def run(_ch: Any) -> int:
+        try:
+            result = await step(Directory(router))
+        except Refused as e:
+            print(f"{name}: refused: {e}", file=sys.stderr)
+            return 2
+        except Exception as e:  # noqa: BLE001 — an unknown outcome names its retry
+            print(f"{name}: {type(e).__name__}: {e}; run the same command again", file=sys.stderr)
+            return 4
+        print(json.dumps(result, indent=2, sort_keys=True, default=str))
+        return 0
+
+    return run_connected(run, org_free=org_free)
+
+
+def cmd_backed_up(args: argparse.Namespace) -> int:
+    from server.cli import cell_move_remove
+
+    return _router_only(
+        args,
+        "loom cell move backed-up",
+        lambda d: cell_move_remove.backed_up(
+            d, args.org, args.postgres_start, args.postgres_backup, args.clickhouse_start
+        ),
+        writes("records this cell's backups on an org's move"),
     )
 
 
@@ -815,19 +1082,24 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def add_move_parser(csub: Any) -> None:
-    p = csub.add_parser("move", help="Move an org's rows from another cell into this one.")
+    p = csub.add_parser("move", help="Move an org from another cell to this one.")
     msub = p.add_subparsers(dest="move_cmd", required=True)
     commands = (
         ("plan", cmd_plan, "Check what moving the org needs; change nothing."),
         ("precopy", cmd_precopy, "Copy the org's rows; refused in this build."),
-        ("abort", cmd_abort, "End the org's open move and delete its copy here."),
+        ("apply", cmd_apply, "Fence the org at its cell, copy what changed and flip it here."),
+        ("abort", cmd_abort, "End the org's open or flipping move and delete its copy here."),
         ("status", cmd_status, "Print the org's moves and this cell's copied units."),
+        ("backed-up", cmd_backed_up, "Record this cell's backups once the org flipped here."),
+        ("remove", cmd_remove, "Delete the org's copy at its earlier cell and end the move."),
+        ("recover", cmd_recover, "End the org's move after a restore of either cell."),
     )
     for name, func, help_text in commands:
         c = msub.add_parser(name, help=help_text)
         c.add_argument("--org", required=True, help="The org to move")
         if name != "status":
             c.add_argument("--to", required=True, help="This cell's name (LOOM_CELL)")
+        if name not in ("status", "backed-up"):
             c.add_argument(
                 "--source-env",
                 required=True,
@@ -842,4 +1114,81 @@ def add_move_parser(csub: Any) -> None:
                 "one whole partition of the org's rows (default 3600)",
             )
         c.add_argument("--router", help="The router's URL (default: LOOM_CELL_ROUTER_URL)")
+        if name == "apply":
+            _add_apply_limits(c)
+        if name == "backed-up":
+            _add_backups(c)
         c.set_defaults(func=func)
+
+
+def _seconds(value: str) -> float:
+    """A duration as `90`, `90s`, `10m` or `1h`."""
+    units = {"s": 1, "m": 60, "h": 3600}
+    text = value.strip().lower()
+    scale = units.get(text[-1:], 0)
+    try:
+        seconds = float(text[:-1] if scale else text) * (scale or 1)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a duration (90, 90s, 10m, 1h)"
+        ) from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a positive, finite duration")
+    return seconds
+
+
+def _add_apply_limits(c: Any) -> None:
+    c.add_argument(
+        "--max-window",
+        type=_seconds,
+        default=600.0,
+        help="The longest the org's writes may pause before the flip, else the run lifts "
+        "(default 10m)",
+    )
+    c.add_argument(
+        "--drain-timeout",
+        type=_seconds,
+        default=1800.0,
+        help="The longest the drain waits for the org's jobs and erasures (default 30m)",
+    )
+    c.add_argument(
+        "--wait",
+        type=_seconds,
+        default=60.0,
+        help="The longest each wait on the source's other sessions runs (default 60s)",
+    )
+    c.add_argument(
+        "--threads",
+        type=int,
+        default=4,
+        help="ClickHouse max_threads for the copy's reads (default 4)",
+    )
+
+
+def instant(value: str) -> datetime:
+    """An ISO 8601 time with its offset, as a backup's metadata gives it: the router's
+    parser as an argparse type."""
+    from server.router.moves import instant as parse
+
+    if (parsed := parse(value)) is None:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an ISO 8601 time with its offset")
+    return parsed
+
+
+def _add_backups(c: Any) -> None:
+    c.add_argument(
+        "--postgres-start",
+        type=instant,
+        required=True,
+        help="When this cell's Postgres base backup started, from its own metadata",
+    )
+    c.add_argument(
+        "--postgres-backup", required=True, help="The label of that Postgres base backup"
+    )
+    c.add_argument(
+        "--clickhouse-start",
+        type=instant,
+        required=True,
+        help="When this cell's ClickHouse backup started: the earliest start among the "
+        "backups that cover every database a move copies",
+    )

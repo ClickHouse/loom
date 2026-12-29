@@ -374,14 +374,14 @@ def test_recommend_names_nothing_for_the_memory_chunks_scope() -> None:
     assert r.judge(exact, T, r.Prev()).recommended == ()
 
 
-def test_recommend_names_nothing_for_memorys_derived_scope() -> None:
-    """No set writes memory's `derived` (`READ_ONLY`): the memory scan ranks a shadow's
-    memories, so it is told no scan that differs from what it serves, where a documents
-    shadow in the same state is told its own."""
+def test_recommend_names_its_scan_to_memorys_derived_scope() -> None:
+    """A set writes memory's `derived` as it writes a memory scope: set to `exact` past
+    its exact threshold, it is told its own scan, as a documents shadow in the same state
+    is, and no graph."""
     exact = {"configured": "exact", "serving": "exact", "scan": "codes_first", "rows": 280_000}
     memory = facts(scope="derived", kind="derived", **exact)
     j = r.judge(memory, T, r.Prev())
-    assert j.state != "clear" and j.recommended == ()
+    assert (j.state, j.recommended) == ("over", ("codes_first",))
     documents = replace(memory, cls="documents", rows=500_000)
     assert r.judge(documents, T, r.Prev()).recommended == ("codes_first",)
 
