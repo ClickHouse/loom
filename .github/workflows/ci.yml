@@ -3337,8 +3337,8 @@ jobs:
     needs: validate-ref
     name: rust sdk (${{ matrix.rust }}, ${{ matrix.mode }}, fmt, tests, clippy, docs, package)
     runs-on: ubuntu-latest
-    # The steps take over 15 minutes in a blocking job and in some async ones.
-    timeout-minutes: 25
+    # The steps take 15 to 20 minutes, and over 25 on a slow runner.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
