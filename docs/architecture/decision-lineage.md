@@ -1909,14 +1909,16 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
   marked as one that read a mirror, and a breadth rule reads it as it reads every marked
   call, as history it cannot count: an enforcing rule refuses while one is in its window.
-  A decision stratum report stores figures that count no per-item decision and no
-  per-item item, the items drawn from a mirror's documents, so `get`, the gauge and the
-  alert read the same figures for every admin. Its answer adds, for its caller alone, the
+  A decision stratum report stores figures that count no per-item decision or per-item
+  item (one drawn from a mirror's document), and no item or decision whose row carries a
+  label (`audit_label.label_of`), so `get`, the gauge and the alert read the same figures
+  for every admin, whoever reports. Its answer adds, for its caller alone, the items and
+  decisions that carry a label the caller's label admits, the
   per-item items whose copy the caller's list admits now (`decision_mirror.counted_copies`)
   and the per-item decisions of the namespace's one live mirror that quote them and that
   their item's list admits the caller to (`decision_sample.per_item_on_items`, through
   `decision_mirror.counted_records`), both checked under one read plan prepared once
-  (`decision_mirror.counting_plan`), and says in `per_item_counted` how many of them enter
+  (`decision_mirror.counting_plan`), and says in `caller_counted` how many of them enter
   a figure. Those checks serve and mark nothing, and every read of the mirror they make
   is private work: the edges in a statement of their own, then, once, the records the
   check and the people fields read. A check whose read failed refuses the report (503)

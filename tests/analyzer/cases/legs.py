@@ -1163,6 +1163,15 @@ async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.any_decision_record(ORG, NS, ch=ch)
 
 
+async def _judged_record_labels(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The id and label columns of the record each decision key is judged by
+    (`judged_record_labels`): one row a key on the sort key's (org, namespace, schema_name,
+    memory_key) prefix, under no label condition."""
+    from server.memory.store import records
+
+    await records.judged_record_labels(ORG, NS, ["k1", "k2"], ch=ch)
+
+
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import webhooks
 
@@ -2037,6 +2046,7 @@ def cases() -> list[Case]:
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("memory_repo.any_decision_record", MR, _any_decision_record, {}),
+        Case("memory_repo.judged_record_labels", MR, _judged_record_labels, {}),
         Case(
             "deep_evidence",
             DE,
