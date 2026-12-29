@@ -1763,10 +1763,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `Server-Timing`: the plan, the mirror's rows and records a list or timeline reads, the
   record a key is checked by, and for an id its collection and its row or key in the
   mirror. The collection's own statements still read more bytes where a refused decision
-  passes their skip indexes, so a request that finds a live mirror to check, and one by an
-  id that answers as a missing row, leave the store parts out of `Server-Timing` whatever
-  they find (`request_work.withhold_store_parts`). So a refused or orphaned decision leaves
-  the answer exactly as a key nobody holds leaves it. A request cut to an
+  passes their skip indexes. A request that finds a live mirror to check or reports an
+  org-wide row ID as missing leaves the store parts out of `Server-Timing`
+  (`request_work.withhold_store_parts`). So a refused or orphaned decision leaves the answer
+  exactly as a key nobody holds leaves it. A request cut to an
   audience, a request of no per-item scope and a failed read admit none, and a list or
   timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
   the plan before it reads), so their answer is the same whatever the mirror holds. A
