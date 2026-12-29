@@ -23,6 +23,7 @@ from server.erasure.store import mutations
 from server.erasure.store.steps_pg import ScrubbedHeads
 from server.erasure.workers.recovery import RecoveryConfig
 from server.knowledge.app.source_claims import SOURCE_CLAIM_S, claim_name
+from tests.unit._erasure_steps import LISTED_BYTES
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
@@ -32,8 +33,6 @@ A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 # Every tag of saga e1's mutations, as a read of system.mutations matches it.
 E1_COMMANDS = "%erasure:e1:%"
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
 
 
 def _command(reason: str = "", *, done: bool = False) -> dict[str, Any]:

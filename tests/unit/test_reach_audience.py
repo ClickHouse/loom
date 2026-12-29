@@ -273,6 +273,7 @@ class _StoredGrants(_Directory):
     audience_granted = IdentityDirectory.audience_granted
 
 
+@pytest.mark.usefixtures("public_grants_on")
 def test_unread_audience_grants_refuse_every_audience_as_an_unread_directory(
     org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

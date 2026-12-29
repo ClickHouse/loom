@@ -532,6 +532,7 @@ module ClickHouse
         "org.owner.set" => OpSpec.new("org.owner.set", "org", "owner_set", true, false, "org_admin", "experimental", %w[org owner_email].freeze, %w[org owner_email].freeze),
         "org.plan_ontology" => OpSpec.new("org.plan_ontology", "org", "plan_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status include_per_item].freeze, %w[org].freeze),
         "org.platform_grants" => OpSpec.new("org.platform_grants", "org", "platform_grants", true, false, "org_admin", "experimental", %w[org limit].freeze, %w[org].freeze),
+        "org.public_grants" => OpSpec.new("org.public_grants", "org", "public_grants", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
         "org.register_ontology" => OpSpec.new("org.register_ontology", "org", "register_ontology", true, false, "org_admin", "experimental", %w[audience org kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 dry_run include_per_item].freeze, %w[org kind name].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
@@ -539,6 +540,7 @@ module ClickHouse
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
         "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason locked include_per_item].freeze, %w[org enabled].freeze),
+        "org.set_public_grants" => OpSpec.new("org.set_public_grants", "org", "set_public_grants", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
         "org.sso.get" => OpSpec.new("org.sso.get", "org", "sso_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -1016,9 +1018,11 @@ module ClickHouse
         "org.list_ontology" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "org.model_calls" => { "audience" => "audience" }.freeze,
         "org.plan_ontology" => { "audience" => "audience" }.freeze,
+        "org.public_grants" => { "audience" => "audience" }.freeze,
         "org.register_ontology" => { "audience" => "audience" }.freeze,
         "org.set_inherited_ontology" => { "audience" => "audience" }.freeze,
         "org.set_model_calls" => { "audience" => "audience" }.freeze,
+        "org.set_public_grants" => { "audience" => "audience" }.freeze,
         "policy.check" => { "reply_offset" => "" }.freeze,
         "policy.decisions" => { "reply_offset" => "" }.freeze,
         "policy.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -4731,6 +4735,12 @@ module ClickHouse
           call_op("org.platform_grants", body, fields, request_options)
         end
 
+        # `org.public_grants` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def public_grants(body = nil, request_options: nil, **fields)
+          call_op("org.public_grants", body, fields, request_options)
+        end
+
         # `org.register_ontology` (org_admin, Idempotency-Key, experimental).
         # Register an org term every namespace of the org inherits, or change one (status
         # Required: org, kind, name.
@@ -4774,6 +4784,12 @@ module ClickHouse
         # Required: org, enabled.
         def set_model_calls(body = nil, request_options: nil, **fields)
           call_op("org.set_model_calls", body, fields, request_options)
+        end
+
+        # `org.set_public_grants` (org_admin, Idempotency-Key, experimental).
+        # Required: org, enabled.
+        def set_public_grants(body = nil, request_options: nil, **fields)
+          call_op("org.set_public_grants", body, fields, request_options)
         end
 
         # `org.set_retention` (org_admin, Idempotency-Key, experimental).

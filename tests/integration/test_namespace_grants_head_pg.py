@@ -3,7 +3,8 @@
 replaces, and moves the org's grants generation; a versioned write keeps its version and
 yields to a newer row; the reads end a grant at its expiry; the in-use reads see a live
 grant, and an org whose only rows are grants; SCIM's search of every org reads the indexes
-the migration made; the failover check counts the grant and registry rows naming a user
+the migration made; the reader counts leave out a service account, an operator and, unless
+asked for, the public; the failover check counts the grant and registry rows naming a user
 written after an erasure; and, with the test ClickHouse (LOOM_CH_*), a user erasure deletes
 the user's rows with its step's mark, blanks the rows the user issued and deletes the frozen
 ClickHouse rows naming the user, a revoke another process writes is refused here within a
@@ -219,6 +220,29 @@ async def test_the_in_use_reads_see_a_live_grant_and_an_org_of_grants_alone(dsn:
     await pg_grants.write([_grant(org=revoked_only, revoked_at=AT)])
     assert await steps_pg.pg_holds_org(revoked_only)
     assert not await steps_pg.pg_holds_org(unique_org("grants-none"))
+
+
+async def test_the_reader_counts_take_the_public_only_while_asked_for(dsn: str) -> None:
+    """`reader_counts` on the heads: a person and everyone read a collection, a service
+    account and an operator's platform grant never do, and the public does only with
+    `public`, which the caller takes from the org's public grants switch."""
+    from server.identity.store import grants as grants_repo
+
+    org = unique_org("grants-readers")
+    plain = {"org": org, "role": "viewer", "pending_role": None, "pending_since": None}
+    await pg_grants.write(
+        [
+            _grant(namespace="col-a", subject="user:dana", **plain),
+            _grant(namespace="col-a", subject="everyone", **plain),
+            _grant(namespace="col-a", subject="SA:Sync", **plain),
+            _grant(namespace="col-a", subject="Platform:ops@vendor.example", **plain),
+            _grant(namespace="col-a", subject="public", **plain),
+            _grant(namespace="col-p", subject="public", **plain),
+        ]
+    )
+    names = ["col-a", "col-p"]
+    assert await grants_repo.reader_counts(org, names, public=True) == {"col-a": 3, "col-p": 1}
+    assert await grants_repo.reader_counts(org, names, public=False) == {"col-a": 2}
 
 
 async def test_scims_search_of_every_org_reads_the_subject_and_owner_indexes(dsn: str) -> None:

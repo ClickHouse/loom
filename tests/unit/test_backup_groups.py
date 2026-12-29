@@ -147,9 +147,10 @@ def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
     # Each move at the layout it took, as FIRST_* pins the lists. A build of a layout writes
     # that layout's paths with its own lists, so a move declared at a layout an older build
     # writes would have the restore name the table in a path of `to` that lacks it.
-    assert {m.table: m.layout for m in bg.MOVES} == {"loom.namespace_label_settings": 1}, (
-        "a new move takes layout LAYOUT + 1, a layout no build wrote, and is pinned here"
-    )
+    assert {m.table: m.layout for m in bg.MOVES} == {
+        "loom.namespace_label_settings": 1,
+        "loom.org_public_grants": 2,
+    }, "a new move takes layout LAYOUT + 1, a layout no build wrote, and is pinned here"
     assert sorted({m.layout for m in bg.MOVES}) == list(range(1, bg.LAYOUT + 1))
     layouts = range(bg.LAYOUT + 1)
     for move in bg.MOVES:
@@ -232,8 +233,8 @@ def test_every_table_a_migration_creates_is_backed_up_but_coordination_state() -
 @pytest.mark.parametrize(
     ("setting", "dest"),
     [
-        ("s3:backups_nc", "S3(backups_nc, 'memory/20260503T120000000Z-m340-g1/')"),
-        ("disk:backups", "Disk('backups', 'memory/20260503T120000000Z-m340-g1/')"),
+        ("s3:backups_nc", "S3(backups_nc, 'memory/20260503T120000000Z-m340-g2/')"),
+        ("disk:backups", "Disk('backups', 'memory/20260503T120000000Z-m340-g2/')"),
     ],
 )
 def test_a_destination_is_built_from_the_setting_and_a_path(setting: str, dest: str) -> None:
@@ -287,7 +288,7 @@ def test_a_path_round_trips_its_point_head_layout_in_flight_start_and_retake() -
     since = datetime(2026, 4, 30, 23, 59, 58, 125000)
     point = datetime(2026, 5, 3, 12, 0, 1, 7000)
     path = bg.backup_path("governance", point, 212, since, retake=True)
-    assert path == "governance/20260503T120001007Z-m212-g1-i20260430T235958125Z-r1"
+    assert path == "governance/20260503T120001007Z-m212-g2-i20260430T235958125Z-r1"
     parsed = bg.parse_path(path)
     assert (parsed.group, parsed.point, parsed.head, parsed.layout, parsed.in_flight_since) == (
         "governance",

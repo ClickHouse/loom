@@ -480,8 +480,22 @@ class DecisionReviewOutput(AudienceEcho):
     stored_people: DecisionPeopleOut | None = None
 
 
+class ReturnedOut(BaseModel):
+    """A version a narrowing stated again from the collection's other sources: its kept
+    text moved to a decision only its document's readers see."""
+
+    # The person whose confirmation or correction of the version stood, as the decision's
+    # review history names them; '' when it was kept for another reason (a pin, an edit,
+    # a recorded outcome).
+    confirmed_by: str = ""
+    # Whether you are that person.
+    by_you: bool = False
+
+
 # What a reviewer settles on a decision (decision.review_queue's `kind`).
-ReviewKind = Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
+ReviewKind = Literal[
+    "proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"
+]
 
 
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
@@ -492,11 +506,14 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     # decision maker no person confirmed (with marked_wrong, every origin).
     origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None
     # Only decisions that wait for this: proposed_revision (a change a later statement made
-    # to a confirmed decision), unconfirmed (a mined decision no person confirmed),
-    # people_lead (an owner or decision maker no person confirmed) or owner_inactive (an
-    # open decision whose owner's account was deactivated or removed, at any date, listed
-    # to a writer of the namespace: below it 403 writer_required). Unset lists the first
-    # three; a decision that waits only for a new owner is listed only under its own kind.
+    # to a confirmed decision), returned (a kept version the collection's other sources
+    # stated again when its source stopped being read by the whole collection, at any
+    # date, its kept text moved to a decision only its document's readers see), unconfirmed
+    # (a mined decision no person confirmed), people_lead (an owner or decision maker no
+    # person confirmed) or owner_inactive (an open decision whose owner's account was
+    # deactivated or removed, at any date, listed to a writer of the namespace: below it
+    # 403 writer_required). Unset lists the first four; a decision that waits only for a
+    # new owner is listed only under its own kind.
     kind: ReviewKind | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
@@ -619,14 +636,16 @@ class QueueRow(DecisionTrustOut):
     # What the decision waits for, the first of `kinds`; '' with marked_wrong.
     kind: str = ""
     # Every kind the decision waits for, whatever `kind` listed it, in the order
-    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
-    # namespace alone); [] with marked_wrong.
+    # proposed_revision, returned, unconfirmed, people_lead, owner_inactive (named to a
+    # writer of the namespace alone); [] with marked_wrong.
     kinds: list[str] = Field(default_factory=list)
     # The pending revision a later statement proposed, while `kinds` holds
     # proposed_revision. A decision whose sensitivity is high names the changed fields with
     # `current` and `proposed` '' and quotes with text '', and refuses accept with reason
     # `sensitive`: its read by id serves the words.
     proposed_revision: ProposedRevisionOut | None = None
+    # While `kinds` holds returned: who had confirmed the version stated again.
+    returned: ReturnedOut | None = None
 
 
 class DecisionReviewQueueOutput(AudienceEcho):

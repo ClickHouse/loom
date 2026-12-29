@@ -2651,6 +2651,10 @@
               "body",
               "options"
             ],
+            "public_grants": [
+              "body",
+              "options"
+            ],
             "register_ontology": [
               "body",
               "options"
@@ -2676,6 +2680,10 @@
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
