@@ -856,11 +856,12 @@ class HostedRunner(Runner):
     # -- F4: concurrent erasure -------------------------------------------------------------
 
     async def erase_f4(self) -> None:
-        """F4's erasures, sent to one web pod by its address, so one deletion ends their
-        sagas; the workers' erasure recovery resumes them. A web process runs its sagas one
-        at a time, and two requests to one pod can meet the same process, so the second
-        contended erasure goes to another pod. Only the erasures and their follow-up reads
-        go to a named pod: the workload keeps the Service."""
+        """F4's erasures, all but the second contended one sent to one web pod by its
+        address, so one deletion ends their sagas; the workers' erasure recovery resumes
+        them. A web process runs its sagas one at a time, and two requests to one pod can
+        meet the same process, so that second one goes to another pod. Only the
+        erasures and their follow-up reads go to a named pod: the workload keeps the
+        Service."""
         # Before the pods are chosen, so none is scaled away while it is named.
         await self.blocking(self.d.pin_hpa)
         self.eraser, second = await self.blocking(self.d.eraser_pods)

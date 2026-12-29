@@ -260,6 +260,8 @@ def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
     phase = _phase("lite", "F5").steps
     steps = [s.name for s in phase]
     assert steps.index("erase_during") < steps.index("kill_server")
+    # The kill ends the run's reads, so one is judged before anything can delay it.
+    assert steps[0] == "wait_judged"
     (kill,) = [s for s in _phase("lite", "F5").steps if s.name == "kill_server"]
     (restart,) = [s for s in _phase("lite", "F5").steps if s.name == "restart_killed"]
     assert kill.opens == restart.closes == "F5.lite"
