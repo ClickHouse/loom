@@ -10934,12 +10934,12 @@ export interface CorrectionOutcome {
   item: string;
   /** applied: the item is published as the row below. refused: the write was refused with `code`; a repeat of the accept tries it again. stale: the item's target or… */
   state: "applied" | "refused" | "stale";
-  /** applied: the published row's id. */
+  /** applied: the published row's id. Empty for a procedure item. */
   memory_id?: string;
   /** applied: the published version. */
   version?: number;
   version_text?: string;
-  /** applied, a revise or an add: the content_sha256 a read of the published row serves, whether this accept wrote the row or found the one an earlier accept wrote… */
+  /** applied, a revise or an add: the hash a read of the published row serves, or the hash the write answered where the read after it does not find the plan's row.… */
   content_sha256?: string;
   /** refused: the error code of the write. */
   code?: string;
