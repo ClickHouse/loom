@@ -659,10 +659,12 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # says why), or `labelled_entries_over_limit` (an entry to be written alone for its
     # label past the first 200 of the call, and every later entry of its key; version 0,
     # written when sent again in another call), or `write_refused` (an entry written alone
-    # for its label whose write refused it with another code, or, in a call with an
-    # idempotency key that committed another entry, failed with a 5xx: that one is written
-    # when sent again under another key; version 0, `next` names the code and why, or
-    # for a 5xx the code and what to do). Empty when the entry was not checked
+    # for its label whose write refused it with another code; or, in a call with an
+    # idempotency key that committed another entry, one a 5xx left unwritten, which is
+    # written when sent again under another such key, or one, of the batch too, whose
+    # commit's answer was lost, which may be stored: read its `memory_key` first, and only
+    # if it is not there send it again the same way. Version 0; `next` names the code and
+    # why, or for a 5xx the code and what to do). Empty when the entry was not checked
     # (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
