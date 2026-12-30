@@ -542,9 +542,9 @@ class EndRef:
     """A link's other end as stored, by its address key, with the items whose rows assert
     that link, by namespace and address: its item is looked for by its own address in
     the namespace of each of them the reader may read, in that order, then in the
-    seed's, each as its target, then the target's derived shadow where that is the
-    namespace named or the reader's label scope reads it (`_homes`). `listed` is the side
-    that lists the link, where each asserting namespace's item is looked for too."""
+    seed's, each as its target, then the target's derived shadow where the reader's label
+    scope reads it (`_homes`). `listed` is the side that lists the link, where each
+    asserting namespace's item is looked for too."""
 
     key: int
     address: str

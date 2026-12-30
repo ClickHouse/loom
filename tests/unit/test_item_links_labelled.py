@@ -246,19 +246,22 @@ async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
 ENTITY = "entity:service/billing"
 
 
-def _mentioned_by(monkeypatch: pytest.MonkeyPatch, owner: tuple[str, str]) -> list[list[str]]:
-    """The mention reads answer `owner`'s mention of ENTITY wherever the read binds its
-    namespace; the namespaces each read bound."""
+def _mentioned_by(monkeypatch: pytest.MonkeyPatch, *owners: tuple[str, str]) -> list[list[str]]:
+    """The mention reads answer each of `owners`' mentions of ENTITY, in order, wherever
+    the read binds its namespace; the namespaces each read bound."""
     bound: list[list[str]] = []
-    end = entity_link_reads.MentionEnd(*owner, key(ORG, ENTITY))
+    ends = [entity_link_reads.MentionEnd(*owner, key(ORG, ENTITY)) for owner in owners]
+
+    def read(keys: Any, readable: Any) -> list[Any]:
+        bound.append(list(readable))
+        return [e for e in ends if e.namespace in readable and e.end_key in keys]
 
     async def mention_examples(org: str, keys: Any, readable: Any) -> dict[int, list[Any]]:
-        bound.append(list(readable))
-        return {end.end_key: [end]} if owner[0] in readable and end.end_key in keys else {}
+        rows = read(keys, readable)
+        return {rows[0].end_key: rows[:3]} if rows else {}
 
     async def mention_ends(org: str, keys: Any, readable: Any, *, limit: int) -> Any:
-        bound.append(list(readable))
-        rows = [end] if owner[0] in readable and end.end_key in keys else []
+        rows = read(keys, readable)[:limit]
         return rows, len(rows)
 
     monkeypatch.setattr(entity_link_reads, "mention_examples", mention_examples)
@@ -285,6 +288,17 @@ async def test_an_entity_suggestion_s_example_is_a_labelled_mention_for_a_reader
     assert served.label_sets == set()
 
 
+def _moving(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision's dry run resolves every mention it previews differently."""
+    now = Resolution(targets=(), strength=None, outcome="unresolved")
+    then = Resolution(targets=("entity:service/pay",), strength="strong", outcome="exact")
+
+    async def preview_links(org: str, links: Any, change: Any) -> list[Any]:
+        return [(now, then) for _ in links]
+
+    monkeypatch.setattr(entity_address_decide.entity_read, "preview_links", preview_links)
+
+
 async def test_an_address_decision_s_dry_run_lists_a_labelled_mention_for_a_reader_of_its_set(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -293,13 +307,7 @@ async def test_an_address_decision_s_dry_run_lists_a_labelled_mention_for_a_read
     serves it with no row on the run's record. A reader of another set is listed and
     counted nothing."""
     _mentioned_by(monkeypatch, (SHADOW, X))
-    now = Resolution(targets=(), strength=None, outcome="unresolved")
-    then = Resolution(targets=("entity:service/pay",), strength="strong", outcome="exact")
-
-    async def preview_links(org: str, links: Any, change: Any) -> list[Any]:
-        return [(now, then) for _ in links]
-
-    monkeypatch.setattr(entity_address_decide.entity_read, "preview_links", preview_links)
+    _moving(monkeypatch)
     change: Any = None
 
     with request_work.collect_served() as served:
@@ -313,3 +321,27 @@ async def test_an_address_decision_s_dry_run_lists_a_labelled_mention_for_a_read
     with request_work.collect_served() as served:
         got = await entity_address_decide.dry_run_mentions(ORG, "pub", change, [ENTITY])
     assert got == ([], 0, False) and served.label_sets == set()
+
+
+async def test_a_dry_run_notes_a_labelled_mention_it_counts_past_those_it_lists(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision's dry run notes only the mentions it lists: a labelled
+    document's mention past the first RE_RESOLVED_SHOWN still moves the count the answer
+    serves, and the run's record holds no label set of it, so a write drawn from the
+    count is stored with no label."""
+    shown = entity_address_decide.RE_RESOLVED_SHOWN
+    others = [f"docs/m{i:02d}.md" for i in range(shown)]
+    for uri in others:
+        world.doc(uri)
+    _mentioned_by(monkeypatch, *(("pub", uri) for uri in others), (SHADOW, X))
+    _moving(monkeypatch)
+    change: Any = None
+
+    with request_work.collect_served() as served:
+        listed, moved, _ = await entity_address_decide.dry_run_mentions(
+            ORG, "pub", change, [ENTITY]
+        )
+
+    assert [r.item for r in listed] == others and moved == shown + 1
+    assert served.label_sets == {(SHADOW, OPEN)}
