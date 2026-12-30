@@ -35,6 +35,7 @@ from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
+from server.core.naming import key_names
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
@@ -933,7 +934,7 @@ async def ledger_and_sizes(
         sql, params = _LEDGER_LEG_SQL, ledger
         if uids:
             leg, binds = refusal_store.read_sizes_leg(probes, uids)
-            if (binds["org"], binds["ns"]) != (org, namespace):
+            if (binds["org"], binds["names"]) != (org, key_names(namespace)):
                 raise ValueError("a read's refusal probes are of the namespace it reads")
             sql, params = f"{sql} UNION ALL {leg}", ledger | binds
         with sequential_reads():
