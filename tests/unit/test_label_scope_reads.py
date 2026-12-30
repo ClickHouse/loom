@@ -149,6 +149,11 @@ _MOVE = (
     "record, search document and chunk of its key with its labels, whoever may read them, "
     "and serves none"
 )
+_CUTOVER = (
+    "the content tier's cutover copy, which serves no caller: it copies every chunk main "
+    "keeps of a namespace as stored onto a content shard, each document with its access "
+    "group, and counts what its verify expects of them"
+)
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
     "ceiling, leaves out, under the shadows' label sets that carry items "
@@ -1278,6 +1283,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:writer_record_ids",
         ),
         _MOVE,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.content_cutover:chunks",
+            "server.knowledge.store.content_cutover:tally_versions",
+        ),
+        _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
