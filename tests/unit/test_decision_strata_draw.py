@@ -1370,6 +1370,8 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
             {
                 "namespace": "policies",
                 "memory_key": key,
+                "memory_id": f"id-{key}",
+                "version": 1,
                 "doc_namespace": "policies",
                 "source_uri": "doc://a",
                 "quotes": quotes,

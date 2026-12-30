@@ -202,8 +202,9 @@ POSTGRES: Mapping[str, Table] = {
     # carry.
     **_all(
         "refused",
-        "content_namespaces content_orgs content_restores content_shards content_source_keys "
-        "content_speaker_keys permission_feeds",
+        "content_hold_keys content_hold_source_keys content_namespaces content_orgs "
+        "content_restores content_shards content_source_keys content_speaker_keys "
+        "permission_feeds",
     ),
     "content_warehouses": Table("cell", finder=_CELL),
 }

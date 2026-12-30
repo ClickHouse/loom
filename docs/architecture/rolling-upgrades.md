@@ -175,6 +175,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    counts `as_of`, and a build that reads links at depth 1 alone refuses with a 422 a
    cursor past hop 1 and a `cap` cut's `next` that keeps `links`. Each refusal names what
    to send instead, and the read started again is served by either build.
+   N seals at once the cursors of `audit.list` and `memory.auto_retirements` and the
+   `cursor` and `last_cursor` of an `erasure.export` continuation (`cursors.seal_bound`),
+   since the position one carries can be a row its caller is not served, and N-1's are
+   readable: a cursor written in N-1's form would tell that row's time and request id. Each
+   build refuses the other's with a 422 (N's is `CURSOR_INVALID` for a listing), and the
+   client starts the listing or the export again
+   ([reading the trail](../features/observability/audit.md#reading-the-trail)).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. N also cuts its dependents drain leg as `org/namespace:drain`: N-1's
@@ -8315,27 +8322,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      does; `ignored_args` and `did_you_mean` hold the name as sent on both builds, as
      does the `field` of a nesting refusal that shows the name. N's refusal of a code
      operation that checks several namespaces at once gives the count of the refused
-     namespaces when they cannot be listed together, where N-1 lists them. N's code or
-     tracker index refusal over MCP writes the token's subject quoted, N-1 bare.
-     `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
-     that could not be checked and the transports' own errors that quote a name the
-     caller sent read the same on both builds for a name that can be listed, holds no
-     quote mark and no character that renders as nothing, and whose quoted form is
-     within the bound; N writes a name that holds one by the same rule, and
-     `(name not shown)` for one that cannot be listed or whose quoted form is past
-     the bound. Codes, statuses and fields are the same on both builds, except for a
-     name that cannot be listed: N's index refusal has no `namespace` field and N's
-     `UNKNOWN_BRANCH` has an empty `branch`; and except for an argument name that can
-     be listed and whose quoted form is past the bound: N's nesting refusal has no
-     `field`. A client reads the code and the fields,
-     never the words. The ledger row's error text is built from the text each build
-     answers, within the same 200 characters, so the same refused call can read
-     differently on the two builds. No fleet gate, and a rollback leaves nothing
-     behind. `tests/unit/test_refusal_scope_names.py` and
+     namespaces when they cannot be listed together, where N-1 lists them; N's
+     `UNKNOWN_FIELD` gives the count of the fields a record's schema does not declare
+     the same way, where N-1 writes the list as `repr` does. N's code or tracker index
+     refusal over MCP writes the token's subject quoted, N-1 bare; N's
+     `memory.record.write` and `knowledge.links.confirm` refusals of the relation a
+     record schema's `link` names write the schema quoted, N-1 bare; N's `SCHEMA_ACTIVE`
+     writes its namespace quoted, N-1 bare. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`,
+     `UNKNOWN_BRANCH`, the refusal of branches that could not be checked, the record
+     refusals that name a schema or a field a caller chose (`SCHEMA_NOT_FOUND`,
+     `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`,
+     `BAD_FIELD_NAME`) and the transports' own errors that quote a name the caller sent
+     read the same on both builds for a name that can be listed, holds no quote mark and
+     no character that renders as nothing, and whose quoted form is within the bound; N
+     writes a name that holds one by the same rule, and `(name not shown)` for one that
+     cannot be listed or whose quoted form is past the bound. N quotes the value
+     `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` refuse in at most
+     500 characters, a longer one cut and ending in `…`, where N-1 quotes it whole.
+     Codes, statuses and fields are the same on both builds, except for a name that
+     cannot be listed: N's index refusal has no `namespace` field, N's `UNKNOWN_BRANCH`
+     has an empty `branch` and N's `UNKNOWN_FIELD` has no `fields` when the undeclared
+     names cannot be listed together; and except for an argument name that can be listed
+     and whose quoted form is past the bound: N's nesting refusal has no `field`. A
+     client reads the code and the fields, never the words. The ledger row's error text
+     is built from the text each build answers, within the same 200 characters, so the
+     same refused call can read differently on the two builds. No fleet gate, and a
+     rollback leaves nothing behind. `tests/unit/test_refusal_scope_names.py` and
      `tests/unit/test_handler_refusal_names.py` check N's answers;
      `tests/unit/test_arg_feedback.py`, `tests/unit/test_http_validation_guess.py` and
      `tests/unit/test_argument_nesting_bound.py` check the three texts that name an
-     argument. The mixed-version gate does not check this rule.
+     argument; `tests/unit/test_memory_record_write_validation.py`,
+     `tests/unit/test_record_identity.py`, `tests/unit/test_record_schemas_pg.py`,
+     `tests/unit/test_memory_schema_propose.py`,
+     `tests/unit/test_record_constraints.py`, `tests/unit/test_memory_record_query.py`,
+     `tests/unit/test_findings_write.py` and `tests/unit/test_findings_confirm.py` check
+     the record refusals. The mixed-version gate does not check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
@@ -24311,18 +24332,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      as stored, so a caller who does not read the source gets the digest from an N-1
      replica and none from an N one. For a `user_id` scope, N's export serves an audit row
      only when a part of its subject that the caller is answered as stored holds the user
-     id, and a page reads on past the rows it does not serve, in at most eight reads of
-     stored rows for one user id; N-1 serves every row whose stored subject holds the id,
-     with the names the caller does not read blank. A page of N can hold fewer rows than
+     id, and a page reads on past the rows it does not serve, within the scan bounds of
+     an audit page; N-1 serves every row whose stored subject holds the id, with the
+     names the caller does not read blank. A page of N can hold fewer rows than
      `section_limit`, or none, and still name its `next`, which a client or an SDK a
-     release behind follows as any other. The cursor is the same in both builds, a
-     position in the audit log's key. In a person's export a row that holds an earlier
-     user id of the person only in a name the caller is not answered, and a later one in
-     clear, is N-1's under the earlier id and N's under the later: a walk whose pages the
-     two builds share serves it twice when N-1 answers the earlier id's pages and N the
-     later one's, and leaves it out the other way round. It serves every other row at most
-     once. Both builds store the same audit rows, and a rollback leaves behind only the
-     ledger digests above
+     release behind follows as any other. In a person's export a row that holds an
+     earlier user id of the person only in a name the caller is not answered, and a later
+     one in clear, is N-1's under the earlier id and N's under the later. N seals the
+     cursor, and each build refuses the other's (rule 4), so a walk that moves to the
+     other build starts the export again: each walk is one build's, and serves every row
+     at most once. Both builds store the same audit rows, and a rollback leaves behind
+     only the ledger digests above
      ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
      `tests/unit/test_ledger_keyed_args.py`,
      `tests/unit/test_copy_rule_audit_projection.py` and
