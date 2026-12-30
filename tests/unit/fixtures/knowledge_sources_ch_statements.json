@@ -742,6 +742,31 @@
    }
   ]
  ],
+ "registered_source_ids": [
+  [
+   "query_all",
+   "SELECT DISTINCT toString(source_id) AS source_id FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) = {kind:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY source_id LIMIT {lim:UInt32}",
+   "",
+   {
+    "kind": "gdrive",
+    "lim": 1001,
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "registered_source_ids_any": [
+  [
+   "query_all",
+   "SELECT DISTINCT toString(source_id) AS source_id FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_id LIMIT {lim:UInt32}",
+   "",
+   {
+    "lim": 1001,
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
  "worker_restore_inventory": [
   [
    "query_all",

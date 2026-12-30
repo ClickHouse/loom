@@ -221,7 +221,7 @@ export const frameCopy: Record<SiteLocale, FrameCopy> = {
     useCases: "Сценарии использования",
     enterprise: "Для компаний",
     adoption: "Использование",
-    docs: "Документация (на английском)",
+    docs: "Документация",
     start: "Начать работу",
     github: "Loom на GitHub",
     benchmarks: "Тесты производительности",

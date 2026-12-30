@@ -419,9 +419,9 @@ class SearchHit:
     tags: list[str] = field(default_factory=list)
     # For a digest hit (source="summary"): the memory keys the digest
     # compressed (`session_summaries.derived_from`). For a current-state observation
-    # (source="observation"): the key of the memory row it repeats, as stored. A
-    # cached model response of memory.ask lists the hit under them
-    # (`ask.synthesis._quoted_keys`). Empty for every other plane.
+    # (source="observation"): the key of the memory row it repeats, as stored. The
+    # wire hit serves them, and a cached model response of memory.ask lists the hit
+    # under them (`ask.synthesis._quoted_keys`). Empty for every other plane.
     derived_from: list[str] = field(default_factory=list)
     # For a chunk hit (source="chunk"): the memory key of the fact the chunk
     # was written under (`memory_chunks.parent_memory_key`). The

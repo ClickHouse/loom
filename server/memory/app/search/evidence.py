@@ -44,6 +44,12 @@ def _derived_evidence_hit(
     harnesses) must see the computed scalar, so it's rendered as an
     evidence row scored one ε above the pool max where no rank_score sort or truncation can
     displace it. The structured `derived_aggregate` field is kept unchanged alongside.
+
+    The excerpt prints the figure, the object, amount and date of up to eight of the
+    derived facts it was computed over and, for a sum, the unit of the first fact that
+    carries one. The hit names the memories those facts were read from (`derived_from`),
+    as the aggregate's items do: a cached model response of memory.ask lists the hit
+    under them beside its own key (`ask.synthesis._quoted_keys`).
     """
 
     def _num(v: Any) -> str:
@@ -60,12 +66,12 @@ def _derived_evidence_hit(
 
     op = str(agg.get("op") or "")
     n = int(agg.get("count") or 0)
-    unit = ""
-    for item in agg.get("items") or []:
-        if item.get("unit"):
-            unit = str(item["unit"])
-            break
+    items = agg.get("items") or []
+    # The fact a sum's unit is read from: the first that carries one, printed or not.
+    unit_item = None
     if op == "sum" and agg.get("sum") is not None:
+        unit_item = next((item for item in items if item.get("unit")), None)
+        unit = str(unit_item["unit"]) if unit_item else ""
         total = _num(agg["sum"])
         if unit.lower() in ("usd", "dollar", "dollars", "$"):
             headline = f"total = ${total}"
@@ -79,7 +85,9 @@ def _derived_evidence_hit(
     else:
         headline = f"count = {n}"
     item_bits: list[str] = []
-    for item in (agg.get("items") or [])[:8]:
+    printed = items[:8]
+    quoted = [*printed, *([unit_item] if unit_item else [])]
+    for item in printed:
         obj = str(item.get("object") or "").strip()
         detail_parts: list[str] = []
         if item.get("numeric_value") is not None:
@@ -109,6 +117,7 @@ def _derived_evidence_hit(
         source="derived",
         source_class=source_class,
         namespace=namespace,
+        derived_from=list(dict.fromkeys(k for i in quoted if (k := i.get("memory_key")))),
         score_components={
             "derived_aggregate": 1.0,
             "pool_ceiling": ceiling,

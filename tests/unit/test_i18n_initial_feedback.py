@@ -28,7 +28,9 @@ def _record(monkeypatch, replies=(REPLY,)):
 def test_empty_feedback_keeps_existing_canonical_system_and_messages(monkeypatch):
     sent = _record(monkeypatch)
     lang = t.LANGUAGES[0]
-    assert t.request_system(lang) == t.SYSTEM.format(language=lang.english, style=lang.style)
+    assert t.request_system(lang) == (
+        t.SYSTEM.format(language=lang.english, style=lang.style) + t.glossary_suffix(lang)
+    )
     assert t.translate_text(SOURCE, lang, None, t.Spend(t.DEFAULT_MODEL, 1)) == REPLY
     assert sent == [(t.request_system(lang), [{"role": "user", "content": SOURCE}])]
 
