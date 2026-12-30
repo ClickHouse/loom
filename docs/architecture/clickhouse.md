@@ -408,28 +408,35 @@ outer query's `WHERE` after `LIMIT 1 BY`. A filter on `tombstoned_at` before the
 an older live row stand in for a deleted key.
 
 `tests/unit/test_link_tombstone_reads.py` fails on a statement under `server/` that
-aggregates the bare column. It holds the strings that name either table to those rules:
-every string of a function in which any string names one, so a statement joined with `+` is
-read whole, and each module-level string that names one. In those strings it fails on:
+aggregates the bare column. It holds the statements that name either table to those rules:
+every statement of a function in which any statement names one, and each statement outside
+a function that names one. A chain of `+` reads as one statement, each operand that is not
+a string read as a field, so a filter in its first string and a pick in its last are read
+together. In those statements it fails on:
 
 - an `argMax` or `argMaxIf` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
-  `{TIE_TO_LIVE}` or an alias defined as one of them in the same string;
+  `{TIE_TO_LIVE}` or an alias the same statement defines as one of them;
 - an `argMaxIf` whose condition names `tombstoned_at`;
 - an `ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys
-  and one of the two followed by `DESC`, or whose own query names `tombstoned_at` in
-  `WHERE` or `PREWHERE`;
-- a use of `TIE_TO_LIVE` outside the reads it lists as deciding what to retire.
+  and one of the two followed by `DESC`;
+- an `argMax`, `LIMIT 1` or `LIMIT 1 BY` whose query names `tombstoned_at` in `WHERE` or
+  `PREWHERE`, or whose `FROM` subquery does and picks no row itself;
+- a use of `TIE_TO_LIVE` outside the reads it lists as deciding what to retire, under its
+  own name or one an import gives it, and an entry of that list that names no use.
 
 It leaves out session search's dedup, whose `LIMIT 1 BY` keys end in `content_sha256` and
 which keeps one row of each text. It holds an unordered `LIMIT 1` with no keys, which tests
-that a row exists, to the filter rule alone.
+that a row exists, to the filter rule alone, and passes one that reads `FROM` a subquery
+that picks, since its own filter then runs after the pick.
 
 Some shapes are out of its reach. It does not see a statement whose table name is filled in
-from elsewhere, such as session search's reads, which take theirs from a `TurnTable`, or
-one built across functions. It does not see `LIMIT 0, 1 BY` or another offset form, a
-`row_number()` window that picks a row, an `argMax` over an alias a subquery defines, or an
-ordered subquery under an outer `LIMIT 1` with no `ORDER BY` of its own. A read of either
-table in one of those shapes takes its row in one of the two orders by review.
+from elsewhere, such as session search's `candidate_partitions`, which reads
+`FROM {table.name}`, or a part of one put together outside its chain of `+`, such as the
+tombstone filter of session search's reads, which `where()` builds. It does not see
+`LIMIT 0, 1 BY` or another offset form, a `row_number()` window that picks a row, an
+`argMax` over an alias a subquery defines, an ordered subquery under an outer `LIMIT 1` with
+no `ORDER BY` of its own, or a filter in a joined subquery or a `WITH` clause. A read of
+either table in one of those shapes takes its row in one of the two orders by review.
 
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by
