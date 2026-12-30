@@ -9,15 +9,23 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.cli.instance_bundle import ACTIVITY_VERSION, BundleError, BundleWriter, TransferRefused
+from server.cli.instance_bundle import (
+    ACTIVITY_VERSION,
+    MIRRORED_VERSION,
+    BundleError,
+    BundleWriter,
+    TransferRefused,
+)
 from server.core import pg
-from server.core.ch import decision_settings, sequential_reads
+from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.hashing import sha256_text
-from server.core.naming import is_anonymous_user
+from server.core.naming import is_anonymous_user, shadow_of
 from server.knowledge.api.models_conversations import ConversationImportInput
 from server.knowledge.domain import turn_liveness
 from server.memory.domain.trust import subject_of
@@ -28,14 +36,14 @@ if TYPE_CHECKING:
     from server.cli.instance_import import _Run
     from server.cli.instance_plan import NsDecision
 
-# The item sets of a live mirror have no equivalent on another installation.
 _TURNS = (
     "SELECT org, namespace, agent, thread_id, msg_id, role, content, ts, tokens, "
-    "user_id, writer, is_saved, saved_at "
+    "user_id, writer, is_saved, saved_at, label_set_id, input_namespaces "
     "FROM loom.conversations WHERE org = {org:String} AND namespace = {ns:String} "
     f"AND {turn_liveness.stamp_sql()} "
     "AND run_id IN ('', '-') "
-    "AND empty(derived_from_run) AND label_set_id = 0 AND empty(input_namespaces) "
+    "AND empty(derived_from_run) AND if({shadow:Bool}, label_set_id != 0, "
+    "label_set_id = 0 AND empty(input_namespaces)) "
     "AND empty(reach_removed) AND notEmpty(msg_id) AND notEmpty(thread_id) "
     "AND ({days:UInt32} = 0 OR ts > now() - toIntervalDay({days:UInt32})) "
     "ORDER BY agent, thread_id, ts, msg_id"
@@ -55,6 +63,30 @@ _TODOS = (
 )
 
 
+async def _turns(
+    ch: Any, org: str, ns: str, days: int, owners: dict[str, str] | None
+) -> AsyncIterator[dict[str, Any]]:
+    from server.cli import instance_mirrored
+    from server.knowledge.app.conversations import _conversation_retention_days
+
+    home = ns if owners is None else shadow_of(ns)
+    if owners is not None:
+        window = await _conversation_retention_days(org, home)
+        days = min((v for v in (window, days) if v), default=0)
+    params = {"org": org, "ns": home, "days": days, "shadow": owners is not None}
+    async for turn in stream_rows(ch, _TURNS, params, settings=decision_settings()):
+        if owners is not None:
+            with decision_reads():
+                items = await instance_mirrored.portable(ch, turn, owners)
+            if not items:
+                continue
+            turn.update(namespace=ns, items=items)
+        else:
+            turn.pop("input_namespaces")
+        turn.pop("label_set_id")
+        yield turn
+
+
 async def export_activity(
     w: BundleWriter,
     ch: Any,
@@ -63,6 +95,7 @@ async def export_activity(
     users: set[tuple[str, str]],
     actors: set[tuple[str, str]],
 ) -> None:
+    from server.knowledge.app import mirrors
     from server.knowledge.app.conversations import (
         _conversation_retention_days,
         namespace_recording_enabled,
@@ -73,21 +106,28 @@ async def export_activity(
         w.section("turns") as turns,
         w.section("todos") as todos,
         w.section("review_tasks") as review,
+        w.section("mirrored_turns") if w.with_mirrored_turns else nullcontext() as restricted,
     ):
         for org, names in content.items():
+            outputs: list[tuple[Any, str, dict[str, str] | None]] = [(turns, "conversations", None)]
+            if restricted is not None:
+                with decision_reads():
+                    live = await mirrors.single_live_mirrors(org, names)
+                outputs.append(
+                    (restricted, "conversations_with_items", {m: n for n, m in live.items()})
+                )
             for ns in names:
                 params = {"org": org, "ns": ns}
                 if await namespace_recording_enabled(org, ns):
                     days = await _conversation_retention_days(org, ns)
-                    async for turn in stream_rows(
-                        ch, _TURNS, {**params, "days": days}, settings=decision_settings()
-                    ):
-                        if not is_anonymous_user(user := str(turn["user_id"])):
-                            users.add((org, user))
-                        if writer := subject_of(str(turn["writer"])):
-                            actors.add((org, writer))
-                        turns.write(turn)
-                        exported[org, ns, "conversations"] += 1
+                    for sink, kind, owners in outputs:
+                        async for turn in _turns(ch, org, ns, days, owners):
+                            if not is_anonymous_user(user := str(turn["user_id"])):
+                                users.add((org, user))
+                            if writer := subject_of(str(turn["writer"])):
+                                actors.add((org, writer))
+                            sink.write(turn)
+                            exported[org, ns, kind] += 1
                 async for task in stream_rows(ch, _TODOS, params, settings=decision_settings()):
                     (review if task.pop("review") else todos).write(task)
                     exported[org, ns, "tasks"] += 1
@@ -179,7 +219,7 @@ async def _inbox(ch: Any, task: TaskCreateInput, *, dry: bool) -> None:
 
 
 async def _transfer_turn(
-    run: _Run, d: NsDecision, source: str, row: dict[str, Any], *, dry: bool
+    run: _Run, d: NsDecision, source: str, row: dict[str, Any], *, dry: bool, mirrored: bool
 ) -> None:
     from server.cli.instance_import import _actor
     from server.knowledge.app.conversations import import_turn
@@ -192,8 +232,17 @@ async def _transfer_turn(
     writer = _actor(run, d.source_org, original) if subject_of(original) else ""
     turn = _turn(source, d, row, user=user)
     saved_at = datetime.fromisoformat(row["saved_at"]) if row.get("is_saved") else None
+    label = None
+    if mirrored:
+        from server.cli import instance_mirrored
+
+        label = await instance_mirrored.restore(run, d, row, dry=dry)
+    elif row.get("items") or row.get("input_namespaces") or row.get("label_set_id"):
+        raise TransferRefused("a plain turn cannot carry document restrictions")
     if not dry:
-        result = await import_turn(turn, saved_at=saved_at, mapped_writer=writer)
+        result = await import_turn(
+            turn, saved_at=saved_at, mapped_writer=writer, imported_label=label
+        )
         run.count(d, "turns_" + (result.reason or "imported"))
 
 
@@ -208,8 +257,22 @@ async def transfer(run: _Run, *, dry: bool) -> None:
     selected = {(d.source_org, d.source): d for d in run.plan.namespaces if d.action != "skip"}
     checked: set[tuple[str, str]] = set()
     sections = ["turns", "todos"]
-    if run.bundle.manifest.get("version") == ACTIVITY_VERSION:
+    if run.bundle.manifest.get("version") in (ACTIVITY_VERSION, MIRRORED_VERSION):
         sections.append("review_tasks")
+    if run.bundle.manifest.get("version") == MIRRORED_VERSION:
+        from server.auth import machines
+        from server.core import label_scope
+
+        if run.bundle.rows("mirrored_turns"):
+            if (
+                not settings.knowledge_mirrored_sources_enabled
+                or not settings.auth_actually_required()
+            ):
+                raise TransferRefused(
+                    "mirrored turns require authentication and enabled mirrored sources"
+                )
+            await machines.require_fleet(run.ch, label_scope.TURN_PER_ITEM_MIGRATION)
+        sections.append("mirrored_turns")
     for section in sections:
         async for row in run.bundle.arecords(section):
             pair = (str(row.get("org", "")), str(row.get("namespace", "")))
@@ -223,8 +286,10 @@ async def transfer(run: _Run, *, dry: bool) -> None:
                 continue
             try:
                 with _for(d), sequential_reads():
-                    if section == "turns":
-                        await _transfer_turn(run, d, source, row, dry=dry)
+                    if section in ("turns", "mirrored_turns"):
+                        await _transfer_turn(
+                            run, d, source, row, dry=dry, mirrored=section == "mirrored_turns"
+                        )
                     else:
                         task = _todo(source, d, row)
                         if (task.org, task.inbox) not in checked:

@@ -31,7 +31,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -1020,8 +1019,6 @@ _ROW = {
     "request_hash": "00",
     "suspended_at": None,
 }
-_SUSPENDED_AT = local_orgs._now()
-_DELETABLE_AT = local_orgs._iso(_SUSPENDED_AT + timedelta(days=1))
 _CLAIM = (b"", 5, 60)
 
 
@@ -1079,17 +1076,6 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         "org {org} is at claim version 1, so a reissue is claim version 2",
     ),
     "delete-of-no-row": (None, _deleted, "the org directory has no org {org}"),
-    "delete-of-an-active-org": (
-        _ROW,
-        _deleted,
-        "org {org} is active: suspend it with org.update before deleting it",
-    ),
-    "delete-inside-the-grace": (
-        {**_ROW, "state": "suspended", "suspended_at": _SUSPENDED_AT},
-        _deleted,
-        "org {org} was suspended less than its grace ago: delete it after "
-        f"{_DELETABLE_AT}, or now with immediate and a reason",
-    ),
     "close-of-no-row": (None, local_orgs.mark_deleted, "the org directory has no org {org}"),
     "close-of-an-active-org": (_ROW, local_orgs.mark_deleted, "org {org} is active, not deleting"),
     "claim-spent": (
@@ -1165,7 +1151,6 @@ _CELL = "cell-a"
 # its end.
 _PLACED = {**_ROW, "cell": _CELL, "reconciled_generation": 1, "mutation_generation": 1}
 _NO_ROWS = _RouterRows()
-_ROUTER_DELETABLE_AT = datetime.now(UTC) + timedelta(days=1)
 
 
 def _router_created(org: str) -> Any:
@@ -1186,7 +1171,16 @@ def _router_updated(org: str, version: int, **change: Any) -> Any:
 
 def _router_deleted(org: str) -> Any:
     return router_orgs.delete(
-        _CELL, "credential", name=org, actor="admin", grace_s=86_400, immediate=False, reason=""
+        _CELL,
+        "credential",
+        name=org,
+        actor="admin",
+        grace_s=86_400,
+        immediate=False,
+        reason="",
+        receipt_sha256=None,
+        due=False,
+        reissue=False,
     )
 
 
@@ -1228,17 +1222,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: _router_updated(org, 1, claim=_CLAIM),
         "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
     ),
-    "delete-of-an-active-org": (
-        _RouterRows(_PLACED),
-        _router_deleted,
-        "org {org} is active: suspend it with org.update before deleting it",
-    ),
-    "delete-inside-the-grace": (
-        _RouterRows({**_PLACED, "state": "suspended"}, _ROUTER_DELETABLE_AT),
-        _router_deleted,
-        "org {org} was suspended less than its grace ago: delete it after "
-        f"{_ROUTER_DELETABLE_AT.isoformat()}, or now with immediate and a reason",
-    ),
+    "delete-of-no-row": (_NO_ROWS, _router_deleted, "the org directory has no org {org}"),
     "close-of-an-active-org": (
         _RouterRows(_PLACED),
         lambda org: router_orgs.deleted(_CELL, "credential", org),

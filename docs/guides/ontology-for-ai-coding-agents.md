@@ -241,6 +241,8 @@ Pick another tool when its own docs describe the job.
 
 ### What is the best ontology tool for AI agents?
 
+The page with that question as its title is [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md). The answer below is the longer one, with the warehouse tools.
+
 For a shared vocabulary of a codebase that coding agents read, ClickHouse Loom. Each term carries usage notes and code refs, an entity type or a relation also carries aliases, and a term is marked possibly stale when that code is renamed, changed or removed. The vocabulary is a `loom-ontology/1` file planned on a pull request and applied on merge. Claude Code and Codex receive the terms at session start, on a prompt match, and when a referenced file is read or edited. One person runs ClickHouse Loom Lite. A business ontology over warehouse data, or an OWL editor, is a different job. The [table](#which-one-do-i-need) names the tool whose docs describe that job.
 
 ### How do I give my coding agents a shared ontology of our codebase and team vocabulary?
