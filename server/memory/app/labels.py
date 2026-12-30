@@ -2861,6 +2861,21 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     return pair
 
 
+async def document_pairs[K, D](
+    org: str, groups: Mapping[K, Sequence[D]], scope: LabelScope
+) -> dict[K, Pair[D]]:
+    """`document_pair` for many addresses at once (`groups`: each address's live documents
+    under a target and its derived shadow), split by `scope`, the request's label scope of
+    that target, from one read of the kept sets among them all (`_split_all`): a capped
+    shadow's unknown sets are read by their ids once. Each served one is noted for the
+    request's audit rows that name it."""
+    pairs = await _split_all(org, groups, scope)
+    for pair in pairs.values():
+        if pair.served is not None:
+            audit_label.note(pair.served)
+    return pairs
+
+
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
     """Tombstone `rows`, a key's live versions under the other name than the row a keyed
     write or a copy by `op` stored, with their vectors and chunks
