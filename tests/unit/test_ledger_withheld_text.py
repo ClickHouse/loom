@@ -793,6 +793,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "confirm_canonical_key": _A_KEY,
         "duplicate_id": _A_KEY,
         "duplicate_key": _A_KEY,
+        "if_match_pair": _A_KEY,
     },
     "memory.delete": {"memory_key": _A_KEY},
     "memory.delete_unreadable": {"memory_id": _A_KEY},

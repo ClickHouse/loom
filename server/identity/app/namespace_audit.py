@@ -26,8 +26,8 @@ There is no query-shape check: the ledger keeps no query text
 Severity is graded per finding from the thresholds below: `critical` when
 the namespace is being used as something other than a memory (recall cannot
 work), `warning` when a pattern costs recall or storage on part of it,
-`info` when the check ran and found little or nothing. `healthy` is "no
-critical".
+`info` when the check ran and found little or nothing. `healthy` is no
+critical finding with every rule that could find one run (`VERDICT_RULES`).
 """
 
 from __future__ import annotations
@@ -806,17 +806,21 @@ class _Audit:
                    memory_key, memory_id, age_seconds
             FROM (SELECT a.memory_key AS memory_key, toString(a.memory_id) AS memory_id,
                          dateDiff('second', a.updated_at, now()) AS age_seconds
-                  FROM (SELECT agent, user_id, session_id, memory_key, memory_id, updated_at
+                  FROM (SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+                               updated_at
                         {self.live} AND {_SEARCHABLE} AND sensitivity != 'high'
                           AND value_len > 0) AS a
                   -- reached: a vector, or an error of its own the worker gave up on (a held,
-                  -- unbilled or still-retrying model call is the deployment's, and waiting)
-                  LEFT ANTI JOIN (SELECT agent, user_id, session_id, memory_key
+                  -- unbilled or still-retrying model call is the deployment's, and waiting).
+                  -- Both sides read the target and its readable shadows: a row is reached
+                  -- only by a vector of its own namespace.
+                  LEFT ANTI JOIN (SELECT namespace, agent, user_id, session_id, memory_key
                                   {self.vectors}
                                     AND (embedding_dim > 0 OR ({_GIVEN_UP}))
                                  ) AS b
-                    ON a.agent = b.agent AND a.user_id = b.user_id
-                   AND a.session_id = b.session_id AND a.memory_key = b.memory_key)
+                    ON a.namespace = b.namespace AND a.agent = b.agent
+                   AND a.user_id = b.user_id AND a.session_id = b.session_id
+                   AND a.memory_key = b.memory_key)
             ORDER BY age_seconds DESC, memory_key
             LIMIT {{lim:UInt32}}
             """
@@ -1113,6 +1117,17 @@ class _Audit:
 # reads; a skipped one leaves the population null.
 _SUMMARY_STEPS: tuple[str, ...] = ("summary_live", "summary_embeddings", "summary_ledger")
 
+# The rules `healthy` rests on: the two checks that can grade critical, the summary reads
+# their counts and shares come from, and the wait for the projection. One of them skipped
+# is a verdict not reached, so the report does not answer healthy.
+VERDICT_RULES: tuple[str, ...] = (
+    "summary_live",
+    "summary_ledger",
+    "exact_key_store",
+    "double_encoded_values",
+    pg_validation.PROJECTION,
+)
+
 
 # The sample read's name in the report's skipped lines.
 SAMPLES = "samples"
@@ -1199,7 +1214,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
         findings=audit.findings,
         skipped=audit.rules.skipped,
         coverage=audit.rules.coverage,
-        healthy=criticals == 0,
+        healthy=criticals == 0 and not any(audit.rules.was_skipped(rule) for rule in VERDICT_RULES),
         criticals=criticals,
         warnings=warnings,
         infos=infos,
@@ -1215,11 +1230,12 @@ _KIND_LABEL = {
 
 def render_table(out: NamespaceAuditOutput) -> str:
     """The CLI table: summary line, one row per finding (code, severity, kind,
-    count, share, first sample), then the skipped rules."""
+    count, share, first sample), then the skipped rules. The verdict word is NOT JUDGED
+    for a report with no critical finding that skipped a rule of `VERDICT_RULES`."""
     s = out.summary
     lines = [
         f"namespace.audit {out.org}/{out.namespace} — window {out.window_seconds // 86400}d, "
-        f"{'healthy' if out.healthy else 'UNHEALTHY'} "
+        f"{'healthy' if out.healthy else 'UNHEALTHY' if out.criticals else 'NOT JUDGED'} "
         f"({out.criticals} critical, {out.warnings} warning, {out.infos} info)",
         f"  live {s.live_rows} rows / {s.live_bytes:,} B; versions {s.version_rows} rows / "
         f"{s.version_bytes:,} B; excerpts {s.excerpt_bytes:,} B; unembedded {s.unembedded_rows}; "

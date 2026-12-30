@@ -1094,6 +1094,14 @@ Raised in `server/tracker/app/sources.py`.
 
 HTTP 422, raised as `server.core.errors.DateRangeEmptyError`. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds. Category `input`, retryable: no.
 
+#### `DEDUP_AMBIGUOUS_ID`
+
+Raised in `server/memory/app/dedup.py`.
+
+#### `DEDUP_PAIR_CHANGED`
+
+Raised in `server/memory/app/dedup.py`.
+
 #### `DEDUP_PAIR_NOT_FOUND`
 
 Raised in `server/memory/app/dedup.py`.

@@ -110,6 +110,14 @@ THREAD_PUBLISH_KIND = "conversation_threads.publish"
 # under `users` the one saver its writes left on them ('-' none).
 STATE_PUBLISH_KIND = "conversation_states.publish"
 
+# The advisory lock of the conversation message heads one namespace stores ($1 the org, $2
+# the namespace as stored, its derived shadow apart): a save holds it shared from before
+# its upsert until it commits, and an erasure's page of the namespace's heads holds it
+# exclusively. A page cannot see a head inserted by a transaction still open, so it waits
+# for every save under way, and a save that takes the lock after the page reads the
+# erasure's ledger row, recorded before any step.
+HEADS_LOCK_KEY = "hashtextextended('loom.conversation_heads/' || $1::text || '/' || $2::text, 0)"
+
 # Now on the Postgres clock, in whole seconds as a thread head's projection keeps them:
 # computed from the epoch, so the session's time zone does not enter it.
 HEAD_NOW_S = "to_timestamp(floor(extract(epoch FROM now())))"
