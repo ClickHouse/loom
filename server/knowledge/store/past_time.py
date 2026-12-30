@@ -3,9 +3,12 @@ ingestions.
 
 `loom.chunks` keeps the chunks of every published ingestion and
 `loom.chunk_supersessions` records when each was retired, so the passages a namespace
-served at a record time are read with `live_chunk_at_sql`. A restore removes the
-retirement rows of the delete it undoes; its row in `loom.audit_log` holds the delete's
-time and the version the restore wrote, and `restores_after` reads those rows.
+served at a record time are read with `live_chunk_at_sql`. A read takes the chunks of the
+namespace and of each derived shadow its reader may read, and the retirements filed under
+those names (`label_scope.read_names`): an ingestion's retirement is filed under the name
+it is stored under. A restore removes the retirement rows of the delete it undoes; its
+row in `loom.audit_log` holds the delete's time and the version the restore wrote, and
+`restores_after` reads those rows.
 
 No statement here reads a chunk an erasure stamped (`doc_superseded_at`).
 """
@@ -21,10 +24,12 @@ from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_
 from server.knowledge.store import lexical
 
 _NS = "org = {org:String} AND namespace = {ns:String}"
-# Live at the stamp asked, under any embedding model: the chunks of the one document
-# bound as `uri`, and those of the documents bound as `uris`.
-_LIVE_AT_DOC = live_chunk_at_sql(namespace="ns", source_uri="uri")
-_LIVE_AT_DOCS = live_chunk_at_sql(namespace="ns", source_uris="uris")
+# The namespace and the derived shadows its reader may read (`label_scope.read_names`).
+_NAMES = "org = {org:String} AND namespace IN {nss:Array(String)}"
+# Live at the stamp asked, under any embedding model and any of the names bound as `nss`:
+# the chunks of the one document bound as `uri`, and those of the documents bound as `uris`.
+_LIVE_AT_DOC = live_chunk_at_sql(namespaces="nss", source_uri="uri")
+_LIVE_AT_DOCS = live_chunk_at_sql(namespaces="nss", source_uris="uris")
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
 _PASSAGE = (
     "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id, "
@@ -115,15 +120,15 @@ async def passages_at(
     newest ingestion live then the reader may not see has no row, and an older one is
     not served in its place."""
     newest = " AND doc_version = latest.1" if newest_only else ""
+    scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
+        "nss": label_scope.read_names(scope),
         "em": model,
         "uri": source_uri,
         "k": k,
         "k_s": k_s,
     }
-    scope = await label_scope.scope(org, [namespace])
     # `latest`: the newest ingestion's stamp, and whether a row of it is left out.
     return await (ch or _default_client()).query_all(
         f"""
@@ -251,15 +256,15 @@ async def ingestions_at(
     it: a document whose newest ingestion live then the reader may not see has no row."""
     if not source_uris:
         return []
+    scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
+        "nss": label_scope.read_names(scope),
         "em": model,
         "uris": source_uris,
         "k": k,
         "k_s": k_s,
     }
-    scope = await label_scope.scope(org, [namespace])
     # `latest`: the newest ingestion's stamp, and whether a row of it is left out.
     return await (ch or _default_client()).query_all(
         f"""
@@ -291,16 +296,23 @@ async def retirements(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, int], datetime]:
     """When each ingestion of these documents was retired, by (source_uri, doc_version):
-    the earliest time under any model. With `versions`, of those stamps alone. An
-    ingestion that is live has no entry."""
+    the earliest time under any model. The retirements are read under the names a read
+    at a past time takes chunks from, the namespace and the derived shadows the request
+    may read (`label_scope.read_names`); a stamp is drawn for each write, so one
+    ingestion is stored under one name. The retirement table holds no label column, so
+    an ingestion of those names is answered whatever its label: a caller looks up only
+    the ingestions of rows the label condition admitted (`passages_as_served` keeps only
+    those). With `versions`, of those stamps alone. An ingestion that is live has no
+    entry."""
     if not source_uris:
         return {}
+    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
     narrowed = "" if versions is None else " AND doc_version IN {vs:Array(UInt64)}"
     rows = await (ch or _default_client()).query_all(
         f"SELECT source_uri, doc_version, min(superseded_at) AS retired_at"
-        f" FROM {SUPERSESSIONS_TABLE} WHERE {_NS} AND source_uri IN {{uris:Array(String)}}"
+        f" FROM {SUPERSESSIONS_TABLE} WHERE {_NAMES} AND source_uri IN {{uris:Array(String)}}"
         f"{narrowed} GROUP BY source_uri, doc_version",
-        params={"org": org, "ns": namespace, "uris": source_uris, "vs": versions or []},
+        params={"org": org, "nss": names, "uris": source_uris, "vs": versions or []},
     )
     return {(str(r["source_uri"]), int(r["doc_version"])): r["retired_at"] for r in rows}
 
@@ -369,11 +381,16 @@ async def other_model_ingestions(
 
 
 async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The stamp of the namespace's oldest stored ingestion; 0 when it stores none."""
+    """The stamp of the oldest stored ingestion the request's label condition admits, under
+    the namespace and the derived shadows it may read, the chunks a read at a past time
+    takes; 0 when it stores none. Its chunks carry the label columns, so a chunk the
+    condition leaves out is not counted."""
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
         f"SELECT min(doc_version) AS v, count() AS n FROM loom.chunks"
-        f" WHERE {_NS} AND doc_superseded_at IS NULL",
-        params={"org": org, "ns": namespace},
+        f" WHERE org = {{org:String}} AND {names} AND doc_superseded_at IS NULL",
+        params=params,
     )
     return int(row["v"]) if row and int(row["n"]) else 0
 

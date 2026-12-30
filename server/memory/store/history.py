@@ -353,9 +353,11 @@ async def versions_by_hashes(
     identity: Identity, memory_key: str, hashes: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, HistoryVersion]:
     """content hash -> the newest version of the key holding it, with its value: the texts
-    a decision's review records name by hash. A hash no version holds any longer
-    (deleted by a purge, an erasure or a mutation), or only versions the namespace's label
-    scope leaves out, is absent."""
+    a decision's review records name by hash. `identity` names the key's target, whose
+    label condition admits the rows of its shadow's sets the request reads: a shadow named
+    as the target holds none of its sets and would read every row of it. A hash no version
+    holds any longer (deleted by a purge, an erasure or a mutation), or only versions the
+    namespace's label scope leaves out, is absent."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
         return {}
