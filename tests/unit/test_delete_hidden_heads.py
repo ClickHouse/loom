@@ -35,6 +35,7 @@ from server.core import (
 from server.core.ch import uncounted_in_request
 from server.core.errors import DocumentLockedError, LegalHoldError
 from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput, KnowledgeDeleteInput
 from server.knowledge.app import document_effects, document_rules, legal_holds
 from server.knowledge.app import writes as kh
@@ -49,6 +50,7 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 ORG, NS = "o", "n"
 SHADOW = naming.shadow_of(NS)
 URI = "docs://plan.md"
+URIS = [URI, "docs://notes.md", "docs://faq.md", "docs://log.md"]  # a bulk call's
 LABELLED = 7  # the shadow's label set the caller reads
 UNREAD = LABELLED + 1  # a label set of the shadow the caller does not read
 KEPT = LABELLED + 2  # a person's kept set of the shadow
@@ -66,8 +68,9 @@ def _doc(
     deleted: bool = False,
     protected: bool = False,
     kept: bool = False,
+    uri: str = URI,
 ) -> DocumentRow:
-    """A document at URI: under the shadow it carries LABELLED, UNREAD when `hidden`, or
+    """A document at `uri`: under the shadow it carries LABELLED, UNREAD when `hidden`, or
     KEPT with its person's kept entry when `kept`; under the target, REMOVAL when
     `hidden`. A tombstone when `deleted`; a person protected it when `protected`."""
     shadow = namespace == SHADOW
@@ -75,7 +78,7 @@ def _doc(
     return DocumentRow(
         org=ORG,
         namespace=namespace,
-        source_uri=URI,
+        source_uri=uri,
         doc_id="11111111-1111-1111-1111-111111111111",
         title="Plan",
         content="text",
@@ -98,7 +101,8 @@ class Store:
     statement sent, counted in the request (`sent`) or not (`private`), and each
     governance record opened, in order. The caller's label scope reads `shadows` of the
     shadow, its loader read `loaded`, and `kept` are the kept sets; the target's holds
-    cover the sources in `held`."""
+    cover the sources in `held`. A commit of a row named in `fail` raises its error: after
+    landing for a publication still owed, before for a refusal."""
 
     rows: dict[tuple[str, str], DocumentRow] = field(default_factory=dict)
     chunks: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -109,13 +113,14 @@ class Store:
     loaded: frozenset[int] = frozenset({LABELLED, UNREAD})
     kept: frozenset[int] = frozenset()
     held: set[str] = field(default_factory=set)
+    fail: dict[tuple[str, str], Exception] = field(default_factory=dict)
 
     def put(self, doc: DocumentRow, chunks: int = 0) -> None:
         self.rows[(doc.namespace, doc.source_uri)] = doc
         self.chunks[(doc.namespace, doc.source_uri)] = chunks
 
-    def live(self, namespace: str) -> bool:
-        row = self.rows.get((namespace, URI))
+    def live(self, namespace: str, uri: str = URI) -> bool:
+        row = self.rows.get((namespace, uri))
         return row is not None and row.superseded_at is None
 
     def send(self, statement: str, namespace: str) -> None:
@@ -151,11 +156,16 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
 
     def land(rows: list[dict[str, Any]], retire_older: Any) -> None:
         s.send("documents.insert", rows[0]["namespace"])
+        failing = [e for r in rows if (e := s.fail.get((r["namespace"], r["source_uri"])))]
+        if failing and not isinstance(failing[0], PublicationPending):
+            raise failing[0]
         for r in rows:
             key = (r["namespace"], r["source_uri"])
             s.rows[key] = DocumentRow(**r)
             if retire_older is True or r["source_uri"] in (retire_older or ()):
                 s.chunks[key] = 0
+        if failing:
+            raise failing[0]
 
     async def insert_one(row: dict[str, Any], *, retire_older: bool = False, **_: Any) -> None:
         land([row], retire_older)
@@ -214,7 +224,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         """The caller reads the shadow's `s.shadows`, not UNREAD, and lacks REMOVAL."""
         return label_scope.LabelScope(
             targets=targets,
-            shadows={SHADOW: s.shadows},
+            shadows={SHADOW: s.shadows} if s.shadows else {},
             unheld={NS: (REMOVAL,)},
             loaded={SHADOW: s.loaded},
             kept={SHADOW: s.kept} if s.kept else {},
@@ -266,8 +276,9 @@ def _per_item(rows: Rows | None) -> Iterator[None]:
         yield
 
 
-async def _delete(op: str, *, rows: Rows | None = None) -> Call:
-    """`op` at URI, inside an HTTP request of its own."""
+async def _delete(op: str, *, rows: Rows | None = None, uris: tuple[str, ...] = (URI,)) -> Call:
+    """`op` at URI, or a bulk delete of `uris`, inside an HTTP request of its own; the
+    chunks counted at the first."""
     bag = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(bag), _per_item(rows):
         if op == "knowledge.delete":
@@ -276,7 +287,7 @@ async def _delete(op: str, *, rows: Rows | None = None) -> Call:
             answer, chunks = out.model_dump_json(), out.chunks_tombstoned
             total = chunks
         else:
-            many = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI])
+            many = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=list(uris))
             got = await kh.handle_knowledge_bulk_delete_op(many)
             answer, chunks = got.model_dump_json(), got.deleted[0].chunks_tombstoned
             total = got.total_chunks_tombstoned
@@ -554,3 +565,106 @@ async def test_a_served_tombstone_beside_a_hidden_shadow_document_is_the_tombsto
     assert (store.sent, store.records) == (sent, records)
     assert store.rows[(SHADOW, URI)] == hidden
     assert store.chunks == {(NS, URI): 0, (SHADOW, URI): 4}
+
+
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize("served", [NS, SHADOW], ids=["target served", "shadow served"])
+async def test_a_publication_owed_on_the_served_commit_still_supersedes_the_older_copy(
+    store: Store, op: str, served: str
+) -> None:
+    """The served document's commit lands with its publication still owed (503
+    `PUBLICATION_PENDING`, committed). Fails when the older copy under the other name that
+    the caller is not served stays: the served document is gone, the caller is told not
+    to repeat the call, and a later delete by a caller served a tombstone there removes no
+    copy, so its readers would be served the stale version."""
+    other = SHADOW if served == NS else NS
+    store.put(_doc(served, version=9), chunks=3)
+    store.put(_doc(other, 5, hidden=True), chunks=2)
+    store.fail[(served, URI)] = PublicationPending()
+    with pytest.raises(PublicationPending):
+        await _delete(op)
+    assert not store.live(served) and not store.live(other)
+    assert store.chunks == {(served, URI): 0, (other, URI): 0}
+    assert ("documents.insert", other) in store.private
+
+
+async def test_a_refused_namespace_pass_leaves_none_of_the_shadow_passs_superseded_copies(
+    store: Store,
+) -> None:
+    """A bulk delete served URI's document from the shadow, beside an older target copy
+    the caller is not served, and another address's from the target, whose commit a hold
+    placed since the check refuses. Fails when the copy stays: the shadow's commit went
+    first and deleted the served document, so the copy would be served to its readers, and
+    no later delete by a caller served none there removes it. The refused address stays."""
+    other = URIS[1]
+    store.put(_doc(SHADOW, version=9), chunks=3)
+    store.put(_doc(NS, 5, hidden=True), chunks=2)
+    store.put(_doc(NS, uri=other), chunks=1)
+    store.fail[(NS, other)] = LegalHoldError("held", namespace=NS)
+    with pytest.raises(LegalHoldError):
+        await _delete("knowledge.bulk_delete", uris=(URI, other))
+    assert not store.live(SHADOW) and not store.live(NS)
+    assert store.live(NS, other) and store.chunks[(NS, other)] == 1
+
+
+async def test_superseded_copies_go_in_one_commit_per_name(store: Store) -> None:
+    """A bulk delete of four addresses: three served from the target, each beside an older
+    shadow copy the caller is not served, one of them under a held source, and one served
+    from the shadow beside an older target copy. Fails when the copies go one commit each,
+    which would make the call's time grow with the hidden copies, or when the held one
+    goes: the others go in one commit per name, and the held one stays."""
+    for uri in URIS[:3]:
+        store.put(_doc(NS, 9, uri=uri), chunks=3)
+        tags = ("source:wiki",) if uri == URIS[2] else ()
+        store.put(_doc(SHADOW, 5, *tags, hidden=True, uri=uri), chunks=2)
+    store.put(_doc(SHADOW, 9, uri=URIS[3]), chunks=3)
+    store.put(_doc(NS, 5, hidden=True, uri=URIS[3]), chunks=2)
+    store.held = {"wiki"}
+    await _delete("knowledge.bulk_delete", uris=tuple(URIS))
+    inserts = [ns for statement, ns in store.private if statement == "documents.insert"]
+    assert sorted(inserts) == sorted([NS, SHADOW])
+    gone = [(SHADOW, URIS[0]), (SHADOW, URIS[1]), (NS, URIS[3])]
+    assert all(not store.live(ns, uri) and store.chunks[(ns, uri)] == 0 for ns, uri in gone)
+    assert store.live(SHADOW, URIS[2]) and store.chunks[(SHADOW, URIS[2])] == 2
+
+
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize("sets", ["loaded", "read by id", "unreadable"])
+async def test_a_caller_who_reads_no_shadow_set_still_supersedes_a_hidden_shadow_copy(
+    store: Store, monkeypatch: pytest.MonkeyPatch, op: str, sets: str
+) -> None:
+    """The caller reads no label set of the shadow, which holds an older copy of the
+    target's served document. Fails when the call leaves the copy, counts the shadow's
+    read, or differs from the delete of the served document alone. When the shadow's
+    loaded sets lack the copy's, it is read by its id, uncounted; when that read fails,
+    the call answers 503 `label_state_unavailable` with nothing deleted or recorded."""
+    store.shadows = ()
+    if sets != "loaded":
+        store.loaded = frozenset()
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        store.send("labels.sets_by_id", shadow)
+        if sets == "unreadable":
+            raise RuntimeError("store unavailable")
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    store.put(_doc(NS, version=9), chunks=3)
+    alone = await _delete(op)
+    sent, records = list(store.sent), list(store.records)
+    store.clear()
+    store.put(_doc(NS, version=9), chunks=3)
+    store.put(_doc(SHADOW, version=5), chunks=2)
+    if sets == "unreadable":
+        with pytest.raises(LabelStateUnavailable) as refused:
+            await _delete(op)
+        assert refused.value.to_detail()["reason"] == "label_state_unavailable"
+        assert store.live(NS) and store.live(SHADOW) and store.records == []
+    else:
+        assert await _delete(op) == alone
+        assert (store.sent, store.records) == (sent, records)
+        assert not store.live(NS) and not store.live(SHADOW)
+        assert store.chunks == {(NS, URI): 0, (SHADOW, URI): 0}
+    assert ("documents.get", SHADOW) in store.private
+    assert ("documents.get", SHADOW) not in store.sent
+    assert (("labels.sets_by_id", SHADOW) in store.private) == (sets != "loaded")

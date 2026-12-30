@@ -3169,26 +3169,27 @@ def _superseded_by(pair: Pair[DocumentRow], served: DocumentRow) -> tuple[Docume
     `served`: a write of the address would have superseded each (`_supersede_other_name`),
     and left it would serve a stale version to its readers once `served` went. A newer one
     stays, and so does a kept one and any beside a kept document (`Pair.others`)."""
-    read = _removed_with(pair, served)
     return tuple(
         d
         for d in pair.others(served.namespace, kept=pair.serves_kept)
-        if d.version < served.version and not any(d is r for r in read)
+        if d.version < served.version and any(d is h for h in pair.hidden)
     )
 
 
-async def _remove_superseded(org: str, docs: Sequence[DocumentRow]) -> None:
-    """Remove `docs` (`_superseded_by`), inside the delete's removal, whose record names
-    each address under the target, as private work (`ch.uncounted_in_request`) under
-    `audit_label.unnoted`: unjudged, with no record, counted statement, audit label or
-    chunk count of its own, so the caller's answer and what it may read of the call are
-    those of an address without them. One read of the target's holds, which keep each
-    document they cover by its address or its own source tags; holds that cannot be read,
-    a store refusal or another failure leaves a document, logged, as a write's supersede
-    leaves one (`_supersede_other_name`)."""
+async def _remove_superseded(org: str, docs: Sequence[DocumentRow], route: str) -> None:
+    """Remove `docs` (`_superseded_by`), live documents under a target and its derived
+    shadow, once the delete that superseded them committed, inside its removal, whose
+    record names each address under the target. They go as private work
+    (`ch.uncounted_in_request`) under `audit_label.unnoted`: unjudged, with no record,
+    counted statement, audit label or chunk count of their own, so the caller's answer and
+    what it may read of the call are those of an address without them. One read of the
+    target's holds, which keep each document they cover by its address or its own source
+    tags, then one commit per name of the others' tombstones with their effects and chunks
+    (`_delete_stored`, the effects under `route`). Holds that cannot be read leave them
+    all, and a store refusal or another failure leaves that name's, logged, as a write's
+    supersede leaves one (`_supersede_other_name`)."""
     if not docs:
         return
-    now = datetime.now(UTC).replace(tzinfo=None)
     target = naming.target_of(docs[0].namespace)
     with uncounted_in_request(), audit_label.unnoted():
         try:
@@ -3196,20 +3197,19 @@ async def _remove_superseded(org: str, docs: Sequence[DocumentRow]) -> None:
         except HoldsUnreadable as e:
             log.info("knowledge: superseded documents were left: %s", error_summary(e))
             return
-        for doc in docs:
-            if held.covers(source_names_of(doc.tags), doc.source_uri):
-                continue  # kept by its hold
-            address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
+        by_name: dict[str, list[DocumentRow]] = {}
+        for d in docs:
+            if not held.covers(source_names_of(d.tags), d.source_uri):
+                by_name.setdefault(d.namespace, []).append(d)
+        for name, gone in by_name.items():
             try:
-                uri = doc.source_uri
-                active = await knowledge_repo.count_active_for_doc(org, doc.namespace, uri)
-                await _delete_found(address, doc.namespace, doc, active, now, scope=None)
+                await _delete_stored(org, name, [d.source_uri for d in gone], gone, route=route)
             except PublicationPending:
                 pass  # committed: the lanes publish it
             except STORE_REFUSALS as e:
-                log.info("knowledge: a superseded document was left: %s", error_summary(e))
+                log.info("knowledge: superseded documents were left: %s", error_summary(e))
             except Exception as e:  # noqa: BLE001 — the answer must not tell a hidden document from none
-                log.warning("knowledge: a superseded document was left: %s", error_summary(e))
+                log.warning("knowledge: superseded documents were left: %s", error_summary(e))
 
 
 async def _remove_unserved(org: str, doc: DocumentRow) -> None:
@@ -3334,9 +3334,9 @@ async def _delete(
     an address takes, its check for a head ClickHouse does not hold read at that head's
     version, writes no record and answers as for one. Such a head is the namespace's at
     an address that serves the caller none, or one a writer that takes no claim stored
-    since the address was read under both names. Once a live head is deleted, the
-    `superseded` documents under the other name go under the same record
-    (`_remove_superseded`)."""
+    since the address was read under both names. Once a live head's delete committed, its
+    publication still owed included, the `superseded` documents under the other name go
+    under the same record (`_remove_superseded`)."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3372,9 +3372,14 @@ async def _delete(
     # Recorded once the source holds something to delete and the delete is allowed: a
     # conflict, a missing source or a refusal writes no record.
     async with _removal("knowledge.delete", org, namespace, [uri]):
-        out = await _delete_found(input, namespace, doc, active, now, scope=scope)
+        try:
+            out = await _delete_found(input, namespace, doc, active, now, scope=scope)
+        except PublicationPending:
+            # Committed: the documents it superseded go as on success.
+            await _remove_superseded(org, superseded, "knowledge.delete")
+            raise
         if out.outcome != "conflict":
-            await _remove_superseded(org, superseded)
+            await _remove_superseded(org, superseded, "knowledge.delete")
         return out
 
 
@@ -5912,8 +5917,9 @@ async def _bulk_delete_served(
     shadow's heads by address is), split by that scope; at each address served a document,
     that one and the one `_removed_with` it (`acted`), and the ones `_superseded_by` it.
     The ones in the shadow are deleted first, then the ones in the namespace and the
-    addresses served none, as `_bulk_delete` deletes them, then the superseded ones, under
-    the call's record and uncounted. At an address served none, a namespace head the
+    addresses served none, as `_bulk_delete` deletes them; once each pass committed, its
+    publication still owed included, the ones its deletes superseded go, under the call's
+    record and uncounted. At an address served none, a namespace head the
     caller is not served, live or deleted (`_seen_all`), is read, checked and counted as a
     missing address is, and the figures dropped: no counted statement the call sends
     depends on that head."""
@@ -5932,7 +5938,12 @@ async def _bulk_delete_served(
         for uri, p in pairs.items()
         if (head := p.served) is not None
     }
-    superseded = [d for uri, (head, *_) in acted.items() for d in _superseded_by(pairs[uri], head)]
+    # The documents each pass's deletes supersede: the shadow's, and the namespace's.
+    superseded_apart: list[DocumentRow] = []
+    superseded_here: list[DocumentRow] = []
+    for uri, (head, *_) in acted.items():
+        into = superseded_here if head.namespace == ns else superseded_apart
+        into.extend(_superseded_by(pairs[uri], head))
     # Each address served none whose namespace head the caller is not served, at that
     # head's version: every live namespace head there (one it reads would be served), and
     # each deleted head `_seen_all` leaves out. It is left as it is, and its chunks are no
@@ -5972,23 +5983,29 @@ async def _bulk_delete_served(
     )
     counts: dict[str, int] = {}
     counts_apart: dict[str, int] = {}
-    # The shadow's commit, committed with its publication owed: the namespace's pass still
-    # runs, then it is raised.
+    # A pass committed with its publication owed: what follows it still runs, then it is
+    # raised.
     pending: PublicationPending | None = None
     # Recorded once the call is allowed, every named address found or not.
     async with _removal("knowledge.bulk_delete", org, ns, uris):
         # The shadow's first: a namespace pass with no live document writes the record
         # before anything else, which a refused shadow commit after it would leave for a
         # call that removed nothing.
+        # Each pass's superseded documents go once it committed, so a refusal of the
+        # namespace's leaves none of those the shadow's superseded.
         if apart:
             uris_apart = [d.source_uri for d in apart]
             try:
                 counts_apart = await _delete_stored(org, stored_apart, uris_apart, apart)
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
+            await _remove_superseded(org, superseded_apart, "knowledge.bulk_delete")
         if here or hidden:
-            counts = await _delete_stored(org, ns, here, rows, counted=list(hidden))
-        await _remove_superseded(org, superseded)
+            try:
+                counts = await _delete_stored(org, ns, here, rows, counted=list(hidden))
+            except PublicationPending as e:  # committed: the lanes publish it
+                pending = e
+            await _remove_superseded(org, superseded_here, "knowledge.bulk_delete")
     if pending is not None:
         raise pending
     # An address counts the chunks of the document its caller is served, where it is stored.

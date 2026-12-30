@@ -1,9 +1,10 @@
-"""A document address has one current document across a namespace and its derived shadow:
-a delete acts on the document its caller is served, judged by the target's rules wherever
+"""A document address has one current document across a namespace and its derived shadow.
+A delete acts on the document its caller is served, judged by the target's rules wherever
 it is stored, and removes the one under the other name once a document the caller is
-served there is judged too; it leaves a document its caller is not served as it is,
-answers a caller served none as for a missing document, and keeps a document a legal hold
-covers without saying so. A write stored apart from a
+served there is judged too. It supersedes an older document under the other name that its
+caller is not served, unjudged and unsaid, and leaves a newer one as it is; it answers a
+caller served none as for a missing document, leaving every document there as it is, and
+keeps a document a legal hold covers without saying so. A write stored apart from a
 document it replaces is judged as a write over it, and a published write removes an older
 document under the other name and keeps a newer one. A read is served the newest document
 its scope admits under either name, a capped shadow's included. A duplicate resolution
@@ -142,6 +143,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.acted.append(namespace)
         return writes._delete_answer(doc, deleted=True, chunks=0)
 
+    async def delete_stored(
+        org: str, namespace: str, uris: list[str], latest: list[DocumentRow], **_: Any
+    ) -> dict[str, int]:
+        """The superseded documents' one commit of a name, each deleted as this world
+        deletes one, through the seams a case refuses (`_delete_found`, the chunk count)."""
+        target = naming.target_of(namespace)
+        for doc in latest:
+            address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
+            active = await knowledge_repo.count_active_for_doc(org, namespace, doc.source_uri)
+            await writes._delete_found(address, namespace, doc, active, SET_AT, scope=None)
+        return {}
+
     async def chunks(org: str, namespace: str, uri: str) -> int:
         return 0 if namespace in w.live else w.chunks.get(namespace, 0)
 
@@ -168,6 +181,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(writes, "_delete_found", delete_found)
+    monkeypatch.setattr(writes, "_delete_stored", delete_stored)
     monkeypatch.setattr(writes.governance_journal, "removal", removal)
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", chunks)
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
