@@ -4,7 +4,6 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import type { PickerDialogOpen } from "./NamespacePickerList";
 import { useStore } from "../lib/state";
-import { WILDCARD_NAMESPACE } from "../lib/namespace";
 import { Loading } from "./ui/Loading";
 import { PopoverTrigger } from "./ui/Menu";
 import { useClamped } from "./ui/useClamped";
@@ -57,9 +56,8 @@ export function NamespacePicker() {
 
   const current = identity?.namespace || "—";
   const isCode = stored?.find((r) => r.namespace === current)?.kind === "code";
-  // `*` is an access wildcard, never a namespace to switch into.
-  const allowed = (whoami?.namespaces || []).filter((ns) => ns !== WILDCARD_NAMESPACE);
-  if (!whoami || (allowed.length === 0 && !stored)) return null;
+  // Signed-in members can retry the list here even if all access comes from grants.
+  if (!whoami || (!whoami.authenticated && !stored)) return null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

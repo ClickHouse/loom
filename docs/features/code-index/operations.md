@@ -135,6 +135,34 @@ adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-termi
 | `code.map`                | you want an orientation map of the repository's modules                                                                                                                                                             |
 | `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
+For a repository tour, call `code.context_pack` without a task or PR number.
+A whole-repository question such as `where does this project start?` in
+`task` also returns the map. A specific change still gets a task briefing.
+When the root map has no summaries or caller rankings yet, Loom looks for
+TypeScript and JavaScript package entries and conventional start files.
+It follows up to three levels of imports and re-exports and shows selected
+definitions, call paths, numbered source lines and related tests.
+Each arrow links a call line to a definition. A bare line number in
+parentheses stays in the caller's file. A file and line switch to that
+file for the next step. Each path shows up to three static calls.
+With paths from multiple files, the tour leads with up to four of them.
+If the tour exceeds the token budget, Loom puts up to three paths first.
+For large factory functions, the tour also lists selected local bindings
+with their declaration lines. These locations do not imply a call.
+A test can import the module or match a file or symbol name. For example,
+`request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
+The map uses the indexed revision. Check local changes before editing.
+
+A coding client bound to a repository with `X-Loom-Code-Scope` can request
+`/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
+`loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
+The profile changes tool discovery. Each operation keeps its permission checks.
+
+For an unpaged tour without a task or PR, the compact MCP result can include
+`evidence` and `next.action`. An action of `answer` means the tour includes
+call paths, nearby code and test examples and fits the budget. Check the
+revision and look up any details the question needs beyond those examples.
+
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
 definition: the first function, method, class or type definition outside test

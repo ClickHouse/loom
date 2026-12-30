@@ -133,6 +133,11 @@ def add_statement_guard(fn: StatementGuard) -> None:
         _STATEMENT_GUARDS.append(fn)
 
 
+def has_statement_guard(fn: StatementGuard) -> bool:
+    """Whether `fn` is registered."""
+    return fn in _STATEMENT_GUARDS
+
+
 async def _guard_statement(
     sql: str, table: str | None, extra: dict[str, Any] | None
 ) -> dict[str, Any] | None:

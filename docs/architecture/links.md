@@ -1659,29 +1659,30 @@ namespace with a row that read keeps gets the notes back: the check the stored a
 an idempotent call records, a platform grant's `namespace.platform_access` audit row and
 the audience's cut, which marks the reply's coverage. So a row that is dropped or
 withheld leaves none of them. A check that could not be verified reads no withheld copy
-and gets nothing back, but where the gate marks the answer the server's for it, the mark
-stays: a check that cannot decide fails closed. A read that checks addresses a caller
-names, rather than rows it found, takes `link_targets.readable`, where every check notes
-what it admits, so an address that holds nothing and one that holds a withheld document
-leave the same notes. A labelled document's row is reached through its target, since the
-gate refuses every caller a derived shadow, and the label scope alone judges its label
-set: a link that ends at a document of a set the reader lacks resolves to nothing for that
-reader, as one that names nothing, and a link such a document asserts is dropped with its
-owner. A row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX` label sets, is
-judged by the entries its `input_namespaces` hold, which every head read selects
+and gets nothing back, unless it noted an audience cut, which is noted again only for a
+kept row; where the gate marks the answer the server's for it, the mark stays: a check
+that cannot decide fails closed. A read that checks addresses a caller names, rather than
+rows it found, takes `link_targets.readable`, where every check notes what it admits, so
+an address that holds nothing and one that holds a withheld document leave the same
+notes. A labelled document's row is reached through its target, since the gate refuses
+every caller a derived shadow, and the label scope alone judges its label set: a link
+that ends at a document of a set the reader lacks resolves to nothing for that reader, as
+one that names nothing, and a link such a document asserts is dropped with its owner. A
+row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX` label sets, is judged
+by the entries its `input_namespaces` hold, which every head read selects
 (`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A mirrored copy the caller did not name is readable, as the other end
 of a link or as the item that asserts a link or an alias, only where search and listing
-also show it to the caller (`ReadPlan.discoverable`,
-[who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
-is found by its address, by the read check alone. A row is kept only when its owner is
-live and readable and its other end resolved, and only then is it joined into a link and
-counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
-decision address resolves to no head and its owner has none, so a lineage row is dropped
-and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
-copy's registration rather than its mirror, and never a copy's suffix, and the kind of
-source that wrote it, read once for the seed and the nodes an answer serves.
+also show it to the caller ([who discovers a copy](access-lists.md#who-discovers-a-copy),
+`ReadPlan.discoverable`); the item a read starts from is found by its address, by the
+read check alone. A row is kept only when its owner is live and readable and its other
+end resolved, and only then is it joined into a link and counted: `degree`, a cut's
+`remaining` and every cursor count readable links alone. A decision address resolves to
+no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
+shows the namespace a reader reads an item in, a mirrored copy's registration rather than
+its mirror, and never a copy's suffix, and the kind of source that wrote it, read once
+for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -2197,18 +2198,17 @@ address: the address, its lookup forms and the aliases of the item stored at it 
 tracker namespace where the caller may read that item live (`address_keys`). The scope is
 that of a links read addressed to the tracker namespace, whose row names the issue. A
 `node_links` read with `authority_terms(scope, "all")`, in which a downgraded row counts
-as a lead, as a fetch with `authority: all` shows it, pages
-through the rows until it holds more than 64 links or the rows end. A read cut short
-keeps its first 65 links in key order, so leads at the issue could cut a strong link
-out of it: only then does a second read take the strong links alone, with
-`authority_terms(scope, "strong")`. The issue seeds the reads as an address, not as a
-served item, so the owner of every link is checked: a link whose owner the caller cannot
-read is dropped and counted nowhere. The reads share the bisect's budget
-(`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the call's deadline is nearer, and
-none when too little of it is left); past it, or on an error, the causes are the
-tracker's edges alone, and a cut by the deadline is named `cause_links` in
-`partial_reason`. A record that already names the introducing commit is answered
-without them, unless the call re-scans.
+as a lead, as a fetch with `authority: all` shows it, pages through the rows until it
+holds more than 64 links or the rows end. A read cut short keeps its first 65 links in
+key order, so leads at the issue could cut a strong link out of it: only then does a
+second read take the strong links alone, with `authority_terms(scope, "strong")`. The
+issue seeds the reads as an address, not as a served item, so the owner of every link is
+checked: a link whose owner the caller cannot read is dropped and counted nowhere. The
+reads share the bisect's budget (`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the
+call's deadline is nearer, and none when too little of it is left); past it, or on an
+error, the causes are the tracker's edges alone, and a cut by the deadline is named
+`cause_links` in `partial_reason`. A record that already names the introducing commit is
+answered without them, unless the call re-scans.
 
 The reads keep each other end as stored (`ends="stored"`): a pull request usually lives
 in the tracker and need not be a stored document, which a resolved read would drop. An

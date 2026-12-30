@@ -187,9 +187,16 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
 
 
-async def _held_check(
-    org: str, namespace: str
-) -> tuple[bool | None, set[tuple[str, str]], dict[str, WithheldReason]]:
+@dataclass(frozen=True)
+class _HeldCheck:
+    """A viewer check of one namespace and what it noted, held back from the request."""
+
+    verdict: bool | None
+    admissions: set[tuple[str, str]]
+    cuts: dict[str, WithheldReason]
+
+
+async def _held_check(org: str, namespace: str) -> _HeldCheck:
     """`row_reach` of the caller on `namespace` at viewer, with what the check notes held
     back: no check a repeat of the call asks again is kept (`handler_checks_unnoted`), and
     the (org, namespace) pairs a platform grant admitted the caller on and the namespaces
@@ -201,7 +208,7 @@ async def _held_check(
         withheld_held() as cuts,
     ):
         verdict = await row_reach(org, namespace, Role.VIEWER)
-    return verdict, admissions, cuts
+    return _HeldCheck(verdict, admissions, cuts)
 
 
 async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
@@ -214,27 +221,28 @@ async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
     grants' admissions for the `namespace.platform_access` audit row, and the audience's
     cuts (`reach.note_withheld`), which mark the reply's coverage. A namespace whose every
     target is withheld leaves none of them. A check that could not be verified reads no
-    withheld copy and gets nothing back; where the gate marks the answer the server's for
-    it (`fail_closed.note_answered_unverified`), the mark stays, as a check that cannot
+    withheld copy and gets nothing back, unless it noted an audience cut, which is noted
+    again only for a kept row; where the gate marks the answer the server's for it
+    (`fail_closed.note_answered_unverified`), the mark stays, as a check that cannot
     decide fails closed."""
     wanted = set(targets)
     names = sorted({ns for ns, _ in wanted})
     checks = dict(
         zip(names, await asyncio.gather(*(_held_check(org, ns) for ns in names)), strict=True)
     )
-    verdicts = {ns: verdict for ns, (verdict, _, _) in checks.items()}
-    admissions = {ns: pairs for ns, (_, pairs, _) in checks.items()}
-    cuts = {ns: cut for ns, (_, _, cut) in checks.items()}
-    served = await _not_withheld(org, (t for t in wanted if verdicts[t[0]] or t[0] in cuts[t[0]]))
+    served = await _not_withheld(
+        org, (t for t in wanted if checks[t[0]].verdict or t[0] in checks[t[0]].cuts)
+    )
     auth = current_auth()
     for ns in sorted({ns for ns, _ in served}):
-        if verdicts[ns]:
+        check = checks[ns]
+        if check.verdict:
             note_admitted(auth, org, ns, Role.VIEWER)
-        for pair in sorted(admissions[ns]):
+        for pair in sorted(check.admissions):
             request_work.note_platform_access(*pair)
-        for name, reason in sorted(cuts[ns].items()):
+        for name, reason in sorted(check.cuts.items()):
             note_withheld(name, reason)
-    return {t for t in served if verdicts[t[0]]}
+    return {t for t in served if checks[t[0]].verdict}
 
 
 def address(org: str, page_namespace: str, namespace: str | None, source_uri: str) -> Address:
