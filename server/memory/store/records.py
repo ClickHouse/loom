@@ -194,7 +194,7 @@ LIMIT {{lim:UInt32}}"""
 _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
   record_json, created_at, toString(status) AS state, valid_at, valid_to, version,
-  source_class
+  source_class, namespace, label_set_id, reach_removed
 FROM loom.memory_records FINAL
 WHERE org = {org:String} AND /*label*/ AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
@@ -528,6 +528,11 @@ class KindRecord(NamedTuple):
     # The class the record stores, by which a row a settle writes from it is stored
     # (`decision.kept_class`); '' for a record that stores none.
     source_class: str = ""
+    # Its label columns, which `kind_record_history` reads: the name it is stored under,
+    # its set there, and the removals its writer's row carried when it was written.
+    namespace: str = ""
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 class WriterRecord(NamedTuple):
@@ -895,8 +900,9 @@ async def kind_record_history(
 ) -> list[KindRecord]:
     """Every active or superseded record of `schema` of each of `writers`, as (memory_key,
     agent, user_id, session_id), oldest first, the newest
-    `KIND_RECORD_HISTORY_PER_WRITER` of each; the writers bound a slice at a time. Read
-    from ClickHouse under either authority, as every record is."""
+    `KIND_RECORD_HISTORY_PER_WRITER` of each, with its label columns, which a read that
+    serves what a record states notes; the writers bound a slice at a time. Read from
+    ClickHouse under either authority, as every record is."""
     ch = ch or _default_client()
     per = KIND_RECORD_HISTORY_PER_WRITER
     params: dict[str, Any] = {"org": org, "schema": schema, "per": per}
@@ -920,6 +926,9 @@ async def kind_record_history(
                 r["valid_to"],
                 int(r["version"]),
                 str(r["source_class"]),
+                str(r["namespace"]),
+                int(r["label_set_id"]),
+                tuple(map(str, r["reach_removed"])),
             )
             for r in rows
         ),

@@ -74276,7 +74276,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Include eligible conversation turns and unclaimed tasks on ClickHouse alone",
+           "help": "Include eligible turns, saves and pending tasks on ClickHouse alone. Claimed work enters triage",
            "metavar": null
           }
          ]
@@ -74624,7 +74624,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "With --from-env on ClickHouse alone, bring eligible turns and unclaimed tasks",
+           "help": "With --from-env on ClickHouse alone, bring eligible turns, saves and pending tasks. Claimed work enters triage",
            "metavar": null
           },
           {

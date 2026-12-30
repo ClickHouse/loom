@@ -539,8 +539,8 @@ def _label_state(
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
-    async def org_removals(org: str) -> tuple[Removal, ...]:
-        return removals
+    async def org_removals(org: str) -> Any:
+        return namespace_labels._Removals(removals)
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "facts", facts)
