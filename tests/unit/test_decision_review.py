@@ -19,7 +19,7 @@ from server.auth.context import set_current_auth
 from server.core import label_scope
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.label_scope import LabelScope
-from server.core.naming import shadow_of
+from server.core.naming import is_shadow, shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.api.models_crud import MemoryVerifyInput
@@ -129,10 +129,13 @@ class _World:
             return world.erasure
 
         async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            # Stored under the namespace's key, whichever name holds the decision's row.
+            assert not any(is_shadow(k[0]) for k in keys), keys
             return {k: {"r1"} for k in keys if k in world.rederiving}
 
         async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
             assert kw.get("strong")  # the head the review writes over
+            assert kw.get("shared")  # never a person's kept version beside it
             return {i: world.heads[i] for i in ids if i in world.heads}
 
         monkeypatch.setattr(dr.store, "records_of", records_of)

@@ -16,7 +16,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import fail_closed
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
@@ -71,6 +71,7 @@ class _Marks:
         marks = self
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+            assert not naming.is_shadow(ns), ns  # a grant names no derived shadow
             actor = dr.trust.fold_principal(dr.deciding_actor())
             if role in marks.unread:
                 return None
@@ -79,6 +80,8 @@ class _Marks:
             return actor in op.writers
 
         async def edges_of_decisions(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
+            # Stored under the namespace's key, whichever name holds the decision's row.
+            assert not any(naming.is_shadow(k[0]) for k in keys), keys
             return {keys[0]: list(marks.edges)}
 
         async def set_edge_state(edges: Any, *, state: str, **kw: Any) -> int:
@@ -107,6 +110,7 @@ class _Marks:
 
         async def reject_by_identity(org, ns, agent, user_id, key, reason, *, skip=None, **kw):
             head = op.world.heads.get(MID)
+            assert head is None or ns == head.namespace, ns  # where the row is stored
             if head is None or (skip is not None and skip(head)):
                 return []
             dr.assert_unlocked(head, "delete", op="memory.reject")
@@ -115,6 +119,7 @@ class _Marks:
 
         async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
             head = op.world.heads.get(mid)
+            assert head is None or ns == head.namespace, ns  # where the row is stored
             if head is None or head.status != "rejected":
                 return False
             status(head, "active", "")
@@ -453,6 +458,25 @@ async def test_a_mark_rejects_the_decision_once_and_refuses_its_edges(m: _Marks)
         True,
         True,
     )
+
+
+async def test_a_mark_of_a_decision_stored_in_the_shadow_rejects_it_where_it_is_stored(
+    m: _Marks,
+) -> None:
+    """A labelled write stores the decision's row in the namespace's derived shadow, and
+    its edges stay under the namespace's key. Fails when decision.review asks a writer's
+    role of the shadow's name, which no grant names, or reads the edges under the shadow's
+    key; or when the status is written, or reopened, anywhere but where the row is
+    stored."""
+    shadow = naming.shadow_of("ns")
+    m.op.held[MID] = shadow
+    m.op.world.heads[MID] = m.op.head.model_copy(update={"namespace": shadow, "label_set_id": 21})
+    out = await _mark()
+    assert (out.status, out.changed, m.status_writes) == ("rejected", True, ["rejected"])
+    assert m.op.head.namespace == shadow and m.states() == {"zoom://m": ("refused", "")}
+    await _review(BEN, "withdraw")
+    assert m.status_writes == ["rejected", "active"]
+    assert m.states() == {"zoom://m": ("live", "")}
 
 
 @pytest.mark.parametrize("mode", ["no_delete", "read_only"])

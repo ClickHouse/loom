@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from server.auth.context import set_current_auth
+from server.core import label_scope, naming
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.knowledge.app import discussion_reads
@@ -44,8 +45,10 @@ from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
+from server.memory.store import reads as memory_reads
 from server.memory.store import review_queue as store
 from server.memory.store.records import DecisionRecord
+from server.memory.store.sql import SHARED_ROW_SQL
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.test_memory_verify import _token
@@ -436,6 +439,8 @@ def _filters(**over: Any) -> store.QueueFilters:
 
 # The namespace condition the page's caller takes from label_scope.
 _NAMES = "(namespace = {ls_t0:String})"
+# The names alone, which the review records are read under.
+_KEY_NAMES = "namespace IN {lk_n:Array(String)}"
 
 
 def _cte(sql: str, name: str, following: str) -> str:
@@ -447,12 +452,27 @@ def _cte(sql: str, name: str, following: str) -> str:
 
 def test_the_page_statement_reads_decision_rows_under_the_label_condition() -> None:
     """The decision rows take the namespace condition after FINAL."""
-    m = _cte(store.queue_keys_sql(_filters(), _NAMES, after=False), "m", "mine")
+    m = _cte(store.queue_keys_sql(_filters(), _NAMES, _KEY_NAMES, after=False), "m", "mine")
     assert "FROM loom.memory FINAL" in m and _NAMES in m
 
 
+def test_every_read_of_decision_rows_takes_the_shared_version_alone() -> None:
+    """Fails when a part of S-Q1 or S-Q2 that reads `loom.memory` lets in a person's kept
+    version, which keeps the decision's id beside the shared one in the derived shadow: the
+    queue would list it, show its person's text and judge its records."""
+    kinds = ("unconfirmed", "returned", "owner_inactive", "owner_unadmitted")
+    sql = store.queue_keys_sql(_filters(kinds=kinds), _NAMES, _KEY_NAMES, after=False)
+    # m, the returned, owner_inactive and owner_unadmitted arms, and xm; the owner_inactive
+    # arm reads no row of the derived shadow, where every kept version is stored.
+    assert sql.count("FROM loom.memory FINAL") == 5
+    assert sql.count(SHARED_ROW_SQL) == 4
+    assert sql.count(f"NOT {naming.shadow_name_sql('namespace')}") == 1
+    marked = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=False, after=False)
+    assert marked.count("FROM loom.memory FINAL") == marked.count(SHARED_ROW_SQL) == 1
+
+
 def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
-    sql = store.queue_keys_sql(_filters(), _NAMES, after=False)
+    sql = store.queue_keys_sql(_filters(), _NAMES, _KEY_NAMES, after=False)
     assert sql.count("LIMIT 1 BY memory_key") == 1
     assert len(re.findall(r"\bFROM e\b", sql)) == 1
     assert "FROM n" in _cte(sql, "m", "mine") and "FROM n" in _cte(sql, "mine", "k")
@@ -483,7 +503,7 @@ def test_the_page_statement_groups_every_kind_by_decision() -> None:
     """Each kind of the default view is one arm of `x`, read with no FINAL-free shortcut,
     and each decision is one row naming its kinds in their order."""
     f = _filters(kinds=("proposed_revision", "unconfirmed", "people_lead"))
-    sql = store.queue_keys_sql(f, _NAMES, after=False)
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False)
     x = _cte(sql, "x", "xe")
     assert "FROM loom.decision_proposals FINAL" in x and "state = 'pending'" in x
     assert "FROM loom.memory_records FINAL" in x and "owner_basis" in x
@@ -494,7 +514,9 @@ def test_the_page_statement_groups_every_kind_by_decision() -> None:
     assert "GROUP BY mid, memory_key, agent" in g and "groupUniqArray(kind)" in g
     assert "source_uri IN (SELECT source_uri FROM n" in _cte(sql, "mine", "k")
     assert "UNION ALL SELECT source_uri FROM xe" in _cte(sql, "mine", "k")
-    owner = store.queue_keys_sql(_filters(kinds=("owner_inactive",)), _NAMES, after=False)
+    owner = store.queue_keys_sql(
+        _filters(kinds=("owner_inactive",)), _NAMES, _KEY_NAMES, after=False
+    )
     assert "hasAny(tags, {owner_tags:Array(String)})" in owner and "n AS (" not in owner
     assert "/*owned*/" not in owner
     # The departed owners' tags are bound by the statement; none binds an empty list,
@@ -503,6 +525,7 @@ def test_the_page_statement_groups_every_kind_by_decision() -> None:
     store.queue_keys_sql(
         _filters(kinds=("owner_inactive",)),
         _NAMES,
+        _KEY_NAMES,
         after=False,
         params=bound,
         owner_tags=["decision:owner:k1"],
@@ -512,6 +535,7 @@ def test_the_page_statement_groups_every_kind_by_decision() -> None:
     store.queue_keys_sql(
         _filters(kinds=("owner_inactive",)),
         _NAMES,
+        _KEY_NAMES,
         after=False,
         params=none,
     )
@@ -539,23 +563,25 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
         ({"memory_key": "decision:1"}, "memory_key = {memory_key:String}", 3),
         ({"has_check_flags": True}, "AND has_flags", 1),
         ({"has_check_flags": False}, "AND NOT has_flags", 1),
+        ({"needs_evidence": True}, "max((row_namespace, mid) IN (", 1),
         ({"needs_evidence": True}, "action = 'needs_evidence'", 1),
+        ({"needs_evidence": True}, "AND evidence", 1),
         ({"participant_mine": True}, "AND caller_item", 1),
         ({"source": "zoom"}, "source_name = {source:String}", 1),
     ],
 )
 def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, times: int) -> None:
     f = _filters(**over)
-    sql = store.queue_keys_sql(f, _NAMES, after=False)
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False)
     assert sql.count(fragment) == times, sql
-    assert fragment not in store.queue_keys_sql(_filters(), _NAMES, after=False)
+    assert fragment not in store.queue_keys_sql(_filters(), _NAMES, _KEY_NAMES, after=False)
     params = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     for name in ("source_uri", "memory_key", "source"):
         assert (name in params) == bool(over.get(name)), name
 
 
 def test_a_later_page_reads_after_its_position() -> None:
-    sql = store.queue_keys_sql(_filters(), _NAMES, after=True)
+    sql = store.queue_keys_sql(_filters(), _NAMES, _KEY_NAMES, after=True)
     assert "item_time < {ct:DateTime64(3, 'UTC')}" in sql and "memory_key > {ck:String}" in sql
     assert "mid > {cm:String}" in sql
     at = NOW - timedelta(days=2)
@@ -567,9 +593,20 @@ def test_a_later_page_reads_after_its_position() -> None:
 
 @pytest.mark.parametrize(("key", "after"), [(False, False), (True, False), (False, True)])
 def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -> None:
-    sql = store.marked_keys_sql(memory_key=key, after=after)
+    sql = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=key, after=after)
     for part in (
-        "action = 'reject'",
+        f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND action = 'reject'",
+        # A mark counts while the request reads its rejected row, under the record's name,
+        # identity and id.
+        "AND (namespace, memory_id, agent, user_id, session_id, memory_key) IN (",
+        f"FROM loom.memory FINAL\n      WHERE org = {{org:String}} AND {_NAMES}\n",
+        # Those rows are read by the names and identities the records name, a sort key
+        # prefix.
+        "AND (namespace, agent, user_id, session_id, memory_key)\n"
+        "            IN (SELECT namespace, agent, user_id, session_id, memory_key\n"
+        "                FROM loom.decision_reviews WHERE org = {org:String}"
+        f" AND {_KEY_NAMES} AND action = 'reject')\n",
+        "AND status = 'rejected'",
         "GROUP BY memory_id",
         "max(at) AS marked_at",
         "QUALIFY",
@@ -1086,6 +1123,152 @@ async def test_a_failed_versions_read_serves_a_returned_row_without_its_confirme
     assert served.returned is not None
     assert (served.returned.confirmed_by, served.returned.by_you) == ("", False)
     assert "decision_trust: confirmer_unread" in "\n".join(out.degraded)
+
+
+SHADOW = naming.shadow_of(NS)
+READ_SET = 7
+
+
+def _shadow_decision(queue: _Queue, monkeypatch: pytest.MonkeyPatch, *sets: int) -> str:
+    """A returned decision whose row a labelled write stored in the namespace's derived
+    shadow under label set READ_SET, its record, edges and restatement kept in the
+    namespace, read by a request whose label scope reads `sets` of the shadow. The keyed
+    head read is the store's (`reads.heads_by_ids`) over the heads stored under the names
+    its statements name; the review records stored under the shadow are a steward's request
+    for evidence. Its id."""
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    queue.returned[_key(row)] = {"rec-1": ()}
+    queue.keys = [k._replace(kinds=("returned",)) for k in queue.keys]
+    mid = str(row.memory_id)
+    queue.heads[mid] = row.model_copy(
+        update={"namespace": SHADOW, "label_set_id": READ_SET, "input_namespaces": ["r1#0"]}
+    )
+    sha = served_content_sha256(row.value)
+
+    async def stored(org: str, ids: Sequence[str], names: str, params: Any, **kw: Any) -> Any:
+        held = params.get("lk_n", [params.get("ns")])
+        return [h for i, h in queue.heads.items() if i in ids and h.namespace in held]
+
+    async def records_of(org: str, pairs: Any, **kw: Any) -> records_store.RecordsRead:
+        held = [
+            _record(m, "needs_evidence", f"human:{CY}", 1, sha) for n, m in pairs if n == SHADOW
+        ]
+        return records_store.RecordsRead({r.memory_id: [r] for r in held}, frozenset())
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): sets for t in targets or () if sets}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", stored)
+    monkeypatch.setattr(rq, "heads_by_ids", memory_reads.heads_by_ids)
+    monkeypatch.setattr(rq.decision_reviews, "records_of", records_of)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return mid
+
+
+async def test_a_decision_row_in_the_shadow_the_request_reads_is_served(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision the page lists from the namespace's derived shadow is served under the
+    namespace, with the review records stored under the shadow, as decision.review writes
+    them. Fails when the keyed reads look for its head in the namespace alone, so the page
+    counts a row it never serves, or fold no record stored under the shadow. A request
+    that reads no set of the shadow is served none."""
+    mid = _shadow_decision(queue, monkeypatch, READ_SET)
+    out = await _list()
+    (served,) = out.rows
+    assert (served.memory_id, served.namespace, out.total) == (mid, NS, 1)
+    assert served.kinds == ["returned", "unconfirmed"]
+    assert served.confirmation.needs_evidence
+    _shadow_decision(queue, monkeypatch)
+    assert _ids(await _list()) == []
+
+
+async def test_a_persons_kept_version_is_never_served_for_the_decision(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ana's kept version of a waiting decision keeps its id beside the shared version in
+    the derived shadow, and is newer. Fails when the keyed reads serve the decision by the
+    newest head Ana reads by its id: she would be shown her own text and hash, and
+    decision.review acts on the shared version. The shared version is served."""
+    row = queue.add(1)
+    kept = _row(
+        1,
+        namespace=SHADOW,
+        user_id=ANA,
+        version=row.version + 1,
+        value="Decided Ship item 1 on Monday.",
+        label_set_id=READ_SET,
+        input_namespaces=[label_scope.kept_entry(ANA)],
+    )
+
+    async def stored(org: str, ids: Sequence[str], names: str, params: Any, **kw: Any) -> Any:
+        held = params.get("lk_n", [params.get("ns")])
+        return [h for h in (row, kept) if str(h.memory_id) in ids and h.namespace in held]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (READ_SET,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", stored)
+    monkeypatch.setattr(rq, "heads_by_ids", memory_reads.heads_by_ids)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    (served,) = (await _list()).rows
+    assert (served.memory_id, served.content_sha256) == (str(row.memory_id), row.content_sha256)
+
+
+async def test_the_worklist_lists_the_shadow_decisions_the_queue_serves(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the worklist's `discussion_decision` entries, read from the key page,
+    name a decision of the namespace's derived shadow that decision.review_queue then
+    drops from its rows."""
+    from server.memory.app import worklist as worklist_app
+    from server.memory.domain.worklist import Caller
+
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(worklist_app, "review_fleet_ready", ready)
+    monkeypatch.setattr(worklist_app, "utc_now", lambda: NOW)
+    mid = _shadow_decision(queue, monkeypatch, READ_SET)
+    total, _capped, entries = await worklist_app._discussion_decisions(
+        "o", NS, 10, Caller("writer", ANA)
+    )
+    assert (total, [e.ref for e in entries]) == (1, [mid])
+    assert _ids(await _list()) == [e.ref for e in entries]
+
+
+async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources_restate(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision whose row a labelled write stored in the derived shadow, while a privacy
+    removal has its remaining sources stating its version again: the re-derivation is kept
+    under the namespace's key. Fails when the `memory_key` view reads it under the shadow's
+    key, so the row offers confirm and reject that decision.review refuses as
+    `rederiving`."""
+    mid = _shadow_decision(queue, monkeypatch, READ_SET)
+    row = queue.heads[mid]
+    stored = (NS, row.agent, row.user_id, row.session_id, row.memory_key)
+
+    async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+        return {k: {"rec-1"} for k in keys if k == stored}
+
+    monkeypatch.setattr(decision_trust.decision_rederivations, "pending_of", pending_of)
+    queue.writer = True
+    (served,) = (await _list(memory_key=row.memory_key)).rows
+    assert served.review_actions == []
+    assert served.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])
