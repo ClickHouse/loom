@@ -2182,13 +2182,9 @@ async def commit_text(
             raise
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
     except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
-        metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-        await discussion_writes.record_turn_map(doc_row, turn_map)
-        await screening.after_stored(org, ns, {uri: (p.screened, head)})
+        await _after_text_row_in(p, doc_row, turn_map, head)
         raise
-    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-    await discussion_writes.record_turn_map(doc_row, turn_map)
-    await screening.after_stored(org, ns, {uri: (p.screened, head)})
+    await _after_text_row_in(p, doc_row, turn_map, head)
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
     anchors = await document_effects.after_publish(_stored_context(p, doc_row, seen))
@@ -2198,6 +2194,19 @@ async def commit_text(
         doc_id=str(doc_row["doc_id"]),
         chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
         anchors=anchors,
+    )
+
+
+async def _after_text_row_in(
+    p: PreparedText, doc_row: DocumentInsertRow, turn_map: TurnMap | None, head: DocumentRow | None
+) -> None:
+    """What follows a text write's stored row, published or not: its window counts, its
+    turn map at the revision it landed as, and its screening's after-store step."""
+    assert p.text is not None  # a write that stores a row has its text
+    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
+    await discussion_writes.record_turn_map(doc_row, turn_map)
+    await screening.after_stored(
+        p.body.org, p.body.namespace, {p.body.source_uri: (p.screened, head)}
     )
 
 
@@ -5591,18 +5600,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
             )
             for e in input.entries
         ]
-    outcomes: dict[str, _KnowledgeBulkEntryOutcome] = {}
-    plain: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
-    apart: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
-    for e, f in zip(input.entries, found, strict=True):
-        if isinstance(f, ValidationError):
-            outcomes[e.source_uri] = _refused_as_alone(e.source_uri, f)
-        else:
-            (apart if write_labels.carries_label(f) else plain).append((e, f))
-    past = write_labels.past_alone_max()
-    for e, _ in apart[write_labels.ALONE_MAX :]:
-        outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
-    apart = apart[: write_labels.ALONE_MAX]
+    outcomes, plain, apart = _split_bulk_entries(input.entries, found)
     if apart:  # once, before any write: the entries written alone run side by side
         await _target_holds(input.org, naming.target_of(input.namespace))
     batch = input.model_copy(update={"entries": [e for e, _ in plain]})
@@ -5649,6 +5647,30 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     )
     out.applied = write_labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     return out
+
+
+def _split_bulk_entries(
+    entries: Sequence[_KnowledgeBulkEntry], found: Sequence[LabelSet | ValidationError]
+) -> tuple[
+    dict[str, _KnowledgeBulkEntryOutcome],
+    list[tuple[_KnowledgeBulkEntry, LabelSet]],
+    list[tuple[_KnowledgeBulkEntry, LabelSet]],
+]:
+    """The refused entries' outcomes, the entries written with the batch, and the first
+    `labels.ALONE_MAX` entries whose label stores them alone; each one past those is
+    refused `labelled_entries_over_limit`."""
+    outcomes: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    plain: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
+    apart: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
+    for e, f in zip(entries, found, strict=True):
+        if isinstance(f, ValidationError):
+            outcomes[e.source_uri] = _refused_as_alone(e.source_uri, f)
+        else:
+            (apart if write_labels.carries_label(f) else plain).append((e, f))
+    past = write_labels.past_alone_max()
+    for e, _ in apart[write_labels.ALONE_MAX :]:
+        outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
+    return outcomes, plain, apart[: write_labels.ALONE_MAX]
 
 
 async def _write_batch(
