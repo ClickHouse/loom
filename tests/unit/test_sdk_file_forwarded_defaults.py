@@ -1137,8 +1137,9 @@ def test_a_keyword_field_cannot_also_select_the_delegate(
         )
     elif binding == "renamed":
         source = (
-            source.replace("verify=False", "verify=False, *, other")
-            .replace("verify=verify)", "verify=verify, other=order)")
+            source.replace("def ship_order(order,", "def ship_order(other,")
+            .replace("Parcel(order)", "Parcel(other)")
+            .replace("parcel.inspect(order,", "parcel.inspect(other,")
             .replace(f"limit=order.{field}", f"limit=other.{field}")
         )
     elif binding == "branch":
@@ -1225,6 +1226,49 @@ def test_a_constructor_can_receive_the_input_by_another_name() -> None:
     )
     _check_bindings(source, expected=_PAIR)
     _check_bindings(source, constructor_body="order.ready = False")
+
+
+@pytest.mark.parametrize("constructor", ["order", "copy"])
+@pytest.mark.parametrize(
+    "use",
+    [
+        "reset = copy.labels.clear()",
+        "result = consume(copy)",
+        "items = copy.labels\n    reset = items.clear()",
+        "if copy.active: raise RuntimeError",
+    ],
+)
+def test_a_second_binding_of_the_checked_input_cannot_feed_another_call_or_exit(
+    constructor: str, use: str
+) -> None:
+    source = (
+        _SOURCE.replace("verify=False", "verify=False, *, copy")
+        .replace("verify=verify)", "verify=verify, copy=order)")
+        .replace("Parcel(order)", f"Parcel({constructor})")
+        .replace("if verify:", use + "\n    if verify:")
+    )
+    _check_bindings(source + "\ndef consume(item): item.labels.clear()\n")
+
+
+@pytest.mark.parametrize(
+    "declaration,arguments,constructor,keyword,expected",
+    [
+        ("copy", "order", "order", "copy.limit", ()),
+        ("copy", "order", "copy", "order.limit", _PAIR),
+        ("copy", "order", "order", "order.limit", ()),
+        ("copy, extra", "order, order", "copy", "order.limit", ()),
+    ],
+)
+def test_only_the_constructor_can_receive_a_duplicate_positional_input(
+    declaration: str, arguments: str, constructor: str, keyword: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("def ship_order(order,", f"def ship_order(order, {declaration},")
+        .replace("return ship_order(order,", f"return ship_order(order, {arguments},")
+        .replace("Parcel(order)", f"Parcel({constructor})")
+        .replace("limit=order.limit", f"limit={keyword}")
+    )
+    _check_bindings(source, expected=expected)
 
 
 @pytest.mark.parametrize("argument", ["order.labels", "order=order.labels", "*[order.labels]"])

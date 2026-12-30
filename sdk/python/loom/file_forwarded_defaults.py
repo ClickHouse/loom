@@ -517,6 +517,20 @@ def _forwarded_values(
     return effective
 
 
+def _constructor_only_alias(
+    direct: _Function, passed: Mapping[str, ast.expr], obj: str, source: str, constructor: ast.Call
+) -> bool:
+    """A second parameter for the checked input may only supply the verified constructor."""
+    aliases = {key for key, value in passed.items() if key != obj and _name(value) == source}
+    if not aliases:
+        return True
+    if len(constructor.args) != 1 or aliases != {_name(constructor.args[0])}:
+        return False
+    return not any(
+        _name(node) in aliases and node is not constructor.args[0] for node in ast.walk(direct)
+    )
+
+
 def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _Arguments] | None:
     match wrapper.body[-1], direct.body[-2:]:
         case ast.Return(forward), [
@@ -580,7 +594,11 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             setup = _setup(
                 direct, inner, effective, flag, obj, members, receiver, expr, call.func.attr
             )
-            if setup is None:
+            if (
+                setup is None
+                or source
+                and not _constructor_only_alias(direct, passed, obj, source, expr)
+            ):
                 return None
             setup.trace()
             for key in setup.names & passed.keys():
