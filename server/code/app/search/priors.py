@@ -20,6 +20,7 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
+from server.code.domain.index.test_conventions import TS_TEST_VARIANT, in_type_test_dir
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -83,15 +84,65 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # test/example/fuzzer code is indexed on purpose (agents ask "how is X tested"), but for
 # a conceptual question the implementation should outrank its tests — demote, never
 # drop.
-_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
+_NOISE_DIR_RE = re.compile(
+    r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks|bench|__tests__|__mocks__)(?:/|$)"
+)
 
 
-_NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
+_NOISE_FILE_RE = re.compile(
+    r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx|py|go|rs|ts|js)$"
+    r"|\.(?:test|spec|servertest|clienttest|stories|bench)\.(?:ts|tsx|js|jsx|mjs|cjs)$"
+)
 
 
 def _noise_path(path: str) -> bool:
-    """A test, example, fuzzer or benchmark path: what the noise penalty demotes."""
-    return bool(_NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path))
+    """A test, example, fuzzer or benchmark path: what the noise penalty demotes.
+
+    TypeScript `*.test.ts`, `*.spec.ts`, `__tests__` and `bench/` match the
+    symbol lookup. CI workflows stay out of this penalty: a prompt pack asserts
+    a workflow path is not noise, and an auxiliary penalty covers them instead.
+    """
+    return bool(
+        _NOISE_DIR_RE.search(path)
+        or _NOISE_FILE_RE.search(path)
+        or TS_TEST_VARIANT.search(path)
+        or in_type_test_dir(path)
+    )
+
+
+# Lockfiles, CI workflows and documentation trees. Not `_noise_path`: a workflow
+# file is source to a prompt pack, and a docs extension is source until the
+# question is about the product. Demoted unless the query asks for them.
+_LOCKFILE_RE = re.compile(
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
+    r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
+)
+_CI_PATH_RE = re.compile(r"(?:^|/)(?:\.github/(?:workflows|actions)|ci)(?:/|$)")
+_DOCS_TREE_RE = re.compile(
+    r"(?:^|/)(?:docs|doc|documentation|website)(?:/|$)"
+    r"|(?:^|/)(?:packages|apps)/[^/]*(?:docs|documentation)[^/]*(?:/|$)"
+)
+# `to-json-schema.ts` style adapters are peripheral unless the question is about
+# a conversion. A public implementation of the verb in the question should win.
+_ADAPTER_FILE_RE = re.compile(r"(?:^|/)(?:to|from)-[^/]+\.(?:ts|tsx|js|jsx|mjs|cjs)$")
+_LOCK_PENALTY = 0.1
+_AUX_PENALTY = 0.25
+_ORIENT_AUX = 0.1
+_ADAPTER_PENALTY = 0.8
+_ENTRY_LIFT = 0.2
+_SYMBOL_LIFT = 0.35
+_LIFT_CAP = 1.35
+_LOCK_INTENT = frozenset({"lock", "lockfile", "yarn", "pnpm", "shrinkwrap"})
+_CONVERT_INTENT = frozenset(
+    {"convert", "conversion", "json", "stringify", "serialize", "serialise"}
+)
+_ORIENTATION_RE = re.compile(
+    r"\b(?:tour|overview|orientation)\b"
+    r"|\bwhere\b.{0,48}\b(?:start|starts|begins|entry)\b"
+    r"|\b(?:codebase|repository|repo|project)\b.{0,32}\b(?:start|starts|organized|structured|layout)\b"
+    r"|\bwalk me through\b",
+    re.I | re.S,
+)
 
 
 # 0.35 with tests/ and ci/ in the corpus: a grid on the C++ conceptual fixture (penalty
@@ -304,6 +355,49 @@ def asks_for_docs(query: str) -> bool:
     return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
+def is_orientation_query(query: str) -> bool:
+    """A question about where a repository starts or how it is laid out.
+
+    "Where does this codebase start?" and "Give me a tour of this codebase"
+    match. A question about how a function behaves, and a lookup of a symbol,
+    do not. Test and documentation intent stay on the penalties those intents
+    already skip.
+    """
+    if asks_for_tests(query) or asks_for_docs(query):
+        return False
+    return bool(_ORIENTATION_RE.search(query or ""))
+
+
+def _peripheral_factor(path: str, intent: frozenset[str], *, orient: bool) -> float:
+    """Lockfiles, CI, documentation trees and conversion adapters. 1 when the
+    query asks for that kind of file."""
+    docs = bool(intent & _DOC_INTENT_TOKENS)
+    tests = bool(intent & _TEST_INTENT_TOKENS)
+    if _LOCKFILE_RE.search(path):
+        return 1.0 if intent & _LOCK_INTENT else (_ORIENT_AUX if orient else _LOCK_PENALTY)
+    if _CI_PATH_RE.search(path) and not tests:
+        return _ORIENT_AUX if orient else _AUX_PENALTY
+    if _DOCS_TREE_RE.search(path) and not docs:
+        return _ORIENT_AUX if orient else _AUX_PENALTY
+    if _ADAPTER_FILE_RE.search(path) and not docs and not (intent & _CONVERT_INTENT):
+        return _ADAPTER_PENALTY
+    return 1.0
+
+
+def _public_lift(
+    path: str, symbol: str, keywords: frozenset[str], entry_paths: frozenset[str]
+) -> float:
+    """A modest lift for a public entry file and for a symbol the query names."""
+    lift = 1.0
+    if path in entry_paths:
+        lift += _ENTRY_LIFT
+    if symbol and keywords:
+        comps = {part.lstrip("_~").lower() for part in symbol.split("::") if part}
+        if comps & keywords:
+            lift += _SYMBOL_LIFT
+    return min(lift, _LIFT_CAP)
+
+
 def _apply_fusion_signals(
     ranked: list[CodeUnit],
     query: str,
@@ -312,6 +406,7 @@ def _apply_fusion_signals(
     catalogue_penalty: float = 1.0,
     prose_penalty: float = 1.0,
     generated_penalty: float = 1.0,
+    entry_paths: frozenset[str] = frozenset(),
 ) -> list[CodeUnit]:
     """Path-noise penalty, stem affinity, embedded-identifier boost, file coherence —
     and, when `prior_cap` > 0, the fan-in prior: x(1 + cap * log1p(fan_in) / log1p(max
@@ -328,6 +423,7 @@ def _apply_fusion_signals(
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
+    orient = is_orientation_query(query)
     max_fan_in = max((u.fan_in for u in ranked), default=0) if prior_cap > 0 else 0
     path_parts: dict[str, frozenset[str]] = {}
     scored: list[tuple[CodeUnit, float]] = []
@@ -335,7 +431,11 @@ def _apply_fusion_signals(
         s = u.score
         noisy = _noise_path(u.path)
         if not test_intent and noisy:
-            s *= _NOISE_PENALTY
+            s *= _ORIENT_AUX if orient else _NOISE_PENALTY
+        if not test_intent:
+            s *= _peripheral_factor(u.path, intent, orient=orient)
+            if not (intent & _DOC_INTENT_TOKENS):
+                s *= _public_lift(u.path, u.symbol, keywords, entry_paths)
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
