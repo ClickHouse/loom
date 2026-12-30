@@ -538,6 +538,50 @@ def test_a_mirrored_assignment_under_bounded_terms_refuses_mining_before_any_wri
     assert registry.rows["notes"] == held and kept["written"] == []
 
 
+@pytest.mark.parametrize(
+    ("made", "sent", "reads"),
+    [
+        pytest.param({"access": "mirrored"}, {"mine_decisions": True}, 2, id="on, mirrored"),
+        pytest.param({}, {"mine_decisions": True}, 1, id="on, held on by a default"),
+        pytest.param(None, {"access": "mirrored", "mine_decisions": True}, 1, id="on, made here"),
+        pytest.param({"mine_decisions": False}, {"mine_decisions": True}, 0, id="on, held off"),
+        pytest.param({"access": "mirrored"}, {"mine_decisions": False}, 0, id="off, mirrored"),
+        pytest.param({"access": "mirrored"}, {}, 0, id="none sent, mirrored"),
+    ],
+)
+def test_the_window_a_switch_is_judged_under_is_read_only_where_it_decides(
+    registry: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    made: dict[str, Any] | None,
+    sent: dict[str, Any],
+    reads: int,
+) -> None:
+    """Fails when an assignment, or its preview, reads the window its source's copies are
+    kept under as stored (`source_windows.windows`, which reads the sync states first) more
+    often than its switch is judged by it: twice for a switch on sent to a source that is
+    mirrored after the call, for the refusal before any write and for the merge; once for
+    one a namespace source holds on by a default, and for one sent with the call that makes
+    a mirrored source; never for another switch or for none. `made` is the assignment that
+    made the source (None for none), of a listed origin, so it holds its switch on by that
+    default unless it sent one."""
+    _assigned_controls(monkeypatch, registry)
+    monkeypatch.setattr(settings, SETTING, "document")
+    if made is not None:
+        assert _assign(**made).created is True
+    read = registry.read_states_across
+    seen: list[list[Any]] = []
+
+    async def counted(sources: dict[Any, str], **kw: Any) -> dict[Any, Any]:
+        seen.append(sorted(sources))
+        return await read(sources, **kw)
+
+    monkeypatch.setattr(registry, "read_states_across", counted)
+    _preview(**sent)
+    assert len(seen) == reads
+    _assign(**sent)
+    assert len(seen) == 2 * reads
+
+
 def test_a_first_assignment_of_a_listed_origin_mines(
     registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
