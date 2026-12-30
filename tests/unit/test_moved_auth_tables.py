@@ -423,6 +423,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_sso_links.export_rows"
         ),
+        # An org's contacts for a rename, which a Postgres source is refused.
+        "server/cli/consolidate_people.py:_contacts": "ch_only",
         "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
         # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
         # read pg_grants.VERIFIED_EMAIL.
