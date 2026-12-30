@@ -134,8 +134,9 @@ the caller reads them (`precision_reviewed`): a review of a decision the namespa
 counts while the caller's label admits its row, and one of a decision its mirror stores
 only while the lists that admit the decision admit the caller, so an admin those lists
 refuse reads the count as with no review, as an admin whose label leaves a decision out
-does. A review left unread because a copy's access could not be checked now is counted
-in `caller_unchecked`. A check of the lists that cannot read them answers 503 rather than
+does. A decision whose review in the mirror was left unread because a copy's access
+could not be checked now, and on which no review read stands, is counted in
+`caller_unchecked`. A check of the lists that cannot read them answers 503 rather than
 count, and a draw, which reads its answer's progress before it stores the task, answers
 503 `mirror_unread` then and stores nothing.
 Progress also reads the documents drawn, the linked documents joined to sets,
@@ -427,9 +428,9 @@ lists admit; and a labelling item not marked drifted whose gold holds a decision
 counts, whether or not its document is still live. An item left out for its own copy has
 no name in its text read, so its labels settle as they would were every name they compare
 the same person's: two labels that mark its owner at different spans count it. A `get`
-counts in `caller_unchecked` the precision items whose review its progress left out, and
-a read after the source syncs again counts them all. No reply names a per-item item's
-address.
+counts in `caller_unchecked` the precision items whose review in the mirror its progress
+left out and on which no review it read stands, as one the namespace holds may; a read
+after the source syncs again counts them all. No reply names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
@@ -520,7 +521,9 @@ it needs.
 - **Draw and close.** An admin of the namespace draws a task with **Draw a sample** in
   either place. The dialog starts at the defaults above, every source a draw takes and
   no seed, and after the draw shows the rule's sentence. Both places show each origin's
-  progress and **Close task**, which asks first.
+  progress and **Close task**, which asks first. Progress that left reviews unread
+  because a copy's access could not be checked now says how many, to read the task again
+  after the source syncs.
 - **Review sampled decisions.** In Sample mode a writer takes sampled decisions with
   **Take 5 decisions**. A meeting or chat decision opens the tab's own decision row with
   its review actions; a decision the queue does not list (an email, issue or document
@@ -561,10 +564,12 @@ it needs.
   prints on it. The stored latest report shows with when it was computed. A report that
   added items and decisions not every admin reads, the per-item ones the admin's access
   list admits and those that carry a label the admin's label admits, says how many, and
-  that the stored report leaves them out. For the namespace's admins, the
-  **Decision quality** card under **This namespace's memory** on the Health page shows
-  the stored report's decision precision and recall per origin, which count no per-item
-  item or decision and none that carries a label, and never computes one.
+  that the stored report leaves them out, and one that left items out because a copy's
+  access could not be checked now says how many, to run the report again after the
+  source syncs. For the namespace's admins, the **Decision quality** card under
+  **This namespace's memory** on the Health page shows the stored report's decision
+  precision and recall per origin, which count no per-item item or decision and none
+  that carries a label, and never computes one.
 
 A writer reaches Decision labelling from **Decision labelling** in a shared collection's
 menu on the Documents page, and from Sample mode's **Label documents**. Decision

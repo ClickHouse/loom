@@ -57,8 +57,9 @@ list of the copy it was first said in), as private work (`caller_reviews`). So
 `precision_reviewed`, like the figures, counts a review of a decision the mirror stores,
 one drawn from a per-item item or one a narrowing moved there from the namespace, only
 for such a caller, and a caller its lists refuse reads what it would with no review. A
-decision whose review a copy left unread, its access not checkable now, is counted in
-`caller_unchecked`, a get's included.
+decision whose review in the mirror a copy left unread, its access not checkable now, is
+counted in a report's `caller_unchecked`, and in a get's while no review it read stands on
+it.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -825,7 +826,7 @@ async def get(
     `include_items`, a page of the items the caller's own read admits; from `read` when
     one is given, else from one `_read`. `caller_unchecked` counts the sampled decisions
     whose review in the mirror the progress left out because a copy's access could not be
-    checked now."""
+    checked now, and on which no review it read stands (`caller_reviews`)."""
     rule = rule_from_json(row["body"])
     task_id = str(row["task_id"])
     if read is None:
@@ -1164,7 +1165,7 @@ async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, A
         {ds.item_address(r) for r in items if r["per_item"] and r["item_namespace"] == mirror}
     )
     if not asked and all(r["per_item"] for r in precision):
-        return _Adding(mirror)
+        return _Adding(mirror=mirror)
     plan = await decision_mirror.counting_plan(org, namespace)
     copies = (
         await decision_mirror.counted_copies(plan, namespace, asked)
@@ -1184,12 +1185,12 @@ async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, A
         else decision_mirror.CountedRecords()
     )
     return _Adding(
-        mirror,
-        plan,
-        copies.admitted,
-        frozenset(r.memory_key for r in held.admitted),
-        copies.unchecked,
-        held.unchecked,
+        mirror=mirror,
+        plan=plan,
+        admitted=copies.admitted,
+        decisions=frozenset(r.memory_key for r in held.admitted),
+        unchecked=copies.unchecked,
+        unchecked_decisions=held.unchecked,
     )
 
 
@@ -1204,7 +1205,8 @@ class Reviews:
     mirror: str = ""
     read: Mapping[tuple[str, str], decision_sample.Review] = field(default_factory=dict)
     # The decisions whose review in the mirror was not read because a copy's access could
-    # not be checked now (`_Adding.unconfirmed`); each reads as with no review there.
+    # not be checked now (`_Adding.unconfirmed`), and on which no review read stands: each
+    # reads as with no review.
     unchecked: int = 0
 
     def of(self, row: Mapping[str, Any], *, stored: bool = False) -> decision_sample.Review:
@@ -1261,11 +1263,13 @@ async def caller_reviews(
     live mirror stores, a per-item one or one of the namespace's own items a narrowing
     moved there, has its review read only while the list of the item it governs from
     admits the caller now, and, for a per-item item, the copy it was first said in too.
-    Those a copy left unchecked are counted in `Reviews.unchecked`. Raises
-    BackendUnavailableError when those lists could not be read."""
+    Those a copy left unchecked that no review read stands on, as one held in the
+    namespace may, are counted in `Reviews.unchecked`. Raises BackendUnavailableError when
+    those lists could not be read."""
     adding = await _caller_items(org, namespace, precision)
     reviews = await read_reviews(org, namespace, precision, adding.mirror, adding.reads_in_mirror)
-    return replace(reviews, unchecked=sum(adding.unconfirmed(r) for r in precision))
+    unread = sum(adding.unconfirmed(r) and reviews.of(r).outcome == "pending" for r in precision)
+    return replace(reviews, unchecked=unread)
 
 
 async def listed_reviews(
@@ -1458,8 +1462,9 @@ class _Scored:
     # The items the half leaves out because a copy could not be checked now whose gold
     # holds a decision recall counts, or, for one left out by its own copy, whose names are
     # not read, would hold one were every name its labels compare one person's. The copy
-    # is their own (`_Adding.unchecked`), or the one a per-item decision that quotes them
-    # governs from (`PerItemOn.unchecked_on`). None in the stored half.
+    # is their own (`_Adding.unchecked`), for an item not marked drifted, or the one a
+    # per-item decision that quotes them governs from (`PerItemOn.unchecked_on`). None in
+    # the stored half.
     unchecked: int = 0
 
 

@@ -1974,9 +1974,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   counted nor refused: the answer leaves out the per-item items drawn from it, the
   sampled decisions governed from it and the items quoted by a per-item decision
   governed from it, whose gold reads neither as found nor as missed, and counts in
-  `caller_unchecked` those a figure might count; a get counts there the reviews its
-  progress left unread for that reason. No progress count tells whether a per-item
-  item's document was removed: `left` counts the namespace's own items alone
+  `caller_unchecked` those a figure might count; a get counts there the decisions whose
+  review its progress left unread for that reason and on which no review it read stands.
+  No progress count tells whether a per-item item's document was removed: `left` counts
+  the namespace's own items alone
   ([decision strata](../features/memory/decision-strata.md#per-item-items)).
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the

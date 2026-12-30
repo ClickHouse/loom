@@ -33,6 +33,7 @@ import {
   strataGap,
   strataStale,
   taskMoved,
+  UncheckedNote,
   useStrata,
   wholeIn,
 } from "./DecisionSample";
@@ -62,15 +63,15 @@ function bySet(items: LabelItem[]): LabelItem[][] {
   return [...sets.values()];
 }
 
-/** The stored report, as `get` served it or `report` computed it, with when; "No report
- *  yet." before the first. A computed report that counts items and decisions the admin's
- *  access admits and not every admin reads (per-item ones, and those that carry a label)
- *  says so: the stored one, which others read, leaves them out. So does an answer that
- *  left items out because a copy's access could not be checked now. */
-function StoredReport({ sample }: { sample: DecisionSample }) {
+/** The stored report, as `get` served it or `report` computed it (`computed`), with when;
+ *  "No report yet." before the first. A computed report that counts items and decisions
+ *  the admin's access admits and not every admin reads (per-item ones, and those that
+ *  carry a label) says so: the stored one, which others read, leaves them out. So does a
+ *  computed report that left items out because a copy's access could not be checked now;
+ *  a `get` answer's count of those is the progress's (`SampleProgress`). */
+function StoredReport({ sample, computed }: { sample: DecisionSample; computed: boolean }) {
   if (!sample.reported_at) return <p className="m-0 text-sm text-text-muted">No report yet.</p>;
   const added = sample.caller_counted;
-  const unchecked = sample.caller_unchecked;
   return (
     <div className="space-y-3">
       <p className="m-0 text-sm text-text-muted">
@@ -81,11 +82,7 @@ function StoredReport({ sample }: { sample: DecisionSample }) {
           {`These figures also count ${added.toLocaleString()} ${added === 1 ? "item or decision" : "items and decisions"} your access admits that not every admin reads. The stored report, which other admins and the alert read, leaves them out.`}
         </p>
       )}
-      {unchecked > 0 && (
-        <p className="m-0 text-sm text-text-muted">
-          {`${unchecked.toLocaleString()} ${unchecked === 1 ? "item is" : "items are"} left out because an access check could not be made now. Run the report again after the source syncs.`}
-        </p>
-      )}
+      {computed && <UncheckedNote count={sample.caller_unchecked} again="Run the report again" />}
       <DecisionStrataReport sample={sample} />
     </div>
   );
@@ -251,7 +248,8 @@ export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: Collec
   const [reporting, setReporting] = useState(false);
   const gap = strataGap(strata, LABELLING_ABSENT, "the decision sample", reload);
   const { labels, adminShut } = strata;
-  const sample = reported && reported.over === strata.sample ? reported.sample : strata.sample;
+  const computed = reported && reported.over === strata.sample ? reported.sample : null;
+  const sample = computed ?? strata.sample;
   const admin = adminShut === null && sample !== null;
   const open = admin ? sample.state === "open" : labels?.task_state === "open";
 
@@ -291,7 +289,7 @@ export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: Collec
               ) : (
                 <>
                   {sample.state === "open" ? (
-                    <SampleProgress sample={sample} />
+                    <SampleProgress sample={sample} reported={computed !== null} />
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="m-0 text-sm text-text-muted">{SAMPLE_CLOSED}</p>
@@ -299,7 +297,7 @@ export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: Collec
                     </div>
                   )}
                   <SectionHeading label="Report" level={2} />
-                  <StoredReport sample={sample} />
+                  <StoredReport sample={sample} computed={computed !== null} />
                   {sample.state === "open" && (
                     <div className="flex flex-wrap gap-2">
                       {reportButton(null)}

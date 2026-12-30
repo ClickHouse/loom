@@ -202,36 +202,52 @@ export function DrawButton({ shut, onDraw }: { shut: string | null; onDraw: () =
   );
 }
 
-/** Each drawn origin's progress, in the order the origins are listed. */
-export function SampleProgress({ sample }: { sample: DecisionSample }) {
+/** How many items an answer left out because a copy's access could not be checked now
+ *  (`caller_unchecked`), and `again`, what to do once the source syncs; nothing for none. */
+export function UncheckedNote({ count, again }: { count: number; again: string }) {
+  if (count <= 0) return null;
   return (
-    <Table
-      aria-label="Progress by origin"
-      size="sm"
-      headers={[
-        { label: "Origin" },
-        { label: "Decisions drawn" },
-        { label: "Decisions reviewed" },
-        { label: "Documents drawn" },
-        { label: "Labelled twice" },
-        { label: "Adjudicated" },
-      ]}
-      rows={inOriginOrder(Object.keys(sample.origins)).map((origin) => {
-        const p = sample.origins[origin];
-        const n = (v: number) => ({ label: <span className="tabular">{fmtInt(v)}</span> });
-        return {
-          id: origin,
-          items: [
-            { label: originName(origin) },
-            n(p.precision_drawn),
-            n(p.precision_reviewed),
-            n(p.documents_drawn + p.linked_drawn),
-            n(p.labelled_twice),
-            n(p.adjudicated),
-          ],
-        };
-      })}
-    />
+    <p className="m-0 text-sm text-text-muted">
+      {`${count.toLocaleString()} ${count === 1 ? "item is" : "items are"} left out because an access check could not be made now. ${again} after the source syncs.`}
+    </p>
+  );
+}
+
+/** Each drawn origin's progress, in the order the origins are listed, and how many reviews
+ *  a `get` answer's progress left unread because a copy's access could not be checked now.
+ *  `reported`: `sample` is a report's answer, whose report section says so instead. */
+export function SampleProgress({ sample, reported = false }: { sample: DecisionSample; reported?: boolean }) {
+  return (
+    <>
+      <Table
+        aria-label="Progress by origin"
+        size="sm"
+        headers={[
+          { label: "Origin" },
+          { label: "Decisions drawn" },
+          { label: "Decisions reviewed" },
+          { label: "Documents drawn" },
+          { label: "Labelled twice" },
+          { label: "Adjudicated" },
+        ]}
+        rows={inOriginOrder(Object.keys(sample.origins)).map((origin) => {
+          const p = sample.origins[origin];
+          const n = (v: number) => ({ label: <span className="tabular">{fmtInt(v)}</span> });
+          return {
+            id: origin,
+            items: [
+              { label: originName(origin) },
+              n(p.precision_drawn),
+              n(p.precision_reviewed),
+              n(p.documents_drawn + p.linked_drawn),
+              n(p.labelled_twice),
+              n(p.adjudicated),
+            ],
+          };
+        })}
+      />
+      {!reported && <UncheckedNote count={sample.caller_unchecked} again="Read the task again" />}
+    </>
   );
 }
 

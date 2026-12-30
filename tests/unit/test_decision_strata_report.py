@@ -1782,7 +1782,8 @@ async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked
     stores it, reviewed or not, or counts one no check left out; or when the review the
     mirror stores of such a decision is read, or counts in `precision_reviewed`, as if the
     lists had admitted the caller. A get counts those whose review its progress left out,
-    so a count it did not take does not read as a refusal."""
+    so a count it did not take does not read as a refusal, but not one whose decision the
+    namespace holds with a review its progress counts."""
     world.mirror = MIRROR
     pending, reviewed = (
         _precision(n, "document", "mirrored", per_item=1, item_namespace=MIRROR,
@@ -1795,6 +1796,8 @@ async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked
     moved, plain = _precision(3, "meeting", "calls"), _precision(4, "meeting", "calls")
     world.governs[moved["memory_key"]] = "doc://g3#src"
     world.add(pending, reviewed, moved, plain)
+    # The namespace holds the reviewed item's decision, moved there from the mirror: its
+    # review is read for every caller, whatever its copy's check.
     world.reviews[(NS, reviewed["memory_id"])] = Review("correct")
     world.reviews[(MIRROR, moved["memory_id"])] = Review("correct")
     world.copies = {(MIRROR, f"doc://{n}#src") for n in ("p1", "p2", "g3")}
@@ -1805,7 +1808,9 @@ async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked
     assert out.caller_counted == 0
     assert out.origins["meeting"].precision_reviewed == 0
     got = await app.handle_decision_sample(_input("get", task_id=TASK))
-    assert (got.caller_unchecked, got.origins) == (3, out.origins)
+    # The pending item and the one the mirror stores; the reviewed one counts as reviewed.
+    assert (got.caller_unchecked, got.origins) == (2, out.origins)
+    assert got.origins["document"].precision_reviewed == 1
     assert got.figures == out.figures
     assert _mirror_reads(world) == []
 
