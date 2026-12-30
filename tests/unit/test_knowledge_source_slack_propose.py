@@ -14,13 +14,14 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.hashing import sha256_text
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import source_sync_slack, source_unread
+from server.knowledge.app import slack_sources, source_sync_slack, source_unread
 from server.knowledge.app import sources as app
 from server.knowledge.app.slack_sources import ADD_THE_APP, READ_AT_NEXT_SYNC, WAITS_FOR_A_PLACE
 from server.knowledge.domain import slack as slack_domain
@@ -678,6 +679,45 @@ def test_the_update_audit_row_names_the_proposed_channels_by_id(
     subject = app.source_update_audit_subject(body, out.model_dump())
     assert subject["confirmed_channels"] == subject["proposed_channels"] == [ENG_API]
     assert "eng-api" not in json.dumps(subject)
+
+
+def test_a_confirmation_narrowed_to_an_audience_names_the_channels_its_view_shows(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source of a follow item and a propose item, a waiting channel and an offer
+    confirmed in one call narrowed to an audience: both confirmations are stored,
+    `confirmed` names the waiting channel, which that view shows, `proposed_channels`
+    names none, and the audit row names the channels the answer names. The admin who
+    confirms an offer for itself is answered it in both fields."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    monkeypatch.setattr(slack_sources, "utc_now", lambda: world.now[0])
+    ops_api = "C0000OPS1"
+    world.slack.channel(ops_api, "ops-api")
+    follow = FOLLOW | {"include": ["ops-*"], "exclude": []}
+    _turn(world, _proposing(world, items=[follow, PROPOSE]), monkeypatch)
+    assert _states(world) == {ops_api: "pending_notice", ENG_API: "proposed", ENG_WEB: "proposed"}
+    body = _update(confirm_channels=[ops_api, ENG_API], members_notified=True)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def narrowed() -> tuple[Any, dict[str, Any]]:
+        """The answer and the audit row's subject."""
+        with reach.bound(audience):
+            out = await app.handle_knowledge_source_update(body)
+            return out, app.source_update_audit_subject(body, out.model_dump())
+
+    out, subject = asyncio.run(narrowed())
+    assert set(_detail(world)["follow_confirmed"]) == {ops_api, ENG_API}
+    assert (out.confirmed, out.proposed_channels) == ([ops_api], [])
+    assert [c.id for c in out.channels] == [ops_api]
+    assert subject["confirmed_channels"] == [ops_api] and "proposed_channels" not in subject
+    assert (subject["members_notified"], subject["notice_sha256"]) == (True, sha256_text(_notice()))
+    out = _confirm(world, monkeypatch, ENG_WEB)
+    assert (out.confirmed, out.proposed_channels) == ([ENG_WEB], [ENG_WEB])
 
 
 # ---- list, inspect and the work list ----------------------------------------------------
