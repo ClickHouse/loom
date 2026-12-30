@@ -10438,6 +10438,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
     "loom_conflicts_list": "conflicts.list",
+    "loom_conflicts_propose_revision": "conflicts.propose_revision",
     "loom_conflicts_resolve": "conflicts.resolve",
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",
@@ -18128,6 +18129,7 @@ class ConflictCandidateMemory(TypedDict, total=False):
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ConflictRevisionSuggestion(TypedDict, total=False):

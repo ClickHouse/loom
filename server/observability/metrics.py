@@ -3968,6 +3968,7 @@ def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> 
         pass
 
 
+@public_only
 def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
     """Count the mark parts one write wave opened and closed (`how`: a close reason, a
     closed set)."""
