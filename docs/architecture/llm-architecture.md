@@ -913,13 +913,19 @@ delete it by key. A `memory.ask` publishes one list of keys when its window is s
 lists it: the keys of each row of the window and of each ranked row the window leaves out.
 An ask starts with an empty list, and a model call of the ask that prints memory rows while
 the list is empty runs outside the cache. A hit is listed under its own key and under the
-keys of the memories it quotes, as its leg read them: a chunk's parent memory
+keys of the memories it quotes or names, as its leg read them: a chunk's parent memory
 (`parent_memory_key`), the memories a session digest compressed, the memory a current-state
-observation repeats and the memories whose derived facts a derived aggregate lists
-(`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
-and lists the object, amount and date of up to eight of them; a sum also prints the unit of
-the first fact that carries one, and names that fact's memory. The count, the total and a
-span's two dates are computed over every matching fact and add no key. The parent of a
+observation repeats, the memories whose derived facts a derived aggregate lists and the
+memories the note on code that moved, changed or went names (`derived_from`). A derived
+aggregate is a count, a sum or a date span over derived facts, and lists the object, amount
+and date of up to eight of them; a sum also prints the unit of the first fact that carries
+one, and names that fact's memory. The count, the total and a span's two dates are computed
+over every matching fact and add no key. The note on code that moved, changed or went
+(`code:staleness`,
+[memories linked to code](../concepts/memory.md#memories-linked-to-code)) is written from
+the code links of the memories among the first eight rows of the pool, before the window is
+cut. It prints up to eight lines, each naming a memory by its key, and carries the keys of
+those lines, so the row lists them whichever rows the window then keeps. The parent of a
 chunk of a long value is the memory it was cut from. The parent of a session passage is the
 first memory its extraction served; the other memories that extraction served are linked in
 `loom.memory_chunk_sources`, from which the chunk search reads no memory key, and no delete
@@ -955,9 +961,9 @@ is keyed by that memory. A precedent, an answer stored to serve a later ask
 `loom.memory_ask_precedents`), lists each hit of its window under the hit's own key alone,
 since the read that serves a precedent compares that list with the fresh window. So an
 answer is stored as no precedent when its window holds an entity summary, or a hit that
-quotes a memory under another key (a chunk with a parent memory, a digest of memories it
-names, an observation, a derived aggregate) while no hit of the window has that memory's
-key.
+quotes or names a memory under another key (a chunk with a parent memory, a digest of
+memories it names, an observation, a derived aggregate, the note on code that moved,
+changed or went) while no hit of the window has that memory's key.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

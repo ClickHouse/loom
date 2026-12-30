@@ -797,7 +797,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.access.explain`](operations/knowledge.md#knowledgeaccessexplain) | Say why a person can or cannot read one item of the namespace, as reason codes. | admin | idempotent, no replay | no |  |
 | [`knowledge.add`](operations/knowledge.md#knowledgeadd) | WHAT: Ingest a document into the knowledge base for later retrieval via loom_search. | writer | idempotent | yes |  |
 | [`knowledge.bulk_add`](operations/knowledge.md#knowledgebulk_add) | Batched ingestion: many documents in one CH round-trip. | writer | idempotent | yes |  |
-| [`knowledge.bulk_delete`](operations/knowledge.md#knowledgebulk_delete) | Soft-delete multiple documents by source_uri, in one commit. | writer | idempotent | no | yes |
+| [`knowledge.bulk_delete`](operations/knowledge.md#knowledgebulk_delete) | Soft-delete multiple documents by source_uri, one commit per namespace they are stored in. | writer | idempotent | no | yes |
 | [`knowledge.catalog`](operations/knowledge.md#knowledgecatalog) | Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is, then the repository and pushed document sets. | viewer | read | yes |  |
 | [`knowledge.citations.check`](operations/knowledge.md#knowledgecitationscheck) | Check, without a model, each quote against its cited revision, or every citation of a draft. | viewer | read | no |  |
 | [`knowledge.composite.approve`](operations/knowledge.md#knowledgecompositeapprove) | Approve a pending composite read by its digest: it serves to every reader of the namespace and its catalogue card is published. | admin | idempotent | hidden | yes |

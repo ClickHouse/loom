@@ -2470,6 +2470,7 @@ ClickHouse-only and Loom Lite have no content shard and keep their own counts an
 | `documents`                 | running count | each writer batch, corrected by [the daily recount](#the-daily-recount) |
 | `written_bytes`             | per hour      | each writer batch: the text bytes of its new versions                   |
 | `stored_bytes`              | level         | the metering worker, once an hour: its bytes in every table             |
+| `chunks`                    | level         | the metering worker, with `stored_bytes`: its `segments` rows           |
 | `search_cpu_us`             | per hour      | the metering worker, from the search service's query log                |
 | `unembedded_chunks:<model>` | running count | writer batches and the drain ([unembedded chunks](#unembedded-chunks))  |
 | `embedding_tokens:<model>`  | per hour      | the drain ([fair shares and budgets](#fair-shares-and-budgets))         |
@@ -2512,6 +2513,16 @@ starts after the first shard the pass ran out of time on and reads only the tabl
 hour the process has not read yet: a shard whose reads take longer than a pass leaves the
 others theirs and is metered over several passes, and its search hours wait rather than
 split evenly. Either measure is metered whatever the other does.
+
+With each hour's stored bytes the worker writes each namespace's chunks, its `segments`
+rows, which the operator's status sums by org
+([dedicated shards](content-directory.md#dedicated-shards)). Once they are in, it records
+the shard's totals on its `loom.content_shards` row, which placement reads
+([placement at creation](content-directory.md#placement-at-creation)): the bytes on disk of
+every table's rows, those of namespaces it does not meter and its own included, the text
+bytes the namespaces wrote in the hour before, and the CPU of the newest hour of the search
+service's statements it metered, summed over the namespaces. A record that fails leaves the
+last hour's totals until the next hour's.
 
 Each hour's rows of a measure go out in one insert with the worker's own marker row of that
 hour (`org_id` and `ns_id` 0, metric `metered:<measure>`), under a token of the shard,

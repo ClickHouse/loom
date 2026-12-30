@@ -369,9 +369,14 @@ async def copies(
     # name; the condition of the rows served is the request's label scope of the
     # namespace, which admits rows of no other name.
     every = label_scope.namespaces_sql(
-        label_scope.every_row(namespace, naming.shadow_of(namespace)), params, prefix="every"
+        label_scope.every_row(namespace, naming.shadow_of(namespace)),
+        params,
+        prefix="every",
+        table="loom.memory",
     )
-    own = label_scope.namespaces_sql(label_scope.every_row(namespace), params, prefix="own")
+    own = label_scope.namespaces_sql(
+        label_scope.every_row(namespace), params, prefix="own", table="loom.memory"
+    )
     served = label_scope.namespaces_sql(
         await label_scope.scope(org, [namespace]), params, table="loom.memory"
     )

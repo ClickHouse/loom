@@ -1193,8 +1193,10 @@ class _MemorySearchHit(
     # (source="summary") the memory keys it compressed, for a current-state observation
     # (source="observation") the key of the memory row it repeats, as stored, and for a
     # derived aggregate (source="derived") the keys of the memories whose derived facts
-    # its excerpt lists or reads a sum's unit from. Empty for every other row. A cached
-    # model response of memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
+    # its excerpt lists or reads a sum's unit from. Empty for every other served row. The
+    # note of memory.ask on the pool's memories whose code moved, a hit no response
+    # serves, carries the keys of the memories its lines name. A cached model response of
+    # memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
     derived_from: list[str] = Field(default_factory=list)
     # Score breakdown of the ranking signals and, after a reranker, its moves (rerank_*).
     score_components: dict[str, float] = Field(default_factory=dict)
