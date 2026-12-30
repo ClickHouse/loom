@@ -997,10 +997,11 @@ through `curator._read_rows`, and the probe through its own read of `loom.memory
 `FINAL` (`curator._USAGE_LABELLED_SQL`). `curator.used_since` and `curator.served_days_of`
 read a pin's labels and a candidate's days under the name `curator.pinned_rows` or
 `curator.unpinned_ids` returned for it, each with no version an open publication request
-lets in and with the request's own rows of a set it reads on those alone: a kept version's
-credit or served day, or a hidden row's, neither lists an id, counts toward the read's bound
-nor decides whether the namespace labels usage. A kept version's harm reports count for its
-own person, who reads it, summed with the shared row's on the id.
+lets in and with the request's own rows of a set it reads on those alone: the credit or
+served day of a row the request's labels hide, such as another person's kept version,
+neither lists an id, counts toward the read's bound nor decides whether the namespace labels
+usage. A kept version's harm reports count for its own person, who reads it, summed with the
+shared row's on the id.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
