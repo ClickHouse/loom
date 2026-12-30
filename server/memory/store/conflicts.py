@@ -63,10 +63,10 @@ async def list_conflicted(
     key, or erased, between the two statements); a stored empty value is `''`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "status = 'conflicted'",
         "tombstoned_at IS NULL",
     ]
@@ -121,7 +121,7 @@ async def list_conflicted(
             SELECT memory_id, version, value
             FROM loom.memory
             WHERE org = {{org:String}}
-              AND {label_scope.key_sql(label, fetch)}
+              AND {label_scope.key_sql(label, fetch, table="loom.memory")}
               AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
             LIMIT 1 BY memory_id, version
             """,
@@ -156,15 +156,16 @@ async def ids_in_scope(
     params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
     sql = label_scope.fill(
         f"""
-        SELECT toString(memory_id) AS mid/*newest_label*/
+        SELECT toString(memory_id) AS mid/*newest_label*//*newest_writer*/
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
         GROUP BY namespace, memory_id
         HAVING /*label*/
         """,
-        label,
+        label_scope.without_requested(label),
         params,
+        table="loom.memory",
     )
     return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
@@ -258,10 +259,13 @@ async def count_conflict_backlog(
     params: dict[str, Any] = {"org": org}
     if label is None:
         label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
     conflicted = f"""
                 FROM loom.memory FINAL
-                WHERE org = {{org:String}} AND {label_scope.namespaces_sql(label, params)}
+                WHERE org = {{org:String}} AND {names}
                   AND status = 'conflicted' AND tombstoned_at IS NULL
                   {scope_filters}"""
     rows = await ch.query_all(
@@ -297,7 +301,7 @@ async def count_conflict_backlog(
                        argMax(tuple(conflict_checked_at), version).1 AS conflict_checked_at,
                        1 AS matched
                 FROM loom.memory_embeddings FINAL
-                WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+                WHERE org = {{org:String}} AND {key}
                   AND scope = 'private' AND status IN ('active', 'conflicted')
                   AND tombstoned_at IS NULL
                   AND (agent, user_id, session_id, memory_key) IN (
