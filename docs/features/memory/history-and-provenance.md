@@ -422,9 +422,11 @@ world time ([typed records and definitions](past-time-reads.md#typed-records-and
 
 `memory.changes` lists the keys of a namespace whose version at `until` differs from its
 version at `since`. A key's version at a time is the one that stands then: its newest
-version, or, where a person's kept version and the shared one lie under the key, the
-newest of the one whose newest version is served, as a read by key with no time field
-serves it ([kept versions](../../architecture/labels.md#kept-versions-and-sharing)).
+version, or, where the key has versions under both the namespace and its derived shadow
+(a person's kept version beside the shared one, or a key a labelled write moved to the
+other name), the newest of one name: the name whose newest version you may read and,
+between two such, the one whose newest version is served, as a read by key with no time
+field serves it ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)).
 Both are record times: `since` is exclusive, `until` is inclusive and is the time of
 the read when it is not sent. `agent`, `user_id` and
 `session_id` keep the list to one agent, user or session; without them, or with `*`,
@@ -436,9 +438,10 @@ Each entry names the key and its identity, the `kind` of the change, the version
 before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
 `versions_in_window`. `changed_at` is when the change took effect: the time a judged
-retirement names; for an after version older than the one before, which stands once the
-newer one under the other name was deleted, the time of that delete; else the time the
-after version was recorded. The `actor` is who wrote the value the after version holds: for a
+retirement names; for an after version older than the one before, under the other name,
+the time of the newest version you may read of the before version's name at `until`,
+which ended its stand (a delete, or a version stored as a duplicate), and never before
+`since`; else the time the after version was recorded. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
 [the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
 text its writer sent, so the op is a content read: it takes `audience` and answers only
@@ -457,9 +460,11 @@ holds, where in force means the status is `active` or `conflicted`:
 | `retired`  | In force at `since` and not at `until`.                                        |
 | `revised`  | Any other change.                                                              |
 
-A delete of one of a kept version and the shared one, stamped while the other was
-served, deletes nothing of the key: the other stands, and a later version is not
-`restored`.
+For a key with versions under both names, a labelled write's move included, a delete
+under one name stamped while the other name's version stood, served and one you may
+read, deletes nothing of the key: the other stands, and a later version is not
+`restored`. A version you may not read never stands, so for a reader who does not read
+the moved version the tombstone a move leaves is the key's delete.
 
 A key stored again with the text and status it had has a newer version, so it is listed
 as `revised` with `text_changed: false`. `memory.touch`, `memory.lock`, `memory.unlock`,

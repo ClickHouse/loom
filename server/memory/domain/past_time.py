@@ -21,7 +21,7 @@ Pure: no I/O, and no store type. A caller passes rows of any type with the colum
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -181,21 +181,30 @@ def _line_heads[R: NamedVersion](rows: Iterable[R], record_ns: int) -> dict[str,
     return heads
 
 
-def standing_lines[R: NamedVersion](rows: Iterable[R], record_ns: int) -> list[R]:
-    """`rows`, a key's versions under one or two names, less those of a name whose newest
-    version that counts at K is not served, a delete or a version stored unserved, while
-    another name's is. Each name holds one row of the key at a time, so its versions are a
-    line of their own, and a delete ends only its own line: a person's delete of their
+def standing_lines[R: NamedVersion](
+    rows: Iterable[R], record_ns: int, readable: Callable[[R], bool]
+) -> list[R]:
+    """`rows`, a key's versions under one or two names, less those of a name whose line
+    does not stand at K. Each name holds one row of the key at a time, so its versions are
+    a line of their own, and a delete ends only its own line: a person's delete of their
     kept version leaves them the shared version, and the tombstone a keyed write leaves on
-    the version under the other name leaves the key to the row it wrote. A read with no
-    time field takes a served head of either name first the same way
-    (`reads.WILDCARD_KEY_ORDER`). With no name's newest version served, or one name, the
-    rows are returned whole."""
+    the version under the other name leaves the key to the row it wrote. Of each name's
+    newest version that counts at K, the one the request may read (`readable`) stands
+    first, then the one it may read that is served (a delete or a version stored unserved
+    is not), as a read with no time field leaves out a head the request may not read and
+    takes a served one first (`reads.WILDCARD_KEY_ORDER`). Names that tie are returned
+    together, so the newer decides; one name's rows are returned whole."""
     held = list(rows)
     heads = _line_heads(held, record_ns)
-    if not any(_served(h) for h in heads.values()):
+
+    def rank(head: R) -> tuple[bool, bool]:
+        seen = readable(head)
+        return seen, seen and _served(head)
+
+    if not heads:
         return held
-    gone = {name for name, h in heads.items() if not _served(h)}
+    top = max(rank(h) for h in heads.values())
+    gone = {name for name, h in heads.items() if rank(h) != top}
     return [r for r in held if r.namespace not in gone]
 
 

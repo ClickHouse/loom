@@ -430,20 +430,21 @@ class MemoryChange(BaseModel):
     # one that was not in force. `restored`: in force again after a delete that ended it.
     # `retired`: in force at `since` and not at `until`. `revised`: any other change.
     kind: ChangeKind
-    # The key's version at `since`, the one that stood then (its newest, or of a kept
-    # version and the shared one the newest of the one served), as a number and as a
-    # decimal string, and when it was recorded; null when the key had none.
+    # The key's version at `since`, as a number and as a decimal string, and when it was
+    # recorded; null when the key had none. A key's version at a time is the one a read
+    # by key then serves: its newest, or for a key with versions under the namespace and
+    # its derived shadow, the newest of the name whose version stands there.
     version_before: int | None = None
     version_before_text: str | None = None
     recorded_before: datetime | None = None
-    # The key's newest version at `until`, likewise.
+    # The key's version at `until`, likewise.
     version_after: int
     version_after_text: str = ""
     recorded_after: datetime
     # When the change took effect: the time a judged retirement names, or, where the
-    # version at `until` is older than the one at `since` and stands under the other name
-    # (a person's kept version and the shared one), the delete that ended the version at
-    # `since`; else `recorded_after`.
+    # version at `until` is older than the one at `since` and lies under the other name,
+    # the newest version of the before version's name at `until` the caller may read,
+    # which ended its stand, and never before `since`; else `recorded_after`.
     changed_at: datetime
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a

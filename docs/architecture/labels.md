@@ -1142,21 +1142,26 @@ The other labelled tables follow the same placement:
   fenced key. The statements depend on the kept sets the scope holds, not on whether a key
   has a kept version. The kept version's holder reads the newer of it and the shared
   version. A key's versions under the namespace and under a shadow the request reads are
-  two lines, one row of the key under each name, and a delete ends its own line alone: at
-  a bound where one name's newest version is served and the other's is not, a delete or a
-  version stored unserved such as a `duplicate`, the other name's versions decide nothing
-  (`domain.past_time.standing_lines`), as a read with no time field serves a served head
-  first (`reads.WILDCARD_KEY_ORDER`). So a holder who deleted their kept version reads the
+  two lines, one row of the key under each name, and a delete ends its own line alone. At
+  a bound, of each name's newest version, the one the request may read stands first, then
+  the one it may read that is served (not a delete or a version stored unserved, such as a
+  `duplicate`), then the newer (`domain.past_time.standing_lines`), as a read with no time
+  field leaves out a head the request may not read and serves a served head first
+  (`reads.WILDCARD_KEY_ORDER`). So a holder who deleted their kept version reads the
   shared one, a holder whose shared version was deleted or stored as a duplicate reads
   their kept one, and the tombstone a labelled write stamps on the version it moved away
   from, above the version it wrote (`labels.supersede_other_name`), is no delete of the
-  key for a reader of the moved version. A delete ended the key only where the other name
-  held no served version when it was stamped (`past_time._ended`): only such a delete
-  makes an earlier version read as `deleted` since and a later one `restored`, and a
+  key for a reader of the moved version. A delete ended the key only where the other
+  name's version at its stamp was not one the request may read and is served
+  (`past_time._ended`): only such a delete makes an earlier version read as `deleted`
+  since, a later one `restored`, and a key leave a search's set at an earlier time; a
   version below a delete under its own name is probed for refusals as retained history. A
-  reader of no shadow set reads that tombstone as the key's delete, as a read with no time
-  field finds no version. Each name's versions are read up to the page bound of a key
-  apart, so a page of one name leaves the other's read. Every other hidden version stays
+  reader who does not read the moved version's set, a reader of another set of the shadow
+  or of none, reads that tombstone as the key's delete, as a read with no time field finds
+  no version it may read: a version the request may not read decides which line stands
+  only where the other name's newest version is one it may not read either, and then hides
+  the key. Each name's versions are read up to the page bound of a key apart, so a page of
+  one name leaves the other's read. Every other hidden version stays
   among the key's versions, hides the key where it decides and labels it `high` when it
   is. A kept set the loader did not reach (a shadow read short, a set stored since the
   copy was loaded) is not left out, and its version is judged as any hidden one is. A

@@ -380,14 +380,20 @@ def judge(
     and `label`, the request's label scope of the namespace, judges the version that
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it. A name whose
-    newest version at the bound is not served, with the key served under the other name,
-    decides nothing there (`standing_lines`), as a read with no time field serves the
-    other name's head; a read of one exact version reads every name's. The statements
+    so a hidden version never gives its place to the version below it. Of the key's two
+    names, one whose newest version at the bound the request may not read, or which is
+    not served, decides nothing beside one whose newest version it may read, or which is
+    served and readable (`standing_lines`), as a read with no time field leaves out a head
+    the request may not read and serves a served one first; a read of one exact version
+    reads every name's. The statements
     read at most `VERSIONS_PER_KEY` versions of each name: a full page cuts the answer
     where its name stands, or where it holds no version at the bound beside a name that
     does (`lines_unread`)."""
-    standing = rows if instants.version is not None else standing_lines(rows, instants.record_ns)
+    standing = (
+        rows
+        if instants.version is not None
+        else standing_lines(rows, instants.record_ns, lambda r: label_scope.admits(r, label))
+    )
     newest = max(standing, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
@@ -1324,7 +1330,8 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
-# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key)
+# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key
+# under each name it lies under)
 _READ_KEYS_MAX = 4096
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.

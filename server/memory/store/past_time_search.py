@@ -47,6 +47,7 @@ from server.memory.store.past_time import (
     _UNFENCED,
     KeyId,
     ScopeQuery,
+    _ended,
     _key_filters,
     _key_id,
     _of_line,
@@ -138,10 +139,11 @@ def as_of_set(
     it does not read (`past_time.unkept_and`), so another person's kept version is no
     head, delete or `high` version of a key: each leg reads the head version it ranks
     under the whole condition. Where those names are the namespace and its shadow, the
-    head is that of the name whose line stands at the bound, and the delete tested is of
-    that line (`past_time._shadow_stands`): a delete under one name with the key served
-    under the other ends its own line alone, and a key whose standing line turns on which
-    of a version's rows the mirror keeps is `head_differs`."""
+    head is that of the name whose line stands at the bound (`past_time._shadow_stands`),
+    and the delete tested is one that ended the key (`past_time._ended`), which a read by
+    key reads as `since: deleted`: a delete under one name stamped while the other stood
+    ends its own line alone. A key whose standing line turns on which of a version's rows
+    the mirror keeps is `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     two = _two_names(label, search.query.namespace, params)
@@ -195,7 +197,9 @@ def as_of_set(
     if two:
         # Which line stands can turn on the row a version's duplicates resolve to too.
         differs = f"{differs} OR ({shadow}) != ({_shadow_stands(_COUNTED, lowest)})"
-    deleted = "tombstoned_at IS NOT NULL"
+    # A key deleted since is left out, as a read by key says `since: deleted`: any delete
+    # under one name, and under two the newest that ended the key (`past_time._ended`).
+    newest_delete = _ended() if two else "maxIf(version, tombstoned_at IS NOT NULL)"
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
@@ -207,7 +211,7 @@ def as_of_set(
                {differs}
                    AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
-               {of_head(lambda t: f"maxIf(version, {t})", deleted)} AS newest_delete,
+               {newest_delete} AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
                max(has(tags, 'consolidated')) AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))

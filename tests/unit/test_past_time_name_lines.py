@@ -63,6 +63,9 @@ HOLDER = LabelScope(
 )
 READER = replace(HOLDER, shadows={SHADOW: (LABELLED,)})
 PLAIN = LabelScope(targets=(NS,))
+# A reader of another set of the shadow, who reads neither the kept nor the labelled set.
+OTHER = 25
+STRANGER = replace(HOLDER, shadows={SHADOW: (OTHER,)})
 START = datetime(2026, 1, 1, tzinfo=UTC)
 V1, V2, V3, V4, V5 = (
     int((START + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in range(5)
@@ -72,7 +75,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, source_trace, status"
+    " label_set_id, source_trace, status, invalid_at"
 )
 _WRITTEN = "'2026-01-01 00:00:00'"
 _TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$")
@@ -88,14 +91,17 @@ def _row(
     trace: str = "",
     status: str = "active",
     memory_type: str = "semantic",
+    invalid_s: int | None = None,
 ) -> str:
     """A version of `KEY` under `IDENTITY`, in `namespace` under the label set `label`,
-    whose content hash is its value's first letter, repeated."""
+    whose content hash is its value's first letter, repeated; `invalid_s` is the second its
+    judged retirement took effect, None for none."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
+    invalid_at = "NULL" if invalid_s is None else f"toDateTime({invalid_s}, 'UTC')"
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}', '{MEMORY_ID}', '{memory_type}',"
         f" '{value}', '{value[0].lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{trace}', '{status}')"
+        f" {deleted_at}, {label}, '{trace}', '{status}', {invalid_at})"
     )
 
 
@@ -589,3 +595,112 @@ async def test_a_reader_of_no_shadow_sends_the_bounds_statement_of_one_name(
     held = _store(MOVED)
     await _get(held, READER, served_by, V4)
     assert [sql for sql in held.sent if "ln_ns" in sql]
+
+
+# The moved key written back to the namespace: the tombstone of the move ended the key for a
+# reader who does not read the moved version, and the write back restores it.
+MOVED_BACK = (*MOVED, _row(NS, V4, "C"))
+
+
+def _view(answer: Any) -> tuple[Any, ...]:
+    """What an answer says of the key: its verdict, the version served, `since`,
+    `superseded_at`, the delete that decided it, and whether the key answers as one that
+    never existed."""
+    row, deleted = answer.row, answer.decision.last_delete
+    return (
+        answer.verdict,
+        None if row is None else row.version,
+        answer.since,
+        answer.superseded_at,
+        None if deleted is None else deleted.version,
+        answer.dropped,
+    )
+
+
+@pytest.mark.parametrize(
+    ("history", "at", "expected"),
+    [
+        (MOVED, V1, (V1, "deleted", version_time(V3))),
+        (MOVED, V2, (V1, "deleted", version_time(V3))),
+        (MOVED, V4, None),
+        (MOVED_BACK, V2, (V1, "deleted", version_time(V3))),
+        (MOVED_BACK, V5, (V4, "current", None)),
+    ],
+    ids=["moved_before", "moved_between", "moved", "moved_back_between", "moved_back"],
+)
+async def test_a_reader_of_another_set_reads_the_key_as_a_reader_of_no_shadow(
+    history: tuple[str, ...], at: int, expected: tuple[Any, ...] | None, served_by: Any
+) -> None:
+    """A reader of the shadow who does not read the moved version's set reads the key as a
+    reader of no shadow does: a version the request may not read neither stands nor keeps
+    the tombstone of the move from ending the key. Fails when which name stands, or
+    whether a delete ended the key, is judged with versions the request may not read: the
+    answer then turns on the hidden version, `changed` where `deleted` is due, or no key at
+    all where the delete is due."""
+    stranger = await _get(_store(history), STRANGER, served_by, at)
+    plain = await _get(_store(history), PLAIN, served_by, at)
+    assert _view(stranger) == _view(plain)
+    if expected is None:
+        assert not stranger.found and stranger.decision.last_delete is not None
+    else:
+        assert _served(stranger) == expected
+
+
+@pytest.mark.parametrize(
+    ("history", "since", "expected"),
+    [
+        (MOVED, V1, [("deleted", V1, V3, bound_time(V3))]),
+        (MOVED_BACK, V1, [("restored", V1, V4, bound_time(V4))]),
+        (MOVED_BACK, V3, [("restored", V3, V4, bound_time(V4))]),
+    ],
+    ids=["moved", "moved_back", "moved_back_after_tombstone"],
+)
+async def test_a_reader_of_another_set_reads_the_change_feed_of_a_reader_of_no_shadow(
+    history: tuple[str, ...], since: int, expected: list[tuple[Any, ...]], served_by: Any
+) -> None:
+    """The change feed of a reader of the shadow who does not read the moved version's set
+    holds the entries and counts a reader of no shadow reads, the tombstone of the move as
+    the key's delete and the write back as its restore. Fails when the versions the
+    request may not read decide which name stands at a bound or whether a delete ended the
+    key: the delete drops out, and the restore reads as a revision."""
+    stranger = await _changed(served_by(_store(history), STRANGER), since, V5)
+    assert stranger == await _changed(served_by(_store(history), PLAIN), since, V5)
+    assert stranger == expected
+
+
+# The holder's kept version under a revision of the shared one, which a dedup pass then
+# stores again as a duplicate, which no read serves: the kept version stands again from
+# that version on, with no delete.
+REEMITTED = (
+    SHARED,
+    KEPT_LIVE,
+    _row(NS, V3, "C"),
+    _row(NS, V4, "C", status="duplicate"),
+)
+
+
+async def test_a_change_back_to_the_other_name_is_dated_by_the_version_that_ended_the_newer(
+    served_by: Any,
+) -> None:
+    """The holder was served the shared revision at `since` and the kept version at
+    `until`, from the duplicate stored over the revision on: the change took effect then,
+    after `since`. Fails when the change is dated by a delete of the revision's name, of
+    which there is none: it is then dated by the kept version, before `since`."""
+    ch = served_by(_store(REEMITTED), HOLDER)
+    assert await _changed(ch, V3, V5) == [("revised", V3, V2, bound_time(V4))]
+
+
+async def test_a_full_name_with_no_version_at_the_bound_cuts_the_key(served_by: Any) -> None:
+    """The holder's kept versions fill a key's page of versions, each a judged retirement
+    that took effect after the bound, above the shared version. The page counts none of
+    them, so which name stands depends on the kept versions below the page: the answer is
+    cut. Fails when the shared version is served as if the kept name held no version."""
+    step = 1_000_000_000
+    newest = V2 + (store.VERSIONS_PER_KEY - 1) * step
+    later = newest // 1_000_000_000 + 3600
+    kept = tuple(
+        _row(SHADOW, V2 + i * step, "B", label=KEPT, invalid_s=later)
+        for i in range(store.VERSIONS_PER_KEY)
+    )
+    answer = await _get(_store((SHARED, *kept)), HOLDER, served_by, newest)
+    assert not answer.serves_value and "cut" in answer.gaps, answer

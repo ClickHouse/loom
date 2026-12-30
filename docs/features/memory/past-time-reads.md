@@ -187,9 +187,11 @@ does: a search whose query could not be embedded lists `cut`.
 Every coverage sentence ends with the same two sentences: "Content removed on request
 or by a retention window is not returned. Access is checked as of now."
 
-One read counts a key's newest 256 versions at or below the record time. `cut` is listed
-for a key that holds at least that many, on a read by key and on a list alike, and only
-when none of the 256 decides it.
+One read counts a key's newest 256 versions at or below the record time under each name
+it lies under: the namespace, and its derived shadow for a request that reads it. `cut`
+is listed for a key that holds at least that many under a name, on a read by key and on a
+list alike, and only when none of them decides it, or when that name holds none at the
+record time beside a name that does, so which name's version stands is not read.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -469,9 +471,9 @@ The search reads the version history of the addressed namespace and nothing else
 1. **The set searched** is each key's newest version at the record time, in the
    request's scope, that today's search would serve in its status: one statement over
    `loom.memory_versions`, with the erasure fence applied in it. A key is left out when
-   it was deleted since, when the version held was redacted, when an expiry anonymized
-   that version or a later one, when any of its versions is `high`, and when a
-   consolidation wrote it.
+   it was deleted since, as a read by key at that time says (`since: deleted`), when the
+   version held was redacted, when an expiry anonymized that version or a later one,
+   when any of its versions is `high`, and when a consolidation wrote it.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
