@@ -35,8 +35,7 @@ from server.knowledge.app import move, writes
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts, set_chunks
-from server.memory.app.labels import SUPERSEDED_TRACE
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from server.memory.store import declassify as store
 from server.memory.store.pg_memory import AdmissionContendedError
 

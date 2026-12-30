@@ -267,9 +267,21 @@ async def revoke_in_org(
         reached += [h for h in handles if h not in reached]
         if more and over is None:
             over = TooManySpellings()
+    completed = await revoke_spellings(org, reached, by=by, reason=reason, at=at)
+    if over is not None:
+        over.revoked = tuple(s for s, _ in completed)
+        raise over
+    return completed
+
+
+async def revoke_spellings(
+    org: str, subjects: list[str], *, by: str, reason: str = "", at: datetime | None = None
+) -> list[tuple[str, Revoked]]:
+    """`revoke_subject` in `org` for each of `subjects`: every revocation is recorded
+    before any is finished, and the first error is raised once each was tried."""
     recorded = []
     errors = []
-    for s in reached:
+    for s in subjects:
         try:
             recorded.append((s, await record(s, org=org, by=by, reason=reason, at=at)))
         except Exception as e:  # noqa: BLE001 — finish every revocation that was recorded
@@ -282,7 +294,4 @@ async def revoke_in_org(
             errors.append(e)
     if errors:
         raise errors[0]
-    if over is not None:
-        over.revoked = tuple(s for s, _ in completed)
-        raise over
     return completed
