@@ -227,7 +227,14 @@ function RuleList() {
     busy.current.add(rule.rule_id);
     try {
       await deleteCopyRule(identity, rule.rule_id);
-      setRead((was) => was && { ...was, rules: was.rules.filter((r) => r.rule_id !== rule.rule_id) });
+      setRead(
+        (was) =>
+          was && {
+            ...was,
+            rules: was.rules.filter((r) => r.rule_id !== rule.rule_id),
+            project_rule_id: was.project_rule_id === rule.rule_id ? "" : was.project_rule_id,
+          },
+      );
       toast(`Copy rule ${rule.rule_id} deleted`);
       // The row's menu left with the row.
       focusViewHeading();

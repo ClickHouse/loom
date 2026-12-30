@@ -40,6 +40,13 @@ vi.mock("../api/auditLog", async (importOriginal) => ({
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: vi.fn(async () => []),
+  getNamespace: vi.fn(async ({ namespace }: { namespace: string }) => ({
+    namespace,
+    active: true,
+    kind: "memory",
+    own: namespace === "personal-olga",
+    visibility: "private",
+  })),
 }));
 
 const ABSENT = "Copy rules are not available on this deployment yet.";
@@ -155,10 +162,11 @@ async function menuOf(user: User, rule: string) {
 }
 
 describe("CopyRules", () => {
-  it("pauses a member’s automatic sharing without deleting any rule", async () => {
+  function listedProject() {
     const rule_id = "project-" + "b".repeat(32);
     const project = {
       ...RUNBOOKS,
+      from_namespace: "personal-olga",
       rule_id,
       conditions: {
         memory_type: "semantic",
@@ -173,6 +181,24 @@ describe("CopyRules", () => {
       project_rule_id: rule_id,
       unattended_runs_enabled: true,
     });
+    return project;
+  }
+  it("offers sharing again after a member deletes their active project rule", async () => {
+    const user = userEvent.setup();
+    const project = listedProject();
+    useStore.setState({
+      whoami: { ...person(OLGA), is_service_account: false },
+      myNamespaces: [member("writer"), { ...member("admin"), namespace: project.from_namespace, kind: "memory" }],
+    });
+    page();
+    await user.click((await menuOf(user, project.rule_id)).remove);
+    const confirm = await screen.findByRole("dialog", { name: `Delete copy rule ${project.rule_id}?` });
+    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("button", { name: "Enable automatic sharing" })).toBeVisible();
+  });
+  it("pauses a member’s automatic sharing without deleting any rule", async () => {
+    const project = listedProject();
+    const { rule_id } = project;
     vi.mocked(setCopyRule).mockResolvedValue({
       rule: { ...project, enabled: false, schedule: { ...project.schedule, live: false } },
       revised: false,

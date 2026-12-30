@@ -95,6 +95,7 @@ export function TeamPromotionEditor({
                 const preset = PUBLICATION_TOPICS.find((x) => x.topic === value);
                 setTopic(preset?.topic ?? "");
                 setPrefix(preset?.key_prefix ?? "");
+                if (preset === PROJECT_LESSONS && Number(people) < 2) setPeople("2");
               })
             }
           />
@@ -141,8 +142,17 @@ export function TeamPromotionEditor({
                   <dd className="m-0 text-text-muted">Preferences and untagged notes stay at the source.</dd>
                   <dt className="font-medium">Team review</dt>
                   <dd className="m-0 text-text-muted">
-                    Members can share <code>{prefix}example</code> with <code>share-with-team</code> and{" "}
-                    <code>{topic}</code>.
+                    {choose === PROJECT_LESSONS ? (
+                      <>
+                        Members enable automatic sharing in Memories → Copy rules. Their agents use each member’s own
+                        key prefix and the tags for <code>{ns.namespace}</code> from that rule.
+                      </>
+                    ) : (
+                      <>
+                        Members can share <code>{prefix}example</code> with <code>share-with-team</code> and{" "}
+                        <code>{topic}</code>.
+                      </>
+                    )}
                   </dd>
                   <dt className="font-medium">Automatic</dt>
                   <dd className="m-0 text-text-muted">
