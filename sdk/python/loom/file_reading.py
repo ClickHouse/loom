@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from itertools import groupby, product
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_options import _items, _nodes, _text
 from loom.file_passage_terms import (
     _PLACEHOLDER,
+    _QUALIFIED_NAME,
     _ROUTINES,
     _invocation,
     _literal_placeholders,
@@ -613,29 +615,41 @@ def _references(question: str) -> set[str]:
     names = {
         s for s in _spellings(question) if "_" in s or "$" in s or any(c.isupper() for c in s[1:])
     }
-    for name in _CALL.findall(question):
+    for name in _CALL.findall(question) + _QUALIFIED_NAME.findall(question):
         names.update(_spellings(name))
     for _, name in _QUOTED.findall(question):
         names.update(_spellings(name))
     return names
 
 
-def _drops_routine(root: Node | None, names: set[str], dropped: set[int]) -> bool:
-    """A mention in a caller cannot replace a branch of the requested routine."""
+def _drops_routine(
+    root: Node | None,
+    names: set[str],
+    dropped: set[int],
+    original: set[int],
+    linked: set[int],
+) -> bool:
+    """Check nested definitions as well as the outer sections used for ranking."""
     if not root or not dropped:
         return False
-    # Sections are disjoint. Look inside a factory for nested definitions too.
+    lost = sorted(dropped)
     for node in _nodes(root, *_ROUTINES):
-        name = _routine_name(node)
+        start, end = node.start_point.row, node.end_point.row
+        i = bisect_left(lost, start)
+        if i == len(lost) or lost[i] > end:
+            continue
+        # A property or assignment can expose a routine under another name.
         parent = node.parent
-        if not name and parent:
-            target = parent.child_by_field_name("key") or parent.child_by_field_name("left")
-            if target:
-                name = _text(target.child_by_field_name("property") or target)
-        if name in names:
-            start, end = node.start_point.row, node.end_point.row
-            if any(start <= i <= end for i in dropped):
-                return True
+        if parent and any(parent.child_by_field_name(f) == node for f in ("value", "right")):
+            return True
+        name = _routine_name(node)
+        # An inline callback belongs to the surrounding expression.
+        if not name:
+            continue
+        if name in names or start in linked:
+            return True
+        if end - start < len(original) and original.issuperset(range(start, end + 1)):
+            return True
     return False
 
 
@@ -665,6 +679,8 @@ def _bodies(
             continue
         if head not in picked and original.isdisjoint(range(head, end)):
             continue
+        if not _routine_name(routine):
+            result.protected.update(i for i in original if head <= i < end)
         if end - head - len(omit) > _LINES:
             continue
         body = {i for i in range(head, end) if i not in omit}
@@ -725,6 +741,11 @@ def _compact(
                 chosen[p].update(rows & picked[p])
     if sum(map(len, chosen.values())) > _LINES:
         return original
+    linked: dict[str, set[int]] = defaultdict(set)
+    for p, selected in chosen.items():
+        for i in selected:
+            for other, site in links.get((p, i), ()):
+                linked[other].add(site)
     explicit = _references(question)
     for p, rows in chosen.items():
         if not bodies[p].protected <= rows or not any(
@@ -735,7 +756,7 @@ def _compact(
         # A comment, string or different use cannot replace an explicit reference.
         if explicit and any(explicit & _spellings(lines[p][i]) for i in dropped):
             return original
-        if _drops_routine(roots[p], names, dropped):
+        if _drops_routine(roots[p], names, dropped, original[p], linked[p]):
             return original
 
     def cost(plan: dict[str, set[int]]) -> int:

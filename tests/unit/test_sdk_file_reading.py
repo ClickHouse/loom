@@ -795,14 +795,16 @@ def test_a_match_only_in_the_report_keeps_the_wider_read() -> None:
 @pytest.mark.parametrize(
     "decoy", ["# save_one(status)", "note = 'save_one(status)'", "saved = save_one"]
 )
-def test_a_mention_cannot_replace_an_explicit_call(decoy: str) -> None:
+@pytest.mark.parametrize("name", ["save_one()", "api.write"])
+def test_a_mention_cannot_replace_an_explicit_call(decoy: str, name: str) -> None:
     files = _policy_files()
     files["tree.py"] = (
         files["tree.py"]
         .replace("# show and save parent policy reports to storage", "save_one(status)")
         .replace("    save(child)", f"    {decoy}\n    save(child)")
+        .replace("save_one", name.removesuffix("()"))
     )
-    found = _selected(files, _POLICY + " Where is save_one() called?")
+    found = _selected(files, _POLICY + f" Where is {name} called?")
     assert 16 in found["tree.py"]
 
 
@@ -857,6 +859,25 @@ def test_a_complete_report_keeps_its_body() -> None:
     assert len(files["store.py"].splitlines()) in found["store.py"]
 
 
+@pytest.mark.parametrize(
+    ("code", "keep"),
+    [
+        ("def sample(st):\n        return st", True),
+        ("sample = lambda st: st", True),
+        ("list(map(lambda st: st, values))", False),
+    ],
+)
+def test_dropping_a_call_can_omit_its_inline_callback_but_keeps_definitions(
+    code: str, keep: bool
+) -> None:
+    files = _policy_files()
+    files["tree.py"] = files["tree.py"].replace(
+        "# show and save parent policy reports to storage", code
+    )
+    found = _selected(files, _POLICY)
+    assert (15 in found["tree.py"]) == keep
+
+
 @pytest.mark.parametrize("extra", [0, 23])
 def test_a_complete_predicate_can_explain_the_limit_without_repeating_a_word(extra: int) -> None:
     filler = "".join(f"\ndef other_{i}(x):\n    return x + {i}\n" for i in range(extra))
@@ -890,7 +911,7 @@ def test_a_use_cannot_replace_the_definition_of_a_constant() -> None:
 
 
 @pytest.mark.parametrize("padding", [42, 112])
-@pytest.mark.parametrize("name", ["submit()", "submit"])
+@pytest.mark.parametrize("name", ["submit()", "submit", "retry()"])
 def test_a_call_cannot_replace_a_nested_function(padding: int, name: str) -> None:
     files = {
         "jobs.py": (
@@ -917,7 +938,9 @@ def test_a_call_cannot_replace_a_nested_function(padding: int, name: str) -> Non
     ("start", "end"),
     [
         ("const helpers = {\n  submit: ", "  }\n};"),
+        ("const helpers = {\n  'submit': ", "  }\n};"),
         ("const helpers = {};\nhelpers.submit = ", "};"),
+        ("const helpers = {};\nhelpers['submit'] = ", "};"),
     ],
 )
 @pytest.mark.parametrize("name", ["helpers.submit()", "submit"])
@@ -942,7 +965,8 @@ def test_a_call_cannot_replace_a_property_initializer(start: str, end: str, name
 
 
 @pytest.mark.parametrize("padding", [42, 112])
-def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(padding: int) -> None:
+@pytest.mark.parametrize("name", ["submit()", "retry()"])
+def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(padding: int, name: str) -> None:
     files = {
         "jobs.py": (
             "from queue import enqueue\n\n"
@@ -958,7 +982,7 @@ def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(padding: int) 
         ),
         "queue.py": "def enqueue(job):\n    return queue.put(job, pending=False)\n",
     }
-    found = _selected(files, "When does submit() enqueue a pending job?")
+    found = _selected(files, f"When does {name} enqueue a pending job?")
     assert {3, 4, 5} <= found["jobs.py"]
 
 
