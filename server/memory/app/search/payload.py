@@ -957,15 +957,14 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         """,
         {**asked, "nss": sorted({name for name, _ in pairs}), "pairs": pairs},
     )
-    # A passage has no sensitivity of its own; one that reads as `high` is not served, nor
-    # does a turn under another name stand in for it.
+    # A passage has no sensitivity of its own; one that reads as `high` is not served.
     bodies = {
         (str(r["namespace"]), str(r["eid"])): (
-            ("", "")
-            if reads_high(str(r["body"] or ""))
-            else (str(r["body"] or ""), str(r.get("source_class") or ""))
+            str(r["body"] or ""),
+            str(r.get("source_class") or ""),
         )
         for r in rows
+        if not reads_high(str(r["body"] or ""))
     }
     passages: dict[tuple[str, ...], _Passage] = {}
     for r, of_link in zip(links, turns, strict=True):

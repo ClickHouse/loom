@@ -14,7 +14,7 @@ from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
 from server.memory.app.search.named_memories import memory_name
 from server.observability import degradations
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -76,12 +76,13 @@ def _turn(namespace: str, evidence_id: str, content: str) -> str:
     )
 
 
-def _world() -> LocalCH:
+def _world() -> RecordedCH:
     """Alice's row of `home` in the namespace and her labelled row of it in the shadow,
     each linked to its own turn, and Bob's row of `plain` in the namespace. Another capture
     stored carol's labelled row and its turn in the shadow under a label set the caller
-    does not read, and Bob's fact of that capture links the turn from the namespace."""
-    return LocalCH(
+    does not read, and Bob's fact of that capture links the turn from the namespace. Each
+    statement run on it is kept."""
+    return RecordedCH(
         ddl("memory"),
         ddl("memory_belief_sources"),
         ddl("memory_evidence"),
@@ -196,10 +197,14 @@ async def test_a_labelled_hit_the_caller_does_not_read_opens_nothing(
 ) -> None:
     """No search serves such a hit: a set read on another writer's rows alone, or no set
     of the shadow. Neither path opens its turn, nor the turn of the namespace's row of the
-    same key."""
+    same key. The deep pass reads no name the caller's labels read no row of: under `none`
+    it runs no statement, and under `others` only the links read, which the condition
+    leaves empty. Fails when the pass reads a name its label condition leaves out."""
     _labels(monkeypatch, form)
     labelled = _hit("home", "alice", SHADOW)
-    assert await _deep(_world(), labelled) == []
+    ch = _world()
+    assert await _deep(ch, labelled) == []
+    assert len(ch.answers) == (0 if form == "none" else 1)
     assert await _passages(monkeypatch, _world(), labelled) == {}
 
 

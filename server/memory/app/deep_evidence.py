@@ -264,13 +264,13 @@ def _links_sql(
 """
 
 
-# The evidence rows each link names, under the name the link is stored in (`pairs`): the
-# same versioned shape (latest version per id, no FINAL), keyed as UUIDs. `evidence_id` is
-# last in the table's primary key, so the key alone selects the namespaces and the row
-# filter decides which granules' `content` is read — 256-row granules make that a read of
-# the rows asked for, not their 8,192 neighbours. The class is that of the
-# version picked: probation reads it after the read, never as a predicate here, where
-# an older version of another class would stand in for a held one.
+# The evidence rows the links name, under each name `named_memories.link_turns` gives a
+# link (`pairs`): the same versioned shape (latest version per id, no FINAL), keyed as
+# UUIDs. `evidence_id` is last in the table's primary key, so the key alone selects the
+# namespaces and the row filter decides which granules' `content` is read — 256-row
+# granules make that a read of the rows asked for, not their 8,192 neighbours. The class
+# is that of the version picked: probation reads it after the read, never as a predicate
+# here, where an older version of another class would stand in for a held one.
 def _evidence_sql(in_scope: str) -> str:
     return f"""
         SELECT namespace, toString(evidence_id) AS evidence_id, role,
@@ -481,10 +481,10 @@ async def _joined_under(
     *,
     held_out: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
-    """The links of the memories `hits` name, stored under `name`, joined to the turns
-    stored under each link's own name (`join_links_to_evidence`), with the keys of the
-    records that cite each memory (`memory_terms`). The links are read under the names
-    `named_memories.link_names` gives."""
+    """The links of the memories `hits` name, stored under `name`, joined to their turns
+    (`join_links_to_evidence`), with the keys of the records that cite each memory
+    (`memory_terms`). The links are read under the names `named_memories.link_names`
+    gives, and each link's turn under the names `named_memories.link_turns` gives it."""
     base: dict[str, Any] = {"org": search_input.org, "linked": link_names(name)}
     in_scope = scope_and(read_scope, base)
     params = {**base, "ns": name}
