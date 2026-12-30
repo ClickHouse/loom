@@ -2004,6 +2004,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("person.alias_add", true, false, &["org"], &[]),
     ("person.alias_remove", true, false, &["org"], &[]),
     ("person.alias_confirm", true, false, &["org"], &[]),
+    ("person.remove", false, false, &["org"], &[]),
     ("delegation.consent_link", true, false, &["org"], &[]),
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
@@ -5076,6 +5077,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "org.sso.set",
     "org.update",
     "person.alias_confirm",
+    "person.remove",
     "question.ask",
     "skill.review",
     "usage.month",
@@ -150554,6 +150556,79 @@ impl AliasRemoveInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AliasRemoveOutput>, crate::CallFailure> {
         client.call("person.alias_remove", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonRemoveOutput {
+    pub org: String,
+    pub subject: String,
+    pub org_admin_revoked: bool,
+    pub subjects: Vec<String>,
+    pub sessions: Integer,
+    pub tokens: Integer,
+    pub grants_revoked: Integer,
+    pub released: Vec<String>,
+    pub erased_namespaces: Vec<String>,
+    pub shared_owned: Vec<String>,
+    pub erasure_ids: Vec<String>,
+    #[serde(default = "default_person_remove_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_person_remove_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub subject: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub erase_rows: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl PersonRemoveInput {
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            subject: subject.into(),
+            erase_rows: None,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn erase_rows(mut self, erase_rows: bool) -> Self {
+        self.erase_rows = Some(erase_rows);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<PersonRemoveOutput>, crate::CallFailure> {
+        client.call("person.remove", &self, options).await
     }
 }
 

@@ -149,7 +149,7 @@ def test_test_intent_query_is_not_penalized() -> None:
 def test_ci_intent_spares_ci_workflow_paths() -> None:
     hook = _u("ci/jobs/scripts/workflow_hooks/filter_job.py", 0.030)
     out = _apply_fusion_signals([hook], "how does CI skip jobs for changed files")
-    assert out[0].score >= 0.030  # never demoted (ci/ isn't noise-dir anyway)
+    assert out[0].score >= 0.030  # the question names CI, so the workflow is not demoted
 
 
 def test_implementation_query_still_demotes_tests() -> None:

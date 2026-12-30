@@ -1,7 +1,7 @@
 """The platform-admin API for accounts and bots: what `loom sso` and `loom bot` do on the
 host, for an admin signed in from anywhere (`loom call`, the SDK), with the deployment's
-credentials and an org's model-call lock. The bots listing also answers an org admin, for
-its own org."""
+credentials and an org's model-call lock. The bots listing and a subject's revocation also
+answer an org admin, for its own org."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pydantic import Field
 from server.auth import (
     agents,
     aliases,
+    authz,
     bot_flags,
     client_metadata,
     machines,
@@ -25,6 +26,7 @@ from server.auth import (
 )
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import principals
 from server.core.ch import set_query_tag
 from server.core.errors import PreconditionFailedError
 from server.core.input_bounds import ClosedModel
@@ -633,52 +635,39 @@ class RevokeSubjectInput(_Input):
     issued_before: datetime | None = None
 
 
-@router.post("/v1/admin/revoke_subject")
-async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, Any]:
+@org_router.post("/v1/admin/revoke_subject")
+async def revoke_subject(input: RevokeSubjectInput, info: OrgAdmin) -> dict[str, Any]:
     """Revoke every token and sign-in session of a subject in `org`, for good, and list the
-    tokens it made there revoked (see `loom revoke-token --subject`). A subject name is
-    unique only within an org, so the same name's account in another org keeps working:
-    revoking a person in every org is one request per org. A token of no one org (`*`) is
-    refused by its subject's revocation in any org. An `sa:` subject (a bot, its agents, a
-    token's own) is unique in the deployment and is revoked by its name alone. An `org` of
-    `-` or one this deployment does not know answers 422, since a revocation there would
-    refuse no token (`subject_revocation.unknown_org_refusal`).
+    tokens it made there revoked (see `loom revoke-token --subject`). The rules are in
+    docs/operations/sso.md#deprovisioning-without-scim.
 
-    Outright by default; with `issued_before`, only those issued before it on any
-    replica (to its next second, plus the clock skew replicas may have; an
-    instant ahead of the server counts as now), so a later sign-in works. A
-    revocation already there is never weakened: a cutoff is recorded beside the
-    subject's own revocation and only ever moves later. The spellings `org`'s
-    directory pairs with the subject, its email verified or not, are revoked with
-    it: a person's email and the login handle of each account naming it, and so is
-    each stored handle that is the subject in another case, with or without an
-    email. A subject that more than 1,000 pairs of handle and address name there
-    is revoked as written, an email under its lower case too, under those handles
-    and, unless more than 1,000 pairs with a verified email name it, under each
-    spelling of the accounts that hold it as their handle or verified email, and
-    under no other spelling: the request answers 409 `PRECONDITION_FAILED` with
-    the `subjects` it revoked, to be followed by one request for each other handle
-    and address the directory pairs with the subject. A subject that more than
-    1,000 stored handles are in another case answers that 409 too, revoked under
-    its spellings and the first 1,000 of those handles in order, to be followed by
-    one request for each other handle. `org` is also where the audit rows land; an
-    end user's subject, `<org>/user:<id>`, must name it. `sessions` and `tokens`
-    count the sign-in sessions and the tokens made by those subjects that the
-    revocation ends, so a repeat answers the same.
-
-    A subject is revoked with auth off, or for a caller every org admits
-    (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
-    every subject and `issued_before` that are valid (422 otherwise), in a body whose org
-    is active here and admits the caller, and the orgs or a decision that cannot be read
-    answer 503. An end user's key names its org, so it is decided in that org alone and
-    revoked alone, with no spelling of the directory.
-    """
+    A platform admin every org admits (`every_org_admits`) revokes any subject, outright
+    unless `issued_before` is given, under each spelling `org`'s directory pairs with it
+    and each stored handle that is the subject in another case
+    (`subject_revocation.revoke_in_org`); past the spellings that reads, it answers 409
+    `PRECONDITION_FAILED` with the `subjects` it revoked. An org admin of `org` on a token
+    its principal uses itself (`authz.org_reach`), whatever platform role the token also
+    wields, revokes a person of its org (`person_remove.member`) up to `issued_before`, now
+    by default: no op lifts a revocation, so an org admin never bans a member for good. An
+    end user's key, `<org>/user:<id>`, is revoked alone, with no spelling of the directory."""
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
         # Asked before the org is measured: the name is written as a refusal writes one.
         raise _invalid(ValueError(f"org must name one org, got {quoted_name(org)}"))
-    await admit_org(info, org, "revoke a subject in", platform=True)
+    # A tenant decision counts the token as it would without platform_admin.
+    org_admin = info is not None and authz.org_reach(info, org)
+    platform = info is None or (info.has_role(Role.PLATFORM_ADMIN) and not org_admin)
+    await admit_org(info, org, "revoke a subject in", platform=platform)
+    if not platform and not org_admin:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "an org admin revokes a subject of its own org on its own token, "
+                "never a scoped or delegated one",
+            },
+        )
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
@@ -688,21 +677,29 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:
-        await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
+        if platform:
+            await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
         if problem := await subject_revocation.unknown_org_refusal(org, subject):
             raise _invalid(ValueError(problem))
     # Taken once: an instant ahead of the server is clamped to its clock.
-    at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
+    if input.issued_before is not None:
+        at: datetime | None = subject_revocation.cutoff(input.issued_before)
+    elif platform:
+        at = None
+    else:
+        at = revocation.from_now_on()
+    # An org admin is recorded as it is everywhere in its org, never as an operator.
+    by = _by(info) if platform else principals.actor_in(info, org)
     if end_user_org:
         # An end user's key is revoked alone: a subject the directory pairs with it names no org.
         revoked = await subject_revocation.revoke_subject(
-            subject, by=_by(info), org=org, reason=input.reason, at=at
+            subject, by=by, org=org, reason=input.reason, at=at
         )
         done = [(subject, revoked)]
-    else:
+    elif platform:
         try:
             done = await subject_revocation.revoke_in_org(
-                org, subject, by=_by(info), reason=input.reason, at=at
+                org, subject, by=by, reason=input.reason, at=at
             )
         except aliases.TooManySpellings as e:
             raise PreconditionFailedError(
@@ -714,6 +711,13 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
                 reason="too_many_spellings",
                 subjects=list(e.revoked),
             ) from e
+    else:
+        from server.identity.app import person_remove
+
+        _, names = await person_remove.member(org, subject)
+        done = await subject_revocation.revoke_spellings(
+            org, names, by=by, reason=input.reason, at=at
+        )
     return {
         "subjects": [s for s, _ in done],
         "org": org,

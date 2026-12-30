@@ -28343,42 +28343,138 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1105. **A changed experiment outcome removes the caller's own row of the outcome it
+      replaces and leaves every other author's** (no migration, no wire field, no stored
+      form; `kind_records.handle_experiment_record`). N tombstones the caller's live rows
+      of the experiment's other evidence links to a tested hypothesis, and only those.
+      When only other authors' rows hold the outcome the caller states, with the same
+      assessment, N writes the caller's own row of it carrying the link's `declared_at`.
+      N reads whether an outcome is new from the caller's own row of the link, and N-1
+      from the link's newest row. N-1 tombstones every author's row of the outcome it
+      replaces and writes nothing over an outcome another author's row holds, so a
+      changed outcome that N-1 serves still drops the other authors' rows; such an author
+      records the experiment or links the outcome again to hold it. N-1 may also write a
+      caller's unchanged outcome again, dated anew, when another author's newer row of
+      that link names another result. Each build reads the rows the other writes as any
+      author's rows of the link, and a row N writes for a standing assessment carries the
+      link's declaration, so the status it sets dates the same on both builds. A rollback
+      needs no step. `tests/unit/test_kind_records.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1106. **A re-point moves every author's row of the edge it moves off the old key** (no
+      migration, no wire field, no stored form; `upstream_settle._carried`, `_holds`,
+      `_removed`, `_outranked_notes`). When a `memory.link` re-point finds no live row
+      left at the old key and every replacement rested on, N writes each author's live row
+      of the old edge, under that author with its fields and declaration, at every key
+      that replaced the upstream but the dependent's own, unless the author holds a
+      position there (`_holds`), dated one second before the edge's newest live row there
+      or, when later, one second after its author's older removal there. N then tombstones
+      every author's row at the old key, each tombstone dated one second after the row it
+      removes. N-1 tombstones them too, dated at the call, but writes at most the edge's
+      newest row, at the successor the call names, so a re-point N-1 serves leaves the
+      other authors' rows live nowhere, as before; such an author links the edge to the
+      replacement again to hold it. A tombstone N-1's re-point dated at the call is newer
+      than every row its author wrote before that call, so a later re-point back to that
+      key on N reads it as that author's removal there, as before: it moves no row the
+      author wrote before that call back to that key and removes such a row at the key it
+      leaves, as N-1 would. A row the author writes after that call, such as its link to
+      the replacement, is not older than that tombstone and moves back. Each build reads
+      the rows the other writes as any author's rows of the edge. The edge's newest live
+      row at each replacement, whose write time, author and declaration the notes read, is
+      the same on both unless a moved row N writes there, dated past its author's older
+      removal, outranks it, by a later date or by the author tie-break in the same second:
+      N's moved row is then the edge's, the notes there are judged on its date, author and
+      declaration, and N's `notes_settled` lists those it clears, where N-1, moving no
+      such row, leaves them as they were. The rest of the answer does not change with the
+      build that served the re-point. A rollback needs no step.
+      `tests/unit/test_upstream_notes.py` and
+      `tests/integration/test_memory_link_settle.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1107. **A typed record of a writer's own kind at a world time is served for each writer,
+      and the record history starts at the oldest version the caller may read** (no
+      migration, no setting, no wire field; `record_query._WRITER_DECIDERS`,
+      `record_history_start`). `memory.record.query` with `as_of` serves the record that
+      applied for each logical key. For a requirement, hypothesis or experiment, whose
+      records are each writer's own, N chooses the record that applied in each writer's
+      records of the key, applies the label condition to it, and serves one record for
+      each writer, as the query with no time field does. N-1 chooses one record across
+      every writer and applies the condition to it. So N and N-1 differ where more than
+      one writer's record applies at the time asked: N-1 serves the record first written
+      last and N serves each writer's, and where that record is one the caller may not
+      read, one its writer's memory row hides after the read, or one its writer deleted,
+      N-1 serves nothing for the key. Decision records and every other schema are chosen
+      as before. N reads where the record history starts, which an empty answer at a past
+      time reports as `before_retained_history` and `LOOM_PAST_TIME_RETAINED_FROM=true`
+      reports as `retained_from`, over the versions the caller's label condition admits,
+      after `FINAL` when it reads a label column, less the versions of each active record
+      whose writer's memory row carries a removal the caller does not hold, which the read
+      drops after it; N-1 reads it over every version of the namespace itself. So while
+      both builds serve, one request can get records, a gap or a start time from N that
+      N-1 does not give. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1108. **An answer files each item's read receipt by the name the item is stored under**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `read_receipts._shares`). An answer that read no mirror and ran and noted nothing
+      under private work files an item under a reserved name (a code store's, a derived
+      shadow's or the org layer's) in `loom.read_receipts_private` and every other item
+      in `loom.read_receipts`, each receipt of an ordinary item with its content hash.
+      N-1 files every item of such an answer in `loom.read_receipts_private`, with no
+      content hash, once one item is under a reserved name. While both serve, an
+      ordinary row's receipts of answers that also carried a shadow's, a code store's or
+      the org layer's item are in the ordinary table when N served the read and in the
+      private store when N-1 did, so every reader of the ordinary table on either build
+      (`run.reliance`, `run.revision_runs`, `run.compare_revisions`, a copy rule's
+      `served_to`, the `pin` section of `curator.status`, the usage prior of
+      `search.query`'s catalogue section) counts the reads N served and misses those N-1
+      served, until retention drops them. A read `audit_reads_required` covers that N
+      serves commits up to two waited inserts, the private store's share first; N-1
+      commits one. Erasure, retention and the audit chain take both stores on both builds,
+      so a receipt is deleted and sealed wherever it is filed. A rollback needs no step:
+      N-1 reads the rows N filed in the ordinary table as any ordinary receipt.
+      `tests/unit/test_read_receipts.py` and `tests/unit/test_read_receipts_required.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1105. **A failed evidence link is linked again to the memories its capture adopted** (no
       migration, no setting, no wire field; the payload of a `memory_belief_sources`
-      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`
-      or `no_live_rows`). N records in the payload of a failed `memory_belief_sources`
-      link the key and id of each stored undecided memory the capture adopted
-      (`adopted`): a row of the capture's agent and user that keeps the session it was
-      written in. N's repair links each such row that is live under that agent and user,
-      by its key and id, beside the rows of the failure's keys under the capture's
-      session, and links neither when that session does not read (`unread_session`). It
-      links each row to every turn of the capture, as it does the rows the capture
-      wrote. N links the rows of a `memory_belief_sources` or
-      `memory_belief_sources_apart` failure that `loom.memory` holds live. Under the
-      Postgres memory authority N keeps the failure active, those rows linked again on
-      each pass, while that authority holds live a row of it that `loom.memory` does not
-      show (a deleted row's restore or rollback not published yet, or a ClickHouse
-      restored from a backup before `loom reconcile` publishes the head again) or cannot
-      be read; a capture's own commit is published before its link is made. A failure
-      none of whose rows `loom.memory` holds live N gives up as `no_live_rows` once it
-      is older than `OWED_GRACE_S` (600 s), by its row's creation time or its job's, and
-      not before. A row deleted since takes no link: a delete leaves a row's links in
-      place, so a `memory.restore` or `namespace.rollback` that brings the row back
-      under its id once the failure is given up brings it back without the capture's
-      turns as its evidence. N-1 resolves a failure once it linked the rows
-      `loom.memory` shows, and fails its retry of one with none on every pass and leaves
-      it active. A failure N-1 recorded names no adopted row: N links what it names, the
-      rows of its keys, and the rows its capture adopted stay without that link, as they
-      do on N-1. One that names no key either, from a capture that only adopted, N gives
-      up as `no_rows_named` before any read, since no pass can tell which rows its
-      capture adopted; N-1 fails its retry on every pass and leaves it active. N-1 reads
-      no `adopted`: it replays N's failure by its keys alone, so an adopted row stays
-      without that link when an N-1 replica resolves the failure, and an N failure from
-      a capture that only adopted fails N-1's retry and stays active until an N replica
-      links it. No pass removes a link an earlier repair wrote. A rollback restores
-      N-1's replay, which ignores `adopted` and leaves a failure N gave up abandoned,
-      and needs no step. `tests/unit/test_belief_source_adopted_retry.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
+      records in the payload of a failed `memory_belief_sources` link the key and id of
+      each stored undecided memory the capture adopted (`adopted`): a row of the capture's
+      agent and user that keeps the session it was written in. N's repair links each such
+      row that is live under that agent and user, by its key and id, beside the rows of
+      the failure's keys under the capture's session, and links neither when that session
+      does not read (`unread_session`). It links each row to every turn of the capture, as
+      it does the rows the capture wrote. N links the rows of a `memory_belief_sources` or
+      `memory_belief_sources_apart` failure that `loom.memory` holds live, and keeps the
+      failure active, those rows linked again on each pass, while a row it names that
+      `loom.memory` does not show is a live head or the read of it fails: by id, a row of
+      its `memory_ids` or an adopted row, and under the Postgres memory authority, the
+      capture's row of one of its keys under its session (a deleted row's restore or
+      rollback not published yet, or a ClickHouse restored from a backup before
+      `loom reconcile` publishes the head again). With no row of it live, a failure that
+      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
+      waited for no longer. One that finds no row and names none by id fails its retry on
+      every pass and stays active, on both builds. A delete leaves a row's links in place,
+      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
+      once the failure is done brings it back without the capture's turns as its evidence.
+      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
+      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
+      adopted row, is live only in the authority, and fails its retry, on every pass, of a
+      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
+      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
+      row: N links what it names, the rows of its keys, and the rows its capture adopted
+      stay without that link, as they do on N-1. One that names no key either, from a
+      capture that only adopted, N gives up as `no_rows_named` before any read, since no
+      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
+      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
+      so an adopted row stays without that link when an N-1 replica resolves the failure,
+      and an N failure from a capture that only adopted fails N-1's retry and stays active
+      until an N replica links it. No pass removes a link an earlier repair wrote. A
+      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
+      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
