@@ -209,6 +209,19 @@ def test_a_roll_up_folding_past_a_mark_the_source_sets_counts_a_row_folded_twice
         assert not re.findall(r"\b(?:sum|count|avg|quantile)\w*\(", body), view
 
 
+def test_only_a_renamed_directory_retires_the_old_owner_claim() -> None:
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    a = cc.Absorb(endpoint, endpoint, ["west"], "r", "absorb:d:*", None)
+    table = move_ch.Table("org_directory", "ReplacingMergeTree", (), "")
+    unit = cc._Unit(a, None, None, table, table, None)
+    assert unit.reset == {}
+    a.source_org = "acme"
+    assert unit.reset["owner_claim_sha256"] == "''"
+    assert "NULL" in unit.reset["owner_claim_expires_at"]
+    assert "NULL" in unit.reset["owner_claim_opens_at"]
+    assert "owner_claim_version" not in unit.reset
+
+
 def test_a_reset_column_is_set_in_the_copy_and_left_out_of_its_tallies() -> None:
     table = move_ch.Table(
         "memory_exposure_breadth_hourly",
@@ -2772,6 +2785,20 @@ def test_rename_checks_the_original_audit_hash_and_preserves_the_event() -> None
     assert row["row_hash"] != event["row_hash"]
     with pytest.raises(move_ch.MoveRefused, match="audit hash"):
         cc._rename_fields("audit_log", {**event, "actor": "other", "org": "west"}, "acme", {})
+
+
+@pytest.mark.parametrize("projection", ["memory_expiry_mirror", "sensitivity_facts_owed"])
+def test_renamed_retries_cannot_write_the_original_org(projection: str) -> None:
+    import json
+
+    key = ["acme", "team", "agent", "-", "-", "acme"]
+    data = {"items": [[key, 1, "delete"]]} if projection == "memory_expiry_mirror" else {"key": key}
+    row = {"org": "west", "projection": projection, "payload": json.dumps(data), "status": "active"}
+    cc._rename_fields("memory_projection_failures", row, "acme", {})
+    key[0] = "west"
+    assert json.loads(row["payload"]) == data
+    with pytest.raises(move_ch.MoveRefused, match="another org"):
+        cc._rename_fields("memory_projection_failures", row, "acme", {})
 
 
 def test_renamed_extraction_replays_in_the_new_org_only() -> None:
