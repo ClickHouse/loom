@@ -24,6 +24,7 @@ import pytest
 from server.core import pg
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
+from server.knowledge.app import assigned_sources
 from server.knowledge.domain.addresses import decision_address
 from server.memory.app import decision_narrowing as dn
 from server.memory.app import decision_rederive, decision_scope_keys
@@ -42,6 +43,7 @@ from server.memory.domain.redaction_lineage import RecordStamp, Version, stateme
 from server.memory.store import pg_memory
 from server.memory.store.decision_moves import KeyHistory
 from server.memory.store.records import KindRecord
+from server.observability import degradations
 from server.settings import settings
 
 pytestmark = pytest.mark.asyncio
@@ -2590,6 +2592,66 @@ async def test_a_key_the_key_lookup_disambiguated_is_the_parts_whatever_it_holds
     mirror.edges.append(mined_edge)
     assert await _fork_part(read, part) == ("refused", "")
     assert list(mirror.records) == ["x1"] and mirror.edges == [mined_edge]
+
+
+async def _switch_answers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, out: dn.Narrowed
+) -> tuple[list[str], list[str]]:
+    """The notes the switch's own run of the split answers and the log lines it writes
+    (`assigned_sources._narrow_decisions`), for a run that did `out`."""
+
+    async def split(*_a: Any) -> dn.Narrowed:
+        return out
+
+    monkeypatch.setattr(assigned_sources.source_narrowing, "split_decisions", split)
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG), degradations.scoped() as noted:
+        await assigned_sources._narrow_decisions(SimpleNamespace(), T0.isoformat())  # type: ignore[arg-type]
+    return [str(n) for n in noted], [r.getMessage() for r in caplog.records]
+
+
+async def test_a_copy_a_mirror_row_refuses_is_named_in_no_switch_answer(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The key the lookup chose for the part holds the decision the mirror mined from the
+    item's copy, which only the item's list reads, so the admin who switched the source
+    may not be admitted to it: the copy is refused there and the decision stays as it is.
+    Fails when the switch's answer or log names the refused decision, or differs, beside
+    another decision left `edited`, from the answer of a run with no such row, which
+    copies the part and splits the decision; or when the refused decision left alone is
+    noted otherwise than one left `busy`."""
+    read, part = _forked("r1", "r2")
+    item = f"drive/a#{SOURCE_ID}"
+    beside = disambiguated(under_origin(KEY, item), item_scope(COLLECTION, MIRROR, item, item))
+    mirror.records["x1"] = _record("x1", beside, 3, "We retry twice.")
+    mirror.heads[beside] = SimpleNamespace(
+        memory_id="m-mined", value="served:x1", source_resource_id=_MINED
+    )
+    mirror.edges.append(
+        dataclasses.replace(
+            _edge(item, "x1"), key=extractor_key(MIRROR, beside), doc_namespace=MIRROR
+        )
+    )
+    why, _ = await _fork_part(read, part)
+    assert why == "refused" and list(mirror.records) == ["x1"]
+    edited = "decision:edited"
+    hidden = await _switch_answers(
+        monkeypatch, caplog, dn.Narrowed(left={KEY: why, edited: "edited"})
+    )
+    alone = await _switch_answers(monkeypatch, caplog, dn.Narrowed(left={KEY: why}))
+
+    # The same run in a mirror with no such row: the part is copied and the decision split.
+    mirror.records.clear()
+    mirror.heads.clear()
+    mirror.edges.clear()
+    assert (await _fork_part(read, part))[0] == ""
+    without = await _switch_answers(
+        monkeypatch, caplog, dn.Narrowed(split=[KEY], left={edited: "edited"})
+    )
+    busy = await _switch_answers(monkeypatch, caplog, dn.Narrowed(left={KEY: "busy"}))
+    noted = [f"knowledge.source.worker_assign: decisions_left (edited: {edited})"]
+    assert hidden == without == (noted, [])
+    assert alone == busy == (["knowledge.source.worker_assign: decisions_left"], [])
 
 
 async def test_a_copy_another_writer_moved_since_its_read_is_refused(

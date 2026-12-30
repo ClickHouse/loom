@@ -1839,10 +1839,12 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
-  reason (`edited: <key>; refused: <key>; unread: <key>`). It names no decision left
-  waiting on a record at its copy's key in the mirror, which a rerun splits once the
-  record lands, and neither does any later answer: which decisions wait turns on rows of
-  the mirror. Once nothing a rerun may split is left, or after a day, the copies go. A
+  reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
+  names no decision whose copy's key in the mirror holds another decision, nor one left
+  waiting on a record at that key, which a rerun splits once the record lands, and
+  neither does any later answer: which decisions those are turns on rows of the mirror
+  the admin may not read, so the note reads for them as for a decision the store was
+  busy for. Once nothing a rerun may split is left, or after a day, the copies go. A
   split still owed then is run again by the worker that retires copies until it leaves
   nothing, once an hour while all it leaves waits for a person, and a decision left for
   a person stays readable to the whole collection until a run splits it: that worker's

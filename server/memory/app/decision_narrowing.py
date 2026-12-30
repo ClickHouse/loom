@@ -102,6 +102,12 @@ LEASE_TTL_S: Final = 60.0
 # otherwise, and a decision a person stands behind whose versions read none, the
 # extractor holding no active record of it, which no run splits until one is written.
 FINAL_REASONS: Final = frozenset({"edited", "refused", "unread"})
+# Of those, the reasons the collection's own rows decide, its decision's versions and
+# records, which an answer to a reader of the collection may name a decision by. What the
+# mirror holds at the key a part's copy or the decision's move goes to decides `refused`
+# (another decision's rows, records or blacklist there, or a write made there since):
+# rows that reader may not be admitted to.
+NAMED_REASONS: Final = frozenset({"edited", "unread"})
 # The reason a decision is left while the key its part's copy goes to serves a row no
 # record there states that the copy cannot take for its own (`_waits`): a later run judges
 # the key once a record states it.
@@ -1642,6 +1648,7 @@ __all__ = [
     "CAUSE",
     "FINAL_REASONS",
     "LEASE_TTL_S",
+    "NAMED_REASONS",
     "UNRECORDED",
     "Affected",
     "Narrowed",
