@@ -68,7 +68,8 @@ interface Words {
   provider: string;
   /** What the route carries. */
   calls: string;
-  /** What waits while the endpoint does not answer and the fallback is off. */
+  /** What happens to the org's calls while the endpoint does not answer and the fallback
+   *  is off. */
   held: string;
 }
 
@@ -149,7 +150,7 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
       const fresh = await getOrgEmbeddingEndpoint(org, role);
       if (replaced(seen, fresh)) {
         setRoute(fresh);
-        setRefusal(`The ${words.name} was changed since this page read it. Check the stored values and test again.`);
+        setRefusal(`The ${words.name} was changed since this page read it; the panel now shows what is stored.`);
         return;
       }
       setRoute(
@@ -189,8 +190,9 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
 
   const set = !!route?.base_url;
   const shown = route && STATES[route.state];
-  // Most deployments take no content endpoint: its panel waits for a read that names one.
-  if (role === "content" && !(route?.model || set)) return null;
+  // Most deployments take no content endpoint: its panel waits for a read that names one,
+  // and shows a failed read with its Retry.
+  if (role === "content" && !error && !(route?.model || set)) return null;
   return (
     <Panel>
       <SectionHeading

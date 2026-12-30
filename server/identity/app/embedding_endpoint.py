@@ -81,6 +81,11 @@ def _deployment_refusal(role: str) -> str:
                 "org's served route stands in for (a content route needs "
                 "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible under the Postgres authority)"
             )
+        try:
+            settings.content_model()
+            settings.content_previous_model()
+        except ValueError as e:  # a boot with no content namespaces allows these
+            return str(e)
         if not settings.content_embedding_max_input_tokens:
             return (
                 "the content endpoint states no input limit "
@@ -146,7 +151,8 @@ def _spaces_out(raw: str) -> list[VerifiedSpace]:
 
 def current_space(role: str) -> str:
     """The space a route of `role` must serve now: the deployment's for `served`, the
-    content endpoint's model for `content`; '' when no content endpoint is configured."""
+    content endpoint's model for `content`; '' when no content endpoint is configured or
+    its settings are refused."""
     from server.embedding.embedder import served_space
 
     if role != "content":
@@ -155,7 +161,11 @@ def current_space(role: str) -> str:
         return ""
     from server.embedding.content import content_space
 
-    return content_space(settings.content_model(), settings.content_embedding_base_url)
+    try:
+        model = settings.content_model()
+    except ValueError:  # content settings Health names as their own problem
+        return ""
+    return content_space(model, settings.content_embedding_base_url)
 
 
 def _serves(role: str) -> tuple[str, int]:
@@ -169,10 +179,7 @@ def _serves(role: str) -> tuple[str, int]:
     if settings.gateway_required() or _deployment_refusal(role):
         return "", 0
     if role == "content":
-        try:
-            embedder: object = content_embedder(settings.content_model())
-        except ValueError:  # content settings Health names as their own problem
-            return "", 0
+        embedder: object = content_embedder(settings.content_model())
     elif served_refusal() is None:
         embedder = get_embedder()
     else:
@@ -192,10 +199,7 @@ def health_rows() -> tuple[tuple[str, ...], tuple[str, ...]]:
     failing: list[str] = []
     waiting: list[str] = []
     for route in embedding_route.routes_in_hand():
-        try:
-            current = current_space(route.role)
-        except ValueError:  # content settings Health names as their own problem
-            current = ""
+        current = current_space(route.role)
         if route.error_stored and current not in route.spaces:
             failing.append(f"{route.org} ({route.role})")
         if (
@@ -219,10 +223,7 @@ def _state(row: dict[str, Any]) -> RouteState:
     # failed.
     if row["last_error"]:
         return "failing"
-    try:
-        current = current_space(str(row["role"]))
-    except ValueError:  # content settings Health names as their own problem
-        current = ""
+    current = current_space(str(row["role"]))
     spaces = embedding_route.spaces_of(str(row["spaces"]))
     if current and any(s.get("space") == current for s in spaces):
         return "verified"

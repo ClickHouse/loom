@@ -124,9 +124,10 @@ carries](../architecture/embedding-routes.md#which-calls-a-route-carries)).
 
 Where content namespaces embed at a host of their own
 (`LOOM_CONTENT_EMBEDDING_PROVIDER=compatible` under the Postgres authority), their
-documents need a second endpoint, serving the content model, set with `"role": "content"`:
-the panel then shows a **Content embedding endpoint** beside the first. Without it, the
-content namespaces' chunks embed at the deployment's content endpoint.
+documents need a second endpoint serving the content model: Settings › Models & keys
+shows a **Content embedding endpoint** under the first (`"role": "content"` over the
+API). Without it, the content namespaces' chunks embed at the deployment's content
+endpoint.
 
 ### 4. Watch it
 

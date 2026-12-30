@@ -178,7 +178,7 @@ describe("OrgEmbeddingEndpoint", () => {
       render(<OrgEmbeddingEndpoint />);
       await userEvent.click(await screen.findByRole("button", { name: "Test" }));
       expect(await screen.findByRole("alert")).toHaveTextContent(
-        "The embedding endpoint was changed since this page read it. Check the stored values and test again.",
+        "The embedding endpoint was changed since this page read it; the panel now shows what is stored.",
       );
       expect(screen.getByText(shows)).toBeInTheDocument();
       expect(api.getOrgEmbeddingEndpoint).toHaveBeenLastCalledWith("acme", "served");
@@ -262,5 +262,17 @@ describe("OrgEmbeddingEndpoint", () => {
       }),
     );
     expect(toast).toHaveBeenCalledWith("The content embedding endpoint of acme passed the test and is saved", "ok");
+  });
+
+  it("shows a failed content read with its Retry instead of hiding the content endpoint", async () => {
+    const content: Route = { ...UNSET, role: "content", model: "bge-m3", dims: 1024 };
+    vi.mocked(api.getOrgEmbeddingEndpoint)
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "try again" }))
+      .mockResolvedValueOnce(content);
+    render(<OrgEmbeddingEndpoint routeRole="content" />);
+    expect(await screen.findByRole("heading", { name: "Content embedding endpoint" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("bge-m3 (1024 dimensions)")).toBeInTheDocument();
+    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledTimes(2);
   });
 });
