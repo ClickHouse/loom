@@ -184,16 +184,20 @@ def as_of_set(
     passes the head test untested, and the caller judges it over the versions it reads
     with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
     it does not read (`label_scope.unkept_and`), so another person's kept version is no
-    head, delete or `high` version of a key: each leg reads the head version it ranks
-    under the whole condition. Where those names are the namespace and its shadow, the
-    head is that of the name whose line stands at the bound (`past_time._shadow_stands`),
-    and the delete tested is one that ended the key (`past_time._ended`), which a read by
-    key reads as `since: deleted`: a delete under one name stamped while the other stood
-    ends its own line alone. That test gathers a key's versions under the shadow and its
-    deletes, and its other versions under the namespace only where the key holds a delete
-    under the shadow, the one delete that reads them: one more read of the shadow's
-    deletes names those keys. A key whose standing line turns on which of a version's
-    rows the mirror keeps is `head_differs`."""
+    as-of head, delete or `high` version of a key: each leg reads the head version it
+    ranks under the whole condition. A key whose newest row-key version is such a kept
+    version is still dropped after ranking: `app.past_time.read_ranked` checks each ranked
+    key against its row-key head, read under the whole condition (`bounds_and_heads`),
+    and `head_verdict` drops a key whose head the reader may not read. Where those names
+    are the namespace and its shadow, the head is that of the name whose line stands at
+    the bound (`past_time._shadow_stands`), and the delete tested is one that ended the
+    key (`past_time._ended`), which a read by key reads as `since: deleted`: a delete
+    under one name stamped while the other stood ends its own line alone. That test
+    gathers a key's versions under the shadow and its deletes, and its other versions
+    under the namespace only where the key holds a delete under the shadow, the one
+    delete that reads them: one more read of the shadow's deletes names those keys. A key
+    whose standing line turns on which of a version's rows the mirror keeps is
+    `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     two = _two_names(label, search.query.namespace, params)

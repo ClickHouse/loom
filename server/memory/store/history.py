@@ -796,9 +796,9 @@ async def earliest_version_in_namespace(
     fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
     lowercased. A fact of the namespace's whole history, which a rollback acts on: it is
     read by the namespace's names alone, whatever version a reader may see, less another
-    person's kept versions, which are no version of it for this reader (`label_scope.unkept_and`). A
-    rollback also reads the shadow under its own name, which holds them
-    (`namespace_rollback.earliest_version`)."""
+    person's kept versions, which are no version of it for this reader
+    (`label_scope.unkept_and`). A rollback also reads the shadow under its own name,
+    which holds them (`namespace_rollback.earliest_version`)."""
     ch = ch or _default_client()
     label = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {"org": org}
