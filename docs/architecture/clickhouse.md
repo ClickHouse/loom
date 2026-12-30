@@ -478,22 +478,30 @@ export (`chunks`, `conversations`, `memory`, `audit_log`), the erasure's count o
 memories a writer left, the decision owners' counts and the analytics export's namespaces
 (`memory`), `memory.owner_report` (`memory`, `memory_usage_totals`), the decision
 namespaces and the namespaces holding a decision (`memory_records`), and the operator's
-audit summary and an org-wide `audit.list` (`audit_log`). The `memory` reads run under
-`FINAL` and send `naming.FINAL_SKIPS_RESERVED_EXACT`, which adds
-`use_skip_indexes_if_final_exact_mode = 1`: the table's skip indexes on `status`, `tags`
-and other columns outside the sort key would otherwise skip, under `FINAL`, the granule of
-a key's newest version and keep an older one, so the owner report would count a superseded
-decision as active. Exact mode also reads every granule, in any part, whose key range
-meets a kept granule's, so on a table of many unmerged parts the read keeps reading
-reserved rows near the shown namespaces until merges join the parts. The `memory_records`
-read sends `naming.FINAL_SKIPS_RESERVED`, as the turn ledger's does, since its other skip
-index is on a sort-key column, and `tests/unit/test_reserved_namespace_index.py` checks
-that both tables keep their skip indexes on sort-key columns. On `chunks` the index is not
-among the text indexes `exclude_materialize_skip_indexes_on_merge` names, so merges build
-it whatever `knowledge_text_index_merges` says. Parts written before migration 536 read as
-before until a merge rewrites them, and the same `MATERIALIZE INDEX` step on each of these
-tables builds the index at once. The org-wide reads of the other tables gain nothing from
-the index. The rows of `events`, `code_search_outcome`, `memory_exposures`,
+audit summary and an org-wide `audit.list` (`audit_log`). The `FINAL` reads among them,
+and the turn ledger's, send `use_skip_indexes_if_final = 1` and
+`use_skip_indexes_if_final_exact_mode = 0` (`naming.FINAL_SKIPS_RESERVED`). Exact mode
+also reads every granule of every part whose key range meets a kept granule's: a small
+fresh part whose one granule holds rows of `acl-team` and `team-a` spans
+`acl-team~derived` and the code stores between them, so a read in exact mode reads all
+their rows in the merged parts, and its rows read grow with theirs whenever a partition
+that takes writes holds such a part. Without exact mode the reads take only the kept
+granules of each part, and a skip index is safe only on sort-key columns, whose values
+every version of a key shares, so that no skipped granule holds a version of a kept key.
+The `memory_records` and `agent_turn_usage` reads have no other kind, and
+`tests/unit/test_reserved_namespace_index.py` checks that they keep none. `loom.memory`
+has indexes on `status`, `tags` and other columns outside its sort key, which without
+exact mode would skip the granule of a key's newest version and keep an older one, so its
+reads send `naming.MEMORY_FINAL_SKIPS_RESERVED`, which names each in
+`ignore_data_skipping_indices` (`naming.MEMORY_UNKEYED_INDEXES`, which the same test
+compares with the table's definition). The org-wide decision owners' count gives up the
+`tags` index that way, which narrowed its read by under 1% on rows 1 in 1,000 of which
+held the tag; one namespace's count keeps it. On `chunks` the index is not among the text
+indexes `exclude_materialize_skip_indexes_on_merge` names, so merges build it whatever
+`knowledge_text_index_merges` says. Parts written before migration 536 read as before
+until a merge rewrites them, and the same `MATERIALIZE INDEX` step on each of these tables
+builds the index at once. The org-wide reads of the other tables gain nothing from the
+index. The rows of `events`, `code_search_outcome`, `memory_exposures`,
 `conversation_threads` and `learnings_queue` take the namespace of the request that wrote
 them, never a reserved one, and the `CHECK` of `read_receipts` refuses a reserved name. A
 reserved namespace holds a few state rows in `knowledge_sources`, `code_index_state` and

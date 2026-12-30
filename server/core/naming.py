@@ -228,17 +228,40 @@ def not_reserved_sql(column: str = "namespace") -> str:
 
 # The settings of a `FINAL` read whose scope leaves the reserved names out by
 # `not_reserved_sql`, of a table that carries the skip index `reserved_namespace_minmax` on
-# `reserved_name_sql`: sent, not left to a profile's default, since `FINAL` reads no skip
-# index without it. Exact mode is not needed while the table's other skip indexes are on
-# sort-key columns too: every version of a key shares their values.
-FINAL_SKIPS_RESERVED: Final = {"use_skip_indexes_if_final": 1}
-# The same for a table with a skip index on a column outside the sort key, as
-# `loom.memory`'s on `status` and `tags`: under `FINAL` that index can skip the granule of
-# a key's newest version and keep an older one, and exact mode reads every granule that
-# holds a version of a key the read keeps.
-FINAL_SKIPS_RESERVED_EXACT: Final = {
+# `reserved_name_sql` and whose other skip indexes are all on sort-key columns. Sent, not
+# left to a profile's default: `FINAL` reads no skip index without the first. Exact mode is
+# off, since under it ClickHouse also reads every granule of every part whose key range
+# meets a kept granule's, and a small part whose granule spans a shown namespace and the
+# next takes in every reserved granule between them, so the rows read grow with the
+# reserved namespaces' rows. Without it an index of sort-key columns is safe: every version
+# of a key shares their values, so a skipped granule holds no version of a kept key.
+FINAL_SKIPS_RESERVED: Final = {
+    "use_skip_indexes_if_final": 1,
+    "use_skip_indexes_if_final_exact_mode": 0,
+}
+# The skip indexes of `loom.memory` on columns outside its sort key. Without exact mode one
+# of them could skip the granule of a key's newest version and keep an older one, so a
+# read under `FINAL_SKIPS_RESERVED` leaves them out; a unit test compares the list with
+# the table's definition.
+MEMORY_UNKEYED_INDEXES: Final = (
+    "type_skip",
+    "pinned_skip",
+    "entities_skip",
+    "memory_id_skip",
+    "status_skip",
+    "tags_skip",
+    "idx_memory_content_sha",
+    "files_skip",
+    "concepts_skip",
+    "idx_invalid_at_minmax",
+    "label_set_bloom",
+    "actor_subject_bloom",
+    "updated_at_minmax",
+)
+# `FINAL_SKIPS_RESERVED` for a read of `loom.memory`.
+MEMORY_FINAL_SKIPS_RESERVED: Final = {
     **FINAL_SKIPS_RESERVED,
-    "use_skip_indexes_if_final_exact_mode": 1,
+    "ignore_data_skipping_indices": ",".join(MEMORY_UNKEYED_INDEXES),
 }
 
 # `not_reserved_sql` over `namespace`, in Postgres's regex operator.
