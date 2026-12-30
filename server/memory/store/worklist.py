@@ -91,7 +91,8 @@ def _statement(
     # column.
     return f"""
     SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
-           w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id,
+           w.namespace AS namespace, w.input_namespaces AS input_namespaces,
+           w.agent AS agent, w.user_id AS user_id,
            w.session_id AS session_id,
            w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
            w.source_class AS source_class, w.sensitivity AS sensitivity,
@@ -102,7 +103,8 @@ def _statement(
            if(s.served > 0, s.last_at, NULL) AS last_served_at,
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
-        SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
+        SELECT memory_id, memory_key, namespace, input_namespaces, agent, user_id,
+               session_id, version,
                redacted_at, memory_type, source_class, sensitivity, updated_at, verified_by,
                verified_at, confirmed_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
@@ -132,8 +134,9 @@ async def ranked(
     carries its kind's whole count (`total`), its attestation (`verified_by`,
     `verified_at`) and the columns `lifecycle.served_rows` reads: the identity tuple,
     `version` and `redacted_at`. Its `namespace` is the one the row is stored in, a
-    labelled row's derived shadow, where the Postgres authority holds its head; the reply
-    names the target. `scope` bounds both reads of
+    labelled row's derived shadow, where the Postgres authority holds its head and its
+    usage credits are recorded; the reply names the target. Its `input_namespaces` say
+    whether it is a kept version (`usage_counters.credit_owners`). `scope` bounds both reads of
     `loom.memory`: the waiting rows and the copies whose served reads are summed.
     `evidence_ids` are the rows of the changed-evidence kind; with none, the kind has no
     row. They are bound in lists that each fit one form field. `visible_to` is

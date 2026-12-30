@@ -27917,12 +27917,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       recall and `acted` credits there, also on the hit of the namespace's row of the same
       id; `memory.get` and the usage fold take it for the labelled row, and
       `memory.bulk_get` and `memory.list` for a page whose first row is in the shadow; the
-      stack, `memory.list` by score, `memory.outcome`'s answer, `memory.proposals` and team
-      promotion read the namespace's name, so N-1 shows no count of it on the labelled row
-      (team promotion can promote a labelled row whose harm N recorded); `memory.health`
-      and the owner report match a row's totals by its name and id on both builds, so
-      both show it on the labelled row alone, and N also shows there what N-1 recorded
-      under the namespace's name for a labelled row that is no kept version. N-1's
+      stack, `memory.list` by score, `memory.outcome`'s answer, `memory.proposals`, the
+      namespace worklist and team promotion read the namespace's name, so N-1 shows no
+      count of it on the labelled row (team promotion can promote a labelled row whose
+      harm N recorded); `memory.health` and the owner report match a row's totals by its
+      name and id on both builds, so both show it on the labelled row alone, and N also
+      shows there what N-1 recorded under the namespace's name for a labelled row that is
+      no kept version. N-1's
       `run.retract_credit` reads the namespace's name alone: it leaves N's labels of
       labelled rows standing, and a retraction on N, which reads both names and writes each
       compensation under its label's name, cancels them. A report N labelled and N-1 takes again labels a labelled memory a second time

@@ -614,43 +614,15 @@ async def live_memories_by_key(
     return rows
 
 
-async def usage_totals(
-    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[int, int, int]]:
-    """(used, harm, evidence) per memory id: each row's own all-time totals, for the ids
-    that have any. `evidence` counts the times its text was said again after it was
-    written (a restatement or an exact repeat folded into it). No id, no statement. A
-    failed read raises: the caller decides what an answer without the counts is worth."""
-    if not memory_ids:
-        return {}
-    rows = await (ch or _default_client()).query_all(
-        """
-        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm,
-               sum(evidence_count) AS evidence
-        FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_id IN {ids:Array(UUID)}
-        GROUP BY memory_id
-        """,
-        params={"org": org, "ns": namespace, "ids": memory_ids},
-    )
-    return {
-        str(r["mid"]): (
-            int(r.get("used") or 0),
-            int(r.get("harm") or 0),
-            int(r.get("evidence") or 0),
-        )
-        for r in rows
-    }
-
-
 async def usage_totals_of(
     org: str, rows: Sequence[tuple[str, str, bool]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], tuple[int, int, int]]:
-    """`usage_totals` of `rows`, each given as (stored namespace, memory id, whether it is a
-    kept version), by (namespace, memory id): each row's own all-time totals, those of the
-    names that count for it (`usage_counters.credit_owners`), for the rows that have any.
-    No row, no statement. A failed read raises."""
+    """(used, harm, evidence) of `rows`, each given as (stored namespace, memory id, whether
+    it is a kept version), by (namespace, memory id): each row's own all-time totals, those
+    of the names that count for it (`usage_counters.credit_owners`), for the rows that have
+    any. `evidence` counts the times its text was said again after it was written (a
+    restatement or an exact repeat folded into it). No row, no statement. A failed read
+    raises: the caller decides what an answer without the counts is worth."""
     if not rows:
         return {}
     owners = usage_counters.credit_owners((ns, mid, kept, (ns, mid)) for ns, mid, kept in rows)

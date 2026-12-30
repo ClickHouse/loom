@@ -32,7 +32,7 @@ from pydantic import ValidationError
 from server.assistant.app import feedback as feedback_app
 from server.assistant.store import feedback as feedback_store
 from server.auth import agents, namespace_labels
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.field_classes import Declaration, Held
@@ -176,6 +176,7 @@ def _row(kind: str, n: int, *, total: int = 1, served: int = 0, **kw: Any) -> di
         "id": _id(n),
         "memory_key": f"k{n}",
         "namespace": "n",
+        "input_namespaces": [],
         "agent": "bot",
         "user_id": "-",
         "session_id": "-",
@@ -3911,7 +3912,7 @@ def test_the_window_is_bound_as_a_utc_day_and_the_usage_read_names_the_listed_id
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(worklist_app, "naive_utc_now", lambda: datetime(2026, 3, 10, 23, 59, 59))
-    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    usage = [{"namespace": "n", "mid": _id(1), "used": 4, "harm": 1}]
     ch = _ch([_row("conflict", 1), _row("conflict", 2)], usage=usage).install(monkeypatch)
     out = _run(window_days=7)
     # day > since: the seven days that end today.
@@ -3992,8 +3993,8 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
 ) -> None:
     """A row of the derived shadow keeps the namespace it is stored in: the Postgres
     authority's head check looks it up there, so it stays listed, and the reply names the
-    target. Its `used` and `harm` are read from the target's ledger, where an outcome
-    addressed to the namespace records them under its id (`memory.outcome`). Fails when
+    target. Its `used` and `harm` are the credits recorded under the shadow and those an
+    earlier build recorded under the target (`usage_counters.credit_owners`). Fails when
     the ranking answer names each row's namespace as the target, which drops the row."""
     shadow = _row("proposal", 4, namespace="n~derived")
 
@@ -4010,7 +4011,10 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
     monkeypatch.setattr(lifecycle.pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(pg_validation, "admit", admit)
-    usage = [{"mid": _id(4), "used": 2, "harm": 1}]
+    usage = [
+        {"namespace": "n~derived", "mid": _id(4), "used": 2, "harm": 0},
+        {"namespace": "n", "mid": _id(4), "used": 0, "harm": 1},
+    ]
     ch = _ch([_row("conflict", 1), shadow], usage=usage).install(monkeypatch)
     out = _run()
     assert [(i.kind, i.memory_id, i.used_count, i.harm_count) for i in out.items] == [
@@ -4019,7 +4023,28 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
     ]
     assert out.namespace == "n"
     [read] = ch.statements(USAGE)
-    assert (read.params["ns"], read.params["ids"]) == ("n", [_id(1), _id(4)])
+    assert (read.params["nss"], read.params["ids"]) == (["n", "n~derived"], [_id(1), _id(4)])
+
+
+def test_a_kept_versions_credit_counts_on_its_own_row_and_not_the_shared_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version keeps the shared row's id in the derived shadow, and the
+    worklist can list both. Each counts the credits recorded under the name it is stored
+    in, and the kept version none recorded under the target's. Fails when the totals are
+    matched to a row by its id alone: one row would show the other's use and harm."""
+    entries = [label_scope.kept_entry("pat")]
+    kept = _row("proposal", 1, namespace="n~derived", input_namespaces=entries)
+    usage = [
+        {"namespace": "n", "mid": _id(1), "used": 5, "harm": 0},
+        {"namespace": "n~derived", "mid": _id(1), "used": 3, "harm": 2},
+    ]
+    _ch([_row("conflict", 1), kept], usage=usage).install(monkeypatch)
+    out = _run()
+    assert [(i.kind, i.memory_id, i.used_count, i.harm_count) for i in out.items] == [
+        ("conflict", _id(1), 5, 0),
+        ("proposal", _id(1), 3, 2),
+    ]
 
 
 def test_every_statement_runs_inside_the_published_barrier(

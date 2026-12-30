@@ -915,7 +915,7 @@ target's name for a row of the shadow stays in the ledger; it counts for a row o
 shadow only when no row of the target the read served holds that id and the shadow row is
 not a kept version, which keeps the shared row's id (`usage_counters.credit_owners`). The
 reads of a row's usage totals by id (`memory.get`, `memory.list`, the stack, the outcome's
-answer, `memory.proposals`, team promotion), the check that a report sent again labels
+answer, `memory.proposals`, team promotion, the namespace worklist), the check that a report sent again labels
 nothing twice and the quarantine's count take the same rule, and `memory.health` and the
 owner report take it as SQL over the live rows they list (`usage_counters.EARLIER_NAME`).
 The curator's harm and use reads count a memory id's credits under both names, so a kept
