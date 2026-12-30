@@ -5072,7 +5072,7 @@
           "maximum": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "How many of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds (docs/architecture/content-shards.md#a-content-search)."
+          "description": "The least of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds: it fuses three times the page, at least 20, when that is more, as knowledge.search does. The vector leg sends at least as many to rescoring, up to `content_rescore_limit`, and the lexical leg fuses at most the C candidates it completes (docs/architecture/content-shards.md#a-content-search)."
         },
         "knowledge_content_grep_candidates": {
           "default": 1000,
