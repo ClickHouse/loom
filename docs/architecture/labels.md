@@ -3943,35 +3943,41 @@ tombstoned one included.
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the
-  caller is not served is written over as none: the write settles, is judged, inherits
-  and answers as over no document, and under the claim the head is removed unserved
-  before the row is stored, as private work with the read of the address after it
+  caller is not served is written over as none: the write settles, is judged, inherits and
+  answers as over no document. Under the claim, a head it read that names a person is read
+  whole again as private work (`source_claims.heads_under_claim`), and the head is removed
+  unserved before the row is stored, as private work with the read of the address after it
   (`writes._head_after_removing_unserved`). Just before the store, what the deleted
   document then at the address left there, the removed head or one deleted before, ends,
   so the row takes none of its edges or marks (`document_effects.end_left_behind`): its
   `derived_from` edges, which a delete leaves live for a restore, and what a delete whose
-  effects did not land or are still to publish leaves (anchors, parse record, open marks,
-  `replaces` and `rests_on` edges). The end's own statements run as private work, so the
-  request's counted work, spans and metrics leave them out, and a failure of the end
-  refuses the write. A write that then stores nothing, its end failed or its store known
-  not to have landed with its head unmoved, writes those `derived_from` edges back live,
-  as private work too, holding the claim until they are back (`EndedLineage.take_back`),
-  so a restore of that document observes them again. A store that may have landed leaves
-  them ended: a document insert of which the client started an attempt not known to have
-  written nothing (`ch.write_attempts`), under the Postgres authority a commit whose
-  answer was lost, and a row that is in but still to publish, or whose older chunks were
-  not retired. So does a store a moved head refused, since another version then holds the
-  address. Once the row is in, that document's held rows of the values the new text holds
-  no placeholder of are retired as private work (`screening.retire_unserved`), as a write
-  over a served document retires them in its counted work; a store that fails otherwise
-  retires none, and they stay until that document's purge. The write's anchoring reads the
-  address's parse record, that document's, as none (`WaveReads.set_aside`): it carries
-  none of its section keys, and reads no anchor row or edge because of it, and the record
-  it writes goes past that one's version. The count of the chunks the write supersedes is
-  read as at any address and answered as none. So the statements the request counts are
-  those of a write at an address that holds nothing. The unserved head's revision still
-  numbers the write's, as the side tables of a document are keyed by revision, and a legal
-  hold on its source tags still refuses a write that changes them. `knowledge.outline`,
+  effects did not land or are still to publish leaves (open drafts, which it outdates as
+  that delete would, anchors, parse record, open marks, `replaces` and `rests_on` edges).
+  The end's own statements run as private work, so the request's counted work, spans and
+  metrics leave them out, and a failure of the end refuses the write. A write that then
+  stores nothing, its end failed or its store known not to have landed with its head
+  unmoved, writes those `derived_from` edges back live, as private work too, holding the
+  claim until they are back (`EndedLineage.take_back`), so a restore of that document
+  observes them again. A store that may have landed leaves them ended: a document insert
+  of which the client started an attempt not known to have written nothing
+  (`ch.write_attempts`), under the Postgres authority a commit whose answer was lost, and
+  a row that is in but still to publish, or whose older chunks were not retired. So does a
+  store a moved head refused, since another version then holds the address. Once the row
+  is in, that document's held rows of the values the new text holds no placeholder of are
+  retired as private work (`screening.retire_unserved`), as a write over a served document
+  retires them in its counted work; a store that fails otherwise retires none, and they
+  stay until that document's purge. The write's anchoring reads the address's parse
+  record, that document's, as none (`WaveReads.set_aside`): it carries none of its section
+  keys, and reads no anchor row or edge because of it, and the record it writes goes past
+  that one's version. The count of the chunks the write supersedes is read as at any
+  address and answered as none. So, but for a read of the legal holds that document's
+  source tags call for and, under the Postgres authority, the confirm reads sent for a
+  head in its state, the statements the request counts are those of a write at an address
+  that holds nothing. Its `Server-Timing` carries no store part, as for every write a
+  label scope decides (`request_work.withhold_store_parts`): the bytes its reads read
+  follow the document at the address. The unserved head's revision still numbers the
+  write's, as the side tables of a document are keyed by revision, and a legal hold on its
+  source tags still refuses a write that changes them. `knowledge.outline`,
   `knowledge.citations.check` and a proposal's document source read the address as
   `knowledge.get` serves it: the outline through `source_claims.served_document`, the
   other two through `source_claims.served_document_heads`, which reads every address at

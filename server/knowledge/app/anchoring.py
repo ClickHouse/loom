@@ -573,7 +573,8 @@ class WaveReads:
         a document's its writer is not served (`WriteContext.unserved_record`). Its plan
         then reads no anchor row and carries no section key because of that record, and
         its link plan reads no edge for it (`older_record`); the record it writes still
-        goes past the one set aside (`floor`). The read that found it was the same."""
+        goes past the one set aside (`floor`). It was read by the statement a write at an
+        empty address also sends."""
         for key in documents:
             rec = self._records.get(key)
             self._floors[key] = rec["version"] if rec is not None else 0

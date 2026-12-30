@@ -411,21 +411,18 @@ async def _with_sources(
     ]
 
 
+def _written(c: WriteContext) -> drafts.Written:
+    """`c`'s document as outdating its drafts reads it."""
+    return drafts.Written(
+        c.org, c.namespace, c.source_uri, drafts.live_of(c.row), c.published_draft_id
+    )
+
+
 async def _outdate_drafts(ctxs: Sequence[WriteContext], at: datetime) -> None:
     """The drafts of the wave's documents that the new heads overtook, stored `outdated`
     (`drafts.outdate_after`). Best effort: a draft missed reads outdated anyway."""
-    written = [
-        drafts.Written(
-            c.org,
-            c.namespace,
-            c.source_uri,
-            drafts.live_of(c.row),
-            c.published_draft_id,
-        )
-        for c in ctxs
-    ]
     try:
-        await drafts.outdate_after(written, at=at)
+        await drafts.outdate_after([_written(c) for c in ctxs], at=at)
     except Exception as e:  # noqa: BLE001 — a published write must not fail on its drafts; each reads outdated anyway
         log.warning("drafts not outdated: %s", type(e).__name__)
 
@@ -518,25 +515,32 @@ class EndedLineage:
 NOTHING_ENDED: Final = EndedLineage()
 
 
-async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
+async def end_left_behind(prior: DocumentRow, *, actor: str, publishes: str = "") -> EndedLineage:
     """End what `prior`, a deleted document its writer is not served, left at its address,
     under the address's claim, which the caller holds, right before that writer's row is
     stored there (`writes.commit_text`): its delete's effects again, which a delete whose
-    effects were deferred or are still to publish has not written (its live anchors and
-    parse record tombstoned, its open marks closed, its replaces and rests_on edges
-    ended), and its derived_from edges, which a delete leaves live and inert for a
-    restore. The new document then holds none of its edges or marks. Each version keeps
-    `prior`'s identity and names `actor`. Its statements run as private work, so the
-    request's counted work, spans and metrics leave them out, and its logs come after
-    it. Any failure raises: nothing is stored over state the new document would take,
-    and the derived_from edges it may have ended are taken back. Returns those edges,
-    which a row that then does not land takes back too."""
+    effects were deferred or are still to publish has not written (its open drafts
+    outdated, its live anchors and parse record tombstoned, its open marks closed, its
+    replaces and rests_on edges ended), and its derived_from edges, which a delete leaves
+    live and inert for a restore. The new document then holds none of its edges or
+    marks, and the write's own outdating finds none of its drafts (`_outdate_drafts`).
+    `publishes`: the id of the draft the write publishes, which stays as it is. Each
+    version keeps `prior`'s identity and names `actor`. Its statements run as private
+    work, so the request's counted work, spans and metrics leave them out, and its logs
+    come after it. Any failure raises: nothing is stored over state the new document
+    would take, or whose cost the request would count, and the derived_from edges it may
+    have ended are taken back. Returns those edges, which a row that then does not land
+    takes back too."""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
+        published_draft_id=publishes,
     )
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
+        # Not best effort, as the wave's is: a draft left open would cost the write's own
+        # outdating a read and an insert. Each it stores outdated reads so already.
+        await drafts.outdate_after([_written(ctx)], at=at)
         wave = await WaveReads.read([(ctx.org, ctx.namespace, ctx.source_uri)])
         plan = await _plan(ctx, at, None, wave)
         links = LinkWave(ctx.org, at)

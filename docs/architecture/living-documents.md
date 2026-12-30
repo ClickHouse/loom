@@ -609,11 +609,12 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
    consistency (`heads_under_claim`: one read of every source's version, without its
    text, and the whole row only for a source whose version moved or whose row, as read
    before the claim, names a person as its publisher, protector or hidden-text
-   reviewer), plans again over a head that moved, then inserts the chunk rows and the
-   document row, stamped with a version past the head and the revision one past it. A
-   user erasure writes `<erased>` over such a name in place, which moves no version, so
-   the row read again is what gives the new version the names the source holds under the
-   claim; the write plans nothing again for it.
+   reviewer, as private work for a row the caller's label scope does not admit), plans
+   again over a head that moved, then inserts the chunk rows and the document row,
+   stamped with a version past the head and the revision one past it. A user erasure
+   writes `<erased>` over such a name in place, which moves no version, so the row read
+   again is what gives the new version the names the source holds under the claim; the
+   write plans nothing again for it.
 
 `knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
 claim hold over every source it writes, one insert of every chunk and one of every row.
