@@ -29,6 +29,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
     CursorInvalidError,
+    LegalHoldError,
     NotFoundError,
     OverloadedError,
     ValidationError,
@@ -118,7 +119,8 @@ async def handle_knowledge_source_held(
         )
     if input.confirm != input.item_id:
         raise await _confirm_required(src, row, input.action)
-    # A call that goes on to write answers nothing of the copy and keeps its stored answer.
+    # A call that goes on to write answers nothing of the copy and keeps its stored answer;
+    # a legal hold's refusal after this admits the copy again.
     source_publication.discard(proof)
     actor = writer_actor()
     out = KnowledgeSourceHeldOutput(item_id=str(row["item_id"]))
@@ -127,6 +129,12 @@ async def handle_knowledge_source_held(
             await _release(src, row, out)
         else:
             await _purge(src, row, actor, out)
+    except LegalHoldError:
+        # This refusal names the document, whose head a purge rewrote after the proof above:
+        # the copy is admitted again, and that proof is checked before the refusal is sent.
+        if proof is not None:
+            await _admitted_again(src, input.item_id)
+        raise
     finally:
         # Set once the decision stands, which the document's next write applies: audited
         # even when the rewrite or the purge after it fails, since the audit row is the one
@@ -312,7 +320,8 @@ async def _admitted_item(
     document the caller may not read answer alike. The copy's proof is retained and
     answered beside the row, None on a namespace source: a refusal that names the
     document is checked before it is sent, and a call that goes on to write discards the
-    proof and keeps its stored answer."""
+    proof and keeps its stored answer; a release or a purge a legal hold refuses after
+    that admits the copy again (`_admitted_again`)."""
     home = _home(src)
     row = await held_items.item(src.org, home, src.name, item_id) if home else None
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
@@ -323,6 +332,22 @@ async def _admitted_item(
     if not readable:
         raise missing
     return row, _retain(plan, readable.values())
+
+
+async def _admitted_again(src: KnowledgeSource, item_id: str) -> None:
+    """Admit the copy of the held row `item_id` names at its head now and retain that
+    proof, for a refusal that names the document once the decision is stored: a proof
+    names the head it was taken at, and a purge rewrites the head. A copy the caller may
+    no longer read answers as an unknown id, and a check that cannot run refuses in
+    words that hold after a write."""
+    try:
+        await _admitted_item(src, item_id)
+    except OverloadedError:
+        raise OverloadedError(
+            "The readers of the source's documents could not be checked again, so this "
+            "call's answer was not sent. What the call stored stands. Send the call again.",
+            retry_after_s=30,
+        ) from None
 
 
 async def _confirm_required(
@@ -390,7 +415,9 @@ async def _purge(
     every decision (`speaker_documents.purge_older_versions`), and the versions of the
     value's row older than its decision, a removal the governance journal records first. A
     repeat finishes what an interrupted purge left. The handler has refused a document a
-    legal hold covers."""
+    legal hold covers before the decision, and the purge asks again before its delete: a
+    hold that covers the document then leaves the decision and the rewritten head and
+    deletes no version of the document."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
@@ -415,6 +442,8 @@ async def _purge(
         )
     if not out.revision and head is not None:
         out.revision = head.revision
+    # Read again here, beside the delete: the handler's read stood before the decision.
+    await legal_holds.assert_not_held(org, ns, [uri], verb="delete", caller_is_admin=True)
     async with governance_journal.removal(
         "knowledge.source.held",
         org=org,

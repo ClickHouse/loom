@@ -1890,6 +1890,9 @@ async def guided_file_rows(
     half of what is left (`dispute_mark.row_marks`), so one that is late reads `unknown`
     and the rows are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
+    # Each row as read, with every column its trust fields fold: the trust read reads no
+    # head beside it, which would leave out a requested version served.
+    as_read = [_with_status(row) for row in rows]
     # Nested: `gather` is typed for six awaitables at most.
     (
         (code_states, source_states, flags, upstream, trust, replaced),
@@ -1901,11 +1904,9 @@ async def guided_file_rows(
             if verified_at
             else guidance_code_states(org, rows),
             guidance_source_states(org, rows),
-            guidance_event_flags(org, [_with_status(row) for row in rows]),
+            guidance_event_flags(org, as_read),
             row_flags(org, rows, op="memory.for_file"),
-            # Each row as read, with every column its trust fields fold: the trust read
-            # reads no head beside it, which would leave out a requested version served.
-            trust_fields(org, [_with_status(row) for row in rows], want=want | GUIDANCE_WIRE),
+            trust_fields(org, as_read, want=want | GUIDANCE_WIRE),
             names_replaced.marks(
                 org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
             ),
