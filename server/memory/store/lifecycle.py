@@ -702,39 +702,19 @@ async def insert_versions_over_heads(
         )
     if before_write is not None:
         raise ValueError("only a ClickHouse write runs a step inside its fences")
-    check_memory_rows(rows)
-    heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
-    heads.update(guard_heads or {})
-    admission = pg_memory.Admission(
-        generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads),
-        head_keys=tuple(heads),
+    committed = await _commit_over_heads(
+        rows,
+        read,
+        guard_heads=guard_heads,
+        policy=policy,
         sources=sources,
         live_source_matches=live_source_matches,
-        copies={
-            identity_key(r): e
-            for r, e in zip(rows, read, strict=True)
-            if e is not None and r.get("tombstoned_at") is None
-        },
+        documented=documented,
+        documents=documents,
+        follow_ups=then is not None,
+        refuse_values=refuse_values,
+        caused=caused,
     )
-    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
-    owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
-    try:
-        committed = await pg_publish.commit(
-            rows,
-            targets=owed,
-            admission=admission,
-            documents=documents,
-            follow_ups=then is not None,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
-    except pg_memory.HeadMoved:
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
-    except pg_memory.AdmissionMoved:
-        raise pg_memory.AdmissionContendedError(
-            "the write policy changed while it was checked"
-        ) from None
     answer, failed, returned = 0, None, False
     try:
         if on_commit is not None:
@@ -765,6 +745,58 @@ async def insert_versions_over_heads(
     if failed is not None:
         raise failed
     return answer
+
+
+async def _commit_over_heads(
+    rows: list[dict[str, Any]],
+    read: Sequence[MemoryRow | None],
+    *,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    policy: Mapping[tuple[str, str], int] | None,
+    sources: Sequence[tuple[str, int]],
+    live_source_matches: Callable[[MemoryRow], bool] | None,
+    documented: Sequence[bool] | None,
+    documents: Sequence[Mapping[str, Any]],
+    follow_ups: bool,
+    refuse_values: bool,
+    caused: Sequence[jobs.Spec],
+) -> pg_memory.Committed:
+    """The Postgres commit of `insert_versions_over_heads`: `rows` over the heads `read`
+    beside them and `guard_heads`, admitted only over those very versions, with the
+    targets each row owes. A moved head or write policy is 503 `ADMISSION_CONTENDED`."""
+    check_memory_rows(rows)
+    heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
+    heads.update(guard_heads or {})
+    admission = pg_memory.Admission(
+        generations=dict(policy or {}),
+        recheck=pg_memory.heads_unchanged(heads),
+        head_keys=tuple(heads),
+        sources=sources,
+        live_source_matches=live_source_matches,
+        copies={
+            identity_key(r): e
+            for r, e in zip(rows, read, strict=True)
+            if e is not None and r.get("tombstoned_at") is None
+        },
+    )
+    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
+    owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
+    try:
+        return await pg_publish.commit(
+            rows,
+            targets=owed,
+            admission=admission,
+            documents=documents,
+            follow_ups=follow_ups,
+            refuse_values=refuse_values,
+            caused=caused,
+        )
+    except pg_memory.HeadMoved:
+        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
+    except pg_memory.AdmissionMoved:
+        raise pg_memory.AdmissionContendedError(
+            "the write policy changed while it was checked"
+        ) from None
 
 
 async def _hear_evidence(

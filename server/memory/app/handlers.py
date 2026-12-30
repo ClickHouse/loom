@@ -1603,6 +1603,27 @@ async def handle_memory_delete(
     if user_serves_none and unserved:
         # Before the kept row's tombstone, so its removal judges the key by what stays.
         unserved_gone = await _delete_unserved(unserved, asked, judge=False)
+    done = await _tombstone_removals(
+        removals, only_its_chunks=expected_version is not None, unserved_gone=unserved_gone
+    )
+    return MemoryDeleteOutput(
+        tombstoned=True,
+        version=done[0][0],
+        dependents_tombstoned=sum(d[1] for d in done),
+        dependents_downgraded=sum(d[2] for d in done),
+    )
+
+
+async def _tombstone_removals(
+    removals: Sequence[tuple[Any, Pair[Any], bool, list[Any]]],
+    *,
+    only_its_chunks: bool,
+    unserved_gone: bool,
+) -> list[tuple[int, int, int]]:
+    """Tombstone each of `removals` (its row, its key's pair, whether it is a kept version,
+    and the versions under the other name that go with it) in turn (`_tombstone_key`), and
+    return each one's version and counts. A record refused once an earlier row went (the
+    caller's own kept row's, after the served version) answers `_partly_removed`."""
     done: list[tuple[int, int, int]] = []
     for row, row_pair, kept, others in removals:
         try:
@@ -1611,7 +1632,7 @@ async def handle_memory_delete(
                     row,
                     others,
                     row_pair,
-                    only_its_chunks=expected_version is not None,
+                    only_its_chunks=only_its_chunks,
                     kept=kept,
                     unserved_gone=unserved_gone,
                 )
@@ -1620,12 +1641,7 @@ async def handle_memory_delete(
             if done:  # the served version went: the kept row's record was refused
                 raise _partly_removed() from e
             raise
-    return MemoryDeleteOutput(
-        tombstoned=True,
-        version=done[0][0],
-        dependents_tombstoned=sum(d[1] for d in done),
-        dependents_downgraded=sum(d[2] for d in done),
-    )
+    return done
 
 
 async def _removable(existing: Any, pair: Pair[Any], *, kept: bool) -> list[Any]:
