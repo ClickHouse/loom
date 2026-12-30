@@ -27,7 +27,7 @@ from server.embedding.documents import document_vectors
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
-from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.memory.api.models_lifecycle import (
     MemoryCopyToInput,
     MemoryCopyToOutput,
@@ -183,12 +183,11 @@ async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | N
     excerpt, embed_text, key_text = embedding_texts(
         row["memory_type"], value, row["value"], row["memory_key"]
     )
-    # The copy's text is the namespace's it lands in (`embedding_route.storing`).
-    removals = row.get("reach_removed") or ()
-    with embedding_route.storing(row["org"], row["namespace"], removals):
-        vectors = await document_vectors(
-            embedder, [embed_text, key_text] if key_text else [embed_text], path="memory"
-        )
+    # The copy's text is the namespace's it lands in.
+    stored = Stored(row["org"], row["namespace"], row.get("reach_removed") or ())
+    vectors = await document_vectors(
+        embedder, [embed_text, key_text] if key_text else [embed_text], path="memory", stored=stored
+    )
     document = search_document_row(
         row,
         embedding_model=embedder.model_name,

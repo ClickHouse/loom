@@ -2010,7 +2010,8 @@ async def _after_failure(job: dict[str, Any], e: Exception, *, refund: bool = Tr
     if isinstance(e, ErasureUnfinished):
         return await _erasure_wait(job, e)
     if isinstance(e, EmbeddingRouteHeld | customer.SwitchUnread):
-        # The org's embedding route held the call, or the routes are unread: this job
+        # The org's embedding route held the call, or a fail-closed copy is unread (the
+        # embedding routes, the model-call switch or the extraction policies): this job
         # waits, no attempt spent, and no other org's.
         if isinstance(e, EmbeddingRouteHeld):
             wait_s = e.hold_s

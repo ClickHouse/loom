@@ -1,35 +1,13 @@
 """An org's embedding route: its own OpenAI-compatible endpoint serving the deployment's
-embedding model (`org.set_embedding_endpoint`, docs/architecture/embedding-routes.md).
+embedding model (`org.set_embedding_endpoint`). Which calls a route carries, how a call is
+judged and what an unserved call does: docs/architecture/embedding-routes.md.
 
-A route moves where an org's embedding calls run and who pays for them, never what the
-vectors mean: the endpoint serves the deployment's model, verified at save against the
-deployment's own vectors for each embedding space (`Route.spaces`), and rows keep the
-deployment's model label. Only embedding calls move: the deployment's LLM still reads the
-routed namespaces' content and the queries.
-
-Which calls a route carries. The route's scope is what an org admin's org-wide view shows
-with no grant or label of its own (`in_scope`): never a reserved name (a mirror, a code
-store, a derived shadow, the org layer), a collection, a restricted namespace, a repository
-or a namespace with a default label; a namespace whose classification cannot be read is
-unclassified. A call's own scope is the namespaces of the text it carries:
-
-- a job's call (`customer.for_org`): its attribution's namespace, the row's;
-- stored text: what `storing` declares, the namespace the row is stored in and the
-  namespaces its label names; a row stored in a derived shadow is the shadow's text;
-- either: the namespaces `endpoint_posture.carrying` names.
-
-A request's call that declares none is unnamed. A call is routed when every namespace of
-its scope is in the route's scope and the route serves the embedder's space (`_serves`).
-It is the deployment's when none is. Otherwise, and whenever the route does not serve or
-answer it, it goes to the deployment embedder with the route's fallback on, and raises
-`EmbeddingRouteHeld` with it off. A search's query (a request's `embed` that declares no
-stored scope) always goes to the deployment embedder and is never held: its text is the
-caller's own query, which the deployment's LLM reads anyway.
-
-Each process keeps a copy of every route (`PolledCopy`, on the model-call switch's cadence
-and staleness bound): unread or too old, every call that carries stored text raises
-`SwitchUnread`, since no process could tell a routed org from another, while a search's
-query goes to the deployment embedder. Each route has a breaker per process (`_Breaker`).
+A call's scope is the namespaces of the text it carries: what `storing` declares for
+stored text, a job's attribution namespace, and what `endpoint_posture.carrying` names.
+`choose` routes a call whose scope lies inside the route's scope (`in_scope`) when the
+route serves the embedder's space, leaves a call wholly outside it to the deployment, and
+otherwise follows the route's fallback. A search's query (an `embed` naming no scope)
+always goes to the deployment.
 """
 
 from __future__ import annotations
@@ -40,12 +18,13 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal, NamedTuple
+from urllib.parse import urlsplit, urlunsplit
 
-from server.core import embedding_routes, naming, secrets_at_rest
+from server.core import embedding_routes, label_scope, naming, secrets_at_rest
 from server.core.background import detached_task
 from server.core.errors import EmbeddingRouteHeld
 from server.core.polled_copy import PolledCopy
@@ -101,8 +80,6 @@ class Route:
 def endpoint_public(base_url: str) -> str:
     """An API root as the route compares and caches it: scheme and host lowercased, no
     trailing slash."""
-    from urllib.parse import urlsplit, urlunsplit
-
     parts = urlsplit(base_url.strip())
     path = parts.path.rstrip("/")
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, "", ""))
@@ -118,7 +95,7 @@ def spaces_of(raw: str) -> list[dict[str, object]]:
     return [s for s in found if isinstance(s, dict)] if isinstance(found, list) else []
 
 
-def _route_of(row: dict[str, object]) -> Route:
+def _route_of(row: dict[str, Any]) -> Route:
     enc = str(row["key_enc"] or "")
     key, lost = secrets_at_rest.unseal_or_lost(embedding_routes.KEY_PURPOSE, enc)
     return Route(
@@ -127,13 +104,13 @@ def _route_of(row: dict[str, object]) -> Route:
         key=key,
         key_lost=lost,
         fallback=bool(row["fallback"]),
-        concurrency=max(1, int(row["concurrency"] or 1)),  # type: ignore[call-overload]
+        concurrency=max(1, int(row["concurrency"] or 1)),
         spaces=frozenset(str(s.get("space", "")) for s in spaces_of(str(row["spaces"]))),
-        generation=int(row["generation"] or 0),  # type: ignore[call-overload]
+        generation=int(row["generation"] or 0),
         held=bool(row["held"]),
         admitted_host=str(row["admitted_host"] or ""),
         admitted_private=bool(row["admitted_private"]),
-        admitted_ranges=tuple(str(r) for r in row["admitted_ranges"] or ()),  # type: ignore[attr-defined]
+        admitted_ranges=tuple(str(r) for r in row["admitted_ranges"] or ()),
     )
 
 
@@ -183,12 +160,30 @@ _own: ContextVar[bool] = ContextVar("loom_route_own", default=False)
 _verifying: ContextVar[Route | None] = ContextVar("loom_route_verifying", default=None)
 
 
+class Stored(NamedTuple):
+    """Where the text an embedding call carries is stored: `org`'s namespace `namespace`,
+    under a label whose removal entries (`<ns>#<inc>:<rule>`, a row's `reach_removed`) are
+    `removals`. The document helpers of `server.embedding.documents` take one, so every
+    write path names it."""
+
+    org: str
+    namespace: str
+    removals: Sequence[str] = ()
+
+
+# Text of no org's namespace, such as a calibration's fixed corpus: the deployment's.
+DEPLOYMENT_TEXT = Stored("", "")
+
+
 @contextlib.contextmanager
-def storing(org: str, stored_in: str, label: Iterable[str] = ()) -> Iterator[None]:
-    """Embedding calls made inside this block embed text that is stored in `org`'s
-    namespace `stored_in`, under a label naming `label`'s namespaces too. A row stored in a
-    derived shadow is the shadow's text, whatever its label names."""
-    names = (stored_in,) if naming.is_shadow(stored_in) else (stored_in, *label)
+def storing(org: str, stored_in: str, removals: Iterable[str] = ()) -> Iterator[None]:
+    """Embedding calls made inside this block embed text stored in `org`'s namespace
+    `stored_in`, under a label with the removal entries `removals`, whose namespaces every
+    reader of `stored_in` reads and which join the call's scope. A row stored in a derived
+    shadow is the shadow's text, whatever its label names."""
+    names = [stored_in]
+    if not naming.is_shadow(stored_in):
+        names += [label_scope.removal_parts(entry)[0] for entry in removals]
     token = _stored.set((org, tuple(dict.fromkeys(names))))
     try:
         yield
@@ -262,50 +257,62 @@ def _call_scope(org: str) -> tuple[tuple[str, str], ...] | None:
 
 
 @dataclass
-class _Repositories:
-    """One org's repositories as this process last read them."""
+class _Registry:
+    """The repositories of the routed orgs this process embedded for, as it last read them."""
 
-    names: frozenset[str] = frozenset()
+    names: dict[str, frozenset[str]] = field(default_factory=dict)
     read_at: float | None = None  # monotonic, when the read that brought them began
     next_read: float = 0.0
     reading: asyncio.Task[None] | None = None
+    # Each org asked for, with when (monotonic): a read covers those asked since the last.
+    asked: dict[str, float] = field(default_factory=dict)
 
 
-_repositories: dict[str, _Repositories] = {}
+_registry = _Registry()
 
 
 async def _org_repositories(org: str) -> frozenset[str] | None:
-    """`org`'s repositories, read at most every `embedding_route_scope_refresh_s` per org
-    and kept while a failed read leaves a copy under `jwt_revocation_max_stale_seconds`
-    old; None when unread."""
-    held = _repositories.setdefault(org, _Repositories())
-    now = time.monotonic()
-    if now >= held.next_read and (held.reading is None or held.reading.done()):
-        held.reading = detached_task(_read_repositories(org, held), name="route-repositories")
-    if held.read_at is None and held.reading is not None:
+    """`org`'s repositories from this process's copy, read for every org in it at most
+    every `embedding_route_scope_refresh_s` and kept while a failed read leaves a copy
+    under `jwt_revocation_max_stale_seconds` old; None when unread. An org new to the copy
+    waits for a read that covers it."""
+    held = _registry
+    held.asked[org] = time.monotonic()
+    for _ in range(2):  # a read already running may have begun before `org` was asked for
+        due = org not in held.names or time.monotonic() >= held.next_read
+        if due and (held.reading is None or held.reading.done()):
+            held.reading = detached_task(_read_registry(), name="route-repositories")
+        if org in held.names or held.reading is None:
+            break
         await asyncio.wait({held.reading})
     if held.read_at is None or time.monotonic() - held.read_at > (
         settings.jwt_revocation_max_stale_seconds
     ):
         return None
-    return held.names
+    return held.names.get(org)
 
 
-async def _read_repositories(org: str, held: _Repositories) -> None:
+async def _read_registry() -> None:
+    """One statement for every org asked for since the last read (`Directory.repositories_of`):
+    the refresh interval bounds the copy's staleness, so it forces no consistency."""
     from server.auth.directory import directory  # it imports the op modules
 
+    held = _registry
     started = time.monotonic()
+    since = started - settings.embedding_route_scope_refresh_s
+    held.asked = {org: at for org, at in held.asked.items() if at >= since}
     try:
-        held.names = await directory().repositories(org)
+        held.names = await directory().repositories_of(sorted(held.asked))
         held.read_at = started
     except Exception as e:  # noqa: BLE001 — an unread registry leaves the copy's age to decide
-        log.warning("embedding routes: the repositories of an org could not be read (%s)", e)
+        log.warning("embedding routes: the repositories could not be read (%s)", e)
     held.next_read = time.monotonic() + settings.embedding_route_scope_refresh_s
 
 
 def drop_scope(org: str) -> None:
-    """Read `org`'s repositories again at its next call: one was registered here."""
-    _repositories.pop(org, None)
+    """Read `org`'s repositories again at its next call: one was registered in this
+    process."""
+    _registry.names.pop(org, None)
 
 
 async def in_scope(org: str, namespace: str) -> bool | None:
@@ -343,6 +350,8 @@ class _Breaker:
     failures: int = 0
     open_until: float = 0.0  # monotonic; 0 while closed
     logged_at: float = field(default=-_ERROR_EVERY_S)
+    # This process stored a last error the route has not answered since.
+    kept: bool = False
 
 
 _breakers: dict[tuple[str, int], _Breaker] = {}
@@ -377,12 +386,16 @@ def _admits(route: Route) -> bool:
 
 
 def answered(route: Route) -> None:
-    """The route answered a call: its breaker closes."""
+    """The route answered a call: its breaker closes, and a last error this process stored
+    is cleared."""
     if (answering := _answering.get()) is not None:
         answering.append(route)
     held = _breaker(route)
     held.failures = 0
     held.open_until = 0.0
+    if held.kept:
+        held.kept = False
+        detached_task(_keep_error(route, ""), name="route-last-error")
 
 
 def failed(route: Route, why: str) -> None:
@@ -396,12 +409,14 @@ def failed(route: Route, why: str) -> None:
         held.open_until = now + settings.embedding_route_breaker_open_s
     if now - held.logged_at >= _ERROR_EVERY_S:
         held.logged_at = now
+        held.kept = True
         log.warning("embedding route of org %s failed: %s", route.org, why)
         detached_task(_keep_error(route, why), name="route-last-error")
 
 
 async def _keep_error(route: Route, why: str) -> None:
-    """Store `why` as the route's last error, unless the route changed since."""
+    """Store `why` as the route's last error ("" clears it), unless the route changed
+    since."""
     from server.auth.grant_claims import embedding_route_change
     from server.core.ch import set_query_tag
     from server.core.datetimes import naive_utc_now
@@ -447,28 +462,41 @@ async def choose(space: str, *, query: bool) -> Route | None:
     if not org:
         return None
     scope = _call_scope(org)
-    searching = query and scope is None
-    try:
-        route = await route_of(org)
-    except customer.SwitchUnread:
-        if searching:
-            return None
-        raise
-    if route is None or searching:
+    if query and scope is None:
+        return None  # a search's query: the deployment's, and never held
+    route = await route_of(org)
+    if route is None:
         return None
-    verdicts = [await in_scope(org, ns) if o == org else False for o, ns in scope or ()]
-    if verdicts and not any(v is not False for v in verdicts):
-        return None  # none of its text is the route's
-    if verdicts and all(v is True for v in verdicts):
-        if not (why := _serves(route, space)):
+    verdict = await _verdict(org, scope)
+    if verdict == "outside":
+        return None
+    if verdict == "inside":
+        why = _serves(route, space)
+        if not why:
             return route
-    elif verdicts:
+    elif verdict == "mixed":
         why = "the call also carries text of a namespace outside its scope"
     else:
-        why = "the call names no namespace its text is stored in"
+        why = "the call names no namespace its text is stored in, or one not classified"
     if route.fallback:
         return None
     raise held(route, why)
+
+
+async def _verdict(
+    org: str, scope: tuple[tuple[str, str], ...] | None
+) -> Literal["inside", "outside", "mixed", "unnamed"]:
+    """Where the text of a call of `scope` lies against `org`'s route's scope: wholly inside
+    it, wholly outside it, on both sides, or unnamed (the call declares none, or one of its
+    namespaces could not be classified)."""
+    if scope is None:
+        return "unnamed"
+    found = {await in_scope(org, ns) if o == org else False for o, ns in scope}
+    if None in found:
+        return "unnamed"
+    if found == {True}:
+        return "inside"
+    return "outside" if found == {False} else "mixed"
 
 
 def held(route: Route, why: str, *, wait_s: float = 0.0) -> EmbeddingRouteHeld:

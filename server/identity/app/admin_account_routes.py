@@ -41,7 +41,7 @@ from server.core.principals import (
 from server.identity.api.models_credentials import CredentialsListInput
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
-    OrgEmbeddingEndpointOutput,
+    EmbeddingEndpointAdminOutput,
 )
 from server.identity.api.models_model_calls import ModelCallsLockInput, OrgModelCallsOutput
 from server.identity.app import account_admin, bot_view, embedding_endpoint, model_calls
@@ -578,7 +578,7 @@ async def model_calls_set(input: ModelCallsLockInput, info: Admin) -> OrgModelCa
 @router.post("/v1/admin/embedding_endpoint.set")
 async def embedding_endpoint_set(
     input: EmbeddingEndpointAdminInput, info: Admin
-) -> OrgEmbeddingEndpointOutput:
+) -> EmbeddingEndpointAdminOutput:
     """An org's embedding route as the operator changes it: admit a host for the org (a
     private one with the address ranges approved for it), hold the route or lift the hold,
     or clear it, so its calls go to the deployment's embedding provider. Never sets a URL

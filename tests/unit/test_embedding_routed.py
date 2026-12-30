@@ -142,8 +142,20 @@ def test_a_request_keeps_the_deployments_token_bound() -> None:
     embedder = _embedder(dim=3072)
     text = "word " * 100
     n = embedder.count_tokens(text)
-    batches = routed._batches(embedder, [text] * 10, None, 2 * n + n // 2)
+    batches = routed._batches(embedder, [text] * 10, 32, None, 2 * n + n // 2)
     assert [len(b) for b in batches] == [2, 2, 2, 2, 2]
+
+
+def test_a_request_keeps_the_deployments_input_bound(endpoint) -> None:
+    routes_read_now({"acme": _route()})
+    embedder = _embedder(dim=1024)  # the reply bound alone allows 96 inputs
+
+    async def run() -> None:
+        with embedding_route.storing("acme", "docs"):
+            await routed.send(embedder, ["t"] * 100, embedder._vectors, request_inputs=32)
+
+    asyncio.run(run())
+    assert [len(texts) for _, texts in endpoint.calls] == [32, 32, 32, 4]
 
 
 def test_a_failing_route_holds_the_text_with_its_fallback_off(endpoint) -> None:

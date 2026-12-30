@@ -1,20 +1,12 @@
-"""Verifying an org's embedding route before it serves (`org.set_embedding_endpoint`).
+"""Verifying an org's embedding route before it serves (`org.set_embedding_endpoint`,
+docs/architecture/embedding-routes.md).
 
-Fixed canary texts are embedded by the deployment's embedder for its space and by the
-org's endpoint through the route's own transport, each on the query path (`embed`, which
-cuts the text and, for a local model, adds its query prefix) and on the document path
-(`embed_many`). Each path has a short canary and a long one: a fixed text longer than the
-deployment's input limit, cut by the deployment's own cut for that path, so it reaches the
-limit, its second half on another subject than its first. An endpoint whose maximum
-sequence length is below the deployment's then refuses it or truncates it to a vector far
-from the deployment's. The document path also sends a full request of long canaries, the
-most inputs and tokens one of the route's requests carries, which an endpoint whose batch
-bound is lower refuses. The route passes when the endpoint answers as the model sent, at
-the width expected, and every canary vector reaches `embedding_route_min_cosine` against
-the deployment's.
-
-The deployment's vectors are kept per process by space: a handful of calls per process
-and space, and no table.
+Short and long canaries go on the query path (`embed`) and the document path
+(`embed_many`), then a full request of long canaries; each vector from the endpoint must
+reach `embedding_route_min_cosine` against the deployment's, which each process keeps by
+space. A long canary changes subject about halfway to the deployment's input limit, so the
+deployment's cut keeps both subjects and an endpoint that embeds less of it answers a
+vector of the first subject alone.
 """
 
 from __future__ import annotations
@@ -45,17 +37,21 @@ _SECOND = (
 _references: dict[tuple[str, int], dict[str, list[float]]] = {}
 
 
-def _long(limit: int) -> str:
-    """A text past `limit` tokens by a wide margin, its second half on another subject."""
-    half = max(1, (limit * 6) // len(_FIRST) + 1)
-    return _FIRST * half + _SECOND * half
+def _repeated(embedder: Embedder, sentence: str, tokens: int) -> str:
+    """`sentence` repeated past `tokens` of `embedder`'s count."""
+    return sentence * (tokens // max(1, embedder.count_tokens(sentence)) + 1)
+
+
+def _long(embedder: Embedder, limit: int) -> str:
+    """A text past `limit` tokens whose subject changes about `limit / 2` tokens in."""
+    return _repeated(embedder, _FIRST, limit // 2) + _repeated(embedder, _SECOND, limit)
 
 
 async def _canaries(embedder: Embedder) -> tuple[str, str]:
     """The long query canary (`embed` cuts it) and the long document canary, cut to the
     deployment's limit as the document path cuts it."""
     limit = embedder.max_input_tokens or 512
-    raw = _long(limit)
+    raw = _long(embedder, limit)
     (document,) = await fit_inputs(embedder, [raw], path="memory")
     return raw, document
 

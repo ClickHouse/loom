@@ -8,13 +8,16 @@ import asyncio
 import gzip
 import json
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import httpx
 import pytest
 
 from server.clients import embedding_route as transport
-from server.clients.embedding_route import Admission, Call, RouteFailure
+from server.clients.embedding_route import Call, RouteFailure
+from server.core.hosts import Admission
 
 DIM = 4
 
@@ -65,7 +68,7 @@ def _install(
         kw.pop("verify", None)
         return httpx.AsyncClient(transport=httpx.MockTransport(endpoint.handle), **kw)
 
-    monkeypatch.setattr(transport.hosts, "resolve_addresses", resolve)
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
     monkeypatch.setattr(transport.hosts, "egress_client", client)
     return built
 
@@ -159,6 +162,12 @@ def test_a_busy_answer_asks_for_a_wait_and_is_no_failure_of_the_endpoint(monkeyp
     answer = lambda r: httpx.Response(429, headers={"retry-after": "12"})  # noqa: E731
     failed = _failure(monkeypatch, answer)
     assert failed.busy and failed.retry_after_s == 12
+    when = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    failed = _failure(monkeypatch, lambda r: httpx.Response(503, headers={"retry-after": when}))
+    assert failed.busy and failed.retry_after_s is not None and 25 < failed.retry_after_s <= 30
+    past = format_datetime(datetime.now(UTC) - timedelta(hours=1), usegmt=True)
+    failed = _failure(monkeypatch, lambda r: httpx.Response(429, headers={"retry-after": past}))
+    assert failed.busy and failed.retry_after_s == 1
     failed = _failure(monkeypatch, lambda r: httpx.Response(503, headers={"retry-after": "900"}))
     assert failed.busy and failed.retry_after_s == 60
     failed = _failure(monkeypatch, lambda r: httpx.Response(503))
@@ -199,22 +208,55 @@ def test_plain_http_is_refused_unless_a_loopback_admission_allows_it(
     monkeypatch, settings_override
 ) -> None:
     endpoint = _Endpoint()
-    _install(monkeypatch, endpoint, ["127.0.0.1"])
-    plain = _call(base_url="http://127.0.0.1:9999/v1")
+    _install(monkeypatch, endpoint)
     with pytest.raises(RouteFailure, match="not https"):
-        _post(plain, ["a"])
+        _post(_call(base_url="http://embed.acme.example/v1"), ["a"])  # a public host
+    _install(monkeypatch, endpoint, ["127.0.0.1"])
+    with pytest.raises(RouteFailure, match="private or local address"):
+        _post(_call(base_url="http://127.0.0.1:9999/v1"), ["a"])
     admitted = Admission("127.0.0.1", True, ("127.0.0.1/32",))
+    with pytest.raises(RouteFailure, match="loopback"):
+        _post(_call(base_url="http://127.0.0.1:9999/v1", admitted=admitted), ["a"])
+    assert endpoint.requests == []
     settings_override(embedding_route_allow_loopback_http=True)
     vectors, _ = _post(_call(base_url="http://127.0.0.1:9999/v1", admitted=admitted), ["a"])
     assert len(vectors) == 1
     assert str(endpoint.requests[0].url) == "http://127.0.0.1:9999/v1/embeddings"
 
 
+def test_plain_http_to_an_admitted_private_host_off_loopback_is_refused(
+    monkeypatch, settings_override
+) -> None:
+    settings_override(embedding_route_allow_loopback_http=True)
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["10.1.2.3"])
+    admitted = Admission("embed.acme.example", True, ("10.1.0.0/16",))
+    with pytest.raises(RouteFailure, match="not https"):
+        _post(_call(base_url="http://embed.acme.example/v1", admitted=admitted), ["a"])
+    assert endpoint.requests == []
+
+
+def test_an_ipv6_literal_host_is_bracketed_in_the_url_and_the_host_header(monkeypatch) -> None:
+    address = "2606:2800:220:1:248:1893:25c8:1946"
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, [address])
+    _post(_call(base_url=f"https://[{address}]:8443/v1"), ["a"])
+    [request] = endpoint.requests
+    assert str(request.url) == f"https://[{address}]:8443/v1/embeddings"
+    assert request.headers["host"] == f"[{address}]:8443"
+
+
 @pytest.mark.parametrize(
     ("addresses", "admitted", "why"),
     [
         (["10.1.2.3"], Admission(), "private or local address"),
-        (["169.254.169.254"], Admission(), "link-local or metadata"),
+        (["169.254.169.254"], Admission(), "private or local address"),
+        (
+            ["169.254.169.254"],
+            Admission("embed.acme.example", True, ("169.254.0.0/16",)),
+            "link-local or metadata",
+        ),
+        (["127.0.0.1"], Admission("embed.acme.example", True, ("127.0.0.0/8",)), "loopback"),
         (["10.9.9.9"], Admission("embed.acme.example", True, ("10.1.0.0/16",)), "outside"),
         (["93.184.216.34", "10.1.2.3"], Admission(), "private or local address"),
     ],
@@ -248,7 +290,7 @@ def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     async def moved(host: str) -> list[str]:
         return ["93.184.216.35"]
 
-    monkeypatch.setattr(transport.hosts, "resolve_addresses", moved)
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", moved)
     _post(_call(), ["a"])
     assert endpoint.requests[1].url.host == "93.184.216.34"
     transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)
@@ -272,7 +314,7 @@ def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) ->
     async def resolve(host: str) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr(transport.hosts, "resolve_addresses", resolve)
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
     monkeypatch.setattr(
         transport.hosts,
         "egress_client",
@@ -286,6 +328,22 @@ def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) ->
     assert most == 2
 
 
+def test_a_concurrency_change_takes_a_new_slot_and_a_verification_takes_none(
+    monkeypatch,
+) -> None:
+    _install(monkeypatch, _Endpoint())
+
+    async def calls() -> None:
+        await transport.post(_call(concurrency=2), ["a"])
+        await transport.post(_call(concurrency=3), ["a"])
+        await transport.post(_call(generation=2, concurrency=5, pooled=False), ["a"])
+
+    asyncio.run(calls())
+    [(org, generation, concurrency, _loop)] = transport._slots
+    assert (org, generation, concurrency) == ("acme", 1, 3)
+    assert [key[3] for key in transport._clients] == [3]  # the verification's was closed
+
+
 def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
     class _Silent(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -295,7 +353,7 @@ def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
     async def resolve(host: str) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr(transport.hosts, "resolve_addresses", resolve)
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
     monkeypatch.setattr(
         transport.hosts, "egress_client", lambda **kw: httpx.AsyncClient(transport=_Silent())
     )

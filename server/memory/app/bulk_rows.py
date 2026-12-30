@@ -21,6 +21,7 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.embedding.documents import fit_inputs
 from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -1465,20 +1466,55 @@ async def _bulk_contextualize(
     return pending
 
 
-def _stored_scope(input: MemoryBulkSetInput, state: _BulkWriteState) -> list[str]:
-    """The namespaces the batch's embedded text is stored in, the target first: a labelled
-    entry's row lands in the target's derived shadow, and an unlabelled one's label
-    removals name namespaces its readers read (`embedding_route.storing`). A batch whose
-    rows land in both is one call of a mixed scope."""
-    target: list[str] = []
-    apart: list[str] = []
-    for idx, *_ in state.pending:
+async def _embed_by_store(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    embedder: Any,
+    entity_texts: list[str],
+    retired: Sequence[tuple[str, str]],
+) -> list[list[float]]:
+    """The vectors of the pending value and key texts, `entity_texts` and the `retired`
+    texts, in that order, in one embed request per namespace their rows land in, each under
+    its own `embedding_route.storing`: the target, under its entries' label removals, and
+    its derived shadow for labelled entries. A replaced text is stored where the entry
+    revising it is, an entity text in the target."""
+    texts: list[str] = []
+    apart: list[bool] = []
+    removals: list[str] = []
+    by_key: dict[str, bool] = {}
+    for idx, embed_text, _, _ in state.pending:
         label = state.entry_metas[idx][0]._label
-        if label is not None and label.stored_apart:
-            apart = [naming.shadow_of(input.namespace)]
-        else:
-            target += [input.namespace, *(label.reach_removed if label is not None else ())]
-    return list(dict.fromkeys(target + apart))
+        shadow = label is not None and label.stored_apart
+        if label is not None and not shadow:
+            removals += label.reach_removed
+        by_key[str(state.memory_rows[idx]["memory_key"])] = shadow
+        texts.append(embed_text)
+        apart.append(shadow)
+    for (*_, key_text), shadow in zip(state.pending, list(apart), strict=True):
+        if key_text:
+            texts.append(key_text)
+            apart.append(shadow)
+    texts += entity_texts
+    apart += [False] * len(entity_texts)
+    for key, text in retired:
+        texts.append(text)
+        apart.append(by_key.get(key, False))
+    vectors: list[list[float]] = [[] for _ in texts]
+    calls = (
+        (False, Stored(input.org, input.namespace, tuple(dict.fromkeys(removals)))),
+        (True, Stored(input.org, naming.shadow_of(input.namespace))),
+    )
+    for side, stored in calls:
+        at = [i for i, shadow in enumerate(apart) if shadow is side]
+        if not at:
+            continue
+        with embedding_route.storing(*stored):
+            got = await embedder.embed_many(
+                await fit_inputs(embedder, [texts[i] for i in at], path="memory")
+            )
+        for i, vector in zip(at, got, strict=True):
+            vectors[i] = list(vector)
+    return vectors
 
 
 async def _bulk_embed_rows(
@@ -1490,7 +1526,8 @@ async def _bulk_embed_rows(
     retired: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[int], list[list[float]], dict[str, list[float]]]:
     """Phase 6: ONE embed call for the value, key, entity and retired texts (`retired`:
-    (memory key, the replaced value's text), into `state.retired_vectors`); one
+    (memory key, the replaced value's text), into `state.retired_vectors`), one more when
+    some rows land in the derived shadow and others in the target; one
     full-column embedding row per pending item appended to
     `state.embedding_rows`. Returns (memory-row index of each embedding row,
     the value vectors, entity -> vector)."""
@@ -1507,21 +1544,15 @@ async def _bulk_embed_rows(
     entity_embeddings: dict[str, list[float]] = {}
     state.pending = await _bulk_contextualize(input, state.pending, clock, state.retry.contexts)
     if state.pending:
-        # ONE batched embed call: value texts first, key texts appended.
+        # One batched embed call a namespace the rows land in: value texts first, key
+        # texts appended.
         # Search ranks on min(value_distance, key_distance), and embeddings is
         # RMT(version), so a row missing its key vector both loses that axis and
         # (on overwrite) replaces a prior real key vector with the default [].
         value_texts = [embed_text for _, embed_text, _, _ in state.pending]
         key_texts = [key_text for _, _, _, key_text in state.pending if key_text]
-        retired_texts = [text for _, text in retired]
         clock.mark("prepare")
-        stored_in, *also = _stored_scope(input, state)
-        with embedding_route.storing(input.org, stored_in, also):
-            batch_vectors = await embedder.embed_many(
-                await fit_inputs(
-                    embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
-                )
-            )
+        batch_vectors = await _embed_by_store(input, state, embedder, entity_texts, retired)
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]
         _n_vk = len(value_texts) + len(key_texts)

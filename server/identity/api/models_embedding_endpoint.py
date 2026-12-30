@@ -24,8 +24,9 @@ from server.operations.base import CREDENTIAL
 # The embedder a route stands in for: "served", the deployment's embedder.
 RouteRole = Literal["served"]
 # What a route does now: verified for the deployment's current embedding space, not
-# verified for it, failing (its last verification failed), held by a platform admin, or
-# unused while the deployment requires its inference gateway; "none" when no URL is set.
+# verified for it, failing (verified, but a call to it failed since it was saved and it has
+# not answered since), held by a platform admin, or unused while the deployment requires
+# its inference gateway; "none" when no URL is set.
 RouteState = Literal["none", "verified", "not_verified", "failing", "held", "gateway_required"]
 
 
@@ -83,6 +84,20 @@ class OrgEmbeddingEndpointOutput(AudienceEcho):
     note: str = ""
     updated_by: str = ""
     updated_at: datetime | None = None
+
+
+class EmbeddingEndpointAdminOutput(ClosedModel):
+    """What `/v1/admin/embedding_endpoint.set` answers a platform admin: the route's host,
+    admission and state, never its URL past the host, its key or its last error."""
+
+    org: str
+    role: RouteRole = "served"
+    # The host of the route's URL; "" when no route is set.
+    host: str = ""
+    state: RouteState = "none"
+    admitted_host: str = ""
+    admitted_private: bool = False
+    admitted_ranges: list[str] = Field(default_factory=list)
 
 
 class EmbeddingEndpointAdminInput(ClosedModel):

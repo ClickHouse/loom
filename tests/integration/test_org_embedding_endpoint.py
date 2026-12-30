@@ -138,6 +138,25 @@ async def _route_and_writes(
     read = await _post(client, "/v1/memory.get", body, writer)
     assert read.status_code == 200 and read.json()["value"] == value, read.text
 
+    # A revision by id embeds where its row is stored: on the route, with no fallback.
+    endpoint.asked.clear()
+    revised = "The release train leaves every second Wednesday"
+    by_id = {"org": org, "memory_id": read.json()["memory_id"], "value": revised}
+    updated = await _post(client, "/v1/memory.update_by_id", by_id, writer)
+    assert updated.status_code == 200, updated.text
+    assert any(revised in text for text in endpoint.inputs())
+
+    # A long value's chunks are embedded by the route too, none of them left out.
+    endpoint.asked.clear()
+    steps = " ".join(f"Step {i} checks build artifact {i} before the train." for i in range(120))
+    long = {**body, "memory_key": "checklist", "value": steps}
+    chunked = await _post(client, "/v1/memory.set", long, writer)
+    assert chunked.status_code == 200, chunked.text
+    written_chunks = chunked.json()["chunks_written"]
+    assert written_chunks >= 3, chunked.text
+    # The value's request, then the chunks': a held chunk would be stored unembedded.
+    assert len(endpoint.inputs()) >= 1 + written_chunks
+
     # Another org's write never reaches the endpoint.
     endpoint.asked.clear()
     theirs = {**body, "org": other, "value": "The other org's own note"}

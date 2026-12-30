@@ -464,20 +464,27 @@ async def _resolve_in_loop(host: str) -> list[str]:
     return list(dict.fromkeys(addrs))
 
 
-async def resolve_addresses(host: str) -> list[str]:
-    """The addresses `host` resolves to on the event loop (`_resolve_in_loop`), for a
-    caller that vets them against its own rules; no egress check."""
-    return await _resolve_in_loop(host)
+@dataclass(frozen=True)
+class Admission:
+    """A platform admin's admission of `host` for one org's calls (an org's embedding
+    route): it passes the outbound host allowlist for them, and when `private` it is
+    reached only at addresses inside `ranges`, a loopback one only with `loopback`."""
 
+    host: str = ""
+    private: bool = False
+    ranges: tuple[str, ...] = ()
+    loopback: bool = False
 
-def is_public_address(address: str) -> bool:
-    """Whether `address` is a public, non-multicast one (an embedded IPv4 one judged)."""
-    return _is_public(address)
-
-
-def never_reached(address: str) -> bool:
-    """Whether `address` is link-local or an instance-metadata address: never reached."""
-    return _never(address)
+    def refusal(self, address: str) -> str:
+        """Why the admitted private host may not be reached at `address`; '' when it may."""
+        ip = _embedded_ipv4(ipaddress.ip_address(address))
+        for spelled in self.ranges:
+            net = ipaddress.ip_network(spelled, strict=False)
+            if ip.version == net.version and ip in net:
+                if ip.is_loopback and not self.loopback:
+                    return "resolves to a loopback address"
+                return ""
+        return "resolves outside the address ranges admitted for it"
 
 
 class DnsError(OSError):
@@ -527,6 +534,7 @@ async def vet_host_addresses(
     name_address: bool = True,
     private_listed: bool = False,
     live_org: str = "",
+    admission: Admission | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """(refusal, addresses): refusal is "" when the host is acceptable, else one
     sentence saying why not; addresses are every one the host resolves to, each
@@ -541,11 +549,14 @@ async def vet_host_addresses(
     may also be loopback or of an RFC 1918 or unique local range, never link-local or an
     instance-metadata address, which its refusal says. Every host passes `egress_check`
     first, before any lookup: the private-host list is not the outbound host allowlist.
-    `live_org` is `egress_check`'s, for a live source's host."""
+    `live_org` is `egress_check`'s, for a live source's host. A host `admission` names
+    skips the allowlist, and when private is reached only inside its ranges
+    (`Admission.refusal`)."""
     h = (host or "").strip()
     if not h:
         return "host is required", ()
-    refused = egress_check(h, live_org=live_org)
+    admitted = admission is not None and h == admission.host
+    refused = "" if admitted else egress_check(h, live_org=live_org)
     if refused:
         return refused, ()
     try:
@@ -561,6 +572,12 @@ async def vet_host_addresses(
         return "", ()
     for a in addrs:
         try:
+            if admitted and admission is not None and admission.private:
+                if _never(a):
+                    return f"{h} resolves to a link-local or metadata address", ()
+                if why := admission.refusal(a):
+                    return f"{h} {why}", ()
+                continue
             never = private_listed and _never(a)
             public = _is_public(a) or (private_listed and _is_listed_private(a))
         except ValueError:

@@ -1,20 +1,10 @@
-"""The send point an org's embedding route stands in at (`server.llm.embedding_route`).
+"""The send point an org's embedding route stands in at (`server.llm.embedding_route`,
+docs/architecture/embedding-routes.md).
 
-Each embedder that can be routed (openai, compatible, local, fake) prepares its texts as
-it always does (cut and counted by its own limits, a query whitespace-normalised and given
-its model's query prefix) and sends them from one place, `send`, which posts them to the
-org's endpoint when the call's choice names a route, and to the deployment's provider
-otherwise. The choice is made once per call, at the top of `embed` and `embed_many` and
-before any cache (`call`), since the caches key by the model they are given: a routed call
-caches under its route's own model (`Route.cache_model`). A send point reached with no
-choice in hand (a rebuild's fetch, a connection check) makes it there.
-
-A routed call goes out in requests of at most `route_inputs(dim)` inputs (and at most the
-deployment embedder's own per-request token bound), with the model name and the
-`dimensions` the deployment embedder sends. When the route does not answer, refuses, or
-answers with anything but the vectors asked for, the texts not yet embedded go to the
-deployment's provider in the same call with the route's fallback on, and the call raises
-`EmbeddingRouteHeld` with it off: the route's failure, never the text's.
+Each routable embedder prepares its texts as it always does and sends them from one place,
+`send`. `call` makes the route choice once per `embed` or `embed_many`, before any cache,
+since a routed call caches under its route's own model (`Route.cache_model`); a send point
+reached with no choice in hand (a rebuild's fetch, a connection check) makes it there.
 """
 
 from __future__ import annotations
@@ -26,6 +16,7 @@ from contextvars import ContextVar
 from typing import ClassVar, Protocol
 
 from server.clients import embedding_route as transport
+from server.core.hosts import Admission
 from server.llm import customer, embedding_route
 from server.llm.embedding_route import Route
 from server.settings import settings
@@ -99,15 +90,22 @@ async def send(
     *,
     limit: int | None = None,
     request_tokens: int | None = None,
+    request_inputs: int | None = None,
 ) -> list[list[float]]:
     """The vectors of the prepared `texts`: from the call's route, else from `deployment`,
     the embedder's own send. `limit`: each text's token limit, checked before the route's
-    first request when `deployment` checks it itself; `request_tokens`: the deployment
-    embedder's bound on one request's tokens, kept by the route's requests too."""
+    first request when `deployment` checks it itself; `request_tokens` and
+    `request_inputs`: the deployment embedder's bounds on one request's tokens and inputs,
+    kept by the route's requests too. When the route fails, the texts not yet embedded go
+    to `deployment` with its fallback on, and the call raises EmbeddingRouteHeld with it
+    off: the route's failure, never the text's."""
     route = await _route_for(embedder)
     if route is None or not texts:
         return await deployment(texts)
-    batches = _batches(embedder, texts, limit, request_tokens)
+    most = transport.route_inputs(embedder.dim)
+    if request_inputs:
+        most = min(most, request_inputs)
+    batches = _batches(embedder, texts, most, limit, request_tokens)
     got: list[list[float]] = []
     try:
         for batch in batches:
@@ -121,9 +119,7 @@ async def send(
             if embedder.route_unit:
                 got = unit(got)
             return got + await deployment(texts[len(got) :])
-        if failure.busy:
-            raise embedding_route.held(route, failure.why, wait_s=failure.retry_after_s) from None
-        raise embedding_route.held(route, failure.why) from None
+        raise embedding_route.held(route, failure.why, wait_s=failure.retry_after_s) from None
     if not embedding_route.is_verifying():
         embedding_route.answered(route)
     return unit(got) if embedder.route_unit else got
@@ -145,12 +141,16 @@ async def cached_many(
 
 
 def _batches(
-    embedder: Routable, texts: list[str], limit: int | None, request_tokens: int | None
+    embedder: Routable,
+    texts: list[str],
+    most: int,
+    limit: int | None,
+    request_tokens: int | None,
 ) -> list[list[str]]:
-    """`texts` cut into the route's requests, each text past `limit` refused first."""
+    """`texts` cut into the route's requests of at most `most` inputs, each text past
+    `limit` refused first."""
     from server.embedding._provider import check_size
 
-    most = transport.route_inputs(embedder.dim)
     batches: list[list[str]] = []
     batch: list[str] = []
     tokens = 0
@@ -170,9 +170,10 @@ def _batches(
 
 
 async def _post(embedder: Routable, route: Route, texts: list[str]) -> list[list[float]]:
+    verifying = embedding_route.is_verifying()
     timeout = (
         settings.embedding_route_job_timeout_s
-        if customer.job_call() or embedding_route.is_verifying()
+        if customer.job_call() or verifying
         else settings.embedding_route_request_timeout_s
     )
     vectors, tokens = await transport.post(
@@ -182,13 +183,12 @@ async def _post(embedder: Routable, route: Route, texts: list[str]) -> list[list
             base_url=route.base_url,
             key=route.key,
             concurrency=route.concurrency,
-            admitted=transport.Admission(
-                route.admitted_host, route.admitted_private, route.admitted_ranges
-            ),
+            admitted=Admission(route.admitted_host, route.admitted_private, route.admitted_ranges),
             model=embedder.route_model(),
             dimensions=embedder.route_dimensions(),
             dim=embedder.dim,
             timeout_s=timeout,
+            pooled=not verifying,
         ),
         texts,
     )

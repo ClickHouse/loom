@@ -28,6 +28,7 @@ LABELLED = "labelled-ns"
 class _Directory:
     def __init__(self) -> None:
         self.repository_reads = 0
+        self.asked: list[list[str]] = []
         self.fail = False
 
     async def restricted_set(self, org: str) -> frozenset[str]:
@@ -35,9 +36,10 @@ class _Directory:
             raise RuntimeError("directory down")
         return frozenset({RESTRICTED})
 
-    async def repositories(self, org: str) -> frozenset[str]:
+    async def repositories_of(self, orgs: list[str]) -> dict[str, frozenset[str]]:
         self.repository_reads += 1
-        return frozenset({REPO})
+        self.asked.append(list(orgs))
+        return {org: frozenset({REPO}) for org in orgs}
 
 
 @pytest.fixture
@@ -49,10 +51,9 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Directory]:
 
     monkeypatch.setattr(namespace_labels, "labelled_names", labelled)
     monkeypatch.setattr(directory_mod, "_directory", fake)
-    embedding_route._repositories.clear()
+    monkeypatch.setattr(embedding_route, "_registry", embedding_route._Registry())
     embedding_route._breakers.clear()
     yield fake
-    embedding_route._repositories.clear()
     embedding_route._breakers.clear()
 
 
@@ -138,7 +139,7 @@ def test_a_namespace_outside_the_scope_goes_to_the_deployment_whatever_the_fallb
 def test_a_row_stored_in_a_shadow_is_the_shadows_text_whatever_its_label_names(directory):
     routes_read_now({"acme": _route()})
     _request()
-    with embedding_route.storing("acme", "docs~derived", ["docs"]):
+    with embedding_route.storing("acme", "docs~derived", ["docs#1:public"]):
         assert _choose(query=False) is None
 
 
@@ -147,7 +148,7 @@ def test_a_mixed_call_is_held_with_the_fallback_off_and_sent_to_the_deployment_w
 ) -> None:
     routes_read_now({"acme": _route(fallback=False)})
     _request()
-    with embedding_route.storing("acme", "docs", [RESTRICTED]):
+    with embedding_route.storing("acme", "docs", [f"{RESTRICTED}#1:public"]):
         with pytest.raises(EmbeddingRouteHeld) as held:
             _choose(query=False)
         assert "outside its scope" in held.value.message
@@ -233,16 +234,44 @@ def test_an_unreadable_classification_is_unnamed(directory) -> None:
 
 
 def test_the_repositories_are_read_once_a_refresh_for_every_call(directory) -> None:
-    async def many() -> None:
+    async def many(org: str) -> None:
         for _ in range(200):
-            assert await embedding_route.in_scope("acme", "docs") is True
-            assert await embedding_route.in_scope("acme", REPO) is False
+            assert await embedding_route.in_scope(org, "docs") is True
+            assert await embedding_route.in_scope(org, REPO) is False
 
-    asyncio.run(many())
-    assert directory.repository_reads == 1
-    embedding_route.drop_scope("acme")
-    asyncio.run(many())
-    assert directory.repository_reads == 2
+    asyncio.run(many("acme"))
+    assert directory.asked == [["acme"]]
+    embedding_route.drop_scope("acme")  # a repository registered in this process
+    asyncio.run(many("acme"))
+    asyncio.run(many("beta"))  # an org new to the copy: one read covers every org asked
+    asyncio.run(many("acme"))
+    assert directory.asked == [["acme"], ["acme"], ["acme", "beta"]]
+
+
+def test_a_read_drops_the_orgs_not_asked_for_within_the_refresh(
+    directory, settings_override
+) -> None:
+    settings_override(embedding_route_scope_refresh_s=60)
+    asyncio.run(embedding_route.in_scope("acme", "docs"))
+    embedding_route._registry.asked["acme"] -= 120  # asked two refreshes ago
+    asyncio.run(embedding_route.in_scope("beta", "docs"))
+    assert directory.asked == [["acme"], ["beta"]]
+
+
+def test_a_failed_read_keeps_the_copy_until_it_is_too_old(directory, settings_override) -> None:
+    settings_override(jwt_revocation_max_stale_seconds=300)
+    assert asyncio.run(embedding_route.in_scope("acme", REPO)) is False
+    held = embedding_route._registry
+    held.next_read = 0.0  # the refresh is due
+
+    async def down(orgs: list[str]) -> dict[str, frozenset[str]]:
+        raise RuntimeError("registry down")
+
+    directory.repositories_of = down  # type: ignore[method-assign]
+    assert asyncio.run(embedding_route.in_scope("acme", REPO)) is False
+    assert held.read_at is not None
+    held.read_at -= 301
+    assert asyncio.run(embedding_route.in_scope("acme", REPO)) is None
 
 
 def test_the_breaker_opens_after_failures_in_a_row_and_lets_one_call_through_after(
@@ -267,6 +296,26 @@ def test_the_breaker_opens_after_failures_in_a_row_and_lets_one_call_through_aft
             _choose(query=False)  # the next waits on that one
         embedding_route.answered(route)
         assert _choose(query=False) == route
+
+
+def test_an_answer_clears_the_last_error_this_process_kept(directory, monkeypatch) -> None:
+    kept: list[str] = []
+
+    async def keep(route: Route, why: str) -> None:
+        kept.append(why)
+
+    monkeypatch.setattr(embedding_route, "_keep_error", keep)
+    route = _route()
+
+    async def calls() -> None:
+        embedding_route.answered(route)  # no error kept: nothing to clear
+        embedding_route.failed(route, "answered HTTP 500")
+        embedding_route.answered(route)
+        embedding_route.answered(route)
+        await asyncio.sleep(0.01)
+
+    asyncio.run(calls())
+    assert kept == ["answered HTTP 500", ""]
 
 
 def test_a_new_generation_starts_with_a_closed_breaker(directory) -> None:

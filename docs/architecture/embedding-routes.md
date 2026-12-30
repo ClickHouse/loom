@@ -23,7 +23,7 @@ The read of a route (`org.embedding_endpoint`) returns that sentence as its `not
 | ------------------------------ | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An org admin, on its own token | `org.set_embedding_endpoint`                                             | Sets the route's URL, key, fallback and concurrency once a verification passed, or clears it with an empty `base_url`. Over HTTP and the SDKs only: MCP refuses an op that takes a credential. |
 | An org admin, on its own token | `org.embedding_endpoint`                                                 | Reads the route: URL, whether a key is stored (never the key), the verified spaces, its state and its last error in Loom's own words.                                                          |
-| A platform admin               | `/v1/admin/embedding_endpoint.set` (`admit`, `hold`, `release`, `clear`) | Admits the host an org's route may reach, holds or releases the route, or clears its URL and key. Never sets a URL and never reads a key.                                                      |
+| A platform admin               | `/v1/admin/embedding_endpoint.set` (`admit`, `hold`, `release`, `clear`) | Admits the host an org's route may reach, holds or releases the route, or clears its URL and key. Answers the route's host, admission and state: never the URL past its host, nor the key.     |
 
 "On its own token" is `authz.org_reach`: a scoped, delegated or impersonated token, or a
 third-party client's session, keeps `org_admin` for the org's other ops but cannot set or
@@ -37,8 +37,9 @@ The route's scope is what an org admin's org-wide view shows with no grant or la
 own (`embedding_route.in_scope`). It never carries a reserved name (a mirror, a code
 store, a derived shadow, the org layer), a collection, a restricted namespace, a
 repository or a namespace with a default label. A namespace whose classification cannot be
-read counts as unclassified. Each process re-reads the org's repositories every
-`LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`.
+read counts as unclassified. Each process reads the repositories of every routed org it
+embedded for in one registry statement every `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`, and
+the process that registers a repository drops its org's copy at once.
 
 A call's own scope is the namespaces of the text it carries:
 
@@ -55,7 +56,13 @@ mixed or unnamed scope, and any call the route does not serve or answer, goes to
 deployment's embedder when the route's fallback is on and refuses with
 `EMBEDDING_ROUTE_HELD` when it is off (`embedding_route.choose`). A batch of a routed org
 keeps each namespace's rows in a call of their own (`customer.groups`), so each call is
-wholly inside the route's scope or outside it.
+wholly inside the route's scope or outside it. `memory.bulk_set` embeds the rows it stores
+in a derived shadow in a call apart from its target's for the same reason.
+
+The document helpers of `server/embedding/documents.py` (`document_vectors`,
+`document_vector`, `embed_shrinking`) take where the text is stored
+(`embedding_route.Stored`) as a required argument, so every write path that embeds through
+them names its namespace; a request's call that names none is held with fallback off.
 
 ## Verification
 
@@ -86,7 +93,8 @@ Every routable embedder (OpenAI, compatible, local, the deterministic test embed
 prepares its texts as it always does and sends them from one place, `routed.send`
 (`server/embedding/routed.py`). A routed call goes out in requests of at most
 `route_inputs(dim)` inputs, sized so one answer stays near 3 MiB (32 inputs at 3,072
-dimensions, 256 at 384), and within the deployment embedder's own per-request token bound.
+dimensions, 256 at 384), and within the deployment embedder's own per-request bounds on
+inputs and tokens (32 inputs for a compatible deployment embedder).
 Each request names the model and the `dimensions` the deployment embedder sends.
 
 An org admin's URL is tenant input (`server/clients/embedding_route.py`):
@@ -97,15 +105,16 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
 - A private host is reached only when a platform admin admitted it for the org with the
   address ranges it approved, inside RFC 1918 or unique local space, and no two orgs'
   ranges overlap. Loopback is admitted only under
-  `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP`, for development and tests, where plain http
-  is accepted too.
+  `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP`, for development and tests, and plain http
+  only to a loopback address of such a host.
 - The vetted address is pinned for 60 seconds; the request names the host for TLS.
 - No redirect, no compressed answer, an answer of at most the bytes its vectors need, and
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.
 - A process sends a route at most the route's `concurrency` calls at once, which an org
-  admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`. The bound is per process: the
-  endpoint sees up to that many calls from each web and worker process.
+  admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`; a change takes effect at its
+  next call. The bound is per process: the endpoint sees up to that many calls from each
+  web and worker process. A verification's requests use a client of their own.
 
 The process cache keys a routed vector by the route's own model (`Route.cache_model`: the
 org, the URL, the space and the route's generation), so a vector an earlier URL or key
@@ -118,9 +127,11 @@ Nothing is retried at the route. A request call waits at most
 `LOOM_EMBEDDING_ROUTE_JOB_TIMEOUT_S`. A route that fails
 `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES` calls in a row opens its breaker in that process
 for `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`; then one call tries it again. A 429, or a 503
-with `Retry-After`, is the org's compute asking to wait: it holds the call for that long
-and does not count against the breaker. The last failure is stored in Loom's own words (a
-status, a kind, a canary's cosine), never the endpoint's text.
+with `Retry-After` in seconds or as a date, is the org's compute asking to wait: it holds
+the call for that long and does not count against the breaker. A process stores the last
+failure in Loom's own words (a status, a kind), never the endpoint's text, at most once a
+minute, and clears it when the route answers again; the read's state is `failing` while
+one is stored.
 
 With fallback on, what the route did not embed goes to the deployment's embedder in the
 same call. With fallback off (the default), nothing is sent there:

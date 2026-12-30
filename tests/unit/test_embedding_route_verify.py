@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.clients import embedding_route as transport
+from server.core.token_counter import fit_text
 from server.embedding import routed
 from server.embedding.fake import FakeNGramEmbedder
 from server.identity.app import embedding_route_verify as verification
@@ -50,6 +51,9 @@ class _Endpoint:
             raise transport.RouteFailure("answered HTTP 413")
         if self.wrong == "truncate":
             return [self.embedder._embed_raw(t[:200]) for t in texts], 0
+        if self.wrong == "half":  # reads half the deployment's limit
+            half = self.embedder.max_input_tokens // 2
+            return [self.embedder._embed_raw(fit_text(t, self.embedder, half)[0]) for t in texts], 0
         return [self.embedder._embed_raw(t) for t in texts], 0
 
 
@@ -83,6 +87,19 @@ def test_an_endpoint_that_truncates_the_long_canary_fails(endpoint) -> None:
 def test_an_endpoint_whose_batch_bound_is_lower_fails_on_the_full_request(endpoint) -> None:
     endpoint.wrong = "refuse_big"
     assert _verify(endpoint) == "the endpoint answered HTTP 413"
+
+
+def test_an_endpoint_that_reads_half_the_deployments_limit_fails(endpoint) -> None:
+    endpoint.wrong = "half"
+    assert "long canary reached cosine" in _verify(endpoint)
+
+
+def test_the_document_canary_changes_subject_about_half_way(endpoint) -> None:
+    _raw, document = asyncio.run(verification._canaries(endpoint.embedder))
+    first, _, rest = document.partition("A compiler")
+    assert "river delta" in first and rest
+    limit = endpoint.embedder.max_input_tokens
+    assert limit // 3 < endpoint.embedder.count_tokens(first) < 2 * limit // 3
 
 
 def test_the_long_canary_reaches_past_the_deployments_limit(endpoint) -> None:

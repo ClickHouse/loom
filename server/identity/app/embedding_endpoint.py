@@ -1,13 +1,10 @@
 """org.set_embedding_endpoint / org.embedding_endpoint handlers, and the platform admin's
 `/v1/admin/embedding_endpoint.set` (docs/architecture/embedding-routes.md).
 
-An org admin sets the route on a token its principal uses itself (`authz.org_reach`): the
-URL receives every future text and query of the org's standard namespaces, an org-wide
-export. A save is verified against the deployment's vectors for each embedding space it
-must serve (the current one, and a queued model change's target) before it is stored, and
-refused when it fails. A platform admin admits the route's host for the org (a private one
-with the address ranges it approves), holds the route or lifts its hold, or clears it,
-and never sets a URL or reads a key.
+An org admin sets the route on a token its principal uses itself (`authz.org_reach`), and
+a save is verified against the deployment's vectors before it is stored. A platform admin
+admits the route's host for the org, holds or releases the route, or clears it; it never
+sets a URL, and reads none past its host, nor a key.
 """
 
 from __future__ import annotations
@@ -22,6 +19,7 @@ from server.core.errors import AuthInsufficientError, GatewayRequiredError, Vali
 from server.core.listed_names import quoted_name
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
+    EmbeddingEndpointAdminOutput,
     OrgEmbeddingEndpointInput,
     OrgEmbeddingEndpointOutput,
     OrgSetEmbeddingEndpointInput,
@@ -89,8 +87,9 @@ def _deployment_refusal() -> str:
 
 def _url_refusal(base_url: str, row: dict[str, Any]) -> str:
     """Why `base_url` may not be the route's root; '' when it may. https at one host
-    spelling, no credentials, query or fragment; plain http only to a loopback host a
-    platform admin admitted for the org under embedding_route_allow_loopback_http."""
+    spelling, no credentials, query or fragment; plain http only to a host a platform
+    admin admitted for the org within loopback ranges alone, under
+    embedding_route_allow_loopback_http."""
     from server.memory.domain.classify_endpoints import one_host
 
     refusal, parts, host = one_host(base_url)
@@ -100,11 +99,20 @@ def _url_refusal(base_url: str, row: dict[str, Any]) -> str:
         return "it may not carry a user name or password"
     if parts.query or parts.fragment:
         return "it may not carry a query or a fragment"
+    if parts.scheme == "https":
+        return ""
+    ranges = [str(r) for r in row["admitted_ranges"] or ()]
+    loopback = bool(ranges) and all(map(_is_loopback, ranges))
     admitted = host == str(row["admitted_host"]) and bool(row["admitted_private"])
-    plain = settings.embedding_route_allow_loopback_http and admitted
-    if parts.scheme != "https" and not (plain and parts.scheme == "http"):
-        return "it must be https"
-    return ""
+    plain = settings.embedding_route_allow_loopback_http and admitted and loopback
+    if parts.scheme == "http" and plain:
+        return ""
+    return "it must be https"
+
+
+def _is_loopback(spelled: str) -> bool:
+    net = ipaddress.ip_network(spelled, strict=False)
+    return net.version == 4 and net.subnet_of(_LOOPBACK)  # type: ignore[arg-type]
 
 
 def _spaces_out(raw: str) -> list[VerifiedSpace]:
@@ -128,9 +136,10 @@ def _state(row: dict[str, Any]) -> RouteState:
     if settings.gateway_required():
         return "gateway_required"
     current = served_space()
-    if any(s.get("space") == current for s in embedding_route.spaces_of(str(row["spaces"]))):
-        return "verified"
-    return "failing" if row["last_error"] else "not_verified"
+    if not any(s.get("space") == current for s in embedding_route.spaces_of(str(row["spaces"]))):
+        return "not_verified"
+    # A save clears the last error: one stored since is a call the route failed.
+    return "failing" if row["last_error"] else "verified"
 
 
 def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
@@ -150,6 +159,20 @@ def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
         note=embedding_route.EMBEDDING_ONLY,
         updated_by=str(row["updated_by"]),
         updated_at=row["updated_at"] if row["updated_by"] else None,
+    )
+
+
+def _admin_output(row: dict[str, Any]) -> EmbeddingEndpointAdminOutput:
+    """What a platform admin reads of an org's route: its host, admission and state, never
+    the URL past its host, the key, the last error or who saved it."""
+    return EmbeddingEndpointAdminOutput(
+        org=str(row["org"]),
+        role=row["role"],
+        host=url_host(str(row["base_url"])) if row["base_url"] else "",
+        state=_state(row),
+        admitted_host=str(row["admitted_host"]),
+        admitted_private=bool(row["admitted_private"]),
+        admitted_ranges=[str(r) for r in row["admitted_ranges"] or ()],
     )
 
 
@@ -211,6 +234,12 @@ async def handle_org_set_embedding_endpoint(
     org = input.org
     one_org(org)
     _require_reach(org)
+    base_url = input.base_url.strip().rstrip("/")
+    if not base_url:
+        # A clear always goes through: the org's content returns to the deployment's
+        # provider, whatever the deployment's embedder now is.
+        async with embedding_route_change(org):
+            return await _save(org, input.role, "", "", input, [], await _current(org, input.role))
     if settings.gateway_required():
         raise GatewayRequiredError(
             f"{settings.gateway_required_by()} sends model calls only to the inference gateway: "
@@ -226,12 +255,7 @@ async def handle_org_set_embedding_endpoint(
             "(embedding_route_max_concurrency)",
             field="concurrency",
         )
-    base_url = input.base_url.strip().rstrip("/")
     before = await _current(org, input.role)
-    if not base_url:
-        async with embedding_route_change(org):
-            before = await _current(org, input.role)
-            return await _save(org, input.role, base_url, "", input, [], before)
     if why := _url_refusal(base_url, before):
         raise ValidationError(f"base_url: {why}", field="base_url")
     same_url = embedding_route.endpoint_public(base_url) == embedding_route.endpoint_public(
@@ -292,10 +316,13 @@ async def _save(
     """Store the route; the generation moves when its URL, key or verified spaces do."""
     if key:
         secrets_at_rest.require_sealable()
-    old_key = secrets_at_rest.unseal(embedding_routes.KEY_PURPOSE, str(before["key_enc"]))
+    old_key, lost = secrets_at_rest.unseal_or_lost(
+        embedding_routes.KEY_PURPOSE, str(before["key_enc"])
+    )
     old_spaces = {s.get("space") for s in embedding_route.spaces_of(str(before["spaces"]))}
     changed = (
         base_url != before["base_url"]
+        or lost
         or key != old_key
         or {s["space"] for s in spaces} != old_spaces
     )
@@ -322,7 +349,7 @@ def _range_refusal(spelled: str) -> str:
         net = ipaddress.ip_network(spelled.strip(), strict=False)
     except ValueError:
         return f"{spelled!r} is not a CIDR range"
-    if net.version == 4 and net.subnet_of(_LOOPBACK):  # type: ignore[arg-type]
+    if _is_loopback(spelled.strip()):
         if settings.embedding_route_allow_loopback_http:
             return ""
         return f"{spelled} is loopback, admitted only under embedding_route_allow_loopback_http"
@@ -336,7 +363,7 @@ def _overlaps(a: str, b: str) -> bool:
     return x.version == y.version and x.overlaps(y)
 
 
-async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> OrgEmbeddingEndpointOutput:
+async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> EmbeddingEndpointAdminOutput:
     """A platform admin's change to an org's route (`EmbeddingEndpointAdminInput.action`).
     An admission of a private host takes ranges no other org's admission overlaps."""
     from server.auth.grant_claims import embedding_route_admissions, embedding_route_change
@@ -355,7 +382,7 @@ async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> OrgEmbedding
             row |= {"platform_by": by, "updated_at": _now()}
             await embedding_routes.write(row)
         embedding_route.note_change()
-        return _output(row)
+        return _admin_output(row)
     try:
         host = ascii_host(input.host)
     except ValueError:
@@ -392,4 +419,4 @@ async def admin_set(input: EmbeddingEndpointAdminInput, by: str) -> OrgEmbedding
             }
             await embedding_routes.write(row)
     embedding_route.note_change()
-    return _output(row)
+    return _admin_output(row)

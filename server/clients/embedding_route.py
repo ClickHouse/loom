@@ -1,22 +1,9 @@
-"""The transport of an org's embedding route (`server.llm.embedding_route`): an org
-admin's URL is tenant input, so each call goes to an address vetted here and pinned.
-
-- A public host is reached only at a public address, and under `outbound_hosts_mode`
-  enforce only when the allowlist or a platform admin's admission for the org lists it.
-- A private host is reached only when a platform admin admitted it for the org with the
-  address ranges it approved, and only at an address inside them; never loopback (but
-  under `embedding_route_allow_loopback_http`, for development), link-local or an
-  instance-metadata address.
-- The address is looked up on the event loop and kept `_VET_S`; a lookup that moves it
-  builds a new client. Clients are pooled per (org, host, address), each with at most the
-  route's concurrency in connections, and a process sends at most that many calls to a
-  route at once.
-- No redirect, no compressed answer, an answer at most `reply_cap` bytes. The only
-  credential sent is the org's own key: never the deployment's key, the gateway's
-  bearer, the customer or identity headers.
-
-A call the route does not answer, or answers with a refusal or with anything but the
-vectors asked for, raises `RouteFailure` in Loom's own words: never the endpoint's text.
+"""The transport of an org's embedding route (`server.llm.embedding_route`). The org
+admin's URL is tenant input, so each call goes to an address vetted against the org's
+admission (`hosts.vet_host_addresses`) and pinned, with no redirect, no compressed answer
+and a capped reply, and the org's own key as its only credential. Anything but the vectors
+asked for raises `RouteFailure` in Loom's own words, never the endpoint's text
+(docs/architecture/embedding-routes.md).
 """
 
 from __future__ import annotations
@@ -28,12 +15,15 @@ import math
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from server.core import hosts, webhooks
+from server.core.hosts import Admission
 from server.settings import settings
 
 # not a setting: how long a vetted address is kept before its host is looked up again
@@ -79,54 +69,19 @@ def endpoint_url(base_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/") + "/embeddings", "", ""))
 
 
-@dataclass(frozen=True)
-class Admission:
-    """What a platform admin admitted for an org's route: the host, and for a private host
-    the address ranges approved for it."""
-
-    host: str = ""
-    private: bool = False
-    ranges: tuple[str, ...] = ()
-
-
-def address_refusal(address: str, host: str, admitted: Admission) -> str:
-    """Why `address`, which `host` resolved to, is not one the route may reach; '' when
-    it is. A private admission's ranges are the only private addresses it reaches."""
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return f"{host} did not resolve to an IP address"
-    if hosts.never_reached(address):
-        return f"{host} resolves to a link-local or metadata address"
-    if admitted.private and host == admitted.host:
-        for spelled in admitted.ranges:
-            net = ipaddress.ip_network(spelled, strict=False)
-            if ip.version == net.version and ip in net:
-                if ip.is_loopback and not settings.embedding_route_allow_loopback_http:
-                    return f"{host} resolves to a loopback address"
-                return ""
-        return f"{host} resolves outside the address ranges admitted for it"
-    if not hosts.is_public_address(address):
-        return f"{host} resolves to a private or local address no admission for this org names"
-    return ""
-
-
 async def vet(host: str, admitted: Admission) -> tuple[str, str]:
     """(refusal, address): the first address `host` resolves to, every one of which the
-    route may reach (`address_refusal`), and for a host the outbound allowlist refuses,
-    one the org's admission names. A refusal names no address."""
-    if hosts.egress_check(host) and host != admitted.host:
-        return f"{host} is not on the outbound host allowlist and not admitted for this org", ""
-    try:
-        addresses = await hosts.resolve_addresses(host)
-    except Exception as e:  # noqa: BLE001 — a name that does not resolve
-        return f"{host} does not resolve ({type(e).__name__})", ""
-    if not addresses:
-        return f"{host} does not resolve", ""
-    for address in addresses:
-        if refusal := address_refusal(address, host, admitted):
-            return refusal, ""
-    return "", addresses[0]
+    route may reach under the org's admission. A refusal names no address."""
+    admission = Admission(
+        admitted.host,
+        admitted.private,
+        admitted.ranges,
+        loopback=settings.embedding_route_allow_loopback_http,
+    )
+    refusal, addresses = await hosts.vet_host_addresses(
+        host, name_address=False, admission=admission
+    )
+    return refusal, addresses[0] if addresses else ""
 
 
 @dataclass
@@ -139,8 +94,8 @@ class _Held:
 _vetted: dict[tuple[str, str], tuple[str, float]] = {}
 # (org, host, address, connections) -> its client, least recently used first.
 _clients: OrderedDict[tuple[str, str, str, int], _Held] = OrderedDict()
-# (org, generation, loop) -> the calls a process sends the route at once.
-_slots: dict[tuple[str, int, int], asyncio.Semaphore] = {}
+# (org, generation, concurrency, loop) -> the calls a process sends the route at once.
+_slots: dict[tuple[str, int, int, int], asyncio.Semaphore] = {}
 
 
 async def _address(org: str, host: str, admitted: Admission) -> str:
@@ -156,6 +111,14 @@ async def _address(org: str, host: str, admitted: Admission) -> str:
     return address
 
 
+def _new_client(connections: int) -> httpx.AsyncClient:
+    return hosts.egress_client(
+        follow_redirects=False,
+        verify=webhooks.tls(),
+        limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections),
+    )
+
+
 def _client(org: str, host: str, address: str, connections: int) -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     key = (org, host, address, connections)
@@ -163,11 +126,7 @@ def _client(org: str, host: str, address: str, connections: int) -> httpx.AsyncC
     if held is not None and held.loop is loop:
         _clients.move_to_end(key)
         return held.client
-    client = hosts.egress_client(
-        follow_redirects=False,
-        verify=webhooks.tls(),
-        limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections),
-    )
+    client = _new_client(connections)
     _clients[key] = _Held(client, loop)
     # The org's clients at another address or width: its host moved, or its route changed.
     for old in [k for k in _clients if k[:2] == (org, host) and k != key]:
@@ -185,10 +144,11 @@ def _close(held: _Held) -> None:
 
 
 def _slot(org: str, generation: int, concurrency: int) -> asyncio.Semaphore:
-    key = (org, generation, id(asyncio.get_running_loop()))
+    key = (org, generation, concurrency, id(asyncio.get_running_loop()))
     slot = _slots.get(key)
     if slot is None:
-        for old in [k for k in _slots if k[0] == org and k[1] != generation]:
+        # The route changed: calls already holding the old slot finish on it.
+        for old in [k for k in _slots if k[0] == org and k[1:3] != key[1:3]]:
             del _slots[old]
         slot = _slots[key] = asyncio.Semaphore(concurrency)
     return slot
@@ -209,6 +169,32 @@ class Call:
     dimensions: int | None
     dim: int
     timeout_s: float
+    # False for a verification's call: a client of its own, closed after, and no slot, so
+    # the live route's pool and bound are left as they are.
+    pooled: bool = True
+
+
+def _bracketed(host: str) -> str:
+    """`host` as a URL or a Host header spells it: an IPv6 literal in brackets."""
+    return f"[{host}]" if ":" in host else host
+
+
+def _plain_http_refusal(scheme: str, host: str, address: str, admitted: Admission) -> str:
+    """Why a call may not go to `address` with `scheme`; '' when it may: https, or plain
+    http to a loopback address of a private host admitted for the org while
+    `embedding_route_allow_loopback_http` is on."""
+    if scheme == "https":
+        return ""
+    loopback = ipaddress.ip_address(address).is_loopback
+    if (
+        scheme == "http"
+        and loopback
+        and settings.embedding_route_allow_loopback_http
+        and admitted.private
+        and host == admitted.host
+    ):
+        return ""
+    return "the endpoint is not https"
 
 
 async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
@@ -217,37 +203,50 @@ async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
     url = endpoint_url(call.base_url)
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
-    if parts.scheme != "https" and not (
-        parts.scheme == "http"
-        and settings.embedding_route_allow_loopback_http
-        and call.admitted.private
-        and host == call.admitted.host
-    ):
+    if parts.scheme not in ("https", "http"):
         raise RouteFailure("the endpoint is not https")
     address = await _address(call.org, host, call.admitted)
+    if why := _plain_http_refusal(parts.scheme, host, address, call.admitted):
+        raise RouteFailure(why)
     port = f":{parts.port}" if parts.port else ""
-    literal = f"[{address}]" if ":" in address else address
-    pinned = urlunsplit((parts.scheme, literal + port, parts.path, "", ""))
+    pinned = urlunsplit((parts.scheme, _bracketed(address) + port, parts.path, "", ""))
     payload: dict[str, Any] = {"model": call.model, "input": texts, "encoding_format": "float"}
     if call.dimensions:
         payload["dimensions"] = call.dimensions
     headers = {
-        "Host": host + port,
+        "Host": _bracketed(host) + port,
         "Accept-Encoding": "identity",
         "Content-Type": "application/json",
     }
     if call.key:
         headers["Authorization"] = f"Bearer {call.key}"
+    if not call.pooled:
+        async with _new_client(call.concurrency) as client:
+            body = await _timed(client, pinned, payload, headers, host, call, texts)
+        return _vectors(body, call, len(texts))
     client = _client(call.org, host, address, call.concurrency)
     async with _slot(call.org, call.generation, call.concurrency):
-        try:
-            async with asyncio.timeout(call.timeout_s):
-                body = await _send(client, pinned, payload, headers, host, call, texts)
-        except TimeoutError:
-            raise RouteFailure(f"no answer within {call.timeout_s:g} s") from None
-        except httpx.TransportError as e:
-            raise RouteFailure(f"no answer ({type(e).__name__})") from None
+        body = await _timed(client, pinned, payload, headers, host, call, texts)
     return _vectors(body, call, len(texts))
+
+
+async def _timed(
+    client: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    host: str,
+    call: Call,
+    texts: list[str],
+) -> bytes:
+    """`_send` under the call's timeout, a transport error a RouteFailure."""
+    try:
+        async with asyncio.timeout(call.timeout_s):
+            return await _send(client, url, payload, headers, host, call, texts)
+    except TimeoutError:
+        raise RouteFailure(f"no answer within {call.timeout_s:g} s") from None
+    except httpx.TransportError as e:
+        raise RouteFailure(f"no answer ({type(e).__name__})") from None
 
 
 async def _send(
@@ -289,11 +288,18 @@ async def _send(
 
 
 def _retry_after(resp: httpx.Response) -> float | None:
-    """The answer's Retry-After in whole seconds, at most a minute; None without one."""
+    """The answer's Retry-After (whole seconds or an HTTP date) in seconds, from 1 to a
+    minute; None without one, except 1 for a 429."""
     value = (resp.headers.get("retry-after") or "").strip()
-    if not value.isascii() or not value.isdigit():
+    if value.isascii() and value.isdigit():
+        return float(min(60, max(1, int(value))))
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
         return 1.0 if resp.status_code == 429 else None
-    return float(min(60, max(1, int(value))))
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return min(60.0, max(1.0, (when - datetime.now(UTC)).total_seconds()))
 
 
 def _vectors(body: bytes, call: Call, count: int) -> tuple[list[list[float]], int]:

@@ -188,7 +188,9 @@ class CompatibleEmbedder:
         async with routed.call(self, query=False) as route_model:
             if route_model is None:
                 return await self._sent_in_turn(texts)
-            return await routed.cached_many(self, route_model, texts, self._sent_in_turn)
+            return await routed.cached_many(
+                self, route_model, texts, self._sent_in_turn, request_inputs=self.REQUEST_INPUTS
+            )
 
     async def _sent_in_turn(self, texts: list[str]) -> list[list[float]]:
         """`texts` sent in requests of at most `REQUEST_INPUTS`, one after another."""

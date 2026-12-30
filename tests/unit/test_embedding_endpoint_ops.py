@@ -290,3 +290,53 @@ def test_the_audit_row_names_the_host_and_never_the_key() -> None:
         "key_sent": True,
     }
     assert "org-key" not in str(subject)
+
+
+def test_a_clear_goes_through_whatever_the_deployment_now_is(
+    table, verify, org_admin, settings_override, monkeypatch
+) -> None:
+    from server.settings import settings
+
+    _set()
+    settings_override(embedding_model="bedrock:amazon.titan-embed-text-v2:0")
+    monkeypatch.setattr(type(settings), "gateway_required", lambda self: True)
+    out = _set(base_url="", api_key=None)
+    row = table.rows["acme", "served"]
+    assert (row["base_url"], row["key_enc"], row["generation"]) == ("", "", 2)
+    assert out.state == "none"
+
+
+def test_a_route_that_failed_a_call_since_its_save_reads_failing(
+    table, verify, org_admin, monkeypatch
+) -> None:
+    monkeypatch.setattr("server.embedding.embedder.served_space", lambda: SPACE)
+    assert _set().state == "verified"
+    table.rows["acme", "served"]["last_error"] = "the endpoint answered HTTP 500"
+    assert _read().state == "failing"
+    assert _set(api_key=None).state == "verified"  # a save clears the last error
+
+
+def test_a_platform_admin_reads_the_host_admission_and_state_alone(table, verify, org_admin):
+    _set(base_url=URL + "/tenant-path")
+    table.rows["acme", "served"]["last_error"] = "the endpoint answered HTTP 500"
+    out = _admin(action="hold")
+    assert out.model_dump() == {
+        "org": "acme",
+        "role": "served",
+        "host": "embed.acme.example",
+        "state": "held",
+        "admitted_host": "",
+        "admitted_private": False,
+        "admitted_ranges": [],
+    }
+
+
+def test_plain_http_is_taken_only_for_a_host_admitted_within_loopback(
+    table, verify, org_admin, settings_override
+) -> None:
+    settings_override(embedding_route_allow_loopback_http=True)
+    _admin(action="admit", host="127.0.0.1", private=True, ranges=["127.0.0.1/32"])
+    _set(base_url="http://127.0.0.1:9999/v1")
+    _admin(action="admit", host="gpu.acme.internal", private=True, ranges=["10.1.0.0/16"])
+    with pytest.raises(ValidationError, match="must be https"):
+        _set(base_url="http://gpu.acme.internal/v1")
