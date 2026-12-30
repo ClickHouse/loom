@@ -1303,11 +1303,11 @@ async def _skills_served(
         column_names=[*_SKILL_COLUMNS, "run_id"],
     )
 
-    async def listed() -> dict[str, Any]:
+    async def answered() -> dict[str, Any]:
         got = space.ok("run.reliance", token, run_id=run, include_content=True)
         return got if len(got["items"]) >= listed else {}
 
-    answer = await eventually(listed, description=f"the skills of {run} are listed")
+    answer = await eventually(answered, description=f"the skills of {run} are listed")
     assert {item["kind"] for item in answer["items"]} == {"skill"}
     return {**_by_key(answer), "": answer}
 

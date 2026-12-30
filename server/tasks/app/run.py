@@ -776,7 +776,8 @@ async def _documents_read(org: str, namespace: str, uris: Collection[str]) -> se
 
 async def _skills_read(org: str, namespace: str, names: Collection[str]) -> set[str]:
     """Of `names`, the skills of `namespace` a read of one finds for the caller, by the
-    rule of `skill.get` (`skills.stored_names`). Private work, as `_documents_read`."""
+    rule of a read of its revisions (`skills.stored_names`). Private work, as
+    `_documents_read`."""
     from server.identity.app import skills  # it imports this module
 
     with private_work(logs_after=True), op_named():
