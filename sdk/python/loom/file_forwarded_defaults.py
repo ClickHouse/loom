@@ -168,8 +168,20 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
     return None if isinstance(value, ast.expr) else bool(value)
 
 
+class _ExitReads(NamedTuple):
+    fields: set[str]
+    names: set[str]
+
+    def include(self, value: ast.expr) -> None:
+        for node in ast.walk(value):
+            if isinstance(node, ast.Attribute):
+                self.fields.add(node.attr)
+            elif isinstance(node, ast.Name):
+                self.names.add(node.id)
+
+
 def _blocked(
-    body: list[ast.stmt], known: dict[str, object], earlier: set[str], depth: int = 0
+    body: list[ast.stmt], known: dict[str, object], earlier: _ExitReads, depth: int = 0
 ) -> bool:
     if depth > 8:
         return True
@@ -206,7 +218,7 @@ def _blocked(
             return True
         if left or right:
             # An earlier exit on the same field could explain the failure.
-            earlier.update(n.attr for n in ast.walk(step.test) if isinstance(n, ast.Attribute))
+            earlier.include(step.test)
             if all(node.id in known for node in ast.walk(step.test) if isinstance(node, ast.Name)):
                 return True
             known.clear()
@@ -232,7 +244,9 @@ def _setup(
     receiver: str = "",
     constructor: ast.Call | None = None,
     method: str = "",
-) -> set[str] | None:
+    *,
+    controls: tuple[ast.expr, ...] = (),
+) -> _ExitReads | None:
     """Accept local setup and conditional result configuration before the call."""
     # Bound the control flow analysis even if several wrappers share this body.
     reads = methods = 0
@@ -243,7 +257,9 @@ def _setup(
         methods += isinstance(node, ast.Attribute) and node.attr == method
     flags = {key for key, value in values.items() if isinstance(value, bool)}
     known = {k: v for k, v in values.items() if writes[k] == 1 and not isinstance(v, ast.expr)}
-    earlier: set[str] = set()
+    earlier = _ExitReads(set(), set())
+    for control in controls:
+        earlier.include(control)
     body = _body(fn)[: -2 if receiver else -1]
     if (
         fn.decorator_list
@@ -255,6 +271,7 @@ def _setup(
         or _blocked(body, known, earlier)
     ):
         return None
+    # Walk backwards so each assignment to an exit condition exposes its own inputs.
     pending = list(body)
     top_level = set(body)
     while pending:
@@ -267,8 +284,10 @@ def _setup(
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
                 if not isinstance(target, (ast.Name, ast.Attribute)):
                     return None
+                if isinstance(target, ast.Name) and target.id in earlier.names and value:
+                    earlier.include(value)
                 while isinstance(target, ast.Attribute):
-                    earlier.add(target.attr)
+                    earlier.fields.add(target.attr)
                     target = target.value
                 if not isinstance(target, ast.Name):
                     return None
@@ -507,11 +526,14 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             if isinstance(expr.func, ast.Attribute) and inner[_name(expr.func.value)]:
                 return None
             members: set[str] = set()
-            before = _setup(wrapper, outer, left, flag, source or obj, members)
             setup = _setup(
                 direct, inner, effective, flag, obj, members, receiver, expr, call.func.attr
             )
-            if before is None or setup is None:
+            if setup is None:
+                return None
+            controls = tuple(passed[key] for key in setup.names & passed.keys())
+            before = _setup(wrapper, outer, left, flag, source or obj, members, controls=controls)
+            if before is None:
                 return None
             arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner)
             if arguments:
@@ -529,7 +551,11 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
                     expr,
                     invocation,
                     _Arguments(
-                        *arguments, before | setup, members, "" if source else obj, receives_input
+                        *arguments,
+                        before.fields | setup.fields,
+                        members,
+                        "" if source else obj,
+                        receives_input,
                     ),
                 )
     return None
@@ -568,21 +594,26 @@ def _imports(trees: Mapping[str, ast.Module], path: str, owner: _Declaration) ->
     )
 
 
-def _initializer_fields(cls: ast.ClassDef) -> set[str] | None:
+def _initializer_fields(cls: ast.ClassDef, call: ast.Call) -> set[str] | None:
     """Only plain initializers can take the input without sending it to unknown code."""
     names = _bindings(cls, namespace_only=True)
     if cls.bases or cls.keywords or cls.decorator_list or names["__new__"] or names["__setattr__"]:
         return None
     fields: set[str] = set()
     if not names["__init__"]:
-        return fields
-    if names["__init__"] != 1:
+        return None if call.args or call.keywords else fields
+    if (
+        names["__init__"] != 1
+        or call.keywords
+        or any(isinstance(arg, ast.Starred) for arg in call.args)
+    ):
         return None
     for fn in cls.body:
         if not isinstance(fn, ast.FunctionDef) or fn.name != "__init__":
             continue
         params = _params(fn)
-        if len(params) != 2:
+        # The new instance supplies the first positional argument.
+        if not len(params) - len(fn.args.defaults) <= len(call.args) + 1 <= len(params):
             return None
         for step in _body(fn):
             match step:
@@ -592,7 +623,7 @@ def _initializer_fields(cls: ast.ClassDef) -> set[str] | None:
                     [ast.Attribute(ast.Name(target), attr)],
                     ast.Constant() | ast.List([]) | ast.Dict([], []) | ast.Tuple([]),
                 ) if target in params:
-                    if target == params[1]:
+                    if target != params[0]:
                         fields.add(attr)
                 case _:
                     return None
@@ -1132,10 +1163,13 @@ def sites(
                     bindings.add(arguments.imported)
                 if isinstance(constructor.func, ast.Attribute):
                     bindings.update((_name(constructor.func.value), constructor.func.attr))
-                watched_fields = arguments.fields
-                if arguments.constructed_with_input:
-                    watched_fields = watched_fields | fields
-                    writes = initializer_fields(cls)
+                watched_fields = (
+                    arguments.fields | fields
+                    if arguments.constructed_with_input
+                    else arguments.fields
+                )
+                if arguments.constructed_with_input or not cls.bases:
+                    writes = initializer_fields(cls, constructor)
                     if writes is None or not watched_fields.isdisjoint(writes):
                         continue
                 pending.append((site, (outer, inner, row, delegate), bindings, watched_fields))

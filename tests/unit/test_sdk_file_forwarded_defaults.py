@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import runpy
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -21,7 +24,7 @@ def ship_order(order, verify=False) -> Parcel:
         parcel.inspect(order, check_labels=True, limit=order.limit)
     return parcel
 """
-_RECEIVER = """class Container:
+_PLAIN_RECEIVER = """class Container:
     def inspect(self, item, weight):
         pass
 
@@ -36,6 +39,8 @@ class Parcel:
         if len(order.labels) > 1:
             raise ValueError()
 """
+_INIT = "    def __init__(self, order): pass"
+_RECEIVER = _PLAIN_RECEIVER.replace("class Parcel:", f"class Parcel:\n{_INIT}\n")
 _REPORT = (
     "A shipment accepts a label via a manifest but returns the entire order directly. "
     "Which default controls this behavior? Why do several labels fail?"
@@ -256,8 +261,10 @@ def test_each_async_call_must_be_awaited() -> None:
         .replace("return ship_order", "return await ship_order")
         .replace("parcel.inspect", "await parcel.inspect")
     )
-    receiver = _RECEIVER.replace("def ", "async def ").replace(
-        "self.validate", "await self.validate"
+    receiver = (
+        _RECEIVER.replace("def inspect(", "async def inspect(")
+        .replace("def validate(", "async def validate(")
+        .replace("self.validate", "await self.validate")
     )
     _verify(source, receiver, expected=_PAIR)
     _verify(source.replace("await ship_order", "ship_order"), receiver)
@@ -267,7 +274,7 @@ def test_each_async_call_must_be_awaited() -> None:
 
 def test_a_conflicting_indexed_method_keeps_the_choice_open() -> None:
     files = dict(zip(_PAIR, (_SOURCE, _RECEIVER), strict=True))
-    _check(files, _REPORT, _PAIR, links=((0, 1, 1, 3),))
+    _check(files, _REPORT, _PAIR, links=((0, 1, 1, 4),))
     _check(files, _REPORT, (), links=((0, 1, 1, 1),))
 
 
@@ -303,7 +310,7 @@ def test_an_undeclared_sibling_can_patch_any_step(change: str) -> None:
 def test_check_inherited_writes_through_an_import_alias(
     base: str, expected: tuple[str, ...]
 ) -> None:
-    receiver = "from freight.base import Box as Crate\n" + _RECEIVER.replace(
+    receiver = "from freight.base import Box as Crate\n" + _PLAIN_RECEIVER.replace(
         "class Parcel:", "class Parcel(Crate):"
     )
     files = {"freight/base.py": f"class Box:\n    {base}\n"}
@@ -445,9 +452,7 @@ def _check_bindings(
     **extra: str,
 ) -> None:
     if constructor_body is not None:
-        receiver = receiver.replace(
-            "class Parcel:", f"class Parcel:\n    def __init__(self, order): {constructor_body}"
-        )
+        receiver = receiver.replace(_INIT, f"    def __init__(self, order): {constructor_body}")
     files = {_PAIR[0]: source, receiver_path: receiver, "shop/__init__.py": initializer, **extra}
     for mode in "empty", "omitted":
         catalog = _omitted(files, mode)
@@ -1234,7 +1239,7 @@ def test_a_local_alias_can_hide_the_constructor_input() -> None:
     ],
 )
 def test_a_base_class_can_mutate_the_input_during_construction(declaration: str) -> None:
-    receiver = _RECEIVER.replace(
+    receiver = _PLAIN_RECEIVER.replace(
         "class Container:", "class Container:\n    " + declaration
     ).replace("class Parcel:", "class Parcel(Container):")
     _check_bindings(_SOURCE, receiver=receiver)
@@ -1252,7 +1257,7 @@ def test_a_base_class_can_mutate_the_input_during_construction(declaration: str)
     ],
 )
 def test_an_unverified_constructor_cannot_receive_the_input(setup: str) -> None:
-    receiver = _RECEIVER.replace("class Parcel:", "class Parcel:\n    " + setup)
+    receiver = _PLAIN_RECEIVER.replace("class Parcel:", "class Parcel:\n    " + setup)
     _check_bindings(_SOURCE, receiver=receiver, constructor_body=None)
 
 
@@ -1309,7 +1314,7 @@ def test_forwarding_a_global_can_hide_an_inherited_constructor_write() -> None:
         .replace("parcel.inspect(order,", "parcel.inspect(current,")
         .replace("limit=order.limit", "limit=3")
     )
-    receiver = _RECEIVER.replace(
+    receiver = _PLAIN_RECEIVER.replace(
         "class Container:", "class Container:\n    def __init__(self, order): order.labels.clear()"
     ).replace("class Parcel:", "class Parcel(Container):")
     _check_bindings(
@@ -1366,4 +1371,75 @@ def test_measurement_branches_must_use_the_forwarded_input(
             f"if order.active:\n        cap = sensor.read().size\n    else:\n        meter = wrap({input_name})\n        cap = meter.read().count\n    if verify:",
         )
     )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "argument,receiver,valid",
+    [
+        ("order", _RECEIVER, True),
+        ("", _PLAIN_RECEIVER, True),
+        ("order", _PLAIN_RECEIVER, False),
+        ("", _RECEIVER, False),
+        ("", _RECEIVER.replace("self, order): pass", "self, order=None): pass"), True),
+    ],
+    ids=["one", "none", "unexpected", "missing", "optional"],
+)
+def test_constructor_arguments_match_the_executable_fixture(
+    tmp_path: Path, argument: str, receiver: str, valid: bool
+) -> None:
+    source = _SOURCE.replace("Parcel(order)", f"Parcel({argument})")
+    module = tmp_path / "shipment.py"
+    module.write_text(receiver + "\n" + source.removeprefix("from .parcel import Parcel\n"))
+    program = runpy.run_path(str(module))
+    order = SimpleNamespace(ready=True, limit=1, labels=["a", "b"])
+    direct, wrapped = program["ship_order"], program["ship_by_manifest"]
+    if valid:
+        assert isinstance(direct(order), program["Parcel"])
+        with pytest.raises(ValueError):
+            wrapped(order)
+        order.labels.pop()
+        assert isinstance(wrapped(order), program["Parcel"])
+    else:
+        for ship in direct, wrapped:
+            with pytest.raises(TypeError):
+                ship(order)
+    _check_bindings(
+        source, receiver=receiver, constructor_body=None, expected=_PAIR if valid else ()
+    )
+
+
+@pytest.mark.parametrize("before", ["if verify:", "return ship_order"])
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ("enabled = order.ready", ()),
+        ("enabled: bool = order.ready", ()),
+        ("active = order.ready\n    enabled = active", ()),
+        ("enabled = order.ready is True", ()),
+        ("enabled = order.labels", ()),
+        ("enabled = order.active", _PAIR),
+    ],
+)
+def test_an_exit_can_read_the_checked_field_through_a_local(
+    before: str, source: str, expected: tuple[str, ...]
+) -> None:
+    setup = f"{source}\n    if enabled: raise RuntimeError\n    "
+    _check_bindings(_SOURCE.replace(before, setup + before), expected=expected)
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("field,expected", [("ready", ()), ("active", _PAIR)])
+def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
+    local: bool, field: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=False", "verify=False, *, enabled")
+        .replace("if verify:", "if enabled: raise RuntimeError\n    if verify:")
+        .replace("verify=verify)", f"verify=verify, enabled=order.{field})")
+    )
+    if local:
+        source = source.replace(f"enabled=order.{field}", "enabled=condition").replace(
+            "return ship_order", f"condition = order.{field}\n    return ship_order"
+        )
     _check_bindings(source, expected=expected)
