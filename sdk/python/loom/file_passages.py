@@ -235,7 +235,6 @@ _REPORT_TARGET = re.compile(
     r"\b(?:(?:your|this|(?:from|of) the) (?:[\w-]+ ){0,3}"
     r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)"
     r"(?! (?:results?|outputs?)\b)|"
-    r"(?:only|just|solely|exclusively) (?:under|within|inside|outside|from)|"
     r"your (?:answers?|results?|recommendations?|suggestions?|responses?)|"
     r"out of (?:bounds|scope|consideration)|(?:anywhere|everywhere|anything) but)\b",
     re.I,
@@ -305,6 +304,14 @@ def _qualifies_location(query: str, context: str) -> bool:
 
 
 def _location_request(question: str, observation: str) -> bool:
+    # A bare name can specify a subtree. A number or noun phrase after
+    # "just under" can instead describe a threshold.
+    if re.search(
+        r"\b(?:only|just|solely|exclusively) (?:under|within|inside|outside|from) [a-z][\w-]*$",
+        question,
+        re.I,
+    ):
+        return True
     # A named location needs a path check. An input already introduced in
     # the report ("a folder", then "the folder contents") need not name one.
     for noun in _SOURCE_LOCATION.finditer(question):
@@ -420,9 +427,16 @@ def action_text(part: str) -> str:
     )[0]
 
 
+_ACTOR_NAME = r"(?:(?:an?|the|our|my|your|its|their|this|that)\s+)?[^\w\s]*(\w+)"
 _REPORT_ACTOR = re.compile(
-    rf"(?:{AUXILIARY}|\bby)\s+"
-    r"(?:(?:an?|the|our|my|your|its|their|this|that)\s+)?[^\w\s]*(\w+)",
+    rf"(?:{AUXILIARY}|\b(?:by|has|have|had))\s+{_ACTOR_NAME}",
+    re.I,
+)
+# In "is Ledger applying" the name acts. In "is the Account limit
+# applied" the same position holds the object.
+_ONGOING_ACTOR = re.compile(
+    rf"\b(?:is|am|are|was|were)\s+{_ACTOR_NAME}"
+    r"[^\w\s]*(?:\s+(?:\w+ly|still|now|not|just|even|always|never)){0,3}\s+\w+ing\b",
     re.I,
 )
 _DECLARATION_NAME = re.compile(
@@ -438,8 +452,14 @@ _EXTRA_CLAUSE = re.compile(
 
 def _named_actor(part: str) -> bool:
     # Active subjects and passive agents can both specify a required owner.
+    if _DECLARATION_NAME.search(part):
+        return True
     action = action_text(part)
-    if any(name[0].isupper() and not name.isupper() for name in _REPORT_ACTOR.findall(action)):
+    if any(
+        name[0].isupper() and not name.isupper()
+        for pattern in (_REPORT_ACTOR, _ONGOING_ACTOR)
+        for name in pattern.findall(action)
+    ):
         return True
     role = class_subject(action)
     return bool(role and not role.name.isupper())
@@ -479,7 +499,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _OTHER_OWNER.search(query)
         or _ONE_LOCATION.search(query)
         or _requested_count(query)
-        or (not preview_only and (_ASIDE.search(query) or _DECLARATION_NAME.search(query)))
+        or (not preview_only and _ASIDE.search(query))
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
         # A circumstance such as "outside Europe" can describe the

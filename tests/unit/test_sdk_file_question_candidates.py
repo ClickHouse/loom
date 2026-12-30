@@ -123,6 +123,8 @@ _REPORT = (
         _REPORT.replace("Why does the invoice skip transfer?", "Which invoice skips transfer?"),
         _REPORT.replace("Why does the invoice skip", "Why is the invoice skipping"),
         _REPORT.replace("applied?", "applied when the account is active?"),
+        _REPORT.replace("applied?", "applied just under 100 dollars?"),
+        _REPORT.replace("applied?", "applied only from the next day?"),
         _REPORT.replace("the account credit", "the Account credit"),
         _REPORT.replace("applied?", "applied when the discount is Pending?"),
         _REPORT.replace("applied?", "applied when a balance is omitted from search results?"),
@@ -461,6 +463,38 @@ async def test_a_named_actor_in_a_passive_question_also_needs_a_binding(actor: s
     )
 
 
+@pytest.mark.parametrize(
+    "verb,action,preview_action",
+    [
+        ("is Ledger", "applying", "restoring"),
+        ("was the Ledger", "still applying", "still restoring"),
+        ("are our Ledgers", "currently applying", "currently restoring"),
+        ("has Ledger", "applied", "restored"),
+        ("had 'Ledger'", "been applying", "been restoring"),
+        ("have the Ledgers", "applied", "restored"),
+    ],
+)
+async def test_an_actor_needs_a_binding_in_other_tenses(
+    verb: str, action: str, preview_action: str
+) -> None:
+    query = _REPORT.replace(
+        "How is the account credit limit applied?", f"How {verb} {action} the account credit limit?"
+    )
+    index = _catalog(text=_LOCAL, linked=False)
+    deferred = index.catalog.defer_sources(
+        lambda *_: pytest.fail("a named actor triggered a read"), expected_commit=_HEAD
+    )
+    assert deferred and not deferred.shortlist(query, expected_commit=_HEAD)
+    assert not index.shortlist(query, expected_commit=_HEAD)
+    actor = verb.replace("Ledger", "Carrier")
+    assert not await _compare(
+        _QUERY.replace(
+            "Which payment balance is restored?",
+            f"How {actor} {preview_action} the payment balance?",
+        )
+    )
+
+
 async def test_a_condition_marker_can_also_be_the_verb_of_the_action() -> None:
     from loom.file_passages import action_text
 
@@ -513,6 +547,10 @@ async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str)
     "context",
     [
         "Our overdue invoice stops an automatic transfer and changes the display.",
+        "Our overdue invoice stops an automatic transfer just under the credit limit.",
+        "Our overdue invoice stops an automatic transfer only from one account.",
+        "Our overdue invoice stops an automatic transfer with payment method Visa.",
+        "Our overdue invoice stops an automatic transfer with type Error.",
         "Our overdue invoice stops an automatic transfer with the output 'Please retry'.",
         "Please retry appears when our overdue invoice stops an automatic transfer.",
         "I need approval when our overdue invoice stops an automatic transfer.",
