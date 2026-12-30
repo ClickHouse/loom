@@ -11678,7 +11678,9 @@ class AuditListBody(TypedDict, total=False):
 class AuditListOutput(TypedDict, total=False):
     rows: Required[list["AuditListRow"]]
     next_cursor: NotRequired[Optional[str]]
+    document_hmacs: NotRequired[Optional[list[str]]]
     document_sha256s: NotRequired[Optional[list[str]]]
+    document_sha256_of: NotRequired[Optional[dict[str, str]]]
 
 
 class AuditListRow(TypedDict, total=False):
@@ -11705,6 +11707,7 @@ class AuditMirrorPurgesInput(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    document: NotRequired[Optional[str]]
 
 
 class AuditMirrorPurgesBody(TypedDict, total=False):
@@ -11719,6 +11722,7 @@ class AuditMirrorPurgesBody(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    document: NotRequired[Optional[str]]
 
 
 class AuditReadsInput(TypedDict, total=False):
