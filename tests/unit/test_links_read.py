@@ -882,14 +882,21 @@ async def test_a_revision_between_the_label_check_and_the_titles_read_is_noted_w
     """A revision of the replacer stored between its label check and its titles read is
     served by its title, so the set the label check read is not the served row's: the
     replacer is noted without label columns, and the record takes every set the request
-    reads in the shadow rather than one the reply did not serve."""
+    reads in the shadow rather than one the reply did not serve. Under the label scope
+    loader the titles read lets in set 7 of `ops~derived`, the set the operator holds of
+    the two there, so the fallback records it."""
     shadow = (f"{OPS}~derived", "kb/new.md")
-    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
-    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+    left = _labels(monkeypatch, legal="platform")
+
+    async def newest(org: str, namespace: str, uris: Any, *_: object) -> dict[str, Any]:
+        row = {"version": 1, "superseded_at": None, "label_set_id": 7, "reach_removed": []}
+        return {u: {**row, "source_uri": u, "input_namespaces": []} for u in uris}
 
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        await label_scope.where_stored({}, org=org, stored=[ns for ns, _ in addresses])
         return [{**_title_row(a, f"Title of {a[1]}"), "version": 2} for a in addresses]
 
+    monkeypatch.setattr(documents, "_newest", newest)
     monkeypatch.setattr(documents, "page_documents", page_documents)
 
     got = await left(_replaced_by(shadow))
@@ -897,6 +904,7 @@ async def test_a_revision_between_the_label_check_and_the_titles_read_is_noted_w
     served, record = got.answer
     assert served.replacer_of_edge["new"].title == "Title of kb/new.md"
     assert (record.label_sets, record.fallback_shadows) == (set(), {shadow[0]})
+    assert record.admitted == {shadow[0]: {7}}
 
 
 @pytest.mark.parametrize("how", ["withheld", "cut"])

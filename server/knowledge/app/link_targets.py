@@ -6,13 +6,13 @@ write's sources and replaced documents before anything is embedded,
 `judged` adds those to what the review judges a write by, `newly_replaced` lists what a
 draft's publish marks replaced, `readable` decides what a read names and which sources a
 confirm may name, `readable_rows` which rows a read found it keeps, and `reached_rows`
-which of the rows a label check admitted it keeps. A list longer
-than its setting (`knowledge_derived_from_max`, `knowledge_replaces_max`) is refused
-before any read. A source that is missing, unreadable, named at a revision above its
-live one, the page itself or named twice is refused with one text, and so is a replaced
-document that is missing, a live source's schema card, in a namespace the writer cannot
-write, deleted where `usable_target` says no, malformed, the document itself or named
-twice: the answer never says which.
+which of the rows a label check admitted it keeps. A list longer than its setting
+(`knowledge_derived_from_max`, `knowledge_replaces_max`) is refused before any read. A
+source that is missing, unreadable, named at a revision above its live one, the page
+itself or named twice is refused with one text, and so is a replaced document that is
+missing, a live source's schema card, in a namespace the writer cannot write, deleted
+where `usable_target` says no, malformed, the document itself or named twice: the answer
+never says which.
 """
 
 from __future__ import annotations
@@ -256,9 +256,9 @@ async def reached_rows(org: str, rows: Iterable[Address]) -> set[Address]:
     """The addresses among `rows`, rows a read found that the reader's label condition
     admits, whose namespace the reader reaches (`readable_rows`): a derived shadow's row
     through its target, the namespace a grant names and a reply shows, as the gate refuses
-    every caller a shadow. The check of the target notes, for the
-    `namespace.platform_access` audit row and the check the stored answer of an idempotent
-    call records, the namespace the reply names. Only for rows the label condition judged
+    every caller a shadow. The check of the target notes the namespace the reply names, for
+    the `namespace.platform_access` audit row and the check the stored answer of an
+    idempotent call records. Only for rows the label condition judged
     (`item_links_read.visible`, `links_read._replacers`): it alone judges a shadow's row
     itself."""
     wanted = set(rows)
