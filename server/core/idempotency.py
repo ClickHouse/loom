@@ -710,7 +710,7 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
     committed before its answer was lost, replayed as such (`_committed_hit`).
     `running` or `committed` under a live lease: IDEMPOTENT_IN_PROGRESS. `running`
     past its lease: taken over under the next token, so the request it replaces
-    can no longer commit under the key. Another body under the key: a conflict."""
+    can no longer commit under the key. Another body hash under the key: a conflict."""
     from server.core import request_tail
 
     in_request = request_tail.active()

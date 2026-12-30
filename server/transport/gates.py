@@ -1523,7 +1523,8 @@ class Replay:
     body_hash: str | None = None
     conflict: bool = False
     hit: CacheHit | None = None
-    # With `conflict`: a request with this key is still running (not other arguments).
+    # With `conflict`: a request with this key is still running (not other arguments or
+    # another audience).
     in_progress: bool = False
 
 
