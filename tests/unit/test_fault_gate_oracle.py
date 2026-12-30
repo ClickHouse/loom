@@ -33,6 +33,8 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     settle,
     unfound,
 )
+from server.core.rmt_carry import send_bound_s
+from server.core.write_deadline import DEADLINE_S
 
 A = "fg-a"
 NS = "ns-1"
@@ -214,6 +216,21 @@ def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     _fails(world, "I1", "request 4")
 
 
+def test_a_write_given_up_on_may_land_after_a_later_one() -> None:
+    """A server may start a write until its deadline after it admitted the call, so one whose
+    client stopped waiting can replace a write sent since. Past the deadline it cannot."""
+    world = _world()
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    last = _set(4, "k-3", at=300.0, version=300_050_000_000)
+    world.writes += [slow, last]
+    world.stored(slow, version=310_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
+    _passes(world)
+    last.sent = slow.answered + DEADLINE_S + send_bound_s() + 2.0
+    _fails(world, "I1", "request 4")
+
+
 def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> None:
     """memory.bulk_get reports a deleted key as missing: its Postgres head gives the
     tombstone's version, and a key with no head lost its last write."""
@@ -284,6 +301,14 @@ def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> No
     _passes(world)
     world.writes.append(doc(32, 80.0, 80.3))
     _fails(world, "I1", "request 32")
+    # One whose client gave up may commit until a server's deadline; one a kill cut may not.
+    cut = doc(33, 70.0, 70.5)
+    cut.status = 0
+    world.writes.append(cut)
+    world.docs[(A, NS, uri)] = ReadBack(True, sentinels=(cut.sentinel,))
+    _fails(world, "I1", "request 32")
+    cut.given_up = True
+    _passes(world)
 
 
 def test_a_turn_that_stored_nothing_is_no_write() -> None:
@@ -312,6 +337,38 @@ def test_a_merge_whose_content_is_not_at_its_key_fails_and_one_found_there_passe
         world.readback[_ident("k-2")], sentinels=("fg:fg-a:2", merge.sentinel)
     )
     _passes(world)
+
+
+def test_a_write_given_up_on_may_land_over_a_merge() -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    world.writes += [slow, merge]
+    world.stored(slow, version=90_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
+    _passes(world)
+    # One that landed before the merge does not explain why its text is gone.
+    world.stored(slow, version=70_000_000_000)
+    _fails(world, "I1", "request 4")
+
+
+@pytest.mark.parametrize(("version", "lost"), [(90_000_000_000, False), (70_000_000_000, True)])
+def test_a_delete_given_up_on_may_land_over_a_merge(version: int, lost: bool) -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = replace(
+        _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id=""),
+        op="memory.delete",
+        sentinel="",
+        given_up=True,
+    )
+    world.writes += [slow, merge]
+    world.head(_ident("k-3"), ("m-3", version, True))
+    if lost:
+        _fails(world, "I1", "request 4")
+    else:
+        _passes(world)
 
 
 def test_a_duplicate_read_back_under_another_status_fails() -> None:
@@ -348,6 +405,20 @@ def test_an_unknown_outcome_half_present_fails_and_wholly_either_way_passes() ->
     report = world.judge()
     assert not [v for v in report.violations if v.invariant == "I1"]  # wholly present
     world.readback[entries[1].ident()] = ReadBack(False)
+    _fails(world, "I1", "request 7")
+
+
+def test_a_write_given_up_on_may_land_over_an_entry_of_unknown_outcome() -> None:
+    world = _world()
+    slow = _set(3, "k-5", at=0.0, answered=20.0, status=0, version=0, memory_id="")
+    world.writes.append(slow)
+    entries = _bulk(world, 7, ["k-5", "k-6"], status=0, version=0, memory_id="")
+    world.stored(entries[1], version=31_000_000_000)
+    world.stored(slow, version=90_000_000_000)
+    _fails(world, "I1", "request 7")
+    slow.given_up = True
+    _passes(world)
+    world.stored(slow, version=20_000_000_000)  # it landed before the request
     _fails(world, "I1", "request 7")
 
 
@@ -605,6 +676,29 @@ def test_a_current_get_or_history_answering_an_older_version_fails(op: str) -> N
         65, op, A, 50.0, 50.2, hits=(replace(older, version=100),), asked=_ident("k-1")
     )
     _passes(world)
+
+
+@pytest.mark.parametrize(
+    ("op", "sent", "judged"),
+    [
+        ("memory.history", 140.0, False),
+        ("memory.history", 185.0, True),  # past the fence
+        ("memory.get", 140.0, True),  # it has none
+    ],
+)
+def test_a_history_listing_nothing_soon_after_an_erasure_of_its_scope_is_not_judged(
+    op: str, sent: float, judged: bool
+) -> None:
+    world = _world()
+    later = _set(5, "k-5", at=130.0, user_id="u-1", version=130_050_000_000)
+    world.writes.append(later)
+    world.stored(later)
+    _erased(world)
+    world.reads.append(Read(67, op, A, sent, sent + 0.2, asked=later.ident(), found=False))
+    if judged:
+        _fails(world, "I1", "request 67")
+    else:
+        _passes(world)
 
 
 def test_a_pending_write_leaves_a_read_bound_by_the_last_answered_version() -> None:

@@ -1198,6 +1198,17 @@ async def handle_knowledge_reports_update(
     reads `taken` until it does. The rules that depend on the report (`check_reference`)
     run under its claim once it is read, so a missing report is not found whatever the
     request names."""
+    stored = await updated_report(input)
+    return KnowledgeReportsUpdateOutput(
+        report_id=stored["report_id"], state=stored["state"], version=stored["version"]
+    )
+
+
+async def updated_report(input: KnowledgeReportsUpdateInput) -> dict[str, Any]:
+    """The report version `knowledge.reports.update` stored for `input`, every column of
+    it, for a caller in process that needs one the op does not answer: an accepted
+    correction plan keeps the revision its resolve put the report on
+    (`corrections_apply._resolve`)."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     if input.action is None and not input.related:
@@ -1258,9 +1269,7 @@ async def handle_knowledge_reports_update(
     row, next_row = await rereading(change, refuse_busy)
     if ra is not None and next_row["state"] == "taken":
         next_row = await _settled(input.org, input.namespace, row["report_id"], ra) or next_row
-    return KnowledgeReportsUpdateOutput(
-        report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
-    )
+    return next_row
 
 
 async def _settled(

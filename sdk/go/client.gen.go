@@ -1871,6 +1871,9 @@ type DecisionReviewQueueInput = wire.DecisionReviewQueueInput
 // DecisionReviewQueueOutput is the response from decision.review_queue.
 type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
 
+// DecisionReviewText is a model used by Loom operations.
+type DecisionReviewText = wire.DecisionReviewText
+
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
 

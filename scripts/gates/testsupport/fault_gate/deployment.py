@@ -44,7 +44,7 @@ import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -412,9 +412,15 @@ class Deployment:
     # -- commands ---------------------------------------------------------------------------
 
     def run(
-        self, argv: list[str], *, env: dict[str, str] | None = None, timeout: float = 300
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: float = 300,
+        passes: Collection[int] = (0,),
     ) -> subprocess.CompletedProcess[str]:
-        """A command to its end; GateError naming it on a failure (its output in the log)."""
+        """A command to its end; GateError naming it when its exit code is not among
+        `passes` (its output in the log)."""
         name = re.sub(r"[^a-z0-9]+", "-", " ".join(argv[:4]).lower()).strip("-")[:60]
         result = subprocess.run(
             argv,
@@ -427,14 +433,19 @@ class Deployment:
         with (self.logs / "commands.log").open("a") as log:
             log.write(f"$ {' '.join(argv[:6])} -> {result.returncode}\n{result.stdout[-4000:]}")
             log.write(result.stderr[-4000:] + "\n")
-        if result.returncode:
+        if result.returncode not in passes:
             raise GateError(f"{name} exited {result.returncode}: {result.stderr[-600:]}")
         return result
 
-    def loom(self, *args: str, env: dict[str, str] | None = None, timeout: float = 300) -> str:
-        return self.run(
-            [sys.executable, "-m", "server.cli", *args], env=env or self.cli_env(), timeout=timeout
-        ).stdout
+    def loom(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+        timeout: float = 300,
+        passes: Collection[int] = (0,),
+    ) -> str:
+        argv = [sys.executable, "-m", "server.cli", *args]
+        return self.run(argv, env=env or self.cli_env(), timeout=timeout, passes=passes).stdout
 
     def child(self, command: str, payload: dict[str, Any], timeout: float = 1800) -> Any:
         """The gate's own work run inside the deployment's configuration (child.py); its
