@@ -623,10 +623,9 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
         hit._row_namespace = str(r["namespace"])
         hits.append(hit)
-    # A decision's head is read under the scope the scan read it in: a version written
-    # since under a set the request lacks lends it no trust field.
-    label = await label_scope.scope(input.org, [input.namespace])
-    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)), label=label)
+    # A decision's head is read under the request's label condition (`guidance_heads`): a
+    # version written since under a set the request lacks lends it no trust field.
+    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

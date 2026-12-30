@@ -10843,8 +10843,11 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   removal the governance journal records first. A later copy of the same value in the
   same document is masked. A purge of a document a legal hold covers is refused before
   its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. A release is
-  not refused, since it deletes nothing.
+  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge reads
+  the holds again after it rewrote the head and before it deletes: it answers the same
+  codes there, the decision and the rewritten head stand, no version of the document is
+  deleted, and the same call sent again after the release, or once the holds can be
+  read, deletes them. A release makes neither read, since it deletes nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -10854,9 +10857,9 @@ A release or a purge without `confirm` equal to `item_id` changes nothing and an
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
 otherwise prints the command that confirms. On a mirrored source that refusal names the
-document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
-each is checked against the admin's access to the document before it is sent, as the
-list is. When another write took the document since
+document's title and address, and a `LEGAL_HOLD` refusal of a purge or a release names
+its address, so each is checked against the admin's access to the document before it is
+sent, as the list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
