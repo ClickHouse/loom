@@ -637,14 +637,22 @@ def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bo
 def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _Digest) -> bool:
     # Generic use can be implicit. A result also needs a return or yield
     # alongside the code that handles the requested value.
-    operation = re.search(r"\s(applied|returned)$", part, re.I)
-    subject = part[: operation.start()] if operation else part
+    passive = re.search(r"\s(applied|returned|yielded)$", part, re.I)
+    active = re.search(r"\b(?:returns?|returning|yields?|yielding)\b", part, re.I)
+    if active and passive:
+        return False
+    subject = part[: passive.start()] if passive else part
     required = terms(subject, digest)
-    if not required or not required <= hit.code_terms or (operation and len(required) < 2):
+    if active:
+        subject = part[active.end() :]
+        required -= terms(active[0], digest)
+    if not required or not required <= hit.code_terms:
+        return False
+    if (passive or active) and len(terms(subject, digest)) < 2:
         return False
     result = (
         digest(" ".join(_parts(subject)))
-        if operation and operation[1].lower() == "returned"
+        if active or (passive and passive[1].lower() != "applied")
         else None
     )
     ends = doc.layout.ends

@@ -72,6 +72,27 @@ def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
     assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
 
 
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Where do we return the invoice balance?",
+        "Where does the method return the invoice balance?",
+    ],
+)
+def test_active_voice_also_needs_the_returned_value(second: str) -> None:
+    query = _BALANCE_QUERY.split("Where is the invoice")[0] + second
+    for statement, paths in (("return balance", (reports._OWNER,)), ("log(balance)", ())):
+        text = reports._LOCAL[reports._OWNER].replace("return balance", statement)
+        files = reports._LOCAL | {reports._OWNER: text}
+        index = reports._catalog(text=files, linked=False)
+        lazy = index.catalog.defer_sources(
+            lambda *_, files=files: files, expected_commit=reports._HEAD
+        )
+        assert lazy
+        for source in (index, lazy):
+            assert source.shortlist(query, expected_commit=reports._HEAD) == paths
+
+
 @pytest.mark.parametrize("extra", ["", "\n" * 48 + "def echo(value):\n    return value\n"])
 def test_only_a_nearby_return_can_explain_a_requested_result(extra: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return account.credit", "log(account.credit)")
@@ -153,15 +174,48 @@ async def test_link_the_live_leader_to_one_checked_body() -> None:
     assert await lazy._check_preview(*args) == (_PATH,)
 
 
+@pytest.mark.parametrize("offset", range(8))
+def test_a_short_function_can_span_partial_sections(offset: int) -> None:
+    lines = [
+        "def calculate_discounts(order):",
+        "    from .fees import Rule",
+        "    rate = Rule(order)",
+        "    for item in order.items:",
+        "        if item.widget: order.discounts += item.surcharge  # Correct the widget surcharge",
+        "        if item.coupon:",
+        "            rate.check_again()",
+        "    return rate.calculate(order.discounts)",
+    ]
+    reply = _reply(
+        start_line=offset + 1,
+        end_line=offset + len(lines),
+        body="".join(f"{offset + i}\t{line}\n" for i, line in enumerate(lines[:3], 1)),
+    )
+    source = "\n" * offset + "\n".join(lines) + "\n"
+    for text, expected in (
+        (source, (_PATH,)),
+        (source.replace("rate.calculate", "rate.apply") + "calculate(order.discounts)\n", ()),
+        (source.replace("item.surcharge", "item.fee") + "log(item.surcharge)\n", ()),
+    ):
+        files = _FILES | {_PATH: text}
+        local = _catalog(files).with_sources(files, expected_commit=_REV)
+        assert local and local._check_preview(_QUERY, "main", "code-parcel", reply) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Calculating discounts twice leaves the shipment total unchanged. "
+        "How does a rule update the widget surcharge? Why does a member get a receipt?",
+        "Calculating discounts twice leaves the widget surcharge unchanged. "
+        "How does a rule update the widget metadata? Why does a member get a receipt?",
+    ],
+)
 @pytest.mark.parametrize(
     "statement",
     ["widget.surcharge = amount", "setattr(widget, 'surcharge', amount)"],
 )
-def test_a_write_and_a_call_can_explain_separate_operations(statement: str) -> None:
-    query = (
-        "Calculating discounts twice leaves the shipment total unchanged. "
-        "How does a rule update the widget surcharge? Why does a member get a receipt?"
-    )
+def test_a_write_and_a_call_can_explain_separate_operations(statement: str, query: str) -> None:
     source = (
         _FILES[_PATH]
         .replace("for item in", "for widget in")
@@ -174,6 +228,15 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str) -> N
         (source, (_PATH,)),
         (source.replace(statement, "log(widget.surcharge)"), ()),
         (source.replace("get_receipt", "get_quote"), ()),
+        (source.replace(statement, "setattr(widget, 'color', amount)"), ()),
+        (source.replace(statement, "setattr(other, 'surcharge', widget.surcharge)"), ()),
+        (source.replace(statement, "widget.color = widget.surcharge"), ()),
+        (
+            source.replace(statement, "setattr(widget, 'color', widget.surcharge)").replace(
+                "# Correct the widget surcharge after a refund.", ""
+            ),
+            (),
+        ),
     ):
         files = _FILES | {_PATH: text}
         local = _catalog(files).with_sources(files, expected_commit=_REV)

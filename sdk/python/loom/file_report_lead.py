@@ -68,19 +68,68 @@ def candidate(
     return Lead(owner, parts, tuple(digest(line) for line in opening[:-1].split("\n")))
 
 
+def _name_words(value: str, digest: _Digest) -> tuple[bytes, ...]:
+    # A property named "type" or "value" is significant even if the
+    # same word would be too common to rank a passage.
+    return tuple(digest(terms._base(token.lower())) for token in terms._PART.findall(value))
+
+
+class _Write(NamedTuple):
+    owner: tuple[bytes, ...]
+    attribute: tuple[bytes, ...]
+    line: int
+
+
+def _write(node: ast.Attribute | ast.Call, digest: _Digest) -> _Write | None:
+    if isinstance(node, ast.Attribute):
+        owner, attribute = node.value, node.attr
+    elif (
+        len(node.args) == 3
+        and not node.keywords
+        and isinstance(node.args[1], ast.Constant)
+        and isinstance(node.args[1].value, str)
+        and node.args[1].value.isidentifier()
+    ):
+        owner, attribute = node.args[0], node.args[1].value
+    else:
+        return None
+    if not isinstance(owner, (ast.Name, ast.Attribute)):
+        return None
+    receiver = owner.id if isinstance(owner, ast.Name) else owner.attr
+    if len(receiver) + len(attribute) > 128:
+        return None
+    target = _Write(_name_words(receiver, digest), _name_words(attribute, digest), node.lineno)
+    return target if target.owner and target.attribute else None
+
+
 class Body(NamedTuple):
     first: int
+    last: int
+    prefix: int
+    suffix: int
+    controls: frozenset[int]
     calls: tuple[tuple[frozenset[bytes], int], ...]
     guards: tuple[tuple[frozenset[bytes], int, int], ...]
-    writes: tuple[tuple[bytes, int], ...]
+    writes: tuple[_Write, ...]
     opening: tuple[bytes, ...]
+
+
+def _outside(lines: list[str], first: int, last: int) -> tuple[int, int]:
+    """Count tokens in the edge sections outside the function's body."""
+    width = passages.SECTION_LINES
+    before = lines[(first - 1) // width * width : first - 1]
+    after = lines[last : ((last + width - 1) // width) * width]
+    return (
+        sum(1 for line in before for _ in terms._tokens(line, {})),
+        sum(1 for line in after for _ in terms._tokens(line, {})),
+    )
 
 
 def body(
     fn: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str], digest: _Digest
 ) -> Body | None:
     """Keep call, condition and write positions within a single routine."""
-    # Do not walk a function that cannot hold a complete section.
+    # Ignore very short wrappers and unbounded bodies.
     if (
         fn.decorator_list
         or not fn.end_lineno
@@ -94,7 +143,8 @@ def body(
         return None
     calls: list[tuple[frozenset[bytes], int]] = []
     guards: list[tuple[frozenset[bytes], int, int]] = []
-    writes: list[tuple[bytes, int]] = []
+    writes: list[_Write] = []
+    controls = set()
     setter = digest("setattr")
     for stmt in stmts:
         for node in ast.walk(stmt):
@@ -102,30 +152,55 @@ def body(
                 return None
             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
                 return None
+            if isinstance(
+                node,
+                (
+                    ast.If,
+                    ast.For,
+                    ast.AsyncFor,
+                    ast.While,
+                    ast.Return,
+                    ast.Yield,
+                    ast.YieldFrom,
+                    ast.Try,
+                    ast.Assert,
+                    ast.Raise,
+                    ast.Await,
+                    ast.ExceptHandler,
+                ),
+            ):
+                controls.add(node.lineno)
             if isinstance(node, ast.If) and isinstance(node.test, (ast.Name, ast.Attribute)):
                 condition = node.test.id if isinstance(node.test, ast.Name) else node.test.attr
                 if last := node.body[-1].end_lineno:
                     guards.append((frozenset(terms.terms(condition, digest)), node.lineno, last))
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
-                writes.extend((word, node.lineno) for word in terms.terms(node.attr, digest))
+                if target := _write(node, digest):
+                    writes.append(target)
             if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
                 name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
                 words = terms.terms(name, digest)
                 if len(words) >= 2:
                     calls.append((frozenset(words), node.func.lineno))
-                if (
-                    setter in words
-                    and len(node.args) == 3
-                    and isinstance(node.args[0], ast.Name)
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
-                ):
-                    writes.extend((w, node.lineno) for w in terms.terms(node.args[0].id, digest))
+                if setter in words and (target := _write(node, digest)):
+                    writes.append(target)
             if len(calls) + len(guards) + len(writes) > 128:
                 return None
     # The preview contains at most three numbered lines. Store no source text.
     opening = tuple(digest(f"{n}\t{lines[n - 1]}") for n in range(fn.lineno, fn.lineno + 3))
-    return Body(stmts[0].lineno, tuple(calls), tuple(guards), tuple(writes), opening)
+    first = stmts[0].lineno
+    prefix, suffix = _outside(lines, first, fn.end_lineno)
+    return Body(
+        first,
+        fn.end_lineno,
+        prefix,
+        suffix,
+        frozenset(controls),
+        tuple(calls),
+        tuple(guards),
+        tuple(writes),
+        opening,
+    )
 
 
 class _Window(NamedTuple):
@@ -134,10 +209,18 @@ class _Window(NamedTuple):
     lines: range
 
 
-def _in_window(doc: terms.Document, start: int, end: int, words: set[bytes]) -> _Window:
+def _in_window(
+    doc: terms.Document, start: int, end: int, words: set[bytes], facts: Body
+) -> _Window:
     ends = doc.layout.ends
     lo = ends[start - 1] if start else 0
     hi = ends[end]
+    width = passages.SECTION_LINES
+    if start == (facts.first - 1) // width:
+        lo += facts.prefix
+    if end == (facts.last - 1) // width:
+        hi -= facts.suffix
+    lines = range(max(facts.first, start * width + 1), min(facts.last, (end + 1) * width) + 1)
     code = set()
     evidence = set()
     for word in words:
@@ -151,15 +234,34 @@ def _in_window(doc: terms.Document, start: int, end: int, words: set[bytes]) -> 
                 code.add(word)
             if kind in (0, 1):
                 evidence.add(word)
-    width = passages.SECTION_LINES
-    return _Window(evidence, code, range(start * width + 1, (end + 1) * width + 1))
+    return _Window(evidence, code, lines)
 
 
 _CAUSE = re.compile(r"(.+?)\s+(?:trigger|cause|prompt|require)s?\s+(?:another\s+)?(.+)", re.I)
 _WRITE = re.compile(r"\b(?:set|write|update|change|modify|replace|assign)\b", re.I)
 
 
-def _explains(part: str, words: set[bytes], window: _Window, facts: Body, digest: _Digest) -> bool:
+def _written(target: str, observation: str, window: _Window, facts: Body, digest: _Digest) -> bool:
+    # A report can name the property in the symptom and refer to the
+    # receiver's metadata in the question. Both must identify the write.
+    generic = re.search(r"\s+(?:metadata|attributes?|properties)$", target, re.I)
+    requested = _name_words(target, digest)
+    observed = _name_words(observation, digest) if generic else ()
+    for write in facts.writes:
+        if write.line not in window.lines:
+            continue
+        pair = write.owner + write.attribute
+        if requested[-len(pair) :] == pair:
+            return True
+        if generic and requested[:-1][-len(write.owner) :] == write.owner:
+            if any(observed[i : i + len(pair)] == pair for i in range(len(observed))):
+                return True
+    return False
+
+
+def _explains(
+    part: str, words: set[bytes], window: _Window, facts: Body, digest: _Digest, observation: str
+) -> bool:
     code = words & window.code
     if effect := _CAUSE.fullmatch(part):
         condition = terms.terms(effect[1], digest) & words
@@ -174,8 +276,7 @@ def _explains(part: str, words: set[bytes], window: _Window, facts: Body, digest
             for guard, start, end in facts.guards
         )
     if write := _WRITE.search(part):
-        target = terms.terms(part[write.end() :], digest) & code
-        return any(w in target and line in window.lines for w, line in facts.writes)
+        return _written(part[write.end() :], observation, window, facts, digest)
     if actor := passages.actor_prefix(part):
         verb, _, obj = part.partition(actor)[2].strip().partition(" ")
         operation = terms.terms(verb, digest) & code
@@ -204,18 +305,18 @@ def supports(lead: Lead, doc: terms.Document, facts: Body, digest: _Digest) -> b
     groups = ((left, p - q - name), (right, q - p - name))
     if any(len(words) < 2 for _, words in groups):
         return False
-    stop = min(row.end // width, len(doc.layout.ends))
-    for i in range((facts.first + width - 2) // width, stop):
+    stop = min((facts.last + width - 1) // width, len(doc.layout.ends))
+    for i in range((facts.first - 1) // width, stop):
         j = min(i + 1, stop - 1)
         if not any(doc.active[i : j + 1]):
             continue
-        window = _in_window(doc, i, j, p | q | name)
-        if not name <= window.code:
+        window = _in_window(doc, i, j, p | q | name, facts)
+        if not name <= window.code or facts.controls.isdisjoint(window.lines):
             continue
         if all(
             len(words & window.evidence) >= 2
             and (words & window.evidence) - observed
-            and _explains(part, words, window, facts, digest)
+            and _explains(part, words, window, facts, digest, observation)
             for part, words in groups
         ):
             return True
