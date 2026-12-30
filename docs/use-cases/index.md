@@ -32,6 +32,8 @@ does for that need and where to start.
 | Several people and their agents, each with a token                                                              | [Team namespaces](team-namespaces.md)                                               |
 | A local memory server with no Docker                                                                            | [Loom Lite](loom-lite.md)                                                           |
 | Lower model cost for coding agents                                                                              | [Coding-agent cost](coding-agent-cost.md)                                           |
+| Is this test flaky or did my change break it?                                                                   | [Flaky tests and regressions](flaky-tests-and-regressions.md)                       |
+| Self-hosted context for coding agents that passes a security review                                             | [Security review](security-review-for-regulated-teams.md)                           |
 | Software-factory memory and handoffs between implementation and review agents                                   | [Software factory memory](multi-agent.md)                                           |
 | See and coordinate parallel coding agents on one repository                                                     | [Parallel coding agents](parallel-coding-agents.md)                                 |
 | Hand work to another agent through a durable task inbox (experimental API)                                      | [Task inboxes](../features/tasks-and-decisions.md#task-inbox)                       |

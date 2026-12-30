@@ -187,6 +187,24 @@ def test_an_add_over_an_active_source_answers_source_exists(fake_pg: FakePG) -> 
     asyncio.run(sources.insert_source(ch_path.SOURCE))
 
 
+def test_a_mirror_checks_source_ids_are_those_postgres_returns(fake_pg: FakePG) -> None:
+    """A mirror check's source ids (`registered_source_ids`): fails when the ids Postgres
+    returns are not answered in its order, when a kind takes in the worker rows, whose
+    copies are never stored at a link's address, or when no kind still binds one and reads
+    one kind alone."""
+    ids = ["00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000b2"]
+    fake_pg.on("SELECT source_id::text AS source_id", [{"source_id": i} for i in ids])
+    assert asyncio.run(sources.registered_source_ids(ORG, NS, "gdrive", limit=1001)) == ids
+    (_, sql, args) = fake_pg.calls[-1]
+    assert args == (ORG, NS, "gdrive", 1001)
+    assert "= $3 AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in sql
+    assert "access" not in sql and sql.endswith("LIMIT $4")
+    assert asyncio.run(sources.registered_source_ids(ORG, NS, "", limit=7)) == ids
+    (_, sql, args) = fake_pg.calls[-1]
+    assert args == (ORG, NS, 7)
+    assert "kind" not in sql and sql.endswith("LIMIT $3")
+
+
 def test_text_postgres_cannot_store_is_refused_before_any_statement(fake_pg: FakePG) -> None:
     unstorable = dataclasses.replace(ch_path.SOURCE, name="a\x00b")
     with pytest.raises(ValidationError):

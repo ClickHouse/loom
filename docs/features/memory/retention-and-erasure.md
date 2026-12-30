@@ -2126,14 +2126,30 @@ are not held: those that quote the person go at once, even from a held document.
    ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
-purge leaves a `knowledge.document.purged` audit row naming the document by
-`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the erasure
-id; a row with `older_versions: true` purged the versions below a head that stays. Read them
-with `audit.list` naming each namespace, `event_type` set to `knowledge.document.purged`,
-and match the addresses you hold by their sha256. The documents of an included mirror line
-live only in the mirror, so the namespace's rows do not name them: a platform admin reads
-the mirror's purge rows with `audit.mirror_purges`, which answers them under the namespace
-with `mirror: true` ([reading the trail](../observability/audit.md#reading-the-trail)).
+purge leaves a `knowledge.document.purged` audit row naming the document by `address_hmac`,
+a hash of its address keyed by the root secret and bound to the row's org and namespace,
+with `purge_cause` and `pass_id`, the erasure id; a row with `older_versions: true` purged
+the versions below a head that stays. To learn which of the documents a backup holds were
+purged, check each address with one `audit.list` call: name the namespace, set `event_type`
+to `knowledge.document.purged` and give the address as `document`, which hashes it on the
+server. An operator who holds the root secret computes the same value offline, the HMAC of
+`[org, namespace, sha256]` over the address's sha256 hex under the key derived from the root
+secret ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A join on the sha256
+of each address finds only the rows an earlier build wrote, which hold it as
+`address_sha256`. The documents of an included mirror line live only in the mirror, so the
+namespace's rows do not name them: a platform admin reads the mirror's purge rows with
+`audit.mirror_purges`, which answers them under the namespace with `mirror: true`. A mirror
+stores each copy at its address followed by `#<source id>`, and its row is keyed with the
+mirror's reserved name, which no answer gives, so check those documents with the op's
+`document` rather than offline. Give the stored address (`<address>#<source id>`), whose
+forms the server takes with that source's id alone, or the Drive or Slack link, each address
+of which it takes with the id of every source of the namespace of the link's kind, removed
+ones included; it hashes each form in each of the namespace's mirrors. No link finds a
+worker source's copy, which is stored at an address the server builds. A copy of a
+registration an owner's erasure deleted, or one of an earlier registration of a name added
+again, is found by its stored address alone ([reading the
+trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
 user-erasure sentence, as `erasure.list` serves it in `user_erasure_sentence`, in its
@@ -2386,16 +2402,22 @@ Every document deleted for privacy, by its source's retention, after deletion at
 store, by an exclusion rule, a Slack channel change, the opt-out reaction or an erasure,
 leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
-`knowledge.document.deferred` instead. Each names the document by the sha256 of its
-address (`address_sha256`), with the cause and the pass id, and the first and last add
+`knowledge.document.deferred` instead. Each names the document by a hash of its address
+keyed by the root secret and bound to the row's org and namespace (`address_hmac`; a row
+an earlier build wrote holds the address's sha256, `address_sha256`), with the cause and
+the pass id, and the first and last add
 the item type, the item time (a meeting's start) and the source's name. Each also names
 how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
 store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
 digest when the source has one. A source's retirement of a document its store no longer
 lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
 and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
-`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
-an upstream id, so the trail outlives the document without keeping what was removed.
+`privacy_exclusion`, `source_removed` or `revocation`. No removal, deferral or purge row,
+and no retirement row that lists its documents (`address_hmacs`), holds a title, an
+address, an upstream id or a hash a reader can compute from a guessed address, so the
+trail outlives the document without keeping what was removed. A sync's retirement of one
+document outside a mirror is the exception: its `knowledge.delete` row names the address
+in `source_uri`, as a person's delete does.
 
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
@@ -2409,13 +2431,17 @@ without it reads as a document deleted for good.
 the namespace and gives the document's address, or a Google Drive or Slack link to it.
 The server matches each form the value can take (as typed, without its query, a Docs or
 Drive link's `/edit` and `/view` forms, a Slack permalink's thread and channel day in
-each workspace the namespace's Slack sources read) against the rows' address hashes, and
-against the clear addresses of person deletes, moves, restores and source retirements. A
-delete by a person, a move, an exclusion from a source and its letting back in, a restore,
-the delete a released hold lets run and an erasure that waited for a hold are found the
-same way. The answer's `document_sha256s` names the hashes the rows were matched on (null
-on a read without `document`), so a client tells which list of an exclusion row names the
-document: one call may exclude one document and let another back in. **Check a document**
+each workspace the namespace's Slack sources read) against the rows' address hashes,
+which it computes from the forms it was given, and against the clear addresses of person
+deletes, moves, restores and source retirements. A delete by a person, a move, an
+exclusion from a source and its letting back in, a restore, the delete a released hold
+lets run and an erasure that waited for a hold are found the same way. The answer's
+`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
+sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
+address each keyed hash names (each null on a read without `document`), so a client
+tells which list of an exclusion row names the document, since one call may exclude one
+document and let another back in, and which removal row a purge row follows when a Slack
+permalink names a thread and its channel day. **Check a document**
 in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
 as one sentence, then each row, newest first. A move's sentence names the place the
 document went to a reader of that place, and reads "Moved to another namespace" to any
@@ -2439,10 +2465,15 @@ A Zoom link cannot be matched. A recording source stores a transcript at its mee
 instance's API address, which no share or join link holds, and the log keeps no meeting
 id. A recording source's transcripts are checked by meeting day instead: `audit.list` with
 `document_source` and `document_day` (a UTC day, YYYY-MM-DD) answers the rows of each
-transcript of that source whose meeting started that day and that was removed or
-deferred, at most 100 transcripts, with their purge and release rows. The clients print
-one sentence per transcript, headed by its meeting time
-(`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
+transcript of that source whose meeting started that day and that was removed or deferred,
+at most 100 transcripts, with their purge and release rows. On a day with more, the 100
+are the first of a list that holds those a server a release behind named by sha256, in
+sha256 order, followed by the others in keyed-hash order, and the clients say only the
+first 100 are shown. A transcript whose removal or deferral row a server a release behind
+wrote names it by the address's sha256 and its later rows by the keyed hash: the check
+computes the keyed hash from that sha256 to join them, and answers the pairs in
+`document_sha256_of`. The clients print one sentence per transcript, headed by its meeting
+time (`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
 **Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
 leaves no removal row; Source details lists it under **Excluded** with its title.
 

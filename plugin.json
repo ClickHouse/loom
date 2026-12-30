@@ -2,8 +2,11 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "clickhouse-loom",
   "version": "1.4.1",
-  "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory, document search and a code index from a self-hosted server, over MCP, with the loom, loom-memory, loom-code and loom-status skills that say when to recall, save and ask the code index. The code hook, which answers whole-file reads from the index, installs with `loom install --client copilot`. Experimental: checked with Copilot CLI 1.0.112.",
-  "author": { "name": "ClickHouse", "url": "https://github.com/ClickHouse" },
+  "description": "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. Shared long-term memory, document search and a code index from a self-hosted server, over MCP, with the loom, loom-memory, loom-code and loom-status skills that say when to recall, save and ask the code index. The code hook, which answers whole-file reads from the index, installs with `loom install --client copilot`. Experimental: checked with Copilot CLI 1.0.112.",
+  "author": {
+    "name": "ClickHouse",
+    "url": "https://github.com/ClickHouse"
+  },
   "homepage": "https://loom.clickhouse.com/docs/features/integrations/mcp-clients/#other-editors-and-agents",
   "repository": "https://github.com/ClickHouse/loom",
   "license": "Apache-2.0",
@@ -14,6 +17,17 @@
     "code-search",
     "mcp",
     "clickhouse",
-    "self-hosted"
+    "self-hosted",
+    "context-plane",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "code-index",
+    "code-graph",
+    "stale-memory",
+    "decision-records",
+    "ontology",
+    "docs-search"
   ]
 }
