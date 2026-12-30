@@ -543,7 +543,7 @@ async def test_the_shared_head_commit_writes_a_demotes_record_before_its_job(
         org="o",
         namespace="ns",
         body={"memory_keys": ["shared/k"]},
-        in_pg_commit=True,
+        at_store_write=True,
     ):
         await pg_shared.commit(
             tx,

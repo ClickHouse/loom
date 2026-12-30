@@ -2,6 +2,10 @@
 > 이 페이지는 [영어 원문](https://github.com/ClickHouse/loom/blob/main/README.md)을 기계 번역한 것이며, 영어 원문이 기준입니다.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
+<!-- i18n: keep -->
+ClickHouse Loom: 코딩 에이전트를 위한 컨텍스트 플레인. 메모리, 코드 인덱스, 문서를 셀프 호스팅 ClickHouse 서버 한 대에서 연결하고 Claude Code, Codex, Cursor가 함께 씁니다. 메모리가 가리키는 코드가 바뀌면 그 메모리에 표시가 붙습니다.
+<!-- /i18n: keep -->
+
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
@@ -20,7 +24,7 @@
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · 한국어 · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a>
+  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · 한국어 · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский
   <br>
   <a href="https://loom.clickhouse.com/docs/ko/">문서</a>
   <!-- /languages -->

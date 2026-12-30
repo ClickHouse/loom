@@ -120,15 +120,22 @@ WHERE o.org = $1 AND o.key_namespace = $2 AND o.namespace = $4 AND o.hold_no = A
 """
 
 # The holds with a key row and no active hold row: released, or gone with their namespace's
-# erasure, whose delayed erasure the release leg runs before it deletes their rows.
+# erasure, whose delayed erasure the release leg runs before it deletes their rows. Up to $1
+# of them in key order from the one the number $2 picks, wrapping round to the first: those
+# from the start sort first (false sorts first).
 _LET_GO = """
-SELECT k.org, k.namespace, k.hold_no FROM loom.content_hold_keys k
-WHERE NOT EXISTS (
-    SELECT 1 FROM loom.legal_holds h
-    WHERE h.org = k.org AND h.namespace = k.namespace AND h.hold_no = k.hold_no
-      AND h.state = 'active'
+WITH let_go AS (
+    SELECT k.org, k.namespace, k.hold_no, count(*) OVER () AS total,
+           row_number() OVER (ORDER BY k.org, k.namespace, k.hold_no) - 1 AS n
+    FROM loom.content_hold_keys k
+    WHERE NOT EXISTS (
+        SELECT 1 FROM loom.legal_holds h
+        WHERE h.org = k.org AND h.namespace = k.namespace AND h.hold_no = k.hold_no
+          AND h.state = 'active'
+    )
 )
-ORDER BY k.org, k.namespace, k.hold_no
+SELECT org, namespace, hold_no FROM let_go
+ORDER BY n < $2::bigint % total, n
 LIMIT $1
 """
 
@@ -183,9 +190,10 @@ async def kept_keys(
     return [(int(r["hold_no"]), r["source_id"], int(r["key_no"])) for r in rows]
 
 
-async def let_go(conn: Any, limit: int) -> list[tuple[str, str, int]]:
-    """Up to `limit` holds, (org, namespace, number), with a key and no active hold row."""
-    rows = await conn.fetch(_LET_GO, limit)
+async def let_go(conn: Any, limit: int, start: int) -> list[tuple[str, str, int]]:
+    """Up to `limit` holds, (org, namespace, number), with a key and no active hold row: in
+    key order from the hold the number `start`, 0 or more, picks, wrapping round to the first."""
+    rows = await conn.fetch(_LET_GO, limit, start)
     return [(str(r["org"]), str(r["namespace"]), int(r["hold_no"])) for r in rows]
 
 

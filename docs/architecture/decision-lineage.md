@@ -900,7 +900,9 @@ with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since t
 read) before it writes a record, a tombstone or an audit row ([storage
 authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
-naming it by `address_sha256`, never by title or upstream id.
+naming it by `address_hmac`, a hash of its address keyed by the root secret, never by
+title, address or upstream id ([audit rows and pass
+ids](source-governance.md#audit-rows-and-pass-ids)).
 
 Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
 `restorable` `candidate`, which only a retirement that stopped between its two inserts
@@ -1740,8 +1742,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   checked, and a `search.query` hit names the quote's read in the namespace, through its
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
-  which would name the decisions it ranked that the caller may not read; the decisions
-  served are credited no recall and recorded in no exposure row (see Counts below). The
+  which would name the decisions it ranked that the caller may not read. A timeout
+  while checking a candidate's owner or reviewers could also identify a match. The
+  ranking keeps its warnings private and keeps a partial answer out of Loom's
+  caches. When the vector search fails, both reads report `item_decisions_dropped`
+  with the reason `vector_leg_empty`. The warning stays the same if a separate
+  lookup finds a decision, including one that the reader cannot open. Checks on
+  admitted records still report failures.
+  The decisions served are credited no recall and recorded
+  in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a

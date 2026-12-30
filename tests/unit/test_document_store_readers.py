@@ -120,6 +120,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_heads",
             "section_slice",
             "set_members",
+            "share_heads",
             "shared_document_count",
             "shared_document_exists",
             "shared_items",
@@ -390,6 +391,7 @@ APPLIES = frozenset(
         "knowledge.app.resting_documents.resting_documents",
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
+        "knowledge.app.source_claims.served_document_heads",
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
@@ -456,6 +458,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._wave": "writer",
     # a tag rewrite reads the heads it writes over, under their claims
     "knowledge.app.catalog_tags._rewrite_held": "writer",
+    # the text of the documents `_compared` chose, at the addresses it bound again
+    "knowledge.app.citations._stored_rows": ("inner", "knowledge.app.citations._compared"),
     # a code draft's index page is written from the purpose lines of its modules' own
     # documents, and its protection refusal reads its own document's head
     "knowledge.app.code_drafts.purpose_lines": "writer",
@@ -639,18 +643,21 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_claims.served_document": (
         "inner",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.past_time._head",
     ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
-    # a write's label reads the documents it replaces, by their label columns alone
+    # a write's label reads the documents it replaces, by their label columns alone; the
+    # one reader, a decision's evidence, applies the bound to the addresses before it asks
     "knowledge.app.source_claims.served_documents": "writer",
     "knowledge.app.source_claims.served_heads": (
         "inner",
         "knowledge.app.past_time._kept",
         "knowledge.app.past_time.passages_as_served",
+        "knowledge.app.source_claims.served_document_heads",
     ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",

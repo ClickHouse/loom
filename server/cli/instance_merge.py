@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._apply import add_apply_flags
+from server.cli.instance_wait import add_erasure_wait
 
 STATE = "merge.json"  # what the dry run fetched, from where: --apply refuses another
 BUNDLE = "bundle"
@@ -52,6 +53,8 @@ class Source:
     namespaces: tuple[str, ...] = ()
     with_memory_history: bool = False
     with_activity: bool = False
+    with_mirrored_turns: bool = False
+    wait_for_erasures: int = 0
 
     def state(self, map_text: str) -> dict[str, Any]:
         """The record an apply checks: the dry run's source, selection and map."""
@@ -61,6 +64,7 @@ class Source:
             "namespaces": sorted(self.namespaces),
             **({"with_memory_history": True} if self.with_memory_history else {}),
             **({"with_activity": True} if self.with_activity else {}),
+            **({"with_mirrored_turns": True} if self.with_mirrored_turns else {}),
             "map_sha256": hashlib.sha256(map_text.encode()).hexdigest(),
         }
 
@@ -130,8 +134,16 @@ def add_merge_parser(isub: Any, run: Any) -> None:
     m.add_argument(
         "--with-activity",
         action="store_true",
-        help="With --from-env on ClickHouse alone, bring eligible turns and unclaimed tasks",
+        help="With --from-env on ClickHouse alone, bring eligible turns, saves and pending "
+        "tasks. Claimed work enters triage",
     )
+    m.add_argument(
+        "--with-mirrored-turns",
+        action="store_true",
+        help="With --from-env on ClickHouse, include activity and turns restricted to "
+        "matching mirrored documents",
+    )
+    add_erasure_wait(m, requires="With --from-env. ")
     m.add_argument(
         "--map",
         type=Path,
@@ -177,6 +189,10 @@ def source_of(args: argparse.Namespace) -> Source:
             raise MergeRefused("--namespace selects what an export writes: a bundle holds its own")
     if kind in ("env", "url") and not orgs:
         raise MergeRefused("name the source orgs to bring with --org")
+    if args.wait_for_erasures and kind != "env":
+        raise MergeRefused("--wait-for-erasures needs --from-env. Otherwise wait on the export")
+    if args.with_mirrored_turns and kind != "env":
+        raise MergeRefused("--with-mirrored-turns needs --from-env or a source export with it")
     if (args.with_memory_history or args.with_activity) and kind != "env":
         option = "--with-activity" if args.with_activity else "--with-memory-history"
         raise MergeRefused(
@@ -191,6 +207,8 @@ def source_of(args: argparse.Namespace) -> Source:
         tuple(args.namespaces),
         args.with_memory_history,
         args.with_activity,
+        args.with_mirrored_turns,
+        args.wait_for_erasures,
     )
 
 
@@ -392,6 +410,10 @@ def fetch(src: Source, out: Path, token_file: Path | None) -> None:
             argv.append("--with-memory-history")
         if src.with_activity:
             argv.append("--with-activity")
+        if src.with_mirrored_turns:
+            argv.append("--with-mirrored-turns")
+        if src.wait_for_erasures:
+            argv += ["--wait-for-erasures", str(src.wait_for_erasures)]
     argv += [f"--org={o}" for o in src.orgs] + [f"--namespace={n}" for n in src.namespaces]
     print(f"→ export from {src.where}", file=sys.stderr)
     done = subprocess.run(

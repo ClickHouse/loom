@@ -34,7 +34,7 @@ from scripts.i18n.chunks import ANCHOR, CODE_SPAN, HTML_TAG, outside_fences
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = "i18n"
 REPO_URL = "https://github.com/ClickHouse/loom"
-ROLLOUT_LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es")
+ROLLOUT_LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es", "ru")
 
 
 def sources() -> tuple[str, ...]:
@@ -80,7 +80,7 @@ LANGUAGES = (
         "Use full-width Chinese punctuation (，。：；（）) in prose, and join the lines of a "
         "paragraph into one line. Fixed terms: dashboard 控制台, "
         "compiler tier 编译器层级, fast tier 快速层级, an access token 令牌 (model "
-        "tokens stay token), namespace 命名空间, memory 记忆; keep agent as agent.",
+        "tokens stay token), namespace 命名空间, memory 记忆.",
     ),
     Language(
         "ja",
@@ -118,6 +118,16 @@ LANGUAGES = (
         "Fixed terms: dashboard panel, compiler tier nivel del compilador, fast tier nivel "
         "rápido, override sobrescritura, token token, namespace espacio de nombres, memory "
         "memoria, agent agente.",
+    ),
+    Language(
+        "ru",
+        "Русский",
+        "Russian",
+        "Эта страница является машинным переводом [английской страницы]({url}), "
+        "которая имеет приоритет.",
+        "Fixed terms: dashboard панель, compiler tier уровень компилятора, fast tier быстрый "
+        "уровень, token токен, namespace пространство имён, memory память, "
+        "agent агент для кодинга.",
     ),
 )
 
@@ -170,6 +180,123 @@ Rules:
 - Write the plain, technical register of developer documentation in {language}.
 - {style}
 Reply with the translated text only, with no preamble and no code fence around it."""
+
+# A hand-written region. A refresh copies it forward and does not ask the model to
+# translate it. The content check ignores it: the prose is not model output.
+KEEP_BLOCK = re.compile(r"<!-- i18n: keep -->\n.*?<!-- /i18n: keep -->\n", re.DOTALL)
+_GLOSSARY_ITEM = re.compile(r'^"(?P<key>(?:\\.|[^"\\])*)": "(?P<value>(?:\\.|[^"\\])*)"$')
+_KEPT_PRODUCTS = "Claude Code, Codex, Cursor, ClickHouse Loom, ClickHouse Loom Lite"
+
+
+def glossary_pairs(code: str) -> tuple[tuple[str, str], ...]:
+    """Quoted `term: wording` lines from `scripts/i18n/glossary/<code>.yaml`.
+
+    The translation runtime does not install a YAML library, so the file is this
+    quoted mapping, which is also YAML.
+    """
+    path = ROOT / "scripts/i18n/glossary" / f"{code}.yaml"
+    if not path.is_file():
+        return ()
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for line in path.read_text().splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _GLOSSARY_ITEM.match(stripped)
+        if match is None or not match["key"] or not match["value"]:
+            raise SystemExit(f'{path}: glossary line must be "term": "wording"')
+        key = match["key"]
+        if key in seen:
+            raise SystemExit(f"{path}: duplicate glossary term {key!r}")
+        seen.add(key)
+        pairs.append((key, match["value"]))
+    return tuple(pairs)
+
+
+def glossary_suffix(lang: Language) -> str:
+    """Plain-wording rules and this language's glossary, appended to the system prompt."""
+    lines = [
+        "",
+        "",
+        "Use plain developer wording, the words local developers use in code and docs. "
+        "Do not use marketing words.",
+        f"Keep these product names and identifiers in English: {_KEPT_PRODUCTS}.",
+        "Where a glossary term and a fixed term above name the same thing, use the glossary.",
+    ]
+    pairs = glossary_pairs(lang.code)
+    if pairs:
+        lines.append("Use these terms:")
+        lines.extend(f"- {english}: {translated}" for english, translated in pairs)
+    return "\n".join(lines)
+
+
+def priority_sources() -> tuple[str, ...]:
+    """Source paths translated before the rest, in file order. Blank lines are skipped."""
+    path = ROOT / "scripts/i18n/priority.txt"
+    if not path.is_file():
+        return ()
+    return tuple(line.strip() for line in path.read_text().splitlines() if line.strip())
+
+
+def batch_key(pair: tuple[str, Language], rank: dict[str, int]) -> tuple[int, int, str, str]:
+    """Priority pages first, in list order. Other pages stay present-before-missing."""
+    source, lang = pair
+    listed = source in rank
+    present = (ROOT / target_path(lang.code, source)).is_file()
+    return (
+        rank[source] if listed else len(rank),
+        0 if listed else int(not present),
+        "" if listed else source,
+        lang.code,
+    )
+
+
+def coverage_lines(pairs: list[tuple[str, Language]], total: int) -> list[str]:
+    """`stale/total` per language. A missing page counts as stale: both wait on one queue."""
+    counts = Counter(lang.code for _, lang in pairs)
+    return [f"{lang.code} stale={counts[lang.code]}/{total}" for lang in LANGUAGES]
+
+
+def opener_block(code: str) -> str:
+    """The seeded README opener for `code`, or '' when that language has none."""
+    path = ROOT / "scripts/i18n/keep" / f"{code}.txt"
+    if not path.is_file():
+        return ""
+    prose = path.read_text().strip("\n")
+    if not prose:
+        return ""
+    return f"<!-- i18n: keep -->\n{prose}\n<!-- /i18n: keep -->\n"
+
+
+def _kept_region(text: str) -> str:
+    if not text.endswith("\n"):
+        text += "\n"
+    if not text.endswith("\n\n"):
+        text += "\n"
+    return text
+
+
+def apply_keep(source: str, lang: Language, rendered: str) -> str:
+    """Copy keep regions from the current translation into `rendered`.
+
+    A README with no region yet takes the seeded opener. The model output is checked
+    before this runs, so a region the model invents is already refused.
+    """
+    path = ROOT / target_path(lang.code, source)
+    previous = path.read_text() if path.is_file() else ""
+    regions = KEEP_BLOCK.findall(previous)
+    if not regions and source == "README.md":
+        seeded = opener_block(lang.code)
+        regions = [seeded] if seeded else []
+    if not regions:
+        return rendered
+    body = KEEP_BLOCK.sub("", rendered)
+    block = "".join(_kept_region(region) for region in regions)
+    head, sep, tail = body.partition("\n\n")
+    if not sep:
+        return f"{head}\n\n{block}"
+    return f"{head}\n\n{block}{tail}"
 
 
 # ---- page structure -------------------------------------------------------------------
@@ -637,6 +764,7 @@ def untranslated_pages() -> list[str]:
                 prefix = header(source, lang, stamp[3], stamp[2])
                 if text.startswith(prefix):
                     text = text[len(prefix) :]
+            text = KEEP_BLOCK.sub("", text)
             english = lifecycle.canonical_links(english, rel)
             text = lifecycle.canonical_links(text, rel)
             problems.extend(
@@ -701,7 +829,7 @@ class Spend:
 def request_chars(source: str, lang: Language) -> int:
     """The characters one translation of `source` sends: each request with the system prompt."""
     text, _ = prepare(source, lang)
-    system = len(SYSTEM.format(language=lang.english, style=lang.style))
+    system = len(request_system(lang))
     return sum(len(s) + system for s in english_requests(text))
 
 
@@ -776,7 +904,7 @@ def request_system(lang: Language, *, initial_feedback: str = "") -> str:
         char != "\n" and not " " <= char <= "~" for char in initial_feedback
     ):
         raise ValueError("initial feedback must be printable ASCII or LF, at most 4096 bytes")
-    system = SYSTEM.format(language=lang.english, style=lang.style)
+    system = SYSTEM.format(language=lang.english, style=lang.style) + glossary_suffix(lang)
     if initial_feedback:
         system += (
             "\n\nAdditional corrections for this source; preserve every rule above:\n"
@@ -897,7 +1025,7 @@ def translate_page(source: str, lang: Language, client: Any, spend: Spend) -> No
     if problems:
         raise TranslationDiffers(f"assembled page differs: {problems}")
     path = target_path(lang.code, source)
-    lifecycle.stage(path, render(source, lang, body, line, spend.model))
+    lifecycle.stage(path, apply_keep(source, lang, render(source, lang, body, line, spend.model)))
     print(f"verified {path}  (${spend.usd:.2f} so far)", flush=True)
 
 
@@ -922,8 +1050,11 @@ def write_language_lines(codes: list[str] | None = None) -> None:
 
 def check(skip_stale: bool = False) -> int:
     model = os.environ.get("LOOM_I18N_MODEL", DEFAULT_MODEL)
+    pending_stale = stale(model=model)
+    for line in coverage_lines(pending_stale, len(sources())):
+        print(line)
     pending = list(
-        dict.fromkeys(stale(model=model) + refresh.work(refresh.plan(), include_blocked=True))
+        dict.fromkeys(pending_stale + refresh.work(refresh.plan(), include_blocked=True))
     )
     coverage = [f"{target_path(lang.code, source)} is missing or stale" for source, lang in pending]
     obsolete = orphans()
@@ -952,7 +1083,12 @@ def batch_model(cap: float) -> str:
 def batch(
     every: bool, codes: list[str] | None, cap: float
 ) -> tuple[list[tuple[str, Language]], int]:
-    """Select a stable whole-page batch; stale present pages precede missing pages."""
+    """Select a stable whole-page batch.
+
+    Pages listed in `scripts/i18n/priority.txt` come first, missing or stale.
+    Every other page keeps the previous order: a present stale page, then a missing
+    page, then the source path and the language.
+    """
     model = batch_model(cap)
     languages = tuple(lg for lg in LANGUAGES if codes is None or lg.code in codes)
     job = refresh.plan(every, codes)
@@ -961,13 +1097,10 @@ def batch(
     pairs = stale(languages, model) + [pair for pair in forced if pair[1] in languages]
     unique = list(dict.fromkeys(pairs))
     work = [pair for pair in unique if not refresh.blocked(target_path(pair[1].code, pair[0]), job)]
-    work.sort(
-        key=lambda pair: (
-            not (ROOT / target_path(pair[1].code, pair[0])).is_file(),
-            pair[0],
-            pair[1].code,
-        )
-    )
+    rank: dict[str, int] = {}
+    for source in priority_sources():
+        rank.setdefault(source, len(rank))
+    work.sort(key=lambda pair: batch_key(pair, rank))
     checkpoints = lifecycle.current_checkpoints()
     work = [
         (s, lg)
@@ -995,7 +1128,7 @@ def batch_reservation(every: bool = False, codes: list[str] | None = None, cap: 
     price_in, price_out = PRICES[model]
     total = 0.0
     for source, lang in work:
-        system = SYSTEM.format(language=lang.english, style=lang.style)
+        system = request_system(lang)
         for request in english_requests(prepare(source, lang)[0]):
             size = len((system + request).encode()) + 4096
             total += 4 * ((3 * size + 2 * MAX_TOKENS) * price_in + 2 * MAX_TOKENS * price_out) / 1e6
@@ -1009,6 +1142,8 @@ def import_pending(ref: str, codes: list[str] | None = None) -> int:
 def update(every: bool = False, codes: list[str] | None = None) -> int:
     cap = float(os.environ.get("LOOM_I18N_MAX_USD", "5"))
     model = batch_model(cap)
+    for line in coverage_lines(stale(model=model), len(sources())):
+        print(line)
     lifecycle.require_owned_outputs()
     refresh.clear_merged()
     if job := refresh.plan(every, codes):

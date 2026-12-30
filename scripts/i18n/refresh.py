@@ -22,7 +22,13 @@ def digest(text: str) -> str:
 
 def epoch() -> tuple[str, str]:
     prompt = json.dumps(
-        [t.SYSTEM, [(lg.code, lg.english, lg.style, lg.banner) for lg in t.LANGUAGES]]
+        [
+            t.SYSTEM,
+            [
+                (lg.code, lg.english, lg.style, lg.banner, t.glossary_suffix(lg))
+                for lg in t.LANGUAGES
+            ],
+        ]
     )
     return digest(prompt), t.os.environ.get("LOOM_I18N_MODEL", t.DEFAULT_MODEL)
 

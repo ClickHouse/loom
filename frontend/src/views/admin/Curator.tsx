@@ -324,6 +324,14 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
         )}
         <UnmetSetup entries={missing} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last?.maintenance?.matched !== undefined && (
+          <Line>
+            {last.maintenance.preview
+              ? `Maintenance preview found ${last.maintenance.matched} matching actions. Nothing changed.`
+              : `Maintenance applied ${last.maintenance.changed} actions and skipped ${last.maintenance.skipped}.`}
+            {last.maintenance.incomplete ? " The scan was incomplete. Try a narrower key prefix." : ""}
+          </Line>
+        )}
         {last && last.duration_ms > 0 && <Line>{took(last.duration_ms)}</Line>}
         {last && <ModelWork pass={last} budget={status.budget} />}
         {last && <PassQuestions pass={last} />}
@@ -1193,7 +1201,7 @@ function CurrentFindings({
               <h3 className="text-sm font-semibold">Decide what goes live</h3>
               <Line>
                 Admins can require review or publish matching copies after passing grades. Open Automatic publication
-                under General.
+                under General. You can also schedule daily maintenance there.
               </Line>
               <Button
                 htmlType="button"
@@ -1206,8 +1214,8 @@ function CurrentFindings({
           </div>
           <SectionHeading label="Preview a team review" level={2} />
           <Line>
-            Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
-            unanswered searches together, run this command in a terminal. The preview leaves the team’s data unchanged.
+            To check trial results, expiring memories, frequently used facts and unanswered searches together, run this
+            command in a terminal. The preview leaves the team’s data unchanged.
           </Line>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="break-all text-sm">{command}</code>

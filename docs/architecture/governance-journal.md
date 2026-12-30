@@ -26,27 +26,36 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
-3. Under the Postgres memory authority, a removal whose head commits in Postgres
+3. A removal whose store writes its record with its first write waits for that write
+   (`removal(..., at_store_write=True)`), so a write the store refuses leaves no record.
+   Under the Postgres memory authority, a removal whose head commits in Postgres
    (`memory.delete`, `memory.delete_version`, `memory.clear`, `memory.demote`,
    `knowledge.delete`, `knowledge.bulk_delete` and the source side of `knowledge.move`)
    writes its record in the head's own transaction (`commit_pending`, called by
    `pg_memory.commit_versions`, `pg_shared.commit` and `pg_documents.commit`), so the
-   removal and its record commit together. A block that writes before that commit, or
+   removal and its record commit together. Under the ClickHouse authority the document
+   removals (`knowledge.delete`, `knowledge.bulk_delete` and the source side of
+   `knowledge.move`) have the document store write the record once its legal hold check
+   passed, right before its first write (`documents.insert_many`), so the record still
+   comes before anything is removed. The memory removals write theirs before the block
+   there, so it stays when the write fence refuses their tombstone over a head that moved
+   since its read. A block that writes before the head's commit or the store's write, or
    makes none, writes the record on its own first (`record_pending`): a `knowledge.delete`
-   of a source with no live document, and a `knowledge.bulk_delete` that retires chunks
-   of already-deleted or orphaned sources before its tombstones, or names no live
-   document. When the block ends with no such commit, or raises, the record is written on
-   the way out: a commit may have landed although its caller saw an error, and replaying
-   a restrictive record only restricts. A block that knows it removed nothing drops the
-   record instead (`removed_nothing`): a `knowledge.delete`, a `knowledge.bulk_delete`
-   or the source side of a `knowledge.move` whose tombstone the document store refused
-   before writing anything, because the head moved, an erasure removed the document, a
-   legal hold was placed since the call's check or the holds could not be read; a
-   `memory.demote` that found no live head; a `memory.delete_version` whose tombstone was
-   refused and whose reconciliation of the key, inside the same removal, found it moved
-   on or erased. A tombstone that reconciliation writes commits the record. A row per
-   record id is kept, so a record written twice is stored once. A failed write on the way
-   out never hides the block's own error.
+   of a source with no live document, and a `knowledge.bulk_delete` that retires chunks of
+   already-deleted or orphaned sources before its tombstones, or names no live document.
+   When the block ends with no such write, or raises, the record is written on the way
+   out: a commit may have landed although its caller saw an error, and replaying a
+   restrictive record only restricts. A block that knows it removed nothing drops the
+   record instead (`removed_nothing`): a `knowledge.delete`, a `knowledge.bulk_delete` or
+   the source side of a `knowledge.move` whose tombstone the document store refused before
+   writing anything, because a legal hold was placed since the call's check or the holds
+   could not be read, or under the Postgres authority because the head moved or an erasure
+   removed the document; under the Postgres authority, a `memory.demote` that found no
+   live head and a `memory.delete_version` whose tombstone was refused and whose
+   reconciliation of the key, inside the same removal, found it moved on or erased. A
+   tombstone that reconciliation writes commits the record. Postgres keeps a row per
+   record id, so a record written twice is stored once. A failed write on the way out
+   never hides the block's own error.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:
