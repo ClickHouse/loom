@@ -690,7 +690,11 @@ async def label_hidden(
     condition leaves out: each answers as missing, at every time. Empty, with no read,
     while the condition leaves no row of the namespace out, which it always may of a
     derived shadow: a shadow's row is judged by its label set under its target's scope
-    (`label_scope.scope`). `own_write` is as in `get_many_by_uris`. `scope` is the
+    (`label_scope.scope`). Outside a request (a worker, auth off, a process with no
+    loader) that scope is the plain filter of the target, which reads no set of its
+    shadow, so every shadow source answers as missing there, as it does from
+    `revision_heads`, `known_uris` and `admitted_heads`: a worker that reads a shadow's
+    heads does not call them. `own_write` is as in `get_many_by_uris`. `scope` is the
     request's scope of `namespace`'s target when the caller took it already."""
     if not source_uris:
         return set()

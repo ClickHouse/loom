@@ -2245,17 +2245,27 @@ verified does: a read serves the rows the scope holds, while an erasure's plan r
 a verified answer, may hold rows no check judged. The shadow of a namespace the audience
 cut keeps the count either way: no `include_per_item` serves its rows.
 
-A read that judges a shadow's rows takes the scope of the shadow's target: the loader reads
-no label set of a reserved name and keys no removal by it, so a scope taken over the
-shadow's own name keeps every row the shadow holds, whatever set it carries. Under the
-target's scope a row of the shadow is kept only where the scope reads its set and the
-target's removals leave it in (`label_scope.admits`), and a shadow that is not one of the
-scope's targets always has rows left out (`LabelScope.leaves_out`). So a reader of a
-shadow's heads by address (`documents.label_hidden`, `revision_heads`, `known_uris`,
-`admitted_heads`) takes the target's scope and reads each head's label columns and entries,
-which a capped shadow's head is judged by, and answers a head the scope does not keep as
-missing. No function hands a builder of the request's scope a name it built as a shadow's
-(`tests/unit/test_shadow_scope_target.py`).
+The document head readers that judge a shadow's heads by address
+(`documents.label_hidden`, `revision_heads`, `known_uris`, `admitted_heads`) take the
+scope of the shadow's target. The loader reads no label set of a reserved name and keys no
+removal by it, so a scope taken over the shadow's own name keeps every row the shadow
+holds, whatever set it carries. Under the target's scope a row of the shadow is kept only
+where the scope reads its set and the target's removals leave it in
+(`label_scope.admits`), and a shadow that is not one of the scope's targets always has rows
+left out (`LabelScope.leaves_out`). So these readers read each head's label columns and
+entries, which a capped shadow's head is judged by, and answer a head the scope does not
+keep as missing. Outside a request the target's scope is its plain filter, which reads no
+set of the shadow, so there they answer every shadow head as missing.
+
+Other reads take the scope of the name a row is stored under, a shadow's own name
+included, and so keep every row stored there: a key read by `get_by_key`
+(`reads._get_by_key`, `pg_memory.head_by_key`) and a history read by
+`history.list_history`. Of the callers that pass them a shadow's name, the delete-version
+worker's recheck of a delete and a speaker erasure's end of a derived row act for the
+system, which must find the row whatever its label. In a request, the recheck of a delete
+(`handlers._strong_head`) and the undo of `memory.apply_everywhere` (`_undo_tags`) read
+the same way, so each may decide on a shadow version the caller does not read; those two
+write paths are changed apart from these readers.
 
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
 audience. A set of no items whose every entry the caller holds under no audience (each

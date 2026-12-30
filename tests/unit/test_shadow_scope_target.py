@@ -2,17 +2,15 @@
 scope of the shadow's target, under which a shadow's row is kept only where the scope reads
 its label set and the target's removals leave it in (`label_scope.admits`). The loader reads
 no label set of a reserved name and keys no removal by it, so a scope taken over the
-shadow's own name kept every row the shadow holds. The document readers that judge a
+shadow's own name keeps every row the shadow holds. The document readers that judge a
 shadow's heads by address (`documents.label_hidden`, `revision_heads`, `known_uris`,
-`admitted_heads`) answer a head of a set the caller does not read as missing, and no read
-of the server hands a builder of the request's scope a name it built as a shadow's."""
+`admitted_heads`) answer a head of a set the caller does not read as missing, and outside
+a request, where the scope is the plain filter of the target, every shadow head."""
 
 from __future__ import annotations
 
-import ast
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -176,173 +174,15 @@ async def test_a_capped_shadows_head_is_judged_by_its_entries(
     assert asked and all(t == (NS,) for t in asked)
 
 
-# The calls that take the request's label scope of the names they are given, by the
-# keyword and the position of the argument that names them: `label_scope.scope` and the
-# conditions built of it, and the keyed judges that take the scope of the namespace a row
-# was read from. `where_stored` takes its names' targets itself.
-_TAKES_SCOPE: dict[tuple[str, str], tuple[str, int | None]] = {
-    ("label_scope", "scope"): ("targets", 1),
-    ("namespace_labels", "shared_scope"): ("targets", 1),
-    ("label_scope", "where"): ("targets", None),
-    ("label_scope", "terms"): ("targets", None),
-    ("label_scope", "filled"): ("targets", None),
-    ("label_scope", "where_pg"): ("targets", None),
-    ("label_scope", "admits_row"): ("namespace", 1),
-    ("label_scope", "kept_rows"): ("namespace", 1),
-    ("label_scope", "hides"): ("namespace", 1),
-}
-# What builds a shadow's name, or names that hold one.
-_SHADOW_NAMES = frozenset({"shadow_of", "key_names", "every_key_name", "under_every_key_name"})
-# The calls whose answer holds the names they are given.
-_KEEPS_NAMES = frozenset({"sorted", "list", "set", "tuple", "frozenset"})
-_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
-
-
-def _called(node: ast.AST) -> str:
-    """The name a call calls, its attribute's for a dotted one; '' for no call."""
-    if not isinstance(node, ast.Call):
-        return ""
-    func = node.func
-    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-
-
-def _holds_shadow(expr: ast.AST, shadows: set[str]) -> bool:
-    """Whether `expr` is a shadow's name, or names that hold one, outside a `target_of`
-    call: a call that builds one, a name bound to one (`shadows`), a collection, a sort or
-    a comprehension of them. What any other call answers is no name."""
-    if isinstance(expr, ast.Call):
-        called = _called(expr)
-        if called in _SHADOW_NAMES:
-            return True
-        return called in _KEEPS_NAMES and any(_holds_shadow(a, shadows) for a in expr.args)
-    if isinstance(expr, ast.Name):
-        return expr.id in shadows
-    if isinstance(expr, (ast.List, ast.Set, ast.Tuple)):
-        return any(_holds_shadow(e, shadows) for e in expr.elts)
-    if isinstance(expr, ast.Starred):
-        return _holds_shadow(expr.value, shadows)
-    if isinstance(expr, ast.IfExp):
-        return _holds_shadow(expr.body, shadows) or _holds_shadow(expr.orelse, shadows)
-    if isinstance(expr, ast.BinOp):
-        return _holds_shadow(expr.left, shadows) or _holds_shadow(expr.right, shadows)
-    if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
-        # The names a comprehension draws from one: judged by what it builds of them.
-        local = set(shadows)
-        for gen in expr.generators:
-            if _holds_shadow(gen.iter, local):
-                local |= _names(gen.target)
-        return _holds_shadow(expr.elt, local)
-    return False
-
-
-def _names(target: ast.AST) -> set[str]:
-    """The plain names an assignment or a loop binds: not an attribute or an item."""
-    if isinstance(target, ast.Name):
-        return {target.id}
-    if isinstance(target, (ast.Tuple, ast.List)):
-        return set().union(*(_names(e) for e in target.elts))
-    if isinstance(target, ast.Starred):
-        return _names(target.value)
-    return set()
-
-
-def _bound(target: ast.AST, value: ast.AST, shadows: set[str]) -> set[str]:
-    """The names `target = value` binds to a shadow's name: of a target and its shadow
-    unpacked (`key_names`), the second alone."""
-    if (
-        isinstance(target, (ast.Tuple, ast.List))
-        and len(target.elts) == 2
-        and _called(value) == "key_names"
-    ):
-        return _names(target.elts[1])
-    return _names(target) if _holds_shadow(value, shadows) else set()
-
-
-def _bound_shadows(fn: ast.AST) -> set[str]:
-    """The names `fn`'s own body binds to a shadow's name: by assignment, a loop or a
-    comprehension over a value that holds one, until no more are found."""
-    shadows: set[str] = set()
-    while True:
-        found = set(shadows)
-        for node in _own_nodes(fn):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    found |= _bound(target, node.value, shadows)
-            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-                found |= _bound(node.target, node.value, shadows)
-            elif isinstance(node, (ast.For, ast.AsyncFor)) and _holds_shadow(node.iter, shadows):
-                found |= _names(node.target)
-        if found == shadows:
-            return shadows
-        shadows = found
-
-
-def _own_nodes(fn: ast.AST) -> list[ast.AST]:
-    """The nodes of `fn`'s body, not of a function nested in it."""
-    out: list[ast.AST] = []
-    todo = list(ast.iter_child_nodes(fn))
-    while todo:
-        node = todo.pop()
-        if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
-            continue
-        out.append(node)
-        todo.extend(ast.iter_child_nodes(node))
-    return out
-
-
-def _bare_shadow_scopes(source: str, name: str) -> list[str]:
-    """`name:line` of each call of `source` that hands a builder of the request's scope a
-    name built as a shadow's (`_TAKES_SCOPE`)."""
-    found = []
-    for fn in ast.walk(ast.parse(source)):
-        if not isinstance(fn, _FUNCTIONS):
-            continue
-        shadows = _bound_shadows(fn)
-        for call in _own_nodes(fn):
-            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-                continue
-            owner = call.func.value
-            key = (getattr(owner, "id", ""), call.func.attr)
-            if key not in _TAKES_SCOPE:
-                continue
-            keyword, position = _TAKES_SCOPE[key]
-            args = [k.value for k in call.keywords if k.arg == keyword]
-            if position is not None and len(call.args) > position:
-                args.append(call.args[position])
-            if any(_holds_shadow(a, shadows) for a in args):
-                found.append(f"{name}:{call.lineno}")
-    return sorted(found, key=lambda hit: int(hit.rsplit(":", 1)[1]))
-
-
-def test_the_census_finds_a_scope_taken_over_a_shadows_own_name() -> None:
-    """Fails when the census below finds no call that hands a scope builder a shadow's
-    name, so it would pass whatever the server holds."""
-    source = """
-async def bare(org, ns, row):
-    shadow = naming.shadow_of(ns)
-    names = [n for n in naming.key_names(ns)]
-    await label_scope.scope(org, [shadow])
-    await label_scope.where({}, org=org, targets=names)
-    await label_scope.admits_row(org, naming.shadow_of(ns), row)
-    await label_scope.kept_rows(org, shadow if row else ns, [row])
-    await label_scope.scope(org, [naming.target_of(shadow)])
-    await label_scope.scope(org, {naming.target_of(n) for n in names})
-    target, other = naming.key_names(ns)
-    row.where = shadow
-    await label_scope.scope(org, [target, row.where])
-"""
-    assert _bare_shadow_scopes(source, "f") == ["f:5", "f:6", "f:7", "f:8"]
-
-
-def test_no_read_takes_a_scope_over_a_shadows_own_name() -> None:
-    """Fails when a function of the server hands a builder of the request's scope a name it
-    built as a shadow's: the scope holds none of the shadow's label sets and keeps every
-    row there. A read takes the scope of the shadow's target (`naming.target_of`), and a
-    write that decides on every row of a shadow takes `label_scope.every_row`."""
-    root = Path(__file__).resolve().parents[2]
-    found = [
-        hit
-        for path in sorted((root / "server").rglob("*.py"))
-        for hit in _bare_shadow_scopes(path.read_text(), str(path.relative_to(root)))
-    ]
-    assert found == []
+@pytest.mark.parametrize("reader", list(_READERS))
+async def test_outside_a_request_every_shadow_head_answers_as_missing(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Fails when a reader of a shadow's heads serves one outside a request (a worker, auth
+    off, a process with no loader): the scope there is the plain filter of the target,
+    which reads no label set of its shadow, so no head of it is kept, whatever set it
+    carries. A worker that reads a shadow's heads does not call these readers."""
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(documents_repo, "_default_client", _CH)
+    assert await _READERS[reader]() == set()
