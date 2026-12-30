@@ -135,11 +135,11 @@ CAPTURE_TURNS_MIGRATION: Final = 507
 # until every live build runs it.
 IMPORT_CHUNKS_MIGRATION: Final = 533
 # The migration that adds the label columns and `withheld` to the mark episodes
-# (schemas/migrations/534_document_mark_labels.sql). Its build stamps a derived shadow's
+# (schemas/migrations/535_document_mark_labels.sql). Its build stamps a derived shadow's
 # episodes with the label of the document version each describes and takes those a label
 # namespace's erasure reaches, so that erasure starts only once every live build runs it:
 # a saga an older build resumes would complete leaving them.
-EPISODE_LABEL_MIGRATION: Final = 534
+EPISODE_LABEL_MIGRATION: Final = 535
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
 RowLabel = tuple[int, tuple[str, ...]]
