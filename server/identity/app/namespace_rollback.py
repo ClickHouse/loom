@@ -266,6 +266,11 @@ async def handle_namespace_rollback(
                     applied=applied,
                     checked=checked,
                 )
+        # The rows the caller reads of the keys the pass writes, noted as the call's own
+        # writes of keys created or deleted since note theirs: the request's ledger row and
+        # the labels of its audit row are those either way.
+        shadow, shadow_plan = plans[1]
+        await memory_rollback.note_seen(input.org, shadow, shadow_plan, ch=ch)
         completed = True
     except ChecksRequiredError as e:
         # A requirement published since the plan: the held text is the earlier version too,
@@ -310,5 +315,14 @@ async def handle_namespace_rollback(
     out.reinstate = applied.reinstated + seen_reinstate
     out.remove = applied.removed + seen_remove
     out.applied_at = applied_at
+    # Once, with the counts answered: a line per name written would tell which name holds
+    # the keys the pass writes.
+    log.info(
+        "namespace.rollback applied org=%s ns=%s reinstate=%d remove=%d",
+        input.org,
+        input.namespace,
+        out.reinstate,
+        out.remove,
+    )
     apart()
     return out

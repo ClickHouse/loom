@@ -25,16 +25,16 @@ import functools
 import json
 import logging
 import math
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
 
 import server.memory.store as store
-from server.core import audit_label, label_scope, leases, naming, pg
+from server.core import audit_label, label_scope, leases, naming, pg, request_work
 from server.core.background import TaskSet
 from server.core.ch import op_named
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -262,6 +262,45 @@ async def readable(
     return [a for a in actions if identity(org, shadow, a) in read]
 
 
+async def note_seen(org: str, shadow: str, plan: svc.RollbackPlan, *, ch: Any) -> None:
+    """Note for the request's audit and ledger rows (`audit_label.note`) the row the caller
+    reads of each key of `plan.seen`, moves of the derived shadow `shadow` the pass writes
+    unnoted after the answer: the head of a key that goes out of its reads, and the version
+    then of one that comes into them. So they are noted as the call's own write of a key
+    created or deleted since notes the row it writes. A row the caller's label scope no
+    longer admits is not noted. A key counted as coming into its reads that the plan does
+    not name, past the read's bound, marks the request as one that touched a labelled row
+    (`request_work.note_labelled_row`): every row of the shadow carries a label. At most
+    `max_keys` rows, read by identity as private work (`_unseen`)."""
+    out = [identity(org, shadow, a) for a in plan.seen if a.action == "remove"]
+    back = [a for a in plan.seen if a.action == "reinstate"]
+    if plan.seen_reinstate > len(back):
+        request_work.note_labelled_row()
+    if not plan.seen:
+        return
+    wanted = {(a.agent, a.user_id, a.session_id, a.memory_key, a.version_to) for a in back}
+    rows: list[store.MemoryRow] = []
+    with _history_reads(), _unseen():
+        if out:
+            heads = await store.memory_rows_by_identity_keys(
+                out, ch=ch, sequential=True, include_tombstoned=True
+            )
+            rows += heads.values()
+        if back:
+            versions = await store.fetch_version_rows(
+                org, shadow, [(a.memory_key, a.version_to) for a in back], ch=ch
+            )
+            rows += [
+                h
+                for h in versions
+                if (h.agent, h.user_id, h.session_id, h.memory_key, h.version) in wanted
+            ]
+    scope = await label_scope.scope(org, [naming.target_of(shadow)])
+    for row in rows:
+        if _admitted(scope, row):
+            audit_label.note(row)
+
+
 def _admitted(scope: label_scope.LabelScope, *rows: store.MemoryRow | None) -> bool:
     """Whether `scope` admits each of `rows`, none of them missing, as the change read's
     terms do (`_TERMS_TABLE`)."""
@@ -421,8 +460,8 @@ async def apply_rollback(
     `apart`: the keys the caller is not told of (`roll_back_apart`). A key whose head is
     no longer the one the plan read (`version_from`), compared with the head the batch
     reads, is left, and a row written over a head a blacklist sweep deleted that a pattern
-    matches is left out without a hit or a refusal (`_unswept`). Nothing is logged: the
-    counts are of rows the caller does not read."""
+    matches is left out without a hit or a refusal (`_unswept`). Nothing is logged here:
+    the handler logs the counts it answers, once."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -591,15 +630,6 @@ async def apply_rollback(
     for i in range(0, len(plan.remove), _INSERT_BATCH):
         await protection_gate.rejudged(
             functools.partial(remove, plan.remove[i : i + _INSERT_BATCH])
-        )
-
-    if not apart:
-        log.info(
-            "namespace.rollback applied org=%s ns=%s reinstate=%d remove=%d",
-            org,
-            namespace,
-            applied.reinstated,
-            applied.removed,
         )
 
 
@@ -792,6 +822,17 @@ _LEASE_PREFIX: Final = "namespace-rollback-pass:"
 # not a setting: renewed every sixth of it while the pass runs, so a replica that dies
 # frees the namespace this long after
 _LEASE_TTL_S = 60.0
+# The mark of the newest call whose pass of a namespace started (`_newest`): a lease row
+# no pass renews, written only under the namespace's pass lease, whose holder starts with
+# the instant of that call's heads (`record_bound_ns`).
+_MARK_PREFIX: Final = "namespace-rollback-newest:"
+# not a setting: the mark expires at once and stays readable until the keeper sweep
+# deletes it an hour later; a pass waits this long for one taken just before to expire
+_MARK_TTL_S = 1.0
+_MARK_WAIT_S = 3.0
+# not a setting: the first and the longest pause before a pass asks a lease store that did
+# not answer again
+_RETRY_S = (1.0, 60.0)
 # The passes still running, which a shutdown drains (`drain_passes`), each with the org,
 # the namespace and the instant it rolls back to.
 _PASSES = TaskSet()
@@ -822,12 +863,14 @@ def roll_back_apart(
     reads, as a key created since does, and is written only when the call counted it
     (`told_out`, the keys of `RollbackPlan.seen` it removes): one past its bound is left, as
     a key created since is. The pass reads a range of `_PAGE` heads' keys at a time in key
-    order, each range's rows once, to the last key, and one pass of a namespace runs at a
-    time on every replica (`_one_pass`). A task of the request's own (`TaskSet.spawn`)
-    that runs as private work, so neither the answer, its time, its counted statements nor
-    the request's trace depend on what it finds. A shutdown waits for it a while, then
-    stops it (`drain_passes`); the next rollback of the namespace to the same instant
-    writes what it left (`_roll_back_apart`)."""
+    order, each range's rows once, to the last key. One pass of a namespace runs at a time
+    on every replica, and the latest call's instant wins: a pass that starts after a later
+    call's writes nothing (`_one_pass`), and a pass writes over the heads an earlier call's
+    pass wrote since its call (`_written_since`). A task of the request's own
+    (`TaskSet.spawn`) that runs as private work, so neither the answer, its time, its
+    counted statements nor the request's trace depend on what it finds. A shutdown waits
+    for it a while, then stops it (`drain_passes`); the next rollback of the namespace to
+    the same instant writes what it left (`_roll_back_apart`)."""
     task = _PASSES.spawn(
         _roll_back_apart(
             org,
@@ -909,7 +952,16 @@ async def _roll_back_apart(
     # (`drain_passes`) stopped audits what it wrote as not completed.
     completed = False
     try:
-        async with _one_pass(org, namespace):
+        async with _one_pass(org, namespace, bound) as newest:
+            if not newest:
+                log.info(
+                    "namespace.rollback of %s/%s to %s wrote nothing: the pass of a later "
+                    "rollback of the namespace started first",
+                    org,
+                    namespace,
+                    as_of.isoformat(),
+                )
+                return
             with _unseen(), audit_label.unnoted():
                 failed = False
                 page: svc.Page | None = svc.Page()
@@ -975,26 +1027,87 @@ async def _roll_back_apart(
 
 
 @contextlib.asynccontextmanager
-async def _one_pass(org: str, namespace: str) -> AsyncIterator[None]:
+async def _one_pass(org: str, namespace: str, bound: int) -> AsyncIterator[bool]:
     """Hold the namespace's pass lease for the block (`leases.cluster_lease`), renewed, so
     no two passes of one namespace run at once on any replica: a pass waits for the one
     running, however long it runs, and a shutdown stops a waiting pass as a running one
-    (`drain_passes`). LeaseUnavailable when the lease store cannot answer."""
+    (`drain_passes`). Yields whether the pass is of the newest call made at `bound` or
+    after that started one (`_newest`). A lease store that does not answer is asked again
+    (`_asked_again`)."""
     name = _LEASE_PREFIX + json.dumps([org, namespace])
-    async with leases.cluster_lease(name, ttl_s=_LEASE_TTL_S, wait_s=math.inf):
-        yield
+    async with contextlib.AsyncExitStack() as stack:
+        await _asked_again(
+            org,
+            namespace,
+            lambda: stack.enter_async_context(
+                leases.cluster_lease(name, ttl_s=_LEASE_TTL_S, wait_s=math.inf)
+            ),
+        )
+        yield await _asked_again(org, namespace, lambda: _newest(org, namespace, bound))
+
+
+async def _asked_again[T](org: str, namespace: str, ask: Callable[[], Awaitable[T]]) -> T:
+    """`ask()`, asked again while the lease store does not answer (LeaseUnavailable), each
+    failure logged, after a pause that doubles from the first of `_RETRY_S` to the last: a
+    pass that stopped there would leave the keys the call counted unwritten, and nothing
+    would say so. A shutdown stops it in its pause (`drain_passes`)."""
+    pause, longest = _RETRY_S
+    while True:
+        try:
+            return await ask()
+        except leases.LeaseUnavailable as e:
+            log.warning(
+                "namespace.rollback pass of %s/%s: the lease store did not answer, asked again "
+                "in %.0f s: %s",
+                org,
+                namespace,
+                pause,
+                error_summary(e),
+            )
+        await asyncio.sleep(pause)
+        pause = min(pause * 2, longest)
+
+
+async def _newest(org: str, namespace: str, bound: int) -> bool:
+    """Whether no pass of a call made after `bound` started on the namespace before this
+    one, read from the namespace's mark (`_MARK_PREFIX`), which this pass then takes: under
+    the pass lease, so no other pass reads or writes it meanwhile. A mark the keeper sweep
+    deleted, an hour after it was taken, reads as none."""
+    name = _MARK_PREFIX + json.dumps([org, namespace])
+
+    async def earlier(holder: str) -> bool:
+        return _marked_bound(holder) <= bound
+
+    try:
+        await leases.take(
+            name,
+            ttl_s=_MARK_TTL_S,
+            wait_s=_MARK_WAIT_S,
+            holder=f"{bound} {leases.default_holder()}",
+            may_take_over=earlier,
+            raise_busy=True,
+        )
+    except leases.LeaseBusy as e:
+        return e.holder is None or _marked_bound(e.holder) <= bound
+    return True
+
+
+def _marked_bound(holder: str) -> int:
+    """The instant a mark's holder names (`_newest`); 0 for any other holder."""
+    first = holder.split(" ", 1)[0]
+    return int(first) if first.isdigit() else 0
 
 
 async def _page_end(
     org: str, shadow: str, page: svc.Page, memory_keys: list[str] | None, ch: Any
 ) -> svc.Key | None:
     """The last key of `page`: the key `_PAGE` heads past its start in `loom.memory`'s key
-    order, read on the key columns alone (`key_slices.slice_end`). None when fewer heads are
-    left, and for named keys, at most 500, which one page holds."""
-    if memory_keys:
-        return None
+    order, of `memory_keys` alone when named, read on the key columns alone
+    (`key_slices.slice_end`). None when fewer heads are left."""
     start = None if page.after is None else (shadow, *page.after)
-    end = await key_slices.slice_end(org, start, rows=_PAGE, namespace_filter=shadow, ch=ch)
+    end = await key_slices.slice_end(
+        org, start, rows=_PAGE, namespace_filter=shadow, memory_keys=memory_keys, ch=ch
+    )
     return None if end is None else (end[1], end[2], end[3], end[4])
 
 
@@ -1042,11 +1155,12 @@ async def _roll_back_page(
     ch: Any,
 ) -> None:
     """Plan, check and write one page of the pass's change rows: each key by its history,
-    but one whose head was written past `bound`, one that goes out of the caller's reads
-    the call did not count (`_untold`), and those a check refuses."""
+    but one whose head was written since the call (`_written_since`), one that goes out of
+    the caller's reads the call did not count (`_untold`), and those a check refuses."""
     plan = svc.plan_rollback([r for r in rows if not _untold(r, told_out)], as_seen=False)
-    plan.reinstate = [a for a in plan.reinstate if a.version_from <= bound]
-    plan.remove = [a for a in plan.remove if a.version_from <= bound]
+    since = await _written_since(org, shadow, plan, bound=bound, applied_at=applied_at, ch=ch)
+    plan.reinstate = [a for a in plan.reinstate if identity(org, shadow, a) not in since]
+    plan.remove = [a for a in plan.remove if identity(org, shadow, a) not in since]
     plan.reinstate, policy = await _unrefused(
         org, shadow, plan, applied_at=applied_at, applied=applied, ch=ch
     )
@@ -1061,6 +1175,38 @@ async def _roll_back_page(
             checked=Checked(policy, 0),
             apart=True,
         )
+
+
+async def _written_since(
+    org: str,
+    shadow: str,
+    plan: svc.RollbackPlan,
+    *,
+    bound: int,
+    applied_at: datetime,
+    ch: Any,
+) -> set[store.IdentityKey]:
+    """The keys of `plan` whose head was written since the call, past `bound`, and not by
+    an earlier call's rollback: one whose head's `updated_at` is not before this call's
+    `applied_at`, or that has no head. A rollback stamps its call's `applied_at`, to the
+    second, and a plain write its own time, while maintenance (a recall touch, a backfill)
+    keeps the stamp it found and is no write since. The heads past `bound` alone are read,
+    by identity."""
+    late = [
+        identity(org, shadow, a) for a in plan.reinstate + plan.remove if a.version_from > bound
+    ]
+    if not late:
+        return set()
+    heads = await store.memory_rows_by_identity_keys(
+        late, ch=ch, sequential=True, include_tombstoned=True
+    )
+    return {k for k in late if not _stamped_before(heads.get(k), applied_at)}
+
+
+def _stamped_before(head: store.MemoryRow | None, applied_at: datetime) -> bool:
+    """Whether `head`'s `updated_at` is before `applied_at`, both naive UTC."""
+    stamp = None if head is None else head.updated_at
+    return stamp is not None and to_naive_utc(stamp) < applied_at
 
 
 async def _unrefused(

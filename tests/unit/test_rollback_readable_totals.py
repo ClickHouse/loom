@@ -89,7 +89,9 @@ class _World:
     noted with whether the request counted it (`codes_only` is off), a required suite over
     `notes/` that holds every text when `required`, the heads only a person may change
     (`protected`), and the plans `apply_rollback` was handed, whose moves it writes over the
-    heads."""
+    heads as the real apply does: a statement counted for each key and each row written
+    noted for the request's audit rows (`audit_label.note`), at a version of `clock` when
+    set, stamped with the call's `applied_at`. The passes' marks are kept by name."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
         from server.knowledge.domain import suites
@@ -104,7 +106,12 @@ class _World:
         # The keys the required suite covers.
         self.covered = _PREFIX
         self.at: dict[tuple[str, str], Any] = {}
+        # The versions of a key with more than one, oldest first: the version then is the
+        # newest at or before the instant.
+        self.history: dict[tuple[str, str], list[Any]] = {}
         self.heads: dict[tuple[str, str], Any] = {}
+        self.clock: datetime | None = None
+        self.marks: dict[str, str] = {}
         self.reads: list[tuple[str, str, bool]] = []
         self.applied: list[tuple[str, list[str], bool]] = []
         self.audited: list[dict[str, Any]] = []
@@ -122,6 +129,7 @@ class _World:
 
         def versions(*names: str, readable: bool = False) -> list[int]:
             rows = [*self.at.items(), *self.heads.items()]
+            rows += [(k, r) for k, kept in self.history.items() for r in kept]
             return [
                 r.version for (ns, _), r in rows if ns in names and (not readable or self._reads(r))
             ]
@@ -154,7 +162,8 @@ class _World:
             note("changes", namespace)
             rows = []
             after, upto = (page.after, page.upto) if page else (None, None)
-            for key in sorted({k for ns, k in [*self.heads, *self.at] if ns == namespace}):
+            known = [*self.heads, *self.at, *self.history]
+            for key in sorted({k for ns, k in known if ns == namespace}):
                 if (
                     memory_keys
                     and key not in memory_keys
@@ -164,7 +173,7 @@ class _World:
                     and key > upto[-1]
                 ):
                     continue
-                head, was = self.heads.get((namespace, key)), self.at.get((namespace, key))
+                head, was = self.heads.get((namespace, key)), self._then(namespace, key, version_at)
                 v_now, v_at = (head.version if head else 0), (was.version if was else 0)
                 if v_now == v_at:
                     continue
@@ -226,11 +235,22 @@ class _World:
             return rows[: limit + 1]
 
         async def _slice_end(
-            org: str, after: Any, *, rows: int, namespace_filter: str, **_k: object
+            org: str,
+            after: Any,
+            *,
+            rows: int,
+            namespace_filter: str,
+            memory_keys: list[str] | None = None,
+            **_k: object,
         ) -> Any:
-            # The key `rows` heads past `after` in the namespace's key order.
+            # The key `rows` heads past `after` in the namespace's key order, of the named
+            # keys alone when named.
             keys = sorted(
-                k for ns, k in self.heads if ns == namespace_filter and (not after or k > after[-1])
+                k
+                for ns, k in self.heads
+                if ns == namespace_filter
+                and (not after or k > after[-1])
+                and (not memory_keys or k in memory_keys)
             )
             return (namespace_filter, "a", "-", "-", keys[rows - 1]) if len(keys) >= rows else None
 
@@ -241,9 +261,26 @@ class _World:
                 self.leased.append(name)
                 yield
 
+        async def _take(
+            name: str,
+            *,
+            holder: str,
+            may_take_over: Any = None,
+            raise_busy: bool = False,
+            **_k: Any,
+        ) -> object | None:
+            # A mark, expired as soon as it is taken: taken over when the taker may.
+            old = self.marks.get(name)
+            if old is not None and not (may_take_over and await may_take_over(old)):
+                if raise_busy:
+                    raise leases.LeaseBusy(name, old)
+                return None
+            self.marks[name] = holder
+            return object()
+
         async def _versions(org: str, ns: str, pairs: list, **_k: object) -> list:
             note("versions", ns)
-            return [r for (n, key), r in self.at.items() if n == ns and (key, r.version) in pairs]
+            return [r for r in self._rows(ns) if (r.memory_key, r.version) in pairs]
 
         async def _heads(keys: list, **_k: object) -> dict:
             for ns in {k[1] for k in keys}:
@@ -262,29 +299,43 @@ class _World:
             return SuiteAnswer(frozenset(named), {p: Check("s", 4, "missing") for p in named})
 
         async def _apply(
-            org: str, namespace: str, plan: Any, *, applied: Any, **_k: object
+            org: str,
+            namespace: str,
+            plan: Any,
+            *,
+            applied: Any,
+            applied_at: datetime,
+            **_k: object,
         ) -> None:
             moves = plan.reinstate + plan.remove
             self.applied.append((namespace, [a.memory_key for a in moves], not codes_only()))
-            for a in plan.reinstate:
-                self.version += 1
+            for a in moves:
                 head = self.heads[namespace, a.memory_key]
-                self.heads[namespace, a.memory_key] = self.at[namespace, a.memory_key].model_copy(
-                    update={"version": self.version}
+                if a.action == "reinstate":
+                    (then,) = [
+                        r
+                        for r in self._rows(namespace)
+                        if (r.memory_key, r.version) == (a.memory_key, a.version_to)
+                    ]
+                    over = {}
+                else:
+                    then, over = head, {"tombstoned_at": _GONE}
+                written = then.model_copy(
+                    update={"version": self._stamp(), "updated_at": applied_at, **over}
                 )
-                applied.noted(self.heads[namespace, a.memory_key], head)
-            for a in plan.remove:
-                self.version += 1
-                head = self.heads[namespace, a.memory_key]
-                self.heads[namespace, a.memory_key] = head.model_copy(
-                    update={"version": self.version, "tombstoned_at": _GONE}
-                )
-                applied.noted(self.heads[namespace, a.memory_key], head)
+                self.heads[namespace, a.memory_key] = written
+                # As the real apply: a statement for the key, and its row noted.
+                request_work.note_ch_summary({"read_rows": 1, "read_bytes": 8, "elapsed_ns": 9})
+                audit_label.note(written)
+                applied.noted(written, head)
             applied.reinstated += len(plan.reinstate)
             applied.removed += len(plan.remove)
 
-        async def _emit(**kw: object) -> None:
-            self.audited.append(dict(kw["subject"]))  # type: ignore[call-overload]
+        async def _emit(**kw: Any) -> None:
+            # As the audit row stores it, with the labels of the rows the request noted.
+            self.audited.append(
+                audit_label.stored_subject(kw["org"], kw["namespace"], kw["subject"])
+            )
 
         async def _nothing(*_a: object, **_k: object) -> None:
             return None
@@ -301,6 +352,7 @@ class _World:
         monkeypatch.setattr(store, "rollback_change_rows", _changes)
         monkeypatch.setattr(key_slices, "slice_end", _slice_end)
         monkeypatch.setattr(leases, "cluster_lease", _lease)
+        monkeypatch.setattr(leases, "take", _take)
         monkeypatch.setattr(memory_rollback.protection_gate, "of", _guarded)
         monkeypatch.setattr(store, "fetch_version_rows", _versions)
         monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
@@ -313,6 +365,22 @@ class _World:
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
         monkeypatch.setattr("server.observability.audit.emit", _emit)
         monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda _o: "human:t")
+
+    def _rows(self, namespace: str) -> list[Any]:
+        """Every version of `namespace` the history holds."""
+        kept = [r for (ns, _), r in self.at.items() if ns == namespace]
+        return kept + [r for (ns, _), rows in self.history.items() if ns == namespace for r in rows]
+
+    def _then(self, namespace: str, key: str, version_at: int) -> Any:
+        """The version of a key as of `version_at`: the newest of its history at or before
+        it, else its one version then."""
+        older = [r for r in self.history.get((namespace, key), []) if r.version <= version_at]
+        return older[-1] if older else self.at.get((namespace, key))
+
+    def _stamp(self) -> int:
+        """The version of the next row written: past `clock`, when set."""
+        self.version = max(self.version + 1, record_bound_ns(self.clock) + 1 if self.clock else 0)
+        return self.version
 
     def _reads(self, *rows: Any) -> bool:
         return all(
@@ -878,7 +946,7 @@ async def test_a_write_after_the_answer_to_a_hidden_key_is_not_rolled_back(
     await handler.handle_namespace_rollback(_input(dry_run=False))
     since = record_bound_ns(datetime.now(UTC)) + 1
     world.heads[_SHADOW, _HIDDEN] = world.heads[_SHADOW, _HIDDEN].model_copy(
-        update={"version": since, "value": "written since"}
+        update={"version": since, "value": "written since", "updated_at": datetime.now(UTC)}
     )
     await _pass_done()
     assert world.heads[_SHADOW, _HIDDEN].value == "written since"
@@ -905,16 +973,24 @@ async def test_the_pass_audits_what_it_wrote_under_labels_only_their_readers_are
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("max_keys", [1, None], ids=["bound-of-one", "no-bound"])
 async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_since(
-    monkeypatch: pytest.MonkeyPatch, dry_run: bool, max_keys: int | None
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    dry_run: bool,
+    max_keys: int | None,
 ) -> None:
     """The caller reads its own set alone. `a/x` holds a head of the caller's over a
     version kept for another person then, and `b/y`, the caller's, was created after the
-    instant. Fails when the answer (counts, `truncated`, the sample and its order), the
-    audit rows the caller is served, the reads the request counts, what the caller reads
-    afterwards or the store parts of `Server-Timing` differ from those of a namespace where
-    `a/x` was created since too: the difference tells that a version the caller may not read
-    exists. The call writes the key created since and the pass the other, so an applied
-    call withholds the store parts either way."""
+    instant; the call names both. Fails when the answer (counts, `truncated`, the sample and
+    its order), the audit rows the caller is served, the call's own audit row as stored
+    (the labels of the rows it names), the reads the request counts, what the caller reads
+    afterwards, the store parts of `Server-Timing`, the request's ledger row (its statement
+    columns, and whether it keeps its arguments: `ARGS_WITHHELD`, `touched_labelled`) or
+    the lines the call logs differ from those of a namespace where `a/x` was created since
+    too: the difference tells that a version the caller may not read exists. The call
+    writes the key created since and the pass the other, so an applied call withholds its
+    statements either way and notes the row the caller reads of each."""
+    from server.observability.event_args import request_work_columns
+
     keys = ["a/x", "b/y"]
     over: dict[str, Any] = {"memory_keys": keys} | ({"max_keys": max_keys} if max_keys else {})
     seen = []
@@ -925,24 +1001,68 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
         else:
             world.changed(_SHADOW, "a/x", _MINE, born=True)
         world.changed(_SHADOW, "b/y", _MINE, born=True)
+        caplog.clear()
         try:
-            request_work.begin()
-            out = await _rollback(dry_run=dry_run, **over)
+            work = request_work.begin()
+            with caplog.at_level(logging.INFO):
+                out = await _rollback(dry_run=dry_run, **over)
             withheld = request_work.store_parts_withheld()
+            ledger = (
+                request_work_columns(work),
+                request_work.args_withheld("o"),
+                request_work.touched_labelled(),
+            )
         finally:
             request_work._current.set(None)
+        logged = [
+            (r.name, r.getMessage())
+            for r in caplog.records
+            if "namespace.rollback" in r.getMessage()
+        ]
         audited = _audit(await _served(world.audited))
+        own = _audit([r for r in world.audited if not r.get("apart")])
         shown = [world.shown(k) for k in keys]
-        seen.append((_answer(out), audited, world.counted(), shown, withheld))
+        seen.append((_answer(out), audited, own, world.counted(), shown, withheld, ledger, logged))
     assert seen[0] == seen[1]
-    answer, _, _, shown, withheld = seen[1]
+    answer, _, own, _, shown, withheld, ledger, logged = seen[1]
     assert withheld is not dry_run
     sample = [m["memory_key"] for m in answer["sample"]]
     assert (answer["remove"], answer["truncated"], sample) == (
         (1, True, ["a/x"]) if max_keys else (2, False, keys)
     )
-    if not dry_run:
-        assert shown == [None, None if not max_keys else "b/y now"]
+    if dry_run:
+        assert (own, ledger, logged) == ([], ({}, False, False), [])
+        return
+    assert shown == [None, None if not max_keys else "b/y now"]
+    # Every statement column left out, the arguments withheld, and the call's audit row
+    # served only to a reader of the caller's set, which `a/x`'s row carries.
+    assert ledger == ({}, True, True)
+    mine = {"namespace": _SHADOW, "label_set_id": 1, "input_namespaces": list(_MINE[1])}
+    assert [[{k: e[k] for k in mine} for e in r[audit_label.FIELD]] for r in own] == [[mine]]
+    assert logged == [
+        (
+            handler.__name__,
+            f"namespace.rollback applied org=o ns=n reinstate=0 remove={answer['remove']}",
+        )
+    ]
+
+
+async def test_the_callers_apply_logs_nothing_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The caller's apply of a plan of the shadow, one key written. Fails when it logs a
+    line of its own: written per name, its counts would tell whether the shadow holds a key
+    the pass writes after the answer. The call logs once, with the counts it answers."""
+    world = _Applied(monkeypatch)
+    world.versions["k", 200] = _row(_SHADOW, "k", 200, "k then", _MINE)
+    world.heads["k"] = _row(_SHADOW, "k", 300, "k now", _MINE)
+    plan = svc.RollbackPlan(
+        reinstate=[svc.RollbackAction("a", "-", "-", "k", "reinstate", 300, 200)]
+    )
+    with caplog.at_level(logging.INFO, logger=memory_rollback.__name__):
+        applied = await world.apply(plan, apart=False)
+    assert applied.reinstated == 1
+    assert "namespace.rollback" not in caplog.text
 
 
 async def test_a_key_that_goes_out_of_the_callers_reads_past_the_bound_is_left_until_counted(
@@ -1002,6 +1122,23 @@ async def test_one_pass_of_a_namespace_runs_at_a_time(monkeypatch: pytest.Monkey
     over the whole shadow, or when the lease that keeps them apart, on every replica, is
     not the namespace's."""
     world = _world(monkeypatch, hidden=True)
+    release, started = _hold_first_pass(monkeypatch)
+    await handler.handle_namespace_rollback(_input(dry_run=False))
+    await handler.handle_namespace_rollback(_input(dry_run=False))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert started == [0]
+    release.set()
+    await _pass_done()
+    assert started == [0, 1]
+    name = 'namespace-rollback-pass:["o", "n"]'
+    assert world.leased == [name, name]
+    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+
+
+def _hold_first_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, list[int]]:
+    """Hold the first pass in its first read until the event is set; the list counts the
+    pass reads that started."""
     reads = store.rollback_change_rows
     release = asyncio.Event()
     started: list[int] = []
@@ -1014,17 +1151,120 @@ async def test_one_pass_of_a_namespace_runs_at_a_time(monkeypatch: pytest.Monkey
         return await reads(*a, terms=terms, **k)
 
     monkeypatch.setattr(store, "rollback_change_rows", _first_held)
-    await handler.handle_namespace_rollback(_input(dry_run=False))
-    await handler.handle_namespace_rollback(_input(dry_run=False))
-    for _ in range(20):
-        await asyncio.sleep(0)
+    return release, started
+
+
+@pytest.mark.parametrize("first", ["earlier", "later"], ids=["earlier-first", "later-first"])
+async def test_the_latest_rollback_wins_whichever_pass_runs_first(
+    monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """Two applied rollbacks of the namespace made two seconds apart, one to an instant and
+    the other to a later instant, the first call's pass held in its read until the second
+    call answered, so the passes run in the order of the calls. Of the keys kept for
+    another person, `h/both` changed after each instant and `h/kept` only between them.
+    Fails when either key is not left at its version as of the later instant: the earlier
+    instant's pass, run first, leaves writes the later one's pass then leaves as written
+    since its call, or, run second, writes its own instant back over a key the later one's
+    pass left as it was."""
+    world = _World(monkeypatch, _READS_MINE)
+    # A key of the namespace, so the history holds a version the caller reads.
+    world.changed(_NS, "e/plain")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    t1, t2 = start, start + timedelta(minutes=10)
+
+    def version(at: datetime) -> int:
+        return record_bound_ns(at - timedelta(minutes=1))
+
+    for key in ("h/both", "h/kept"):
+        world.history[_SHADOW, key] = [
+            _row(_SHADOW, key, version(t), f"{key[2:]} t{i}", _THEIRS)
+            for i, t in ((1, t1), (2, t2))
+        ]
+    world.heads[_SHADOW, "h/both"] = _row(
+        _SHADOW, "h/both", version(t2 + timedelta(minutes=2)), "both now", _THEIRS
+    )
+    world.heads[_SHADOW, "h/kept"] = world.history[_SHADOW, "h/kept"][-1]
+    made = start + timedelta(minutes=30)
+    calls = [(t1, made), (t2, made + timedelta(seconds=2))]
+    if first == "later":
+        calls.reverse()
+    clock: list[datetime] = []
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return clock[-1]
+
+    monkeypatch.setattr(handler, "datetime", _Now)
+    release, started = _hold_first_pass(monkeypatch)
+    for as_of, at in calls:
+        clock.append(at)
+        await handler.handle_namespace_rollback(
+            NamespaceRollbackInput(org="o", namespace=_NS, as_of=as_of, dry_run=False)
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
     assert started == [0]
+    # The held pass writes once both calls answered.
+    world.clock = made + timedelta(seconds=3)
     release.set()
     await _pass_done()
-    assert started == [0, 1]
-    name = 'namespace-rollback-pass:["o", "n"]'
-    assert world.leased == [name, name]
+    assert [world.heads[_SHADOW, k].value for k in ("h/both", "h/kept")] == ["both t2", "kept t2"]
+    passes = [keys for ns, keys, counted in world.applied if ns == _SHADOW and not counted]
+    assert passes == (
+        [["h/both", "h/kept"], ["h/both", "h/kept"]] if first == "earlier" else [["h/both"]]
+    )
+
+
+async def test_a_pass_the_lease_store_does_not_answer_asks_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The lease store does not answer the pass's first take. Fails when the pass ends
+    there, so the key kept for another person stays unwritten and nothing says so, or when
+    it asks again without logging the failure."""
+    world = _world(monkeypatch, hidden=True)
+    monkeypatch.setattr(memory_rollback, "_RETRY_S", (0.0, 0.0))
+    lease = leases.cluster_lease
+    down = [leases.LeaseUnavailable("the lease store did not answer")]
+
+    @contextlib.asynccontextmanager
+    async def _down_once(name: str, **k: Any) -> AsyncIterator[None]:
+        if down:
+            raise down.pop()
+        async with lease(name, **k):
+            yield
+
+    monkeypatch.setattr(leases, "cluster_lease", _down_once)
+    with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
+        await _rollback(dry_run=False)
     assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+    assert "the lease store did not answer, asked again" in caplog.text
+
+
+async def test_a_pass_over_named_keys_reads_them_a_range_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five named keys kept for another person, and pages of two heads. Fails when a page of
+    the pass over named keys has no end, so each page reads every named row past its start
+    again, or when a key is left."""
+    world = _World(monkeypatch, _READS_MINE)
+    world.changed(_NS, "e/plain")
+    keys = [f"h/{i}" for i in range(5)]
+    for key in keys:
+        world.changed(_SHADOW, key, _THEIRS)
+    monkeypatch.setattr(memory_rollback, "_PAGE", 2)
+    reads = store.rollback_change_rows
+    pages: list[svc.Page] = []
+
+    async def _paged(*a: Any, page: svc.Page | None = None, **k: Any) -> list[dict[str, Any]]:
+        if page is not None:
+            pages.append(page)
+        return await reads(*a, page=page, **k)
+
+    monkeypatch.setattr(store, "rollback_change_rows", _paged)
+    await _rollback(dry_run=False, memory_keys=keys)
+    assert [None if p.upto is None else p.upto[-1] for p in pages] == ["h/1", "h/3", None]
+    assert [world.heads[_SHADOW, k].value for k in keys] == [f"{k} then" for k in keys]
 
 
 class _Applied:
@@ -1079,7 +1319,7 @@ class _Applied:
             AsyncMock(side_effect=lambda **kw: _HIT if "refused" in kw["value"] else None),
         )
 
-    async def apply(self, plan: Any) -> Any:
+    async def apply(self, plan: Any, *, apart: bool = True) -> Any:
         applied = memory_rollback.Applied(labels=[])
         await memory_rollback.apply_rollback(
             "o",
@@ -1089,7 +1329,7 @@ class _Applied:
             ch=self.ch,
             applied=applied,
             checked=memory_rollback.Checked({}, 0),
-            apart=True,
+            apart=apart,
         )
         return applied
 
