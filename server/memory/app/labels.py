@@ -2706,6 +2706,20 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     return pair
 
 
+async def document_pairs[K, D](
+    org: str, namespace: str, groups: Mapping[K, Sequence[D]]
+) -> dict[K, Pair[D]]:
+    """`document_pair` for many addresses at once (`groups`: each address's live
+    documents), split from one read of the kept sets among them all (`_split_all`). Each
+    served one is noted for the request's audit rows that name it."""
+    current = await label_scope.scope(org, [naming.target_of(namespace)])
+    pairs = await _split_all(org, groups, current)
+    for pair in pairs.values():
+        if pair.served is not None:
+            audit_label.note(pair.served)
+    return pairs
+
+
 # The source_trace of the tombstone a keyed write or a copy leaves on its key's version
 # under the other name (`supersede_other_name`).
 SUPERSEDED_TRACE: Final = "superseded:label"

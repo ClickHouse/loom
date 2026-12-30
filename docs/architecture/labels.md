@@ -1423,11 +1423,14 @@ declaration: each entry sends its own.
   versions with no label scope. In `knowledge.bulk_add` the label alone decides, so such
   an entry is written by the batch path whatever its address holds under the shadow. A
   document there stays live beside the one written, and a reader admitted to both is
-  served the newer. Any other entry, and every entry of its key, is written alone, as a
-  single write stores a labelled one: its label stored first, then the row in the
-  target's shadow (or the target, for a label that only drops namespaces), over the one
-  current version of its key, with the same checks. The batch path has no shadow, so this
-  keeps one way of storing a labelled row.
+  served the newer. The batch path decides over the head under the target as the writer
+  is served it, before its claims and under them, as a single write does ([one current
+  version per key](#one-current-version-per-key)): a head under a removal the writer does
+  not hold is written over as none. Any other entry, and every entry of its key, is
+  written alone, as a single write stores a labelled one: its label stored first, then
+  the row in the target's shadow (or the target, for a label that only drops
+  namespaces), over the one current version of its key, with the same checks. The batch
+  path has no shadow, so this keeps one way of storing a labelled row.
   The entries of one key are written one after another in request order, and four keys
   at once (`labels.ALONE_AT_ONCE`), once the batch has stored its entries: an entry's
   checks see what the batch stored and what the call's writes alone of other keys stored
@@ -3679,12 +3682,22 @@ tombstoned one included.
   stays, and reads resolve the two by the served one. `knowledge.delete` deletes the served
   document, then the other name's; with none served it removes the hidden ones and then
   runs as for a missing document, retiring the target's orphan chunks at the address unless
-  a hidden document there holds them. The target's legal holds cover the address under both
+  a hidden document there holds them. `knowledge.bulk_delete` reads each address under the
+  target and, when the caller's scope reads it, the shadow, and deletes the served document
+  under the name it is stored under, judged by the target's rules; it leaves the other
+  name's document as it is, and so the hidden ones: an address where the caller is served
+  no live document answers as a missing one, judging, deleting and counting nothing of a
+  hidden document, and the target's chunks at the address are no orphans when a hidden
+  document there holds them. The in-process removals that call it (a privacy removal's
+  tombstones, a source's retirement, a released hold's deletes) delete the target's
+  documents whatever a reader may see. The target's legal holds cover the address under both
   names: the delete checks them before its claim on the address and the target's head,
   read through the request's label scope, so a head the caller is not served reads as
   none and a hold on a hidden document never refuses; under the claim it checks them
   again on the own source tags of a served shadow document, the one it deletes or one it
-  removes with the target's, since a removed one a hold kept would be served next. Its
+  removes with the target's, since a removed one a hold kept would be served next.
+  `knowledge.bulk_delete` checks them the same way, before its claims and again on the own
+  source tags of each served shadow document it deletes. Its
   governance records are filed under the target. A document removed unserved goes
   unjudged and unannounced, and one a hold covers stays and is not named. A failure
   removing a document the caller is not served is logged and leaves it, so the answer is
@@ -3715,7 +3728,11 @@ tombstoned one included.
   none: the write settles, is judged, inherits and answers as over no document, and under
   the claim the head is removed unserved before the row is stored. Its revision still
   numbers the write's, as the side tables of a document are keyed by revision, and a legal
-  hold on its source tags still refuses a write that changes them. A person's kept version
+  hold on its source tags still refuses a write that changes them, worded as for a caller
+  who reads no hold. A `knowledge.bulk_add` entry written by the batch path decides the
+  same way over the head under the target, from one split of every entry's head, and its
+  conflict, `unchanged` under `replace`, refusal and inherited columns name no such head;
+  a source worker's batch decides over each head as read. A person's kept version
   there, stored since the write read the address, is never removed in passing: the write is
   refused 409, and its retry's read of the address refuses it as any write over another
   person's kept version is refused (422 `row_key_held`).

@@ -431,17 +431,19 @@ async def _entries_left_out(
     committed: Mapping[str, int],
     writing: Sequence[_KnowledgeBulkEntry],
     priors: Mapping[str, DocumentRow],
+    seen: Mapping[str, DocumentRow],
 ) -> dict[str, _KnowledgeBulkEntryOutcome]:
     """`_settle_left_out` for the entries a list would write, `priors` their rows as the
-    list read them: HeadUnpublished (409) for the first unguarded entry, in address
-    order, over a head that read left out, which refuses the call; else the `conflict`
-    outcome of each guarded one."""
+    list read them and `seen` those it decides over (`_seen_all`): HeadUnpublished (409)
+    for the first unguarded entry, in address order, over a head that read left out,
+    which refuses the call; else the `conflict` outcome of each guarded one, naming its
+    row in `seen`."""
     versions = {e.source_uri: documents_repo.version_of(priors.get(e.source_uri)) for e in writing}
     left_out = await _heads_left_out(org, namespace, committed, versions)
     guarded = {e.source_uri for e in writing if e.expected_revision is not None}
     if unguarded := [u for u in left_out if u not in guarded]:
         raise HeadUnpublished(unguarded[0])
-    lives = {u: write_outcome.live_of(priors.get(u)) for u in left_out}
+    lives = {u: write_outcome.live_of(seen.get(u)) for u in left_out}
     return {
         u: _entry_settled(
             u, write_outcome.Settled("conflict", live, live.current(), unpublished=True)
@@ -704,6 +706,32 @@ async def _holds_kept(
         caller_is_admin=None if seen is stored else False,
         holds_of=naming.target_of(body.namespace),
     )
+
+
+async def _entries_holds_kept(
+    org: str,
+    namespace: str,
+    entries: Sequence[_KnowledgeBulkEntry],
+    stored: Mapping[str, DocumentRow | None],
+    seen: Mapping[str, DocumentRow],
+) -> None:
+    """`_holds_kept` for a bulk write's `entries` over `stored`, the documents at their
+    addresses by source_uri, of which `seen` holds the ones the call decides over
+    (`_seen_all`): a document the request is not served is replaced too, so its tags are
+    kept as well, checked apart from the rest and worded as for a caller who reads no
+    hold. Each check names every entry of the call."""
+    writes = {e.source_uri: (stored.get(e.source_uri), e.tags) for e in entries}
+    unserved = {uri for uri, (row, _) in writes.items() if seen.get(uri) is not row}
+    served = {uri: w for uri, w in writes.items() if uri not in unserved}
+    await legal_holds.assert_tags_kept(org, namespace, served, named=len(writes))
+    if unserved:
+        await legal_holds.assert_tags_kept(
+            org,
+            namespace,
+            {uri: writes[uri] for uri in unserved},
+            named=len(writes),
+            caller_is_admin=False,
+        )
 
 
 def _original_names(
@@ -1192,6 +1220,20 @@ async def _seen(head: DocumentRow | None, scope: LabelScope | None) -> DocumentR
     if head is None or scope is None:
         return head
     return (await write_labels.served_by(head.org, {0: [head]}, scope))[0]
+
+
+async def _seen_all(
+    org: str, heads: Mapping[str, DocumentRow | None], scope: LabelScope | None
+) -> dict[str, DocumentRow]:
+    """`_seen` of each of `heads`, a bulk write's documents by address under the name it
+    lands in, from one split of them all (`write_labels.served_by`): an address whose
+    document the request is not served, or that holds none, is absent. Every one of
+    `heads` without a scope."""
+    rows = {uri: [head] for uri, head in heads.items() if head is not None}
+    if scope is None or not rows:
+        return {uri: head for uri, (head,) in rows.items()}
+    served = await write_labels.served_by(org, rows, scope)
+    return {uri: head for uri, head in served.items() if head is not None}
 
 
 def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEntry) -> str:
@@ -4037,12 +4079,20 @@ def _bulk_plans(
     priors: Mapping[str, DocumentRow],
     stamp: dict[str, str],
     kind: str | None,
+    past: Mapping[str, DocumentRow],
 ) -> dict[str, _Plan]:
-    """Each of `entries`' plan over the row read before the claims, as written by a writer
-    of author kind `kind` (`writer_author_kind`), once the entry passed the checks a single
-    add makes: a sync-written document keeps its `source:*` tags and `source_*` metadata,
-    and the row's key columns are storable."""
-    plans = {e.source_uri: _plan(priors.get(e.source_uri), e, stamp, kind=kind) for e in entries}
+    """Each of `entries`' plan over its row as the call decides over it (`priors`, by
+    source_uri: `_Bulk.seen`), its revision numbered past the row read before the claims
+    (`past`: `_Bulk.priors`), as written by a writer of author kind `kind`
+    (`writer_author_kind`), once the entry passed the checks a single add makes: a
+    sync-written document keeps its `source:*` tags and `source_*` metadata, and the
+    row's key columns are storable."""
+    plans = {
+        e.source_uri: _plan(
+            priors.get(e.source_uri), e, stamp, kind=kind, past=past.get(e.source_uri)
+        )
+        for e in entries
+    }
     documents_repo.check_storable(
         [
             {**plan.author, "org": input.org, "namespace": input.namespace, "source_uri": uri}
@@ -4168,8 +4218,13 @@ class _Bulk:
     input: KnowledgeBulkAddInput
     stamp: dict[str, str]
     embedder: Embedder
-    # Each source's newest row read before the claims.
+    # Each source's newest row read before the claims: the revision and the version an
+    # entry's row are numbered past, and the holds on its source tags.
     priors: dict[str, DocumentRow]
+    # Each source's newest row as the call decides over it (`_seen_all` under `scope`):
+    # one the caller is not served is absent, so an entry over it settles, is judged,
+    # inherits and answers as over no document.
+    seen: dict[str, DocumentRow]
     # Each source's head version read before `priors` (`documents.head_versions`); none
     # for a source worker's batch, whose commit decides.
     committed: dict[str, int]
@@ -4188,6 +4243,9 @@ class _Bulk:
     writer_kind: str | None = None
     # A source worker's batch (`store_source_batch`); None for knowledge.bulk_add.
     source: SourceBatch | None = None
+    # The caller's label scope of the target (knowledge.bulk_add); None for a source
+    # worker's batch, which decides over each row as read.
+    scope: LabelScope | None = None
     # When the call's entries were embedded; None before.
     embedded_at: datetime | None = None
 
@@ -4589,8 +4647,9 @@ async def _embed_entries(
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
     batch, then every entry's windows embedded in one call before any version is stamped,
     a window whose stored vector is reused left out (`vector_reuse.embed_reusing`). Only
-    the addresses that hold a live document are read for stored vectors: a new address
-    holds none, and reading it would still cost a granule. In a mirror, the copies the
+    the addresses that hold a live document the call decides over (`b.seen`) are read for
+    stored vectors: a new address holds none, and reading it would still cost a granule.
+    Each entry is cut over that document, as its head. In a mirror, the copies the
     other sources keep of every entry's item are read too. An entry that sends its head's
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
     turns (`b.carried`, by source_uri), and it is windowed by the original it carries
@@ -4606,7 +4665,7 @@ async def _embed_entries(
     its embedding call's length answer, Loom's or the provider's (`length_refusal`), is
     raised as EmbedderInputTooLarge, whichever window it was, the one place the batch
     reads one."""
-    org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.priors
+    org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.seen
     if windows is None:
         with key_outputs.profiles_kept():
             windows = [
@@ -4671,10 +4730,16 @@ async def _embed_entries(
 
 
 def _bulk_version(
-    b: _Bulk, entry: _KnowledgeBulkEntry, text: _Embedded, head: DocumentRow | None
+    b: _Bulk,
+    entry: _KnowledgeBulkEntry,
+    text: _Embedded,
+    head: DocumentRow | None,
+    over_row: DocumentRow | None,
 ) -> _BulkStored:
-    """The entry's new version over `head`. Like knowledge.add without fresh bytes: a
-    re-added URI keeps the head's download (blob columns carry forward)."""
+    """The entry's new version over `head`, the document the call decides over at its
+    address (`_seen_all`), stored above `over_row`, the address's row under the claim.
+    Like knowledge.add without fresh bytes: a re-added URI keeps the head's download
+    (blob columns carry forward)."""
     plan = b.plans[entry.source_uri]
     screened = b.screens.get(entry.source_uri)
     # A text the screen changed serves no original: the head's bytes may hold the value.
@@ -4685,7 +4750,7 @@ def _bulk_version(
         if carried is not None and documents_repo.serves_original(carried)
         else ("", 0, "", "")
     )
-    over = documents_repo.version_of(head)
+    over = documents_repo.version_of(over_row)
     doc_row, chunk_rows = _version_rows(
         b.input.org,
         b.input.namespace,
@@ -4748,6 +4813,15 @@ async def _store_bulk_under_claim(
     `unchanged` with `derived_from` or `replaces`, which their `published` and `unchanged`
     outcomes answer. Answers the entries committed.
 
+    Each entry decides over its head as the caller is served it (`_seen_all` under
+    `b.scope`), as a single write does (`commit_text`): over a head the caller is not
+    served it settles, is judged, inherits and answers as over no document, and once
+    decided to store, that head, when live, is removed unserved and the row lands above
+    what the address then holds (`_over_unserved`). A legal hold on that head's source
+    tags still refuses an entry that drops them, worded as for a caller who reads no hold
+    (`_entries_holds_kept`), and a person's kept version there refuses the batch
+    (HeadMoved, `_refuse_over_kept`).
+
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here, and answers the entries of a commit whose rows are in, with
     PUBLICATION_PENDING or OlderNotRetired, `published`: their effects and the older
@@ -4758,10 +4832,14 @@ async def _store_bulk_under_claim(
     heads = await source_claims.heads_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e in every}
     )
-    await legal_holds.assert_tags_kept(  # a hold placed since the check before the claims
-        org, ns, {e.source_uri: (heads.rows[e.source_uri], e.tags) for e in every}
-    )
-    judged = await _judged(b.input, every, heads.rows, b.stamp["actor"], b.links, route=b.route)
+    # `heads.rows` holds each address's row, which a version goes above; `seen` the ones
+    # the call decides over (`_seen_all`).
+    seen = await _seen_all(org, heads.rows, b.scope)
+    # A hold placed since the check before the claims.
+    await _entries_holds_kept(org, ns, every, heads.rows, seen)
+    for e in every:
+        await _refuse_over_kept(heads.rows[e.source_uri], seen.get(e.source_uri), b.scope)
+    judged = await _judged(b.input, every, seen, b.stamp["actor"], b.links, route=b.route)
     b.outcomes.update(judged.refused)
     if b.source is not None:
         n = _cut_at([e for e, _ in writing], judged.refused)
@@ -4773,18 +4851,19 @@ async def _store_bulk_under_claim(
     # The plans the embedded entries' chunks were keyed for, before the claims.
     keyed_for = {e.source_uri: b.plans[e.source_uri] for e, _ in writing}
     for entry in moved:  # the source's locks refuse the batch here, as before the claims
-        b.plans[entry.source_uri] = _plan(
-            heads.rows[entry.source_uri], entry, b.stamp, kind=b.writer_kind
+        uri = entry.source_uri
+        b.plans[uri] = _plan(
+            seen.get(uri), entry, b.stamp, kind=b.writer_kind, past=heads.rows[uri]
         )
     same = (
-        await _unchanged(org, ns, moved, heads.rows, b.embedder.model_name, b.stamp, b.writer_kind)
+        await _unchanged(org, ns, moved, seen, b.embedder.model_name, b.stamp, b.writer_kind)
         if b.input.replace
         else set()
     )
     unembedded = {e.source_uri for e in rebuilding}
     for entry in moved:
         uri = entry.source_uri
-        head = heads.rows[uri]
+        head = seen.get(uri)
         if settled := _settle_entry(b.input.replace, entry, head, same, b.stamp, b.writer_kind):
             b.outcomes[uri] = _entry_settled(uri, settled)
         elif uri in unembedded or (
@@ -4801,24 +4880,25 @@ async def _store_bulk_under_claim(
             if e.source_uri in judged.drafts
             and (e.source_uri not in b.outcomes or _rebuilds_entry(b, e.source_uri))
         ],
-        heads.rows,
+        seen,
     )
     for e in held:
         if e.source_uri not in b.outcomes:  # held before the claims, would publish now
             why = _KnowledgeEntryRefusal(code=OverloadedError.code, reason="rules_changed")
-            revision = write_outcome.live_of(heads.rows[e.source_uri]).revision
+            revision = write_outcome.live_of(seen.get(e.source_uri)).revision
             b.outcomes[e.source_uri] = _entry_outcome(e.source_uri, "refused", revision, why)
+    storing = [(entry, text) for entry, text in writing if entry.source_uri not in b.outcomes]
+    over = await _over_unserved(b, [entry for entry, _ in storing], heads.rows, seen)
     stored = [
-        _bulk_version(b, entry, text, heads.rows[entry.source_uri])
-        for entry, text in writing
-        if entry.source_uri not in b.outcomes
+        _bulk_version(b, entry, text, seen.get(entry.source_uri), over[entry.source_uri])
+        for entry, text in storing
     ]
     # The heads whose own text an entry stores again keep their turns: a head that did not
     # move keeps the map read before the claims, and one read covers the heads that did.
     carried = {u: m for u, m in b.carried.items() if u not in heads.moved}
     carried |= await discussion_writes.carried_maps(
         [
-            (heads.rows[s.entry.source_uri], s.entry.content, s.entry.metadata)
+            (seen.get(s.entry.source_uri), s.entry.content, s.entry.metadata)
             for s in stored
             if s.entry.source_uri in heads.moved
         ]
@@ -4841,7 +4921,7 @@ async def _store_bulk_under_claim(
         ]
     )
     try:
-        committed = await _insert_bulk(b, stored, carried, heads.rows, values)
+        committed = await _insert_bulk(b, stored, carried, over, values)
     except (PublicationPending, documents_repo.OlderNotRetired):
         if b.source is None:
             raise
@@ -4851,21 +4931,21 @@ async def _store_bulk_under_claim(
         return stored
     for s in committed:
         if (marks := b.hidden(s.entry.source_uri)) is not None:
-            head = heads.rows[s.entry.source_uri]
+            head = seen.get(s.entry.source_uri)
             hidden_reads.count_marked(marks.spans, head.hidden_visible if head else ())
     published = [
         WriteContext.stored(
             s.doc_row,
             route=b.route,
             actor=b.stamp["actor"],
-            prior=heads.rows[s.entry.source_uri],
+            prior=seen.get(s.entry.source_uri),
             links=b.links[s.entry.source_uri],
             keys_digest=s.keys_digest,
         )
         for s in committed
     ]
     rebuilt = [  # a draft's links apply only at its publish
-        _rebuilt(b, e.source_uri, heads.rows[e.source_uri])
+        _rebuilt(b, e.source_uri, seen.get(e.source_uri))
         for e in every
         if e.source_uri not in judged.drafts and _rebuilds_entry(b, e.source_uri)
     ]
@@ -4875,6 +4955,26 @@ async def _store_bulk_under_claim(
         assert c.row is not None  # a stored or rebuilt entry has its row
         b.outcomes[c.source_uri] = _entry_outcome(c.source_uri, how, c.row.revision, anchors=a)
     return committed
+
+
+async def _over_unserved(
+    b: _Bulk,
+    entries: Sequence[_KnowledgeBulkEntry],
+    heads: Mapping[str, DocumentRow | None],
+    seen: Mapping[str, DocumentRow],
+) -> dict[str, DocumentRow | None]:
+    """The row each of `entries`, decided and about to be stored, lands above, by
+    source_uri: its address's row under the claim (`heads`), or, over a live document the
+    call is not served (absent from `seen`), what the address holds once that document is
+    removed unserved (`_head_after_removing_unserved`, one at a time: one a hold keeps
+    stays), the entry's revision numbered past it, as a single write's (`commit_text`)."""
+    org, ns = b.input.org, b.input.namespace
+    over = {e.source_uri: heads[e.source_uri] for e in entries}
+    for uri, head in over.items():
+        if head is not None and uri not in seen and _live_id(head):
+            over[uri] = await _head_after_removing_unserved(org, ns, uri, head)
+            b.plans[uri] = replace(b.plans[uri], revision=next_revision(over[uri]))
+    return over
 
 
 async def _insert_bulk(
@@ -4961,7 +5061,8 @@ async def _commit_bulk_rows(
     Postgres authority the commit is refused whole when a writer that takes no claim (an
     older build's) moved one of the heads (`HeadMoved`): a guarded entry there answers
     `conflict` and is taken out of `pending`, its chunks dropped and its `held` rows taken
-    back, and the rest are committed again; an unguarded one refuses the call."""
+    back, and the rest are committed again; an unguarded one refuses the call. The
+    conflict names the head read then as the caller is served it (`b.scope`)."""
     org, ns = b.input.org, b.input.namespace
     while pending:
         uris = {s.entry.source_uri for s in pending}
@@ -4987,8 +5088,7 @@ async def _commit_bulk_rows(
             )
             await asyncio.shield(held.undo({moved.source_uri}))
             # A head the caller's labels hide is named as none, as a deleted one is.
-            scope = await label_scope.scope(org, [naming.target_of(ns)])
-            settled = await _settled_after_head_moved(org, ns, moved.source_uri, scope=scope)
+            settled = await _settled_after_head_moved(org, ns, moved.source_uri, scope=b.scope)
             b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
 
 
@@ -5033,8 +5133,11 @@ async def handle_knowledge_bulk_add(
     live. An entry of new text on a repository's document is refused (`_judged`), the
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
-    screened first (`_screened_entries`)."""
-    b, stored = await _bulk_write(input)
+    screened first (`_screened_entries`). Each entry decides over the document at its
+    address as the caller's label scope of the target serves it (`_Bulk.seen`): one the
+    caller is not served is written over as none."""
+    scope = await label_scope.scope(input.org, [naming.target_of(input.namespace)])
+    b, stored = await _bulk_write(input, scope=scope)
     input = b.input
     uris = [e.source_uri for e in input.entries]
     applied = _applied_links(b)
@@ -5071,10 +5174,15 @@ async def store_source_batch(
 
 
 async def _bulk_write(
-    input: KnowledgeBulkAddInput, source: SourceBatch | None = None
+    input: KnowledgeBulkAddInput,
+    source: SourceBatch | None = None,
+    *,
+    scope: LabelScope | None = None,
 ) -> tuple[_Bulk, list[_BulkStored]]:
     """knowledge.bulk_add's write: the call as `_store_bulk_under_claim` left it, with the
-    entries stored.
+    entries stored. `scope`: the caller's label scope of the target, under which each
+    entry decides over the document at its address (`_Bulk.seen`); None decides over each
+    as read.
 
     With a `source`, `input` is a source worker's batch, and only then: the rows are written
     as the worker's (`SYNC_WORKER_ACTOR`, the subject in each entry's metadata, as
@@ -5123,6 +5231,7 @@ async def _bulk_write(
     # worker's batch reads none: its commit decides.
     committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}
     priors = await _bulk_priors(input, uris, source)
+    seen = await _seen_all(org, priors, scope)
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)
     b = _Bulk(
@@ -5130,11 +5239,13 @@ async def _bulk_write(
         stamp=stamp,
         embedder=embedder,
         priors=priors,
+        seen=seen,
         committed=committed,
         links=links,
         screens=screens,
         writer_kind=kind,
         source=source,
+        scope=scope,
     )
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
     # The review's refusals come first, as for a single write, and refuse only their entry;
@@ -5152,7 +5263,7 @@ async def _bulk_write(
         # entry the checks cut keeps its own.
         refused = _KnowledgeEntryRefusal(code=ModelCallRefused.code)
         for e in writing:
-            revision = write_outcome.live_of(priors.get(e.source_uri)).revision
+            revision = write_outcome.live_of(seen.get(e.source_uri)).revision
             b.outcomes[e.source_uri] = _entry_outcome(e.source_uri, "refused", revision, refused)
         return b, []
     b.embedded_at = datetime.now(UTC).replace(tzinfo=None)
@@ -5193,15 +5304,14 @@ async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_Knowl
     `b.outcomes`, `b.admission` and `b.carried`: the review's refusals (`_judged`), which
     refuse only their entry, the plans, the held tags, the required suites (`_kept_back`)
     and the org's documents limit, the last three refusing the whole call. Answers the
-    entries to write and those held as drafts."""
-    input, priors, stamp = b.input, b.priors, b.stamp
+    entries to write and those held as drafts. Each entry is decided over its row in
+    `b.seen`; the held tags and the revision it numbers read its row as read."""
+    input, priors, stamp = b.input, b.seen, b.stamp
     org, ns = input.org, input.namespace
     judged = await _judged(input, input.entries, priors, stamp["actor"], b.links)
     kept = [e for e in input.entries if e.source_uri not in judged.refused]
-    b.plans = _bulk_plans(input, kept, priors, stamp, b.writer_kind)
-    await legal_holds.assert_tags_kept(
-        org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}
-    )
+    b.plans = _bulk_plans(input, kept, priors, stamp, b.writer_kind, b.priors)
+    await _entries_holds_kept(org, ns, kept, b.priors, priors)
     b.outcomes, b.admission = await _kept_back(
         input, kept, priors, b.embedder.model_name, stamp, b.writer_kind, judged.drafts
     )
@@ -5211,7 +5321,7 @@ async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_Knowl
         e for e in kept if e.source_uri not in b.outcomes and e.source_uri not in judged.drafts
     ]
     # Before any entry is embedded: an entry over a head the read left out is not written.
-    b.outcomes.update(await _entries_left_out(org, ns, b.committed, writing, priors))
+    b.outcomes.update(await _entries_left_out(org, ns, b.committed, writing, b.priors, priors))
     writing = [e for e in writing if e.source_uri not in b.outcomes]
     new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
@@ -5272,7 +5382,8 @@ async def _source_checks(
     cut at the first entry a check refuses, which answers `refused` with its error's
     code; the entries after it are dropped with no outcome. The org's documents limit
     refuses the whole call. Answers the entries to write, those held as drafts and the
-    windows of each entry to write, aligned."""
+    windows of each entry to write, aligned. A worker's batch has no label scope, so it
+    decides over each row as read (`b.seen` is `b.priors`)."""
     input, priors, stamp = b.input, b.priors, b.stamp
     org, ns = input.org, input.namespace
     # Each check cuts the batch at an entry and drops every entry after it, so `kept` is
@@ -5616,7 +5727,10 @@ async def handle_knowledge_bulk_delete(
     `knowledge.delete` holds one, and every read is sequentially consistent, as
     `knowledge.delete`'s. A document under legal hold refuses the whole call first, and
     an agent's call naming a protected document is refused whole before anything goes
-    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
+    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s.
+    It reads and deletes the documents of `input.namespace` whatever a reader may see:
+    the in-process removals call it, and the op's caller goes through
+    `handle_knowledge_bulk_delete_op`."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     writer = writer_actor()
     for uri in uris:  # a live source's schema card refuses the whole call
@@ -5625,6 +5739,101 @@ async def handle_knowledge_bulk_delete(
     with own_write_reads():
         async with source_claims.holding_sources(input.org, input.namespace, uris):
             return await _bulk_delete(input, uris, review_route)
+
+
+async def handle_knowledge_bulk_delete_op(
+    input: KnowledgeBulkDeleteInput,
+) -> KnowledgeBulkDeleteOutput:
+    """knowledge.bulk_delete over the wire: `handle_knowledge_bulk_delete` of each address
+    as the caller's label scope of the target serves it. An address is one document across
+    the namespace and its derived shadow (`write_labels.document_pairs`): the call deletes
+    the live one its caller is served, under the name it is stored under, judged by the
+    namespace's rules, and counts that name's chunks; a document under the other name stays
+    as it is. An address where the caller is served no live document answers as a missing
+    one: a document there the caller is not served is neither judged, deleted nor counted,
+    and the namespace's chunks at the address are not taken for orphans when such a
+    document under the namespace holds them. The namespace's legal holds are checked before
+    the claims on the namespace's heads, read through the caller's label scope, so a hold
+    on a document the caller is not served never refuses, and again under the claims on
+    the own source tags of each served shadow document. The governance record names every
+    address and is filed under the namespace."""
+    uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
+    org = input.org
+    writer = writer_actor()
+    for uri in uris:  # a live source's schema card refuses the whole call
+        require_live_card_writer(uri, writer)
+    scope = await label_scope.scope(org, [naming.target_of(input.namespace)])
+    await legal_holds.assert_not_held(org, input.namespace, uris, verb="delete", scope=scope)
+    with own_write_reads():
+        async with source_claims.holding_sources(org, input.namespace, uris):
+            return await _bulk_delete_served(input, uris, scope)
+
+
+async def _bulk_delete_served(
+    input: KnowledgeBulkDeleteInput, uris: list[str], scope: LabelScope
+) -> KnowledgeBulkDeleteOutput:
+    """`handle_knowledge_bulk_delete_op` under its claims: each address's live documents
+    under the namespace and under its derived shadow when `scope`, the caller's label scope
+    of the target, reads it, split by that scope; the served ones in the namespace and the
+    addresses served none, but for one whose namespace document the caller is not served,
+    deleted as `_bulk_delete` deletes them, then the served ones in the shadow."""
+    # not served: a write's prior rows; the write serves no text
+    org, ns = input.org, input.namespace
+    target = naming.target_of(ns)
+    latest = await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
+    shadowed = [
+        d
+        for shadow in label_scope.reads_shadows(scope, [target])
+        for d in await documents_repo.get_many_by_uris(org, shadow, uris)
+    ]
+    groups: dict[str, list[DocumentRow]] = {}
+    for d in (*latest, *shadowed):
+        if d.superseded_at is None:
+            groups.setdefault(d.source_uri, []).append(d)
+    pairs = await write_labels.document_pairs(org, ns, groups)
+    served = {uri: head for uri, p in pairs.items() if (head := p.served) is not None}
+    # An address whose namespace document the caller is not served, with none served, is
+    # left as it is: that document's chunks are no orphans.
+    hidden = {
+        uri
+        for uri, p in pairs.items()
+        if uri not in served and any(d.namespace == ns for d in p.hidden)
+    }
+    apart = [served[u] for u in uris if u in served and served[u].namespace != ns]
+    here = [u for u in uris if u not in hidden and (u not in served or served[u].namespace == ns)]
+    if apart:  # the check before the claims read the namespace's heads alone
+        names = {d.source_uri: frozenset(source_names_of(d.tags)) for d in apart}
+        await legal_holds.assert_not_held(
+            org, ns, list(names), verb="delete", prior_names=names, scope=scope
+        )
+    acted = set(here)
+    rows = [d for d in latest if d.source_uri in acted]
+    live = [d for d in rows if d.superseded_at is None]
+    # Every address the namespace's pass deletes, live ones too, as `_bulk_delete` reads.
+    read = dict.fromkeys(here, 0) | {d.source_uri: d.version for d in rows}
+    if kept := await unpublished_head(org, ns, read):
+        raise await head_refusal(org, ns, kept)
+    stored_apart = apart[0].namespace if apart else ""
+    if apart and (
+        kept := await unpublished_head(org, stored_apart, {d.source_uri: d.version for d in apart})
+    ):
+        raise await head_refusal(org, stored_apart, kept)
+    await document_rules.judge_all(
+        "knowledge.bulk_delete",
+        org=org,
+        namespace=target,
+        targets=[(u, served[u]) for u in uris if u in served],
+        actor=document_rules.review_actor(),
+    )
+    counts: dict[str, int] = {}
+    # Recorded once the call is allowed, every named address found or not.
+    async with _removal("knowledge.bulk_delete", org, ns, uris):
+        if here:
+            counts |= await _delete_stored(org, ns, here, rows, live)
+        if apart:
+            uris_apart = [d.source_uri for d in apart]
+            counts |= await _delete_stored(org, stored_apart, uris_apart, apart, apart)
+    return _bulk_delete_answer(input, counts)
 
 
 async def _bulk_delete(
@@ -5655,25 +5864,38 @@ async def _bulk_delete(
     # Recorded once the call is allowed, every named source found or not: a refused
     # call writes no record.
     async with _removal("knowledge.bulk_delete", input.org, input.namespace, uris):
-        return await _bulk_delete_judged(input, uris, latest, existing_docs)
+        counts = await _delete_stored(input.org, input.namespace, uris, latest, existing_docs)
+    return _bulk_delete_answer(input, counts)
 
 
-async def _bulk_delete_judged(
-    input: KnowledgeBulkDeleteInput,
+def _bulk_delete_answer(
+    input: KnowledgeBulkDeleteInput, counts: Mapping[str, int]
+) -> KnowledgeBulkDeleteOutput:
+    """knowledge.bulk_delete's answer: the chunks each named source's delete retired
+    (`counts`), in the order and number the call named them."""
+    return KnowledgeBulkDeleteOutput(
+        deleted=[
+            _KnowledgeBulkDeleteResult(source_uri=uri, chunks_tombstoned=counts.get(uri, 0))
+            for uri in input.source_uris
+        ],
+        total_chunks_tombstoned=sum(counts.values()),
+    )
+
+
+async def _delete_stored(
+    org: str,
+    namespace: str,
     uris: list[str],
     latest: list[DocumentRow],
     existing_docs: list[DocumentRow],
-) -> KnowledgeBulkDeleteOutput:
-    """`_bulk_delete` of the sources `uris`, whose latest rows are `latest` (the live
-    ones `existing_docs`), once judged, inside its removal."""
+) -> dict[str, int]:
+    """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`
+    (the live ones `existing_docs`), once judged, inside its removal: the chunks each one
+    retired, by source_uri."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     retired = {d.source_uri: d.version for d in latest}
-    counts = await knowledge_repo.count_active_by_uri(
-        input.org,
-        input.namespace,
-        uris,
-    )
+    counts = await knowledge_repo.count_active_by_uri(org, namespace, uris)
     live_uris = {d.source_uri for d in existing_docs}
     orphans = [u for u in uris if counts.get(u, 0) and u not in retired]
     # Each deleted source's leftovers, as `knowledge.delete`'s.
@@ -5682,11 +5904,11 @@ async def _bulk_delete_judged(
         # Written before the tombstones' commit, or with none to carry the record: it goes
         # first.
         await governance_journal.record_pending()
-    old = await _retire_orphans(input.org, input.namespace, orphans, now)  # as the delete's
+    old = await _retire_orphans(org, namespace, orphans, now)  # as the delete's
     for u in orphans:  # counted by what went: a first write's young chunks stay
         counts[u] = old.get(u, 0)
     for u in leftovers:
-        left = await _retire_leftovers(input.org, input.namespace, u)
+        left = await _retire_leftovers(org, namespace, u)
         if left is None:  # written again meanwhile: nothing of it is deleted
             counts.pop(u)
             retired.pop(u)
@@ -5710,7 +5932,7 @@ async def _bulk_delete_judged(
                 retire_older=live_uris,
             )
         except PublicationPending:  # committed: their datasets go now, as on success
-            await datasets_repo.forget_published(input.org, input.namespace, retired)
+            await datasets_repo.forget_published(org, namespace, retired)
             raise
         except STORE_REFUSALS:
             # Refused before they wrote anything: no record, unless one went first for the
@@ -5724,20 +5946,8 @@ async def _bulk_delete_judged(
                 for d in existing_docs
             ]
         )
-        late = await _retire_late_chunks(input.org, input.namespace, tombstones)
+        late = await _retire_late_chunks(org, namespace, tombstones)
         for u, n in late.items():
             counts[u] = counts.get(u, 0) + n
-    total = sum(counts.values())
-    await datasets_repo.forget_published(input.org, input.namespace, retired)
-
-    deleted_results = [
-        _KnowledgeBulkDeleteResult(
-            source_uri=uri,
-            chunks_tombstoned=counts.get(uri, 0),
-        )
-        for uri in input.source_uris
-    ]
-    return KnowledgeBulkDeleteOutput(
-        deleted=deleted_results,
-        total_chunks_tombstoned=total,
-    )
+    await datasets_repo.forget_published(org, namespace, retired)
+    return counts
