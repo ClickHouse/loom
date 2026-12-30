@@ -722,8 +722,8 @@ function TokenForm({
   const showMemberships = (fresh: MyNamespaceEntry[]) => {
     const saved = registered.current;
     const grant = saved && fresh.find((r) => r.namespace === saved.ns && r.status === "active");
-    if (saved?.created && !grant) {
-      // Registration can reach the server before the new grant is visible in the list.
+    // A token can name the new namespace before its grant reaches the list.
+    if (saved?.created && !isGrantRole(grant?.role)) {
       forgetShared(`mine:${saved.org}`);
       setLoadFailure({
         message: `Created ${saved.ns}. Your access is not listed yet. Retry to include it or stop waiting to keep your previous choices.`,

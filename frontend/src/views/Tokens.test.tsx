@@ -1128,7 +1128,7 @@ describe("the token form", () => {
     expect(listMine).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["missing", "pending", "skip"])("waits for access after a confirmed creation (%s)", async (stage) => {
+  it.each(["missing", "pending", "claim", "skip"])("waits for the new grant (%s)", async (stage) => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,
       created: true,
@@ -1143,7 +1143,9 @@ describe("the token form", () => {
     const add = screen.getByRole("button", { name: "Create namespace" });
     await userEvent.type(input, "weekly-review");
     const pending = row("weekly-review", { status: "pending" });
-    vi.mocked(listMine).mockResolvedValueOnce(stage === "pending" ? [...ROWS, pending] : ROWS);
+    const claim = row("weekly-review", { role: "jwt", token_role: "admin" });
+    const first = stage === "pending" ? pending : stage === "claim" ? claim : null;
+    vi.mocked(listMine).mockResolvedValueOnce(first ? [...ROWS, first] : ROWS);
     await userEvent.click(add);
     await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
     expect(screen.getByText(/Your access is not listed yet/)).toHaveTextContent("Created weekly-review");
@@ -1155,6 +1157,7 @@ describe("the token form", () => {
     vi.mocked(listMine).mockResolvedValue(fresh);
     await userEvent.click(screen.getByRole("button", { name: skip ? "Stop waiting" : "Retry loading namespaces" }));
     expect(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT)).toBeChecked();
+    if (!skip) expect(screen.getByLabelText("Role on weekly-review")).toHaveTextContent("Admin");
     expect(listMine).toHaveBeenCalledTimes(3);
     expect(screen.queryByText(/Your access is not listed yet/)).not.toBeInTheDocument();
     expect(input).toHaveValue("nightly-bot");
