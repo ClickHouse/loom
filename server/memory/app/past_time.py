@@ -86,12 +86,14 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.past_time import (
     CHANGE_KINDS,
     Decision,
+    Turn,
     Verdict,
     counts_from,
     decide,
-    first_change,
+    line_turns,
     lines_unread,
     standing_lines,
+    superseded_from,
 )
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
@@ -327,12 +329,26 @@ def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds)
     """When the first version above `row` began to count (`counts_from`): the lower of
     the times the versions read above it under its name count from, as a judged
     retirement counts from its `invalid_at`, after its stamp, and the first time above
-    the bound the bounds statement finds (`KeyBounds.next_above`)."""
+    the bound the bounds statement finds (`KeyBounds.next_above`). For a read of one
+    exact version of two names, the time its lines' turns above the bound date
+    (`_superseded_from`)."""
+    if bounds.turns_above is not None:
+        return _superseded_from(row, bounds.turns_above, bounds)
     above = (
         counts_from(r) for r in rows if r.namespace == row.namespace and r.version > row.version
     )
     nxt = min((t for t in (*above, bounds.next_above) if t is not None), default=None)
     return None if nxt is None else version_time(nxt)
+
+
+def _superseded_from(row: MemoryRow, below: Sequence[Turn], bounds: KeyBounds) -> datetime | None:
+    """When `row`, a version read at itself under two names, stopped deciding, from the
+    places where the version its lines decide changes: `below`, those up to the bound
+    `bounds` were read at, then those above it the bounds statement found
+    (`superseded_from`)."""
+    assert bounds.turns_above is not None
+    at = superseded_from(row.version, [*below, *bounds.turns_above])
+    return None if at is None else version_time(at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,24 +366,20 @@ def _superseded_after(
     held: Sequence[MemoryRow],
     bounds: KeyBounds,
     *,
-    record_ns: int,
-    later: _Later,
+    through: int,
     readable: Callable[[MemoryRow], bool],
 ) -> datetime | None:
-    """When the first version above `row`, read at its own version `record_ns`, began to
-    count, from bounds read at the later bound `later.through`, as a read by key of that
-    version gives it from bounds read there (`_superseded_at`). `held` holds every
-    version read up to that bound. Under two names, the first time up to it at which the
-    version the key's lines decide changes (`first_change`, as the bounds statement
-    replays them), else `next_above`, as nothing between changed that version. Under
-    one name, the first time a version stamped above `row` counts from: those read, and
-    `next_above` for those stamped above the bound."""
-    if bounds.name_deletes:
-        first = first_change(held, record_ns, later.through, readable)
-        nxt = first if first is not None else bounds.next_above
-    else:
-        above = (counts_from(r) for r in held if r.version > row.version)
-        nxt = min((t for t in (*above, bounds.next_above) if t is not None), default=None)
+    """When `row`, a version read at itself, was superseded, from bounds read at the later
+    bound `through`, as a read by key of that version gives it from bounds read at it
+    (`_superseded_at`). `held` holds every version read up to that bound. Of two names
+    (bounds that read the lines' turns), the places up to it where the version the lines
+    decide changes are replayed from `held` (`line_turns`), as the bounds statement
+    replays them above it. Of one name, the first time a version stamped above `row`
+    counts from: those read, and `next_above` for those stamped above the bound."""
+    if bounds.turns_above is not None:
+        return _superseded_from(row, line_turns(held, row.version, through, readable), bounds)
+    above = (counts_from(r) for r in held if r.version > row.version)
+    nxt = min((t for t in (*above, bounds.next_above) if t is not None), default=None)
     return None if nxt is None else version_time(nxt)
 
 
@@ -437,7 +449,6 @@ def judge(
     name that does (`lines_unread`). A read of one exact version whose bounds were read
     at a later bound passes the versions read between the two (`later`), which date when
     the version was superseded (`_superseded_after`)."""
-    read = rows
     standing = (
         rows
         if instants.version is not None
@@ -480,9 +491,9 @@ def judge(
         cut: Decision[MemoryRow] = Decision("no_recorded_assertion", cut=True)
         return KeyAnswer(cut, high=bounds.high, gaps=frozenset({"cut"}), newest=newest)
     truncated = any(r.namespace in full for r in standing)
-    rows = [r for r in standing if not aged_out(r.created_at, window, now)]
+    retained = [r for r in standing if not aged_out(r.created_at, window, now)]
     decision = decide(
-        rows,
+        retained,
         instants.record_ns,
         instants.world,
         served=rule.record_served if instants.world is None else rule.world_served,
@@ -506,14 +517,13 @@ def judge(
         decision,
         recorded_at=version_time(row.version),
         superseded_at=(
-            _superseded_at(row, rows, bounds)
+            _superseded_at(row, retained, bounds)
             if later is None
             else _superseded_after(
                 row,
-                [*read, *later.rows],
+                [*rows, *later.rows],
                 bounds,
-                record_ns=instants.record_ns,
-                later=later,
+                through=later.through,
                 readable=lambda r: label_scope.admits(r, label),
             )
         ),
@@ -951,7 +961,8 @@ class _Content[K]:
     # bound.
     through: int | None = None
     # Bounds read at a version asked itself, for a key whose versions read may leave out
-    # versions between that version and `through`.
+    # versions between that version and `through`: what they hold above it is the key's
+    # (`KeyBounds.above_from`).
     bounds_at: dict[K, KeyBounds] = field(default_factory=dict)
 
 
@@ -999,7 +1010,12 @@ async def _content(
             ids |= wider
             versions |= await versions_of(wider.values())
     bounds, heads, registration = await store.bounds_and_heads(
-        org, namespace, list(ids.values()), record_ns, scope=scope
+        org,
+        namespace,
+        list(ids.values()),
+        record_ns,
+        scope=scope,
+        exact=instants.version is not None,
     )
     return _Content(ids, versions, bounds, heads, registration)
 
@@ -1237,8 +1253,8 @@ async def _guarded[K](
                 # superseded.
                 asked = asked(key)
                 bound = asked.record_ns
-                if key in content.bounds_at:
-                    bounds = content.bounds_at[key]
+                if bounds is not None and key in content.bounds_at:
+                    bounds = bounds.above_from(content.bounds_at[key])
                 elif content.through is not None and content.through > bound:
                     later = _Later([r for r in rows if r.version > bound], content.through)
                 rows = [r for r in rows if r.version <= bound]
@@ -1331,7 +1347,8 @@ async def read_versions(
     read at the highest version asked, and the versions read between each version asked
     and it date when that version was superseded (`_superseded_after`). A version asked
     below the newest of a key's full list of `VERSIONS_PER_KEY` versions is read a
-    second time, at that version, with its bounds. A version the history no longer
+    second time, at that version, with the bounds leg alone at it, of which only what it
+    holds above that version is taken (`KeyBounds.above_from`). A version the history no longer
     holds, and a key those guards hide, answer as a version that never existed. A
     version of `guards` is read for the guards of its key alone: it is judged as the
     others are, over the key's versions at or below it, and its text is not read.
@@ -1367,8 +1384,9 @@ async def read_versions(
             held = versions.get(key, [])
             if len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
                 short.setdefault(version, set()).add(key)
-        # The versions between such a version and `highest` may be left out too, so its
-        # bounds are read at it, as a read by key at it reads them.
+        # The versions between such a version and `highest` may be left out too, so what
+        # its bounds hold above it is read at it, as a read by key at it reads it: the
+        # bounds leg alone, as every other column is the same at any bound.
         bounds_at: dict[VersionId, KeyBounds] = {}
         for version, keys in short.items():
             # Every version asked of these keys is named again: one this read holds
@@ -1382,12 +1400,12 @@ async def read_versions(
                     key=lambda r: r.version,
                     reverse=True,
                 )
-            at, _, _ = await store.bounds_and_heads(
-                org, namespace, sorted(keys), version, scope=scope
+            at = await store.key_bounds(
+                org, namespace, sorted(keys), version, scope=scope, exact=True
             )
             bounds_at |= {(key, version): b for key, b in at.items()}
         bounds, heads, registration = await store.bounds_and_heads(
-            org, namespace, ids, highest, scope=scope
+            org, namespace, ids, highest, scope=scope, exact=True
         )
     content = _Content(
         {target: target[0] for target in asked},

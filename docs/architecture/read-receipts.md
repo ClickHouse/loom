@@ -1393,13 +1393,20 @@ was served nothing.
   value that matches a refusal has `withheld: "refused"`. A key that ever held a `high`
   version has `withheld: "high"` on `served` and on `now`: `memory.get` with `version`
   reads it, checks the role and writes the sensitive-read audit row. The text of a key
-  its writer deleted since is returned, marked `since: "deleted"`. A memory revision's
-  `superseded_at` is the one `memory.get` with `version` gives for it: the bounds are
-  read once, at the highest version the receipts name, and a version named below it is
-  dated from the versions read between the two, so neither a version under the other
-  name that never stood over it nor one the request may not read dates it. A key whose
-  versions read may leave some out between the two has its bounds read again at the
-  version named. A failed fence read refuses the call with 503.
+  its writer deleted since is returned, marked `since: "deleted"`: a revision is
+  `deleted` since, and its item's `now` holds no version, when a read with no time field
+  serves no head of the key, which leaves deleted heads out first, so the holder of a
+  kept version they deleted holds the shared version now. A memory revision's
+  `superseded_at` is the one `memory.get` with `version` gives for it
+  ([past-time reads](../features/memory/past-time-reads.md#verdicts)): of a key under
+  two names, the first time after the version that another one takes its place, none
+  while it stands, from its own write or from a later row, and for a version that never
+  stands the time a version written after it first stands. The bounds are read once, at
+  the highest version the receipts name, and the places between a version named below it
+  and that version are replayed from the versions read between the two. A key whose
+  versions read may leave some out between the two has what its bounds hold above the
+  version named read again at that version, from the bounds statement alone. A failed
+  fence read refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A

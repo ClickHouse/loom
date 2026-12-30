@@ -130,8 +130,14 @@ NO_TABLE: frozenset[str] = frozenset(
 HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
     # The as-of reads.
     "server.memory.store.past_time:_change_range": ("server.memory.store.past_time:_changes",),
+    "server.memory.store.past_time:_two_names": (
+        "server.memory.store.past_time:_changes",
+        "server.memory.store.past_time:bounds_and_heads",
+        "server.memory.store.past_time:key_bounds",
+    ),
     "server.memory.store.past_time:scope_filled": (
         "server.memory.store.past_time:bounds_and_heads",
+        "server.memory.store.past_time:key_bounds",
         "server.memory.store.past_time:rows_today",
         "server.memory.store.past_time:version_rows",
         "server.memory.store.past_time:versions_at",
@@ -294,12 +300,18 @@ def _names_table(call: ast.Call, module: Module, index: dict[str, Module], reads
     return False
 
 
+# The statement builders whose callers read the builder's tables, as
+# `test_label_scope_reads.py` lists them (`_BUILDER`): the past-time bounds legs, which
+# their callers fill and send.
+BUILDERS = ("server.memory.store.past_time:_bounds_legs",)
+
+
 def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
     """Each function that renders a label condition for a read of a table of `TABLES`, by
     key: the read's own function (`module:function`), or a helper of it that reads no
     labelled table itself, by the read that calls it (`helper for function`); each call's
     place and whether it names a table the read reads."""
-    index = label_reads.analyse(modules)
+    index = label_reads.analyse(modules, BUILDERS)
     by_key: dict[tuple[str, str], list[Function]] = {}
     held: dict[int, Module] = {}
     for m in index.values():

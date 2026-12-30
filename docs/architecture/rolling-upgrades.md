@@ -28375,10 +28375,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `restored` entries, as for a reader of no shadow. A search at a past time ranks
       the key at the version that stands. N dates a judged retirement from its
       `invalid_at` in the `superseded_at` of the version it supersedes, under one name too
-      and in a read of that version itself, where N-1 gives its stamp. A run's revision in
-      `run.reliance` with content gives on N the `superseded_at` a read by key of its
-      version gives, where N-1 gives the next version the key holds under either name, one
-      the reader does not read included. N probes a served version with the erasure-only
+      and in a read of that version itself, where N-1 gives its stamp. In a read of one
+      exact version of a key under two names, N dates `superseded_at` by the first place
+      where the version the lines decide moves off it, and gives none while it stands,
+      from its own write or from a later row, where N-1 gives the first change above it;
+      a version that never stands is superseded when a version above it first stands. A
+      run's revision in `run.reliance` with content gives on N the `superseded_at` a read
+      by key of its version gives, where N-1 gives the next version the key holds under
+      either name, one the reader does not read included. N reads today's row of a key,
+      for a revision's `deleted`, an item's `now` and the replaced-names worklist, as the
+      head a read with no time field serves under the namespace and the shadows the
+      request reads, deleted heads left out first, where N-1 judges a revision and an
+      item by the head the head check reads, a delete included, and under the Postgres
+      memory authority reads the namespace's head alone. N probes a served version with the erasure-only
       refusal scope where a delete under the version's own name is at or above it
       (`KeyBounds.retains`), where N-1 does where the key was deleted since, so where a
       point deletion's refusal matches the version's text one build can withhold it as

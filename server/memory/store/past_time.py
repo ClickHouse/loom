@@ -74,7 +74,7 @@ that key to the statements above, which do read with `FINAL`.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -96,7 +96,7 @@ from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
-from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
+from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, Turn
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
@@ -443,6 +443,33 @@ def _next_above() -> str:
     )
 
 
+def _turns_above() -> str:
+    """For a read of one exact version (`key_bounds` with `exact`), the places above the
+    bound at which the version the key's lines decide changes, as (time, version before,
+    version after), over every version of the key in the order they count from
+    (`ended_rows`, `_ended` with `versions`): the version decided at each place is that of
+    the higher of the two names' states (`_line_states`), and the version before it is the
+    one at the place before (`arrayShiftRight`). `turns_above` holds those whose version
+    before or after is at or below the bound: each place where a version stamped at or
+    below it, the version asked among them, begins or ends to decide. Until a version
+    stamped above the bound decides, every version decided is one stamped at or below
+    it, so the first place above the bound and the first where such a version decides
+    are among them. The caller dates the version asked from them
+    (`domain.past_time.superseded_from`), and takes `next_above` as the first; the
+    statement answers 0 there."""
+    ns, shadow = _line_states()
+    decided = (
+        f"(arrayMap((ns, sh) -> toUInt64(bitAnd(greatest(ns, sh), {_ONE_STATE})), {ns},"
+        f" {shadow}) AS line_versions)"
+    )
+    return (
+        "arrayFilter(t -> t.1 > {k:UInt64} AND t.2 != t.3"
+        " AND (t.2 <= {k:UInt64} OR t.3 <= {k:UInt64}), arrayZip(arrayMap(r -> r.1,"
+        f" ended_rows), arrayShiftRight(line_versions, 1), {decided})) AS turns_above,\n"
+        "               0 AS next_above"
+    )
+
+
 # One row per key over its whole range, with no value column, read by the namespace's
 # names: a fact of the key's whole history, so a hidden version still counts as `high`;
 # another person's kept version is no version of the key and counts for nothing
@@ -517,12 +544,15 @@ _DIRECTORY_LEG_SQL = """
 # the lines decide, which reads the rows `key_delete` sorts. The other two legs answer 0
 # in the three added columns.
 _LINE_COLUMNS = "0 AS key_delete, 0 AS ns_delete, 0 AS shadow_delete, "
+
+
+_LINE_NEXT_ABOVE = f"{_next_above()} AS next_above"
 _LINE_BOUNDS_SQL = _BOUNDS_SQL.replace(
     _NEXT_ABOVE,
     f"{_ended(versions=True)} AS key_delete,\n"
     f"               maxIf(version, tombstoned_at IS NOT NULL AND {_IN_NAMESPACE}) AS ns_delete,\n"
     f"               maxIf(version, tombstoned_at IS NOT NULL AND {_IN_SHADOW}) AS shadow_delete,\n"
-    f"               {_next_above()} AS next_above",
+    f"               {_LINE_NEXT_ABOVE}",
 ).replace(
     "argMax((toStringCutToZero(content_sha256), status), version) AS newest_state",
     _of_line(
@@ -537,11 +567,22 @@ _LINE_HEADS_LEG_SQL = _HEADS_LEG_SQL.replace(
 _LINE_DIRECTORY_LEG_SQL = _DIRECTORY_LEG_SQL.replace(
     "0 AS last_delete, ", "0 AS last_delete, " + _LINE_COLUMNS
 )
+# The legs for a read of one exact version by a request that reads the shadow, whose
+# bounds leg reads the places above the bound where the version the lines decide changes
+# (`_turns_above`); the other two legs answer none.
+_TURN_COLUMNS = "CAST([], 'Array(Tuple(UInt64, UInt64, UInt64))') AS turns_above, "
+_TURNS_BOUNDS_SQL = _LINE_BOUNDS_SQL.replace(_LINE_NEXT_ABOVE, _turns_above())
+_TURNS_HEADS_LEG_SQL = _LINE_HEADS_LEG_SQL.replace(_LINE_COLUMNS, _LINE_COLUMNS + _TURN_COLUMNS)
+_TURNS_DIRECTORY_LEG_SQL = _LINE_DIRECTORY_LEG_SQL.replace(
+    _LINE_COLUMNS, _LINE_COLUMNS + _TURN_COLUMNS
+)
 
 
-def _bounds_legs(two: bool) -> tuple[str, str, str]:
+def _bounds_legs(two: bool, exact: bool) -> tuple[str, str, str]:
     """The bounds, heads and directory legs, for a request that reads the shadow (`two`)
-    or the namespace alone."""
+    or the namespace alone, of a read of one exact version (`exact`) or at a time."""
+    if two and exact:
+        return _TURNS_BOUNDS_SQL, _TURNS_HEADS_LEG_SQL, _TURNS_DIRECTORY_LEG_SQL
     if two:
         return _LINE_BOUNDS_SQL, _LINE_HEADS_LEG_SQL, _LINE_DIRECTORY_LEG_SQL
     return _BOUNDS_SQL, _HEADS_LEG_SQL, _DIRECTORY_LEG_SQL
@@ -591,6 +632,16 @@ class KeyBounds:
     # Each name's newest delete, for a read of two names; empty for a read of one, whose
     # newest delete is `last_delete`.
     name_deletes: tuple[tuple[str, int | None], ...] = ()
+    # For a read of one exact version of two names, the places above the record bound
+    # where the version the key's lines decide changes, of those whose version before or
+    # after is at or below it (`_turns_above`), in order; `next_above` is the first. None
+    # for any other read.
+    turns_above: tuple[Turn, ...] | None = None
+
+    def above_from(self, other: KeyBounds) -> KeyBounds:
+        """These bounds, with what `other`, the same key's bounds read at another record
+        bound, holds above that bound: the columns that depend on it."""
+        return replace(self, next_above=other.next_above, turns_above=other.turns_above)
 
     def retains(self, namespace: str, version: int) -> bool:
         """Whether a delete under `namespace`, the name a version of the key is stored
@@ -768,6 +819,7 @@ _TODAY_SQL = (
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
         WHERE tombstoned_at IS NULL AND /*label*/
         """
+    + _HEAD_BY_KEY
 )
 
 
@@ -818,14 +870,18 @@ async def rows_today(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, MemoryRow]:
-    """Today's row of each of `ids` inside `scope`, whole and with its text; a key that
-    is deleted or holds no row is absent. Under the Postgres authority the rows are the
-    authority's heads."""
+    """Today's row of each of `ids` inside `scope`, whole and with its text: of the key's
+    heads in the namespace and the shadows the request reads, the one a read with no time
+    field serves, deleted heads and those the request may not read left out first
+    (`reads.get_by_key`); a key that holds no such head is absent. Under the Postgres
+    authority the rows are the authority's heads."""
     if not ids:
         return {}
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
-        found = await pg_memory.heads_by_keys([(org, namespace, *i) for i in ids])
+        found = await pg_memory.served_key_heads(
+            org, ids, label=label, scope=scope, include_tombstoned=False
+        )
         rows = [_hydrate(raw) for raw in found.values()]
         return {
             (r.agent, r.user_id, r.session_id, r.memory_key): r
@@ -838,17 +894,23 @@ async def rows_today(
     return {_key_id(r): _hydrate(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
-def _key_bounds(r: Any, namespace: str, two: bool) -> KeyBounds:
+def _key_bounds(r: Any, namespace: str, two: bool, exact: bool) -> KeyBounds:
     """The bounds of one row of the bounds leg, for a request that reads the namespace's
-    shadow (`two`, `_LINE_BOUNDS_SQL`) or the namespace alone."""
+    shadow (`two`, `_LINE_BOUNDS_SQL`) or the namespace alone, for a read of one exact
+    version (`exact`, `_TURNS_BOUNDS_SQL` of two names) or at a time."""
     sha, status = r["newest_state"]
     # maxIf, minIf and arrayMax answer 0 when no row matched
     last_delete = int(r["last_delete"]) or None
+    turns = (
+        tuple((int(t[0]), int(t[1]), int(t[2])) for t in r["turns_above"])
+        if two and exact
+        else None
+    )
     return KeyBounds(
         newest=int(r["newest"]),
         last_delete=last_delete,
         key_delete=(int(r["key_delete"]) or None) if two else last_delete,
-        next_above=int(r["next_above"]) or None,
+        next_above=turns[0][0] if turns else int(r["next_above"]) or None,
         anonymized_through=int(r["anonymized_through"]) or None,
         high=bool(r["high"]),
         first_write=r["first_write"],
@@ -863,6 +925,7 @@ def _key_bounds(r: Any, namespace: str, two: bool) -> KeyBounds:
             if two
             else ()
         ),
+        turns_above=turns,
     )
 
 
@@ -875,19 +938,28 @@ def _head(r: Any) -> Head:
     )
 
 
-async def _bounds(
-    ch: _CHClient,
+async def key_bounds(
     org: str,
     namespace: str,
     ids: Sequence[KeyId],
     record_ns: int,
+    *,
     scope: ReadFilters,
+    exact: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[KeyId, KeyBounds]:
+    """`KeyBounds` of each of `ids` the history holds a version of, at `record_ns`, for a
+    read of one exact version (`exact`) or at a time: the bounds leg of
+    `bounds_and_heads` alone, one statement under the Postgres authority too."""
+    if not ids:
+        return {}
+    ch = ch or _default_client()
     params = {**_base(org, ids), "k": int(record_ns), "anonymized": ANONYMIZED_REASON}
     two = _two_names(await label_scope.scope(org, [namespace]), namespace, params)
-    sql = await scope_filled(_bounds_legs(two)[0], scope, params, org=org, namespace=namespace)
+    leg = _bounds_legs(two, exact)[0]
+    sql = await scope_filled(leg, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch, sql, params, "ids")
-    return {_key_id(r): _key_bounds(r, namespace, two) for r in rows}
+    return {_key_id(r): _key_bounds(r, namespace, two, exact) for r in rows}
 
 
 async def _authority_heads(
@@ -919,20 +991,22 @@ async def bounds_and_heads(
     record_ns: int,
     *,
     scope: ReadFilters,
+    exact: bool = False,
     ch: _CHClient | None = None,
 ) -> tuple[dict[KeyId, KeyBounds], dict[KeyId, Head], Registration | None]:
-    """`KeyBounds` of each key the history holds a version of, the head of each key, a
-    deleted one too, and the namespace's directory row; a key with no head row has no
-    head, and a namespace that was never registered no row. One statement reads the
-    three, each leg by its own key; with no key asked it is the directory leg alone.
-    Under the Postgres authority the heads are the authority's, read apart, and the
-    directory is not read: no memory window applies there."""
+    """`KeyBounds` of each key the history holds a version of, for a read of one exact
+    version (`exact`) or at a time (`key_bounds`), the head of each key, a deleted one
+    too, and the namespace's directory row; a key with no head row has no head, and a
+    namespace that was never registered no row. One statement reads the three, each leg
+    by its own key; with no key asked it is the directory leg alone. Under the Postgres
+    authority the heads are the authority's, read apart, and the directory is not read:
+    no memory window applies there."""
     ch = ch or _default_client()
     if pg.enabled():
         if not ids:
             return {}, {}, None
         return (
-            await _bounds(ch, org, namespace, ids, record_ns, scope),
+            await key_bounds(org, namespace, ids, record_ns, scope=scope, exact=exact, ch=ch),
             await _authority_heads(org, namespace, ids, scope),
             None,
         )
@@ -947,7 +1021,7 @@ async def bounds_and_heads(
             "anonymized": ANONYMIZED_REASON,
         }
         two = _two_names(await label_scope.scope(org, [namespace]), namespace, params)
-        bounds_leg, heads_leg, directory_leg = _bounds_legs(two)
+        bounds_leg, heads_leg, directory_leg = _bounds_legs(two, exact)
         sql = await scope_filled(
             bounds_leg + heads_leg + "UNION ALL" + directory_leg,
             scope,
@@ -966,7 +1040,7 @@ async def bounds_and_heads(
         elif leg:
             heads[_key_id(r)] = _head(r)
         else:
-            bounds[_key_id(r)] = _key_bounds(r, namespace, two)
+            bounds[_key_id(r)] = _key_bounds(r, namespace, two, exact)
     return bounds, heads, registration
 
 

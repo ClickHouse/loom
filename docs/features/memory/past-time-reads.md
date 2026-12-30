@@ -99,6 +99,16 @@ A `value` answer also carries:
 | `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.            |
 | `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                          |
 
+A read with `version` of a key that lies in the namespace and in its derived shadow
+([reading a shadow](../../architecture/labels.md#reading-a-shadow)) dates
+`superseded_at` by the version the two rows decide, as a read with no time field would
+have served it at each time: the first time after the version that another one takes
+its place, and null while it stands, whether from its own write or from a later row,
+such as the delete of the other name's version that leaves it standing. A version that
+never stands, one stored unserved below the other name's version, is superseded when a
+version written after it first stands, null until one does, and its `since` is
+`changed`.
+
 With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time keeps
 `verdict`, `since`, `withheld` and `coverage` beside the fields named, so a text that is
 withheld, or whose key was deleted since, still says so.

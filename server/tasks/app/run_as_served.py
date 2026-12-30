@@ -132,9 +132,10 @@ def _expired(at: datetime | None, now: datetime) -> bool:
     return at is not None and as_aware_utc(at) <= now
 
 
-def _live(head: Any, now: datetime) -> bool:
-    """Whether today's read serves `head`: a row that is neither deleted nor expired."""
-    return head is not None and head.tombstoned_at is None and not _expired(head.expires_at, now)
+def _live(row: Any, now: datetime) -> bool:
+    """Whether today's read serves `row`, the head a read with no time field takes
+    (`past_time.rows_today`): one there, not past its expiry."""
+    return row is not None and not _expired(row.expires_at, now)
 
 
 def _held(ladder: dict[str, list[tuple[KeyId, int, str]]], key: str) -> list[Held]:
@@ -194,9 +195,11 @@ def _served_version(
     answer: KeyAnswer, *, since: str | None, anonymized_at: datetime | None
 ) -> RunRelianceServed:
     """The version `answer` holds, as a read by key of that version returns it, with the
-    time the version was superseded that read gives (`KeyAnswer.superseded_at`: the
-    first time the version the key's lines decide changed, so a version of the other
-    name that never stood over it, or that the request may not read, dates nothing)."""
+    time the version was superseded that read gives (`KeyAnswer.superseded_at`). Of a
+    key under two names it is the first place after the version where the version the
+    lines decide moves off it, and none while it stands, from its own write or from a
+    later row; a version that never stands, whose `since` is `changed`, is superseded
+    when a version above it first stands (`domain.past_time.superseded_from`)."""
     row = answer.row
     assert row is not None
     redacted = answer.verdict == "redacted"
@@ -235,15 +238,16 @@ def _served_shared(found: SharedServed) -> RunRelianceServed:
     )
 
 
-def _since(answer: KeyAnswer, head: Any, bounds: Any, now: datetime) -> str:
+def _since(answer: KeyAnswer, today: Any, bounds: Any, now: datetime) -> str:
     """The served version against today: `deleted` when today's read serves no head of
-    the key, `current` when the version a read with no time field serves has its content
-    and status (`KeyBounds.newest_sha256`: of two names, the newest version of the line
-    that stands), `changed` otherwise. A key deleted and written again since is judged by
-    what it holds today."""
+    the key (`today`, the head a read with no time field takes, deleted heads left out
+    first, or None), `current` when the version a read with no time field serves has its
+    content and status (`KeyBounds.newest_sha256`: of two names, the newest version of
+    the line that stands), `changed` otherwise. A key deleted and written again since is
+    judged by what it holds today."""
     row = answer.row
     assert row is not None
-    if not _live(head, now):
+    if not _live(today, now):
         return "deleted"
     same = (
         bounds is not None
@@ -257,11 +261,13 @@ def _item_revisions(
     item: Reliance,
     matches: list[Resolved],
     read: VersionsRead,
+    today: Mapping[KeyId, Any],
     shared: SharedVersions,
     content: Content,
     now: datetime,
 ) -> str | None:
-    """Fill the item's revisions in `content`; the `since` of its newest served one."""
+    """Fill the item's revisions in `content`, each judged against today's row of its
+    identity (`today`); the `since` of its newest served one."""
     out: list[RunRelianceRevision] = []
     newest_since: str | None = None
     for revision, match in zip(item.revisions, matches, strict=True):
@@ -281,7 +287,7 @@ def _item_revisions(
             continue
         key_id = target[0]
         bounds = read.bounds.get(key_id)
-        since = _since(answer, read.heads.get(key_id), bounds, now)
+        since = _since(answer, today.get(key_id), bounds, now)
         newest_since = newest_since or since
         content.nearest = content.nearest or match.match == "nearest_version"
         served = _served_version(
@@ -293,37 +299,35 @@ def _item_revisions(
 
 
 def _item_now(
-    holder: KeyId | None, read: VersionsRead, now: datetime
+    holder: KeyId | None, read: VersionsRead, today: Mapping[KeyId, Any], now: datetime
 ) -> tuple[RunRelianceNow, bool]:
-    """What today's read serves under `holder`, and whether the key is labelled high."""
+    """What today's read serves under `holder`, its row of `today`, and whether the key
+    is labelled high."""
     answers = [a for (k, _), a in read.answers.items() if k == holder]
-    head = None if holder is None else read.heads.get(holder)
+    row = None if holder is None else today.get(holder)
     hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
-    if head is None or hidden or not _live(head, now):
+    if row is None or hidden or not _live(row, now):
         return RunRelianceNow(), False
     high = any(a.high for a in answers)
-    today = RunRelianceNow(
+    shown = RunRelianceNow(
         found=True,
-        version=str(head.version),
-        recorded_at=bound_time(head.version),
+        version=str(row.version),
+        recorded_at=bound_time(row.version),
         withheld="high" if high else "",
     )
-    return today, high
+    return shown, high
 
 
-async def _todays_values(
-    org: str, namespace: str, changed: Sequence[KeyId], content: Content
-) -> None:
-    """Today's text of the items that changed, each read under the identity its head
-    was judged under: one statement, whatever the identities."""
-    from server.memory.app import past_time
-
-    for key_id, row in (await past_time.rows_today(org, namespace, changed)).items():
+def _todays_values(changed: Sequence[KeyId], today: Mapping[KeyId, Any], content: Content) -> None:
+    """Today's text of the items that changed, from the row of `today` each item's `now`
+    names."""
+    for key_id in changed:
+        row = today[key_id]
         item_id = (MEMORY, key_id[3])
         was = content.now[item_id]
         if row.sensitivity == "high":
             content.now[item_id] = was.model_copy(update={"withheld": "high"})
-        elif str(row.version) == was.version:
+        else:
             content.now[item_id] = was.model_copy(update={"value": row.value})
 
 
@@ -370,23 +374,27 @@ async def _memory(
         org, namespace, asked, started_s=started_s, admitted=True, guards=guards
     )
     content.retention_days = read.window.days if read.window else None
+    # Today's row of every identity a revision or an item is judged under, with its text:
+    # one statement, whatever the identities.
+    judged = list(dict.fromkeys([*(key_id for key_id, _ in asked), *identity.values()]))
+    today = await past_time.rows_today(org, namespace, judged)
     now = utc_now()
     # The items whose text changed since, each under the identity its head is read under.
     changed: list[KeyId] = []
     for item in items:
         matches = resolved[item.key]
-        newest_since = _item_revisions(item, matches, read, shared, content, now)
+        newest_since = _item_revisions(item, matches, read, today, shared, content, now)
         # An item served from the shared copy alone stands beside the copy of today,
         # whoever else holds a row of the key.
         if any(m.shared for m in matches) and not any(m.held for m in matches):
             content.now[(MEMORY, item.key)] = _shared_now(item.key, shared)
             continue
         holder = identity.get(item.key)
-        today, high = _item_now(holder, read, now)
-        content.now[(MEMORY, item.key)] = today
-        if holder is not None and today.found and newest_since == "changed" and not high:
+        shown, high = _item_now(holder, read, today, now)
+        content.now[(MEMORY, item.key)] = shown
+        if holder is not None and shown.found and newest_since == "changed" and not high:
             changed.append(holder)
-    await _todays_values(org, namespace, changed, content)
+    _todays_values(changed, today, content)
 
 
 # ---------------------------------------------------------------------- documents

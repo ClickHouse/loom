@@ -1282,13 +1282,17 @@ The other labelled tables follow the same placement:
   (`past_time._ended`): only such a delete makes an earlier version read as `deleted`
   since, a later one `restored`, and a key leave a search's set at an earlier time, the
   search reading a key's every life as a read by key does. A version below a delete under
-  its own name is probed for refusals as retained history. A
-  reader who does not read the moved version's set, a reader of another set of the shadow
-  or of none, reads that tombstone as the key's delete, as a read with no time field finds
-  no version it may read: a version the request may not read decides which line stands
-  only where the other name's newest version is one it may not read either, and then hides
-  the key. Each name's versions are read up to the page bound of a key apart, so a page of
-  one name leaves the other's read. Every other hidden version stays among the key's
+  its own name is probed for refusals as retained history. A read of one exact version
+  dates its `superseded_at` by the first place after it where the version the lines decide
+  moves off it (`domain.past_time.superseded_from`), none while it stands, from its own
+  write or from a later row such as the other name's delete, and for a version that never
+  stands the first place a version above it stands. A reader who does not read the moved
+  version's set, a reader of another set of the shadow or of none, reads that tombstone
+  as the key's delete, as a read with no time field finds no version it may read: a
+  version the request may not read decides which line stands only where the other name's
+  newest version is one it may not read either, and then hides the key. Each name's
+  versions are read up to the page bound of a key apart, so a page of one name leaves the
+  other's read. Every other hidden version stays among the key's
   versions, hides the key where it decides and labels it `high` when it is. A request that
   reads a set of the shadow sends the term whatever the shadow holds, with an empty list
   when it holds no kept set the request does not read, so whether the shadow holds another

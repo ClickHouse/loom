@@ -746,7 +746,7 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
     # the versions held of the keys a run was served, the versions at or below the
-    # ones it names with the text of those alone, today's rows of those that changed,
+    # ones it names with the text of those alone, today's row of each identity judged,
     # and the passages of its documents
     await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await past_time.versions_naming(
@@ -759,6 +759,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # whether the namespace holds a document the retired-version purge reaches
     await documents_then.holds_imported(ORG, NS, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # for a read of one exact version, with where the version the lines decide changes,
+    # and the bounds leg alone, as a run's version below a full list is read again at it
+    await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, exact=True, ch=ch)
+    await past_time.key_bounds(ORG, NS, ids, record_ns, scope=scope, exact=True, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
     # the erasure ledger alone, and with the sizes leg of the probes' refusal scopes
