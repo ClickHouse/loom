@@ -258,16 +258,16 @@ class _Read(NamedTuple):
 
 
 async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = False) -> _Read:
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     shadow = naming.shadow_of(namespace)
     counted = 0
     if pg.enabled():
         heads: list[dict[str, Any]] = []
-        names = label_scope.read_names(label)
+        names = label_scope.read_names(label, table="loom.memory")
         for name in names:
             after = None
             while page := await pg_memory.live_heads_in(org, name, after=after):
-                heads += [h for h in page if label_scope.admits(h, label)]
+                heads += [h for h in page if label_scope.admits(h, label, table="loom.memory")]
                 if kept and name == shadow:
                     counted += sum(1 for h in page if _kept(h))
                 after = identity_key(page[-1])
@@ -280,7 +280,7 @@ async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = Fal
             counted = await store.kept_row_count(org, shadow, ch=ch)
         # `ns` names the namespace of the usage totals joined to the rows.
         params: dict[str, Any] = {"org": org, "ns": namespace}
-        where = label_scope.namespaces_sql(label, params, alias="memory")
+        where = label_scope.namespaces_sql(label, params, alias="memory", table="loom.memory")
         rows = list(
             await ch.query_all(
                 f"""
