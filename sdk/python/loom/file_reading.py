@@ -145,9 +145,9 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
 
 
 def _windows(
-    path: str, root: Node | None, lines: list[str], matches: list[set[str]]
+    path: str, root: Node | None, lines: list[str], matches: list[set[str]], *, whole: bool
 ) -> Iterator[_Window]:
-    if len(lines) <= 36:
+    if whole:
         terms = {term for part in matches for term in part}
         yield _Window(
             path,
@@ -215,14 +215,8 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
 
 
 def _plan(
-    windows: list[_Window], lines: dict[str, list[str]], matches: dict[str, list[set[str]]]
+    roots: dict[str, Node | None], lines: dict[str, list[str]], matches: dict[str, list[set[str]]]
 ) -> tuple[ReadingRange, ...]:
-    freqs = Counter(w for part in windows for w in part.weights)
-    values = {
-        w: math.log1p(len(windows) / n)
-        * (2.0 if w.startswith("call:") else 1.5 if w.startswith("@") else 1.0)
-        for w, n in freqs.items()
-    }
     sizes = {
         p: [len(s.encode()) + len(str(i + 1)) + 2 for i, s in enumerate(src)]
         for p, src in lines.items()
@@ -230,6 +224,19 @@ def _plan(
     chosen: dict[str, set[int]] = {p: set() for p in lines}
     space = _BYTES - sum(len(p.encode()) + 1 for p in lines)
     count = _LINES
+    # A short file may spend its entire share on a description before the body.
+    windows: list[_Window] = []
+    for p, src in lines.items():
+        whole = len(src) <= min(36, count // len(lines)) and sum(sizes[p]) + 4 <= space // len(
+            lines
+        )
+        windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
+    freqs = Counter(w for part in windows for w in part.weights)
+    values = {
+        w: math.log1p(len(windows) / n)
+        * (2.0 if w.startswith("call:") else 1.5 if w.startswith("@") else 1.0)
+        for w, n in freqs.items()
+    }
     seen: dict[str, set[str]] = defaultdict(set)
     # Reserve a turn for each file before spending the balance on new terms.
     for turn, path in enumerate([*lines, None, None, None, None]):
@@ -299,5 +306,4 @@ def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRa
     matches = {p: [_words(line) & terms for line in lines] for p, lines in rows.items()}
     if len(trees) > 1:
         _related(trees, matches)
-    windows = [w for p, lines in rows.items() for w in _windows(p, trees[p], lines, matches[p])]
-    return _plan(windows, rows, matches)
+    return _plan(trees, rows, matches)

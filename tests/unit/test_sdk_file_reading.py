@@ -56,6 +56,35 @@ def test_a_long_docstring_cannot_separate_the_signature_from_a_short_body() -> N
     assert len(hits["cancel.py"]) < 20
 
 
+@pytest.mark.parametrize(
+    "description",
+    [
+        "    A reservation with changes. " * 180 + "\n",
+        "    A reservation may be canceled when the customer changes their mind.\n" * 24,
+    ],
+)
+def test_a_short_file_can_still_exceed_its_share_of_the_bytes(description: str) -> None:
+    text = (
+        'def cancel_reservation(booking):\n    """Cancel a pending reservation.\n'
+        + description
+        + '    """\n    if booking.pending:\n        release(booking)\n    return booking\n'
+    )
+    sources = {
+        "orders.py": text,
+        "billing.py": "def release(booking):\n    return booking.unlock()\n",
+        "client.py": "def cancel(booking):\n    return cancel_reservation(booking)\n",
+    }
+    plan = _selected(sources, "How does cancel_reservation release a pending booking?")
+    last = text.count("\n")
+    assert {1, last - 2, last - 1, last} <= plan["orders.py"]
+    assert list(plan) == list(sources)
+
+
+def test_empty_space_cannot_stand_in_for_an_oversized_line() -> None:
+    source = '\ndata = "' + "a" * 4900 + '"\n'
+    assert not reading_ranges("Where is saveInvoice called?", {"store.py": source})
+
+
 @pytest.mark.parametrize("prefix", ["f", "fr", "RF"])
 def test_an_interpolation_can_execute_a_call(prefix: str) -> None:
     source = (
