@@ -15,14 +15,16 @@ heavy keys there are (docs/architecture/failure-and-recovery.md#tenant-reserve).
 
 The key is the org of the running request's tenant slot (`current_key`), "-" for a request
 that holds none and outside a request, where a route or a task that works for one org may
-take that org's key (`set_key`), as the evidence pack route and the read of an org's
-namespace classification do. A code index status counts under the org of its namespace,
-whichever call started it, and the auth check of a token exchange under the org of its
-trust. A unit taken before its request's key is known counts in the pool's total alone until
-the request claims it (`claim`), which the rule may refuse. Only a server process that
-serves traffic keeps the reserve: at 0, the default, in the workers child or a command, and
-in a process with LOOM_SERVES_TRAFFIC false, a pool admits as a plain counter or semaphore
-does, room only and first come first served.
+take that org's key (`set_key`), as a shared read of one org's data does, such as the
+evidence pack route, the read of an org's namespace classification, a `memory.clean_up`
+group, the `names_replaced` list, the mentor's agent read, the history policy's row count,
+the review brief's conventions call, the scan ceiling count and the coverage sources read. A
+code index status counts under the org of its namespace, whichever call started it, and the
+auth check of a token exchange under the org of its trust. A unit taken before its request's
+key is known counts in the pool's total alone until the request claims it (`claim`), which
+the rule may refuse. Only a server process that serves traffic keeps the reserve: at 0, the
+default, in the workers child or a command, and in a process with LOOM_SERVES_TRAFFIC false,
+a pool admits as a plain counter or semaphore does, room only and first come first served.
 """
 
 from __future__ import annotations

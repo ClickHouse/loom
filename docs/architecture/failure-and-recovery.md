@@ -1179,11 +1179,14 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
 document bucket and the auth check slots the org of its tenant slot, and `-` for a request
-that holds none and outside a request, where the evidence pack and the read of one org's
-namespace classifications count against their org. A code index status counts against the
-org of its namespace, whichever call started it; a `curator.status` call against the org of
-its tenant slot; and the auth check of a token exchange against the org of its trust, once
-its bot or workload is proved.
+that holds none and outside a request, where a shared read of one org's data counts
+against that org, such as the evidence pack, the read of one org's namespace
+classifications, a `memory.clean_up` group, the `names_replaced` list, the mentor's agent
+read, the history policy's row count, the review brief's conventions call, the scan ceiling
+count and the coverage sources read. A code index status counts against the org of its
+namespace, whichever call started it; a `curator.status` call against the org of its tenant
+slot; and the auth check of a token exchange against the org of its trust, once its bot or
+workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
