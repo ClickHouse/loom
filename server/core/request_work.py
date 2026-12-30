@@ -233,6 +233,8 @@ class RequestWork:
     # How many times a leg marked this bag, or for an HTTP request's owner bag any call
     # of the request (`mark_mirrored`).
     mirror_marks: int = 0
+    # The answer leaves out what its statements cost (`withhold_store_parts`).
+    store_parts_withheld: bool = False
     # The marks as they were when the call's first lookup by a row's org-wide id began
     # (`note_lookup_by_id`): this bag's mark and count, then its HTTP request's.
     # `drop_row_namespace` returns to them; None when the call ran no such lookup.
@@ -747,10 +749,12 @@ def drop_row_namespace() -> None:
     what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
     too unless another call of the request marked it since. A call that ran no lookup by
     id (an in-process caller that names the namespace, a check after the fetch) keeps its
-    marks."""
+    marks. What the lookup cost would tell an id some namespace holds from one none does,
+    so the answer leaves it out (`withhold_store_parts`)."""
     bag = _current.get()
     if bag is None:
         return
+    withhold_store_parts()
     bag.row_namespace = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
@@ -763,6 +767,27 @@ def drop_row_namespace() -> None:
         owner.mirror_marked = owner_marked
 
 
+# Set inside `mirror_marks_unnoted`, for the task and those it starts: a mark made there
+# marks neither the call nor its HTTP request.
+_marks_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mirror_marks_unnoted", default=False
+)
+
+
+@contextmanager
+def mirror_marks_unnoted() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, a mark of a read of a mirror
+    (`mark_mirrored`) marks neither the call nor its HTTP request, and a mark another task
+    of the call makes meanwhile stands. For a step that decides which of the rows it reads
+    an answer serves, whose checks may read a mirror for a row the answer leaves out: the
+    answer marks what the rows it serves need (`audit_label.answered`)."""
+    token = _marks_unnoted.set(True)
+    try:
+        yield
+    finally:
+        _marks_unnoted.reset(token)
+
+
 def row_namespace() -> tuple[str, str] | None:
     """The pair `note_row_namespace` kept for this request; None when no handler check
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
@@ -770,11 +795,37 @@ def row_namespace() -> tuple[str, str] | None:
     return bag.row_namespace if bag is not None else None
 
 
+# Inside `platform_access_held`: the set the platform grants' admissions made there go to,
+# for the task and those it starts, in place of the call's.
+_platform_held: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
+    "platform_access_held", default=None
+)
+
+
+@contextmanager
+def platform_access_held() -> Iterator[set[tuple[str, str]]]:
+    """Keep the platform grants' admissions made inside (`note_platform_access`) in the set
+    it yields rather than for the call, in this task and the tasks it starts: for a check
+    whose admissions are noted where its answer is used, as a label scope notes those of
+    its build each time a read takes it (`namespace_labels._note_taken`)."""
+    held: set[tuple[str, str]] = set()
+    token = _platform_held.set(held)
+    try:
+        yield held
+    finally:
+        _platform_held.reset(token)
+
+
 def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
     (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
     row per pair, however many checks admitted it. Kept also while diagnostics hide the
-    bag; nothing outside a request."""
+    bag; inside `platform_access_held`, kept in that block's set instead; nothing outside a
+    request."""
+    held = _platform_held.get()
+    if held is not None:
+        held.add((org, namespace))
+        return
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
@@ -1175,10 +1226,13 @@ def bound() -> bool:
 
 
 def mark_mirrored() -> bool:
-    """Mark a leg; False means no outer request bag exists and it must serve no mirror."""
+    """Mark a leg; False means no outer request bag exists and it must serve no mirror.
+    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked."""
     bag = _current.get()
     if bag is None:
         return False
+    if _marks_unnoted.get():
+        return True
     bag.mirror_marked = True
     bag.mirror_marks += 1
     owner = _http_owner.get()
@@ -1186,6 +1240,24 @@ def mark_mirrored() -> bool:
         owner.mirror_marked = True
         owner.mirror_marks += 1
     return True
+
+
+def withhold_store_parts() -> None:
+    """Leave the statements counted and the bytes read out of the answer's
+    `Server-Timing`: the request asked for rows that may be a per-item copy or decision
+    its caller is not admitted to. The bytes read tell a row a skip index finds and the
+    check then refuses from no row, however the check itself is counted, so every answer
+    of such a request leaves them out, whether or not anything was refused."""
+    for bag in (_current.get(), _http_owner.get()):
+        if bag is not None:
+            bag.store_parts_withheld = True
+
+
+def store_parts_withheld() -> bool:
+    """Whether the bound bag or its HTTP request's holds its store parts back."""
+    return any(
+        b is not None and b.store_parts_withheld for b in (_current.get(), _http_owner.get())
+    )
 
 
 def mirror_marked() -> bool:

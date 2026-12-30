@@ -62,6 +62,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunks",
             "loom.code_hnsw",
             "loom.code_hnsw_staging",
+            "loom.content_org_lists",
             "loom.content_term_stats",
             "loom.conversation_embeddings",
             "loom.conversations_hnsw",
@@ -606,6 +607,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.answer_keys",
             "loom.content_key_retirements",
             "loom.content_key_wraps",
+            "loom.content_hold_keys",
+            "loom.content_hold_source_keys",
             "loom.content_keys",
             "loom.content_source_keys",
             "loom.content_speaker_keys",
@@ -656,6 +659,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.content_shards",
         }
     ),
+    "the permission feeds of the source's mirrored sources: a source registered again on the "
+    "target lists its permissions before its mirror serves": frozenset({"loom.permission_feeds"}),
 }
 
 

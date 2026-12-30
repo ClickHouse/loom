@@ -175,8 +175,10 @@ async def test_an_attendee_s_agent_finds_the_meeting_s_decision_and_a_non_attend
     assert (record["origin_item"], record["user_id"]) == (uri, "-"), record
 
     # The attendee's agent finds the decision, says who said it and when, and who owns it.
-    async def found() -> dict[str, Any] | None:
+    async def found(*, explain: bool = False) -> dict[str, Any] | None:
         asked = {"namespace": ENG, "query": QUERY, "sections": ["memory"]}
+        if explain:
+            asked["explain"] = True
         answer = await w.tool("x", "loom_search", asked, toolset=CONTEXT)
         hits = _results(answer, "memory")
         return next((h for h in hits if h["memory_key"] == key and h.get("quote")), None)
@@ -187,9 +189,17 @@ async def test_an_attendee_s_agent_finds_the_meeting_s_decision_and_a_non_attend
     assert (hit.get("namespace", ENG), hit["access"]) == (ENG, "per_item"), hit
     assert (hit["owner"], hit["owner_basis"]) == ("Ana Ruiz", "stated"), hit
     quote = hit["quote"]
-    said = (quote["speaker"], quote["offset_start_ms"], quote["offset_text"])
-    assert said == ("Ben", 754000, "12:34 into the recording"), quote
+    # MCP leaves out the milliseconds of a place its words name.
+    said = (quote["speaker"], quote["offset_text"])
+    assert said == ("Ben", "12:34 into the recording"), quote
     assert mirror not in json.dumps(hit)
+    assert "offset_start_ms" not in quote
+    # The detailed answer also carries the timestamp for seeking in the recording.
+    details = await found(explain=True)
+    assert details is not None
+    assert details["quote"]["offset_start_ms"] == 754_000, details
+    assert details["quote"]["offset_text"] == quote["offset_text"]
+    assert mirror not in json.dumps(details)
     # Replaying the quote's `next` as given reads the transcript whole.
     replay = quote["next"]
     assert replay == {"tool": "loom_fetch", "arguments": fetch}, replay

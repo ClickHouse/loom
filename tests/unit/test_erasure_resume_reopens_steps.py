@@ -88,6 +88,7 @@ def test_every_census_table_names_an_owner_step_in_each_scope_it_is_counted_in()
 async def test_the_namespace_saga_runs_exactly_the_owner_steps_plus_the_documented_step_only_ones(
     monkeypatch,
 ) -> None:
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
     calls = _record_steps(monkeypatch)
     await h._saga_namespace("o", ["ns-1"], completed=set(), row={}, external=False)
     ran = set(calls) - {"verify.residue"}

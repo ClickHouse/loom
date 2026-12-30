@@ -417,6 +417,41 @@ async def test_an_overflowing_append_of_text_postgres_cannot_store_archives_noth
     assert entered == 0 and archived == [] and store.rows[KEY] == block
 
 
+@pytest.mark.parametrize("option", ["error", "compact"])
+async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_for_its_size(
+    store: Store, option: str
+) -> None:
+    """Fails when an addition to a missing block that holds a NUL character and is longer
+    than the default `char_limit` answers what the store answers one that fits, or a size
+    refusal that names `on_overflow="compact"`: a missing block has nothing to archive,
+    whatever the option. Fails too when one of exactly the default limit is refused for
+    its size, or when either writes a row or takes a lease (`store`)."""
+    limit = wm.DEFAULT_CHAR_LIMIT
+    at_limit = "\x00" + "y" * (limit - 1)
+
+    with pytest.raises(ValidationError) as fits:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition=at_limit, on_overflow=option), label=_label()
+        )
+    with pytest.raises(ValidationError) as stores:
+        pg_working_memory.refuse_unstorable_content(at_limit)
+    assert fits.value.message == stores.value.message
+
+    with pytest.raises(HTTPException) as over:
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition=at_limit + "y", on_overflow=option),
+            label=_label(),
+        )
+    assert over.value.status_code == 422
+    assert over.value.detail == {
+        "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+        "message": f"working-memory content length {limit + 1} exceeds char_limit {limit}",
+        "value_length": limit + 1,
+        "char_limit": limit,
+    }
+    assert store.rows == {}
+
+
 async def test_get_and_render_read_postgres(store: Store) -> None:
     await wm.handle_working_memory_set(
         _input(WorkingMemorySetInput, content="hello"), label=_label()

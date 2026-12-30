@@ -50,6 +50,7 @@ from server.memory.domain.labels import LabelSet
 from server.memory.store import WriterRecord, decision_sources
 from server.memory.store.records import RecordHistory
 from server.observability import degradations
+from server.observability.audit import audit_row
 
 DOC = (
     "# Spilling\n\n"
@@ -1488,6 +1489,28 @@ async def test_a_per_item_document_mines_into_the_mirror_under_its_list_origin(m
     c = _candidate()
     assert key == item_key(c["category"], c["scenario"], _ITEM_COPY)
     assert item == _ITEM_COPY
+
+
+@pytest.mark.asyncio
+async def test_a_per_item_decisions_audit_row_keeps_no_citation_of_its_item(monkeypatch) -> None:
+    """Fails when the audit row of a decision mined from a per-item document is stored
+    with its citation, which names the item by its address in the mirror: an address can
+    end in an upstream title's words, a person's name among them, and `loom.audit_log`
+    outlives the item and every erasure. The miner's row is stored as the transport's
+    (`audit_label.stored_subject`), which keeps no document citation at all."""
+    world = _per_item_copy(monkeypatch)
+    report = await de.extract_document("o", _MIRROR, _ITEM_COPY, dry_run=False)
+    assert report.error == "", report.error
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    stored = audit_row("decision.record", "o", _MIRROR, "process:cli:decisions", subject)
+    assert "source_resource_id" not in json.loads(stored["subject"])
+    assert _COPY_SOURCE not in stored["subject"]
+    ordinary = _World(monkeypatch, [_candidate()])
+    await _run()
+    (subject,) = [s for e, _, s in ordinary.audits if e == "decision.record"]
+    assert subject["source_resource_id"].startswith(lineage.citation_prefix("ns", "doc.md"))
+    stored = audit_row("decision.record", "o", "ns", "process:cli:decisions", subject)
+    assert "source_resource_id" not in json.loads(stored["subject"])
 
 
 @pytest.mark.asyncio

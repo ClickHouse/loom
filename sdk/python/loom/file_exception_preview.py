@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 
 from loom import file_claims, file_passages
 from loom import file_declaration_evidence as declarations
-from loom.file_candidate_lines import _verified
+from loom.file_candidate_lines import verified_pair
 from loom.file_catalog import _Declaration
 from loom.file_linked_preview import Assessment, _questions
 from loom.file_links import Link
@@ -22,7 +22,7 @@ from loom.file_selection import (
     _ordered_anchors,
     source_command,
 )
-from loom.file_sources import _FILE_BYTES, _digest, _limit_request, _terms
+from loom.file_sources import _digest, _limit_request, _terms
 from loom.file_subjects import named_import
 from loom.file_validators import _bindings, _member
 
@@ -40,7 +40,7 @@ def _trace(request: Assessment) -> _Trace | None:
     query, sources = request.query, request.sources
     catalog = sources.catalog
     anchors = _ordered_anchors(query)
-    if len(anchors) != 2 or anchors[1].count(".") != 1 or catalog._links_omitted:
+    if len(anchors) != 2 or anchors[1].count(".") != 1:
         return None
     name, access = anchors
     field = access.partition(".")[2]
@@ -311,12 +311,8 @@ def suggest(
         return None
     sources = request.sources
     paths = trace.edge.caller.path, trace.edge.target.path
-    checked = _verified(paths, sources._passage_docs, texts, openings)
-    if (
-        not checked
-        or sum(len(s.encode()) for s in checked.values()) > _FILE_BYTES
-        or any("\r" in s.replace("\r\n", "") for s in checked.values())
-    ):
+    checked = verified_pair(paths, sources._passage_docs, texts, openings)
+    if not checked:
         return None
     try:
         if _handler(ast.parse(checked[paths[1]]), trace) and _wrapped(

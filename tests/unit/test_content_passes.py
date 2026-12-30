@@ -37,19 +37,22 @@ from server.core.content_directory import Entry, ShardRange
 from server.core.content_placement import Placed
 from server.erasure.app import content_compaction as cc
 from server.erasure.app import content_masking as cm
-from server.erasure.app import storage_clear
+from server.erasure.app import hold_waits, storage_clear
 from server.erasure.store import census
 from server.erasure.store import content_passes as store
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import content_compaction as compaction_worker
 from server.knowledge.app import (
-    content_erasure,
+    content_holds,
     content_writer,
+    org_lists,
     vector_codes_merge,
     vector_training,
 )
 from server.knowledge.domain import content_batch
-from server.knowledge.store import access_groups, vector_codes
+from server.knowledge.domain.org_lists import SummedVersion
+from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
+from server.knowledge.store import org_lists as org_lists_store
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.registry import pass_deadline_seconds, worker_spec
@@ -150,6 +153,8 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
                 "                  WHERE run = {run:UInt64} AND kind = 'deleted')\n"
                 "              AND ins_time > {marker_cutoff:DateTime64(3)}))"
             ) in sql
+    # A deleted version keeps its org list rows: the org lists' sums lose a version's
+    # members before the delete that takes its rows, and a restore can land between them.
     assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
         "vector_codes",
         "chunk_terms",
@@ -226,7 +231,6 @@ class _Shard:
         ]
         self.marks: dict[tuple[int, int, str], store.Mark] = {}
         self.kinds = {"erased": 2, "head": 1, "dropping": 1}
-        self.held: set[str] = set()
         self.live: set[int] = set()
         self.fail_on: str | None = None
         self.below: list[tuple[int, int]] = []
@@ -251,8 +255,8 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def every(_c: Any) -> list[Placed]:
         return s.placed
 
-    async def held_namespaces(_org: str, names: Any) -> set[str]:
-        return {n for n in names if n in s.held}
+    async def active_rows_in(*_a: Any) -> Any:
+        raise AssertionError("a pass reads no legal holds")
 
     async def marks(_c: Any, passes: Any) -> dict[tuple[int, int, str], store.Mark]:
         return {k: m for k, m in s.marks.items() if k[2] in passes}
@@ -286,8 +290,17 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
+    async def forget_org_lists(orgs: Any, shard: int, pairs: Any) -> None:
+        calls.append(("forget_org_lists", (sorted(orgs), shard, sorted(pairs)), {}))
+
+    async def summed_versions(_c: Any, *args: Any, **kw: Any) -> list[Any]:
+        return []
+
     async def take(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("a masking run stops no writer")
+
+    async def holders(org_ids: Any) -> set[int]:
+        return set()
 
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
@@ -295,12 +308,15 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     monkeypatch.setattr(content_directory, "forget_leases", forget_leases)
     monkeypatch.setattr(content_placement, "every", every)
     monkeypatch.setattr(content_placement, "insert", recorder("placement"))
-    monkeypatch.setattr(content_erasure, "held_namespaces", held_namespaces)
+    monkeypatch.setattr(pg_legal_holds, "active_rows_in", active_rows_in)
     monkeypatch.setattr(vector_training, "live_training", live_training)
     monkeypatch.setattr(store, "marks", marks)
     monkeypatch.setattr(store, "now", now)
     monkeypatch.setattr(store, "dropped_below", dropped_below)
     monkeypatch.setattr(store, "forget_cell_rows", forget_cell_rows)
+    monkeypatch.setattr(store, "forget_org_lists", forget_org_lists)
+    monkeypatch.setattr(store, "summed_versions", summed_versions)
+    monkeypatch.setattr(org_lists_store, "holders", holders)
     for name in ("stage", "mask", "drop_run", "write_marks", "forget_placements"):
         monkeypatch.setattr(store, name, recorder(name))
     monkeypatch.setattr(store, "forget_restores", recorder("forget_restores"))
@@ -341,12 +357,13 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     assert masks["heads"] == (["head"], True)
     assert masks["segments"] == (["erased"], True)
     assert masks["term_df"] == ([], True)
-    # The dropped namespace's restore markers, logs, leases and `dropped` row, the run's
-    # partition, then the watermarks, last.
+    # The dropped namespace's restore markers, logs, org lists' records on the shard, leases
+    # and `dropped` row, the run's partition, then the watermarks, last.
     after = names[names.index("mask") + len(masks) :]
     assert after == [
         "forget_restores",
         "forget_cell_rows",
+        "forget_org_lists",
         "forget_leases",
         "placement",
         "forget_placements",
@@ -355,6 +372,8 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     ]
     [forgotten] = _named(shard.calls, "forget_restores")
     assert forgotten[1] == ({(7, 10)},)
+    [records] = _named(shard.calls, "forget_org_lists")
+    assert records[1] == (["acme"], 5, [(7, 10)])
     [placed] = _named(shard.calls, "placement")
     assert placed[1][0] == [Placed(7, 10, 3, "dropped", 0, "", "")]
     [written] = _named(shard.calls, "write_marks")
@@ -369,7 +388,9 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "deletes": len(store.DROPPED),
         "dropped": 1,
         "training": 0,
-        "held": 0,
+        "subtracted": 0,
+        "retired": 0,
+        "summed": 0,
     }
 
 
@@ -391,6 +412,66 @@ async def test_deleted_versions_go_in_each_tables_one_delete_and_stop_no_writer(
     assert result.deletes == len(masks)
     [written] = _named(shard.calls, "write_marks")
     assert [r["ns_id"] for r in written[1][0]] == [11] and result.training == 1
+
+
+async def test_an_orgs_lists_lose_erased_members_before_the_deletes_and_gain_relisted_after(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    full = [SummedVersion(7, "m", 11, b"a", 1, 2), SummedVersion(7, "m", 11, b"b", 1, 1)]
+    last = [SummedVersion(7, "m", 12, b"c", 1, 3)]
+    pages = [full, last]
+
+    async def summed_versions(_c: Any, *args: Any, **kw: Any) -> list[Any]:
+        shard.calls.append(("summed_versions", args, kw))
+        return pages.pop(0)
+
+    async def subtract(_c: Any, *args: Any, **kw: Any) -> int:
+        shard.calls.append(("subtract", args, kw))
+        return len(args[2])
+
+    async def retire(_c: Any, *args: Any) -> int:
+        shard.calls.append(("retire", args, {}))
+        return 1
+
+    async def sum_relisted(_c: Any, *args: Any) -> int:
+        shard.calls.append(("sum_relisted", args, {}))
+        return 4
+
+    monkeypatch.setattr(store, "summed_versions", summed_versions)
+    monkeypatch.setattr(org_lists, "subtract", subtract)
+    monkeypatch.setattr(org_lists, "retire", retire)
+    monkeypatch.setattr(org_lists, "sum_relisted", sum_relisted)
+    monkeypatch.setattr(settings, "content_relist_page_rows", 2)
+    result = cm.Result()
+    await cm.mask_shard(5, result)
+    names = [c[0] for c in shard.calls]
+    # The erased members leave the sums a page at a time while their rows can be read, then
+    # the deletes; a model a namespace no longer serves leaves them, and the re-listed
+    # members join them, once the deletes are in.
+    assert names[:6] == [
+        *("stage", "staged"),
+        *("summed_versions", "subtract"),
+        *("summed_versions", "subtract"),
+    ]
+    last_mask = max(i for i, n in enumerate(names) if n == "mask")
+    assert last_mask < names.index("retire") < names.index("sum_relisted")
+    assert names.index("sum_relisted") < names.index("drop_run")
+    states = [s for s in store.MASKED["vector_codes_org"] if s in shard.kinds]
+    reads = _named(shard.calls, "summed_versions")
+    assert [c[1] for c in reads] == [(42, states, True)] * 2
+    assert [c[2] for c in reads] == [
+        {"limit": 2, "after": None},
+        {"limit": 2, "after": full[-1]},
+    ]
+    assert [(c[1], c[2]) for c in _named(shard.calls, "subtract")] == [
+        ((5, {7: "acme"}, full), {"run": 42, "step": "ended", "batch": 0}),
+        ((5, {7: "acme"}, last), {"run": 42, "step": "ended", "batch": 1}),
+    ]
+    [retired] = _named(shard.calls, "retire")
+    assert retired[1] == (5, [TEAM, OPS])
+    [summed] = _named(shard.calls, "sum_relisted")
+    assert summed[1] == (5, {7: "acme"})
+    assert (result.subtracted, result.retired, result.summed) == (3, 1, 4)
 
 
 async def test_a_failed_delete_drops_nothing_and_advances_no_watermark(shard: _Shard) -> None:
@@ -440,12 +521,15 @@ async def test_a_live_training_holds_the_watermark_and_the_run_after_starts_wher
     assert [w.since for w in _named(shard.calls, "stage")[0][1][1]] == [own]
 
 
-async def test_a_held_namespace_is_left_as_it_is(shard: _Shard) -> None:
-    shard.held = {"ops"}
+async def test_a_run_reads_no_holds_and_masks_every_active_namespace(shard: _Shard) -> None:
+    """A hold never keeps an erased or withdrawn version, and of a superseded or deleted
+    one a run deletes only its index rows: a held namespace, or one whose holds cannot be
+    read, is staged as the rest (the fixture fails a hold read through `content_holds`)."""
     result = cm.Result()
     await cm.mask_shard(5, result)
     [stage] = _named(shard.calls, "stage")
-    assert [w.ns_id for w in stage[1][1]] == [11] and result.held == 1
+    assert [w.ns_id for w in stage[1][1]] == [11, 12] and "held" not in stage[2]
+    assert result.namespaces == 2
 
 
 async def test_a_dropping_id_a_directory_row_still_names_is_not_dropped(
@@ -537,6 +621,10 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
         calls.append(("take", bucket))
 
+    async def forget_done_waits(_c: Any, before: datetime) -> int:
+        calls.append(("forget_done_waits", before))
+        return 1
+
     async def hand_back(_org: str, _ns: str, bucket: int) -> None:
         calls.append(("hand_back", bucket))
 
@@ -564,6 +652,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(vector_codes, "rebuild_bitmaps", recorder("rebuild_bitmaps", 1))
     monkeypatch.setattr(content_writer, "take_for_operation", take)
     monkeypatch.setattr(content_writer, "hand_back", hand_back)
+    monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
     monkeypatch.setattr(settings, "content_compaction_part_batch", 2)
     return k
 
@@ -753,6 +842,18 @@ async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left
     assert [c[1] for c in _of(compaction.calls, "apply_mask")] == [("postings",)]
     assert result.tables == 2 and result.statements == 4
     assert compaction.calls[-1] == ("forced_merge", 5, [11, 12])
+
+
+async def test_finished_hold_waits_leave_past_the_cells_window_before_the_rewrite(
+    shard: _Shard, compaction: _Compaction
+) -> None:
+    result = cc.Result()
+    await cc.compact_shard(5, result)
+    names = [c[0] for c in compaction.calls]
+    # Before the rewrite, so the masks the delete leaves are rewritten in the same run.
+    assert names.index("forget_done_waits") < names.index("rewrite_patched")
+    [(_, before)] = _of(compaction.calls, "forget_done_waits")
+    assert before == NOW - timedelta(days=hold_waits.DONE_KEPT_DAYS) and result.waits == 1
 
 
 async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(

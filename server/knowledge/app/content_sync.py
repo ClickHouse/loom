@@ -33,6 +33,9 @@ A turn then takes one of its org's `content_sync_org_turns` slots (`turn_slot`),
 lease `content-turn-slot:<org>:<n>` renewed while the turn runs: the claim is counted across
 the cell, and a killed holder's slot frees when its lease lapses.
 
+A mirror turn of a source whose permission evidence is a feed, into a content namespace,
+takes its feed part from here too (`turn_feed`, `permission_feeds.turn_feed`).
+
 A source in any other namespace keeps main's sync: no slot and no pause. Nor does a pass
 pause a mirrored source: its copies' reads need a permission listing younger than
 `knowledge_source_acl_stale_seconds`, which a paused turn would let lapse. ClickHouse-only
@@ -51,7 +54,7 @@ from typing import Final
 
 from server.core import content_directory, leases
 from server.core.datetimes import to_naive_utc, utc_now
-from server.knowledge.app import embed_drain
+from server.knowledge.app import embed_drain, permission_feeds
 from server.knowledge.domain.content_backpressure import (
     EMBEDDING,
     EXTRACTION,
@@ -75,6 +78,10 @@ LEASE_KINDS: Final = (LEASE,)
 async def placed(sources: Iterable[KnowledgeSource]) -> set[tuple[str, str]]:
     """The (org, namespace) of `sources` that are content namespaces."""
     return await content_directory.placed((s.org, s.namespace) for s in sources)
+
+
+# The permission feed a mirror turn's listing goes with (`source_sync.ContentGate`).
+turn_feed = permission_feeds.turn_feed
 
 
 async def _embedding_backlog(org: str) -> float:

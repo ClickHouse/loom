@@ -2230,7 +2230,11 @@ async def test_later_member_contribution_gets_another_publication_check(
     monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
     scan = AsyncMock(return_value=({"tips/runbook": 1}, 8))
     monkeypatch.setattr(store, "publication_keys", scan)
-    decide = AsyncMock(return_value=[("tips/runbook", "accept", {})])
+    copy = {"namespace": "team", "memory_key": "tips/runbook"}
+    published = worker.proposals.PolicyDecision(
+        "tips/runbook", "accept", worker.proposals.GradedCounts(passes=2), copy
+    )
+    decide = AsyncMock(return_value=[published])
     monkeypatch.setattr(worker.proposals, "apply_policy", decide)
     assert await worker._publish("o", "team", 7) == (1, 8)
     scan.assert_awaited_once_with(
@@ -2269,7 +2273,11 @@ async def test_publication_filters_before_the_scan_cap(
     monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
     monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
     monkeypatch.setattr(store, "_default_client", lambda: ch)
-    decide = AsyncMock(return_value=[("tips/a", "accept", {})])
+    copy = {"namespace": "team", "memory_key": "tips/a"}
+    published = worker.proposals.PolicyDecision(
+        "tips/a", "accept", worker.proposals.GradedCounts(passes=2), copy
+    )
+    decide = AsyncMock(return_value=[published])
     monkeypatch.setattr(worker.proposals, "apply_policy", decide)
     assert await worker._publish("o", "team", 0) == (1, 0)
     decide.assert_awaited_once_with("o", "team", publication_page={"tips/a": 1, "tips/b": 1})

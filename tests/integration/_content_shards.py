@@ -273,10 +273,13 @@ async def vector_leg_search(
     planned: vector_leg.Plan,
     queries: Mapping[str, LegQuery],
     scope: AccessScope,
+    *,
+    org_lists: Sequence[int] | None = None,
 ) -> tuple[vector_leg.ShardCandidates, list[Rescored]]:
     """The vector leg of one shard's candidate statement over `planned`'s slices, with no
     lexical reads, run with the candidate settings, and its rescoring rounds, as a search
-    of one shard sends them on the shard's search service."""
+    of one shard sends them on the shard's search service; with `org_lists`, over those
+    lists of the org's set."""
     client = await content_directory.search_client(shard)
     keep = vector_leg.keep(1)
     ns_ids = [s.ns_id for s in planned.slices]
@@ -292,6 +295,7 @@ async def vector_leg_search(
         keep=keep,
         lexical=0,
         coarse=planned.coarse,
+        org_lists=org_lists,
     )
     found = search_store.candidate_settings(
         threads=settings.content_candidate_threads, min_rows=0, query_id=""

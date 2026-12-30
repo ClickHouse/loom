@@ -1264,10 +1264,11 @@ class MemoryAutoRetirementsInput(ReplyResume, PerItemInput, AudienceInput):
     # Only records written at or after this time; unset, the last 30 days.
     since: datetime | None = None
     # Retired memories per page, 1 to 200 (default 50). A record's entries are never split
-    # across pages, so a page can hold more; under a narrowed read scope it can hold fewer,
-    # even none, with `next_cursor` set.
+    # across pages, so a page can hold more; it holds fewer only on the last page, or with
+    # `next_cursor` set when its read reached its bound.
     limit: int = Field(default=50, ge=1, le=200)
-    # The `next_cursor` of the previous page; unset, the newest page.
+    # The `next_cursor` of the previous page, sent with the same `since` and filters as that
+    # page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
     cursor: str | None = None
 
 
@@ -1592,11 +1593,12 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # loads the request's label scope, and reads once more for a request that reads
     # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
     # kept sets in place of the namespace's newest version and is refused where a
-    # `kept_only` list is. A list whose rows can change while the version stands
-    # never answers `unchanged`: one with `mirror_cursor`, `applies: "ended"`,
-    # `deleted_only`, `origin`, `owner` or `decision_maker`. A full answer reads
-    # the version twice, before its rows and after them. A first page still carries
-    # the caller's private notes, which the version leaves out.
+    # `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
+    # `deleted_only`, `origin`, `owner`, `decision_maker` or `instruction_state`
+    # never answers `unchanged`: the rows it matches change with no write to the
+    # namespace. A full answer reads the version twice, before its rows and after
+    # them. A first page still carries the caller's private notes, which the version
+    # leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.

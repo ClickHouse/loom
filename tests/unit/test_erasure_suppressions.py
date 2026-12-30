@@ -21,7 +21,7 @@ from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
 from server.core import ch as ch_core
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.errors import NotFoundError, ValidationError
 from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import (
@@ -350,7 +350,7 @@ async def test_a_view_a_failed_read_cut_serves_no_requester_and_says_so(
         fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
         return ["vault"]
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append(None))
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _hidden)
     out = {e.entry_id: e for e in (await _list()).entries}
@@ -439,7 +439,7 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
     await kept.execute("TRUNCATE TABLE loom.erasure_requests")
     await kept.insert("loom.erasure_requests", [*refused, _ledger(DEE, [NS])])
     monkeypatch.setattr(auth_context, "current_auth", _auth)
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _cut)
     monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append(None))
     out = {e.entry_id: e.requester for e in (await _list()).entries}

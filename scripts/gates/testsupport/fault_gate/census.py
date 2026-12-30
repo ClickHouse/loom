@@ -487,6 +487,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
             ),
         )
     ),
+    # The org lists' code rows and their check's lease, whose cases land with the vector
+    # search's.
+    Mechanism(
+        name="org lists",
+        protects=(
+            "an org list's sums hold each re-listed member once, and its rows are read only"
+            " where a search's slices could read them"
+        ),
+        code=("server/knowledge/app/org_lists.py",),
+        tests=(),
+        cases={},
+        shard_tables=("vector_codes_org",),
+        leases=("content-org-lists",),
+        owner="resident-vector-search",
+    ),
     # The masking and compaction passes, whose cases (cases.PLAN) land with the content
     # profile.
     Mechanism(
@@ -511,6 +526,20 @@ MECHANISMS: tuple[Mechanism, ...] = (
             "it only reads which orgs hold a content namespace and sends nothing to a shard,"
             " and a failed read stamps none of the receipts it was read for"
         ),
+    ),
+    # The release leg's part on content shards, whose cases (cases.PLAN) land with the
+    # content profile.
+    Mechanism(
+        name="content legal hold release",
+        protects=(
+            "a released hold's versions are erased before its keys go, and a user erasure a"
+            " hold delayed runs once no hold names the document"
+        ),
+        code=("server/knowledge/app/content_holds.py", "server/knowledge/app/content_erasure.py"),
+        tests=(),
+        cases={},
+        workers=("knowledge_source_governance",),
+        owner="legal-holds-on-content-shards",
     ),
     # The backups of the shards Loom backs up, whose cases (cases.PLAN) land with the
     # restore.

@@ -372,12 +372,14 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     *_kept(
         ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "chunks",
-            "datasets",
-            "chunk_supersessions",
-        ),
+        _seq("knowledge.app.writes.handle_knowledge_delete", "chunks", "chunk_supersessions"),
+        _CH_ROWS,
+    ),
+    # The ids of the deleted document's datasets, which key the snapshot rows its delete
+    # names: the read's own scope, whichever caller deletes snapshots.
+    *_kept(
+        ("knowledge.delete",),
+        _seq("knowledge.store.datasets._ids", "datasets"),
         _CH_ROWS,
     ),
     *_kept(

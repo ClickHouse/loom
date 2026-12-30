@@ -996,12 +996,12 @@ text, as a search's fact hits do. A held row still takes one of the slots its le
 is limited to. A stored answer whose window holds a key one of whose rows probation holds
 is not served again, nor one served before retrieval whose window holds a typed record
 that probation holds or that can no longer be classed. A chunk of the window is not
-classed again before retrieval: an answer stored from one is served there until a write
-to a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An
-ask that shows source passages (`bodies: "source"`), sends recent turns
-(`recent_messages`) or names a run that has notes neither serves a stored answer nor
-stores one, whatever the setting, and neither does an ask for an audience that narrows the
-read
+classed again before retrieval: an answer stored from one is served there until a write to
+a namespace it read, a `user_id` or `namespace` erasure in the org, or
+`LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An ask that shows source
+passages (`bodies: "source"`), sends recent turns (`recent_messages`) or names a run that
+has notes neither serves a stored answer nor stores one, whatever the setting, and neither
+does an ask for an audience that narrows the read
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)), with
 `precedents: true` in the request too: a stored answer names no audience. A stored answer
 is served only to an ask made under the setting it was stored under. An `external` turn
@@ -1030,9 +1030,11 @@ with its date, keys, role and markers. The bound on those turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and the bound on one memory's turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count them the same way, so the
 block they form stays inside the first and a memory of many short turns does not fill it.
-The prompt names the role of a source turn or a dated turn as `user`, `assistant` or
-`tool`, and as `turn` for any other role its row stores, `system` included; a dated turn
-that stores no role is named `user`.
+Before those bounds an ask keeps at most 400 source turns of the memories it opens, taken
+one of each memory at a time, so a memory linked to more turns than that leaves the
+others a share. The prompt names the role of a source turn or a dated turn as `user`,
+`assistant` or `tool`, and as `turn` for any other role its row stores, `system`
+included; a dated turn that stores no role is named `user`.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's

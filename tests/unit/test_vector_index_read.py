@@ -695,6 +695,7 @@ _NOT_A_FILTER = {
     "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
     "counts_labels",  # rows withheld for their label: ranked in a scan of their own, unserved
     "answer_cut",  # an answer's cut: ranked in a read of its own apart from the request, unserved
+    "page_k",  # the page an answer's counts rank against; the legs read `top_k` rows
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
@@ -2667,7 +2668,7 @@ async def test_a_past_time_over_a_complete_copy_ranks_the_copy_rows_live_then(
         "AND embedding_model = {model:String} AND "
     )
     # The copy rows' own liveness at the past time decides, and no copy cluster is read.
-    assert live_copy_at_sql(namespace="ns_at", model="model") in sql
+    assert live_copy_at_sql(namespaces="nss", model="model") in sql
     assert "FROM loom.chunks" not in sql and "cid" not in sql
     assert "ORDER BY distance ASC LIMIT {n:UInt32}" in sql
     assert params["nss"] == ["kb"] and params["n"] == 10 + docs.CANDIDATE_SPARE_KEYS
@@ -3336,6 +3337,40 @@ async def test_a_filled_shadow_is_ranked_from_the_copy_within_its_label_sets(
     assert "scan" not in ch.kinds()
     _sql, params, _ = ch.of("clustered")
     assert shadow not in params.values() and shadow not in params["nss"]
+
+
+async def test_a_past_time_ranks_a_filled_shadow_from_its_copy_rows_live_then(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search at a past time ranks a filled shadow from its copy rows live then, within
+    the reader's label sets: their liveness reads the retirements filed under the names
+    the search reads, the shadow's among them, and compares the namespace, since a shadow
+    ingestion's retirement is filed under the shadow's name. Fails when the shadow's copy
+    read judges its rows by the namespace's retirements alone."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch)
+    ch = _CopiedShadow(
+        scan=[_scanned("doc://k", 0.1, "kb"), _scanned("doc://d", 0.15, shadow)],
+        live=[("kb", "doc://k", 0, 1), (shadow, "doc://d", 0, 1)],
+    )
+
+    hits, _report = await _search(_q(namespaces=("kb",), record_ns=_FILTERS["record_ns"]), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("kb", "doc://k"), (shadow, "doc://d")]
+    sql, params, _ = ch.of("shadow copy")
+    assert params["shadow_ranges"] == [(shadow, 0), (shadow, 7)]
+    assert (
+        "(namespace, source_uri, doc_version) NOT IN (SELECT namespace, source_uri, doc_version"
+        " FROM loom.chunk_supersessions WHERE org = {org:String}"
+        " AND namespace IN {nss:Array(String)}"
+    ) in sql
+    assert params["nss"] == ["kb", shadow] and params["k"] == _FILTERS["record_ns"]
+    assert live_copy_at_sql(namespaces="nss", model="model") in sql
+    # The namespace's own copy read names no shadow.
+    _sql, params, _ = ch.of("ranked")
+    assert params["nss"] == ["kb"]
 
 
 async def test_a_shadow_filled_for_another_model_is_scanned(

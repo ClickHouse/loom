@@ -19,10 +19,12 @@ from typing import Any
 from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
+from server.core.field_classes import MASKED, Cut
 from server.knowledge.app import (
     collection_wide_ack,
     copy_freshness,
     drafts,
+    field_masking,
     mining_view,
     observed_cadence,
     slack_sources,
@@ -518,9 +520,9 @@ async def _due_sources(
     them. The kind's listing role already asked the caller for admin, the role that
     acknowledges or declares. An entry names the source, its state (`ack_due`,
     `declaration_due` or `withheld`) and, in its label, its deadline; never what it
-    holds. A source assigned to a worker due only for the mail its card names counts once
-    the stamp pass gave it a deadline. The count is exact: one read of the namespace's
-    sources."""
+    holds. A source assigned to a worker due only for what its card says (its mail or
+    ignored access columns) counts once the stamp pass gave it a deadline. The count is
+    exact: one read of the namespace's sources."""
     rows: list[tuple[datetime, str, str, datetime]] = []
     # An acknowledgement a person just stored counts on the next read.
     with own_write_reads():
@@ -596,7 +598,8 @@ async def stale_sections(
     """The namespace's document sections with an open mark that alarms (one whose open
     parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
     at most `limit` of them, the oldest alarm first. Every reader of the namespace is
-    answered the same. An entry holds the document's address, the mark's id and worst
+    answered the same by this read, and `masked_for_request` then masks each label for
+    the request. An entry holds the document's address, the mark's id and worst
     state, and the section's address; no commit, author, path or name of the code. That
     address spells headings, so an entry that quotes one names the copied class they are
     read by (`_heading_class`), by which a reader fences the label: the live document's
@@ -717,6 +720,71 @@ async def document_drafts_waiting(
         for r in rows
     ]
     return total, False, entries
+
+
+async def masked_for_request(org: str, namespace: str, entries: list[Entry]) -> list[Entry]:
+    """`entries` with the texts of each stale section masked for the request under its
+    document (`field_masking.mask_texts`), as an outline of the document masks a
+    heading: the label that spells headings, and of each open draft the change note and
+    the section addresses it clears. Each is a whole value but a label that fills
+    LABEL_CHARS: that one may end inside a value, so it is masked as a text cut at its
+    end, in a values read of its own. It runs in each call, after the kind's read: one
+    read of the kind answers the calls of every caller, and the field classes a request
+    reads are its own. Where the classes cannot be read each such text reads MASKED
+    whole, noted; it never fails the worklist."""
+    stale = [e for e in entries if e.kind == STALE_SECTION and (_cut_label(e) or _whole_texts(e))]
+    if not stale:
+        return entries
+    keys = [(namespace, e.target_key) for e in stale]
+    labels, whole = [_cut_label(e) for e in stale], [_whole_texts(e) for e in stale]
+    try:
+        labels = await field_masking.mask_texts(
+            org, list(zip(keys, labels, strict=True)), "outline", cut=Cut.END
+        )
+        whole = await field_masking.mask_texts(org, list(zip(keys, whole, strict=True)), "outline")
+    except field_masking.FieldClassesUnavailable as unread:
+        degradations.partial("namespace.worklist", "field_classes_unread", unread)
+        labels, whole = ([[MASKED] * len(texts) for texts in part] for part in (labels, whole))
+    served = {
+        id(e): _with_texts(e, [*label, *rest])
+        for e, label, rest in zip(stale, labels, whole, strict=True)
+    }
+    return [served.get(id(e), e) for e in entries]
+
+
+def _cut_label(entry: Entry) -> list[str]:
+    """The label of a stale section's entry when it fills LABEL_CHARS, where
+    `_section_label` cuts a longer address; none for a shorter label, which is whole."""
+    return [entry.label] if len(entry.label) >= LABEL_CHARS else []
+
+
+def _whole_texts(entry: Entry) -> list[str]:
+    """The texts of a stale section's entry that spell its document whole: the label,
+    unless `_cut_label` holds it or it is the fixed words of a mark on the whole
+    document, then each open draft's change note and the section addresses it clears,
+    in order."""
+    texts = [] if entry.label == WHOLE_DOCUMENT or _cut_label(entry) else [entry.label]
+    for draft in entry.open_drafts or ():
+        texts += [draft.change_note, *(address for _mark_id, address in draft.clears)]
+    return texts
+
+
+def _with_texts(entry: Entry, texts: list[str]) -> Entry:
+    """`entry` with `texts` in place of its `_cut_label` and `_whole_texts`, in that
+    order."""
+    left = iter(texts)
+    label = entry.label if entry.label == WHOLE_DOCUMENT else next(left)
+    waiting = entry.open_drafts
+    if waiting is not None:
+        waiting = tuple(
+            replace(
+                d,
+                change_note=next(left),
+                clears=tuple((mark_id, next(left)) for mark_id, _address in d.clears),
+            )
+            for d in waiting
+        )
+    return replace(entry, label=label, open_drafts=waiting)
 
 
 async def with_open_drafts(

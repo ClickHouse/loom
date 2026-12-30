@@ -105,6 +105,7 @@ rebuilds them on its target.
 | `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its end, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`    |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
+| `vector_codes_org`                                   | ReplacingMergeTree(`ins_time`), `(org_id, model, list, ns_id, doc_key, content_version, chunk, summed)`                              | a whole-org search's scan of its org's lists ([org lists](#org-lists))                                                                                   |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
 | `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
@@ -158,13 +159,15 @@ covers its originals with its other rows.
 `heads`, `segments`, `vectors`, `chunk_terms`, `vector_codes`, `postings` and
 `access_principal_groups` are partitioned by `ns_id % 64`, which ClickHouse prunes for
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
-its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
-by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. Its partition 0 holds the restores' markers, which
-neither a `DROP PARTITION` nor the TTL removes: they leave with their namespace's drop ([the
-masking pass](#the-masking-pass)). `term_changes` is partitioned by hour, so an hour the
-term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
-unpartitioned. No table has a projection.
+its partition's parts. `document_blobs` takes the same partition. `vector_codes_org` is
+partitioned by `list % 64` instead, so an org list lives in one partition and a probe of it
+opens that partition's parts alone, whichever namespaces hold its rows. `pass_sets` is
+partitioned by run, so a finished run's keys leave by `DROP PARTITION`, which is not a
+mutation; its 30-day TTL removes an abandoned run's. Its partition 0 holds the restores'
+markers, which neither a `DROP PARTITION` nor the TTL removes: they leave with their
+namespace's drop ([the masking pass](#the-masking-pass)). `term_changes` is partitioned by
+hour, so an hour the term statistics refresh has copied leaves by `DROP PARTITION` too.
+Every other table is unpartitioned. No table has a projection.
 
 `heads`, `vectors` and `chunk_terms` write compact parts (`min_bytes_for_wide_part` above
 any part they merge), so a key's check, a candidate's rescoring or its completion reads one
@@ -288,24 +291,26 @@ groups has more principals than one form field holds, so they are bound in as ma
 parameters as they need (`ch_params.one_of`). The term only narrows: a mirrored copy's list
 is judged by main's check (`ReadPlan.admits`, through `access_scope.mirror_admitted`), with
 the plan's group evidence read on every call, its `discoverable` rule for search and
-listing, and no admission kept. That is main's `check` less its `confirm` and its
-`acl_stale` count, which the served path adds: a copy whose source sets a recheck age and
-whose listing is past it is asked of its source, and withheld where it cannot be asked,
-before it is served (`ReadPlan.confirm`), and under `keeps_stale` a copy refused only for
-the age of its evidence is counted withheld as `acl_stale` (`ReadPlan.stale_counted`). A
-caller's principals match every list main's check admits it to, so the narrowing loses no
-row. A person's principals are their verified addresses, the owner keys of their login
-handle and of each address, which are the spellings main's directory maps to them as a
-list's owner, and every upstream group whose current membership row names one of their
-addresses (`group_members.groups_naming`, read by member through the bloom filter index on
-the members' compared spelling, past every committed write, and not capped at
-`knowledge_identity_max_groups_per_reader`). They are kept per reader while the grant fence
-holds and the org's grant and group marks have not moved, for `grant_cache_ttl_seconds` at
-most and within a byte bound, since a reader's groups choose a set's size; a stale set
-admits no row on its own, since main's check decides every mirrored copy and an ordinary
-namespace's groups name no principal. A bot reads as the emails and groups its sources map
-it to, and a caller with no person as `anyone`. An interned list never changes, so lists are
-kept by group id.
+listing, and no admission kept; a copy of a source whose evidence is its permission feed
+needs the source's feed row to hold ([permission
+feeds](document-sources.md#permission-feeds)). That is main's `check` less its `confirm` and
+its `acl_stale` count, which the served path adds: a copy whose source sets a recheck age
+and whose listing (or feed) is past it is asked of its source, and withheld where it cannot
+be asked, before it is served (`ReadPlan.confirm`), and under `keeps_stale` a copy refused
+only for the age of its evidence is counted withheld as `acl_stale`
+(`ReadPlan.stale_counted`). A caller's principals match every list main's check admits it
+to, so the narrowing loses no row. A person's principals are their verified addresses, the
+owner keys of their login handle and of each address, which are the spellings main's
+directory maps to them as a list's owner, and every upstream group whose current membership
+row names one of their addresses (`group_members.groups_naming`, read by member through the
+bloom filter index on the members' compared spelling, past every committed write, and not
+capped at `knowledge_identity_max_groups_per_reader`). They are kept per reader while the
+grant fence holds and the org's grant and group marks have not moved, for
+`grant_cache_ttl_seconds` at most and within a byte bound, since a reader's groups choose a
+set's size; a stale set admits no row on its own, since main's check decides every mirrored
+copy and an ordinary namespace's groups name no principal. A bot reads as the emails and
+groups its sources map it to, and a caller with no person as `anyone`. An interned list
+never changes, so lists are kept by group id.
 
 What a request withholds is `copy_freshness.withheld`'s answer turned into terms on the
 head's own address and tags (`access_groups.withheld_sql`), the predicates of
@@ -775,6 +780,30 @@ deadline. A path marks after the last attempt of the write it covers, so no reco
 read before that attempt landed clears its mark. The pass holds no lease of its own and runs
 no mutation.
 
+The pass also keeps two `metering` counts ([metering](#metering)) exact. A marked
+namespace's live documents (its versions whose newest head is `live`) are read beside their
+running `documents` count with the first step of its walk in the pass, and that step's check
+decides the count as it decides the step's corrections: with no head written since the
+settle time before the step's first read, the pass inserts the difference as a correcting
+row; a held step holds the count too, and the next step read after its check reads it
+again. The mark is cleared only once a count is decided.
+
+Each `recount` mark comes with a mark of pass `unembedded` for the namespace's count of
+chunks without a vector, which a batch that ends a live version writes too. Once every
+walk's checks, and the marks they clear, are in, the pass reads the count of each namespace
+so marked that is `active`, of an org that takes work and changing no model, under its
+serving model, and while the count is not 0 and no chunk of the namespace is queued under
+the model, its live chunks without a vector beside it. A namespace is read only while the
+pass has the settle wait left, and one whose read fails leaves the others read. The
+difference goes in under the same check after the settle wait, and the mark is cleared
+once the count is right or corrected. A namespace with a chunk queued under the model keeps
+its mark for a later pass: a drain batch may be landing its vectors. So a chunk outside its
+org's cap whose version ended stops counting within a day of its queue draining, and a
+count that never reaches 0 is read again only after a write that can leave it off. The
+count corrections' tokens name the namespace, the measure, the read and the difference, and
+are sent under a fresh workers lease as the term corrections are. A pass reports the rows it
+inserted (`counted`) and the counts it held (`held_counts`).
+
 ## Vectors of record
 
 A content namespace embeds with `content_embedding_model`, read only under the Postgres
@@ -988,7 +1017,9 @@ holds, on the warehouse's search service, as an arm of the shard's one candidate
 ([a content search](#a-content-search), `vector_codes.leg_parts`,
 `server/knowledge/app/vector_leg.py`). It reads `vector_codes`, `vector_centres` and
 `access_principal_groups`, and no table by key, so its code scan sets the server's default
-read settings again in its own `SETTINGS` (`ch.SHARD_SCAN_READ`).
+read settings again in its own `SETTINGS` (`ch.SHARD_SCAN_READ`). A whole-org search whose
+org holds a set reads the org's lists instead on each shard that holds them ([org
+lists](#org-lists)).
 
 The statement finds each slice's newest complete generation from the complete rows of
 `vector_centres`. A slice with no complete generation scores every code row of list 0, and
@@ -1071,6 +1102,153 @@ next due partition; as many or more mean the merge may be in flight, and the run
 merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
 answering server alone only where it has no `default` cluster; any other failure, such as a
 replica that does not answer, ends the run with no merge.
+
+## Org lists
+
+A whole-org search over many small namespaces reads every slice's own lists, so its scan
+grows with the slices in scope. An org's lists put every namespace's rows under one set of
+lists per model, which a whole-org search probes once (`server/knowledge/app/org_lists.py`,
+`server/knowledge/store/org_lists.py`, `server/knowledge/domain/org_lists.py`). Under the
+Postgres authority alone: ClickHouse-only and Loom Lite have no content shard, write no org
+row and send no org statement.
+
+**Where the rows live.** Each chunk version's code row under its org list is a
+`vector_codes_org` row on its namespace's shard: the columns of `vector_codes`, the org list
+in place of the slice's, and `summed` set on a row its generation's re-list placed. The
+org's set is on the cell's ClickHouse, in `loom.content_org_lists`, an AggregatingMergeTree
+keyed by org, model, generation and level: a three-level tree (top and middle nodes, then
+the lists), each list's trained centre, each list's exact Int64 sums of its members' int8
+vectors with their count, and the records below. An insert adds its `delta` to `sums`
+(`sumForEach`), so the masking pass adds and subtracts with integer arithmetic and a sum
+holds its members exactly. A list id carries its generation in its top 8 bits, as a slice's
+does, and the lists under a middle node are consecutive, so a middle node holds one range.
+Generation and list counts follow a slice's: `content_list_rows` rows a list, trained on at
+most `content_training_sample_rows`. The table has an `org` column, so an org's deletion
+takes its rows, and no partition: one org's set is small beside its shards' rows.
+
+**Training.** A writer's training check (`content_training_check_seconds`) also starts a
+check of its org, under the org's lease `content-org-lists:<org_id>`. The check counts the
+org's code rows on each shard from the bitmaps (`COUNT` rows, zero for a shard the org
+left), deletes the set of a model no namespace serves any more with its shard rows, then
+does one step of what is due for each model its namespaces serve:
+
+1. a generation neither complete nor being built, which a stopped training or an older
+   complete one left, is deleted: first its own row and its `COMPLETE` record, which writers
+   and searches read, then, once `content_org_lists_state_ttl_s` and the send bound have
+   passed, its shard rows and the rest. A deletion cut short leaves rows with no generation
+   row, which the next check deletes;
+2. a generation being built re-lists each namespace serving the model on each of its shards.
+   The first check that leaves none to re-list records the namespaces serving it then
+   (`SWEPT`), and a later check turns the generation `COMPLETE` once the masking pass has
+   covered (`COVERED`) each of those still serving it, or each serving one when none of
+   those still does. The masking pass may cover a shard while the training still re-lists
+   the next; a namespace placed after the sweep waits for none, and a search reads the org's
+   lists for it once it is covered;
+3. a complete generation re-lists a namespace that came to serve the model or reached a
+   shard since;
+4. a new generation is trained once the org's code rows, as each slice's newest complete
+   generation holds them, pass `content_exhaustive_rows` with no set, or reach
+   `content_retrain_growth` times the rows the complete one was trained on: spherical
+   k-means on a sample across the org's namespaces, each slice's share by its rows, into
+   lists merged below `content_list_min_rows`, then k-means of the lists into about L^(2/3)
+   middle nodes and of those into about L^(1/3) top nodes. Shard rows of no generation the
+   cell holds go first, and the tree's rows go in one insert.
+
+Writers code each new row into the newest complete generation and the one being built
+(`org_lists.code_rows`), read from a cache of `content_org_lists_state_ttl_s`; a training
+waits that long and the send bound before it re-lists, so every batch that read the state
+before the new generation has landed by then. A row joins a list through the tree: the
+`content_org_tree_beam` best top nodes by dot product, the best middle nodes under them,
+then the nearest list under those, never one whose centre is zero.
+
+**The re-list** of a namespace on a shard reads its slice from the slice's newest complete
+generation, which holds a code row of every chunk, a page of `content_relist_page_rows` at a
+time, and inserts each chunk's summed row with its code row's group index and `ins_time`.
+After each page it reads the page's versions' heads by key and deletes the rows of each
+version superseded, erased or withdrawn since: the masking pass deletes those of a version
+that ends later. When the slice's training replaces that generation meanwhile, whose rows it
+then deletes, the re-list starts again from the new one. The summed rows an earlier attempt
+left, which no sum holds yet, go first, found for every namespace the check re-lists on the
+shard in one read. It records the namespace `RELISTED` on the shard with the rows it placed.
+
+**The sums.** A list's sums hold only its re-lists' members. A write joins the nearest list
+and adds nothing, and the retraining at `content_retrain_growth` bounds how far the rows
+drift from their centres. Every change to a sum runs in the masking pass on the shard's
+writer service, one run at a time, so no delete lands between a member's read and its sum:
+
+- after its deletes, a run adds the members of the namespaces re-listed on the shard and not
+  covered yet, a generation's together: it records them in its sum (`SUMMING`, with the
+  sum's `run`), finds their ranges of lists in one read, about `content_relist_page_rows`
+  members a range, and reads each range once for all of them, in list order. Each range's
+  deltas go in one insert with the record of how far the sum got (`SUMMED`), under a
+  deduplication token, and a member below where an earlier sum of its namespace got is left
+  out. It then records each namespace `COVERED` on the shard. A summed row whose vector is
+  gone was erased before the sums and never counts;
+- before its deletes, a run reads the summed rows its delete on `vector_codes_org` names,
+  with their vectors by key, a page of versions at a time, and subtracts each one whose
+  generation re-listed its namespace on the shard and whose list its namespace's sums have
+  reached there. That delete takes superseded, erased and withdrawn versions, never a
+  deleted one: a restore that lands between the subtraction and the delete would leave the
+  sums short. A deleted version's rows and members stay until it is erased, its namespace
+  dropped or its generation replaced, and the head check refuses them meanwhile;
+- after its deletes, a run also takes namespaces' members out of the sums of a model their
+  directory rows retire or no longer name, an org's namespaces under a model together. It
+  finds their versions from their vectors under the model, since a member counts only while
+  its vector is there, a page of `content_relist_page_rows` vectors at a time with each
+  version in one page: `vectors` leads with the content version, so the pages read the
+  namespaces' partitions once, each from where the last ended. It then deletes their rows of
+  that model on the shard, and their records with one statement. A change of model deletes
+  the old space once no set holds the namespace's members there (`org_lists.holds`), then
+  the namespace's org rows of that model.
+
+A page's deltas and its versions' `SUBTRACTED` records go in one insert under a token drawn
+from the run and its step, so a retried insert adds nothing twice, and a version with a
+record is skipped, so a run whose delete did not follow, or a replay after a restore of the
+shard, subtracts it once. A run with nothing to stage still sums and retires.
+
+A complete generation's list centres are the unit means of their sums, zero for a list with
+no member left, which no row joins and no search probes; until it is complete, writers join
+the trained centres. The compaction pass moves the rows of an emptied list of a complete
+generation, one whose sums count no member, writes since its re-list, to their nearest
+remaining lists, never another emptied one, and deletes the moved rows from the empty one by
+key. It reads which lists count a member with one statement over the generation's counts,
+not their sums.
+
+`vector_codes_org` is keyed by org, model and list, and the statements that name versions
+(the masking pass's delete and reads, a re-list's and a move's deletes) know their content
+versions and not their lists, so the table carries a set index on `content_version` and each
+such statement names the versions in a term of its own, which the index reads. A statement
+over namespaces reads the org's rows on the shard, since the namespace follows the list in
+the key, so it names every namespace it serves at once. A list of keys, versions, lists or
+namespaces is bound in as many parameters as one form field carries each.
+
+**The search.** A whole-org search whose slices serve one model reads the org's lists when
+the rows the caller reads, as the bitmaps count them, are at least
+`knowledge_content_org_lists_min_share` of the org's (`COUNT`): below that the org's lists
+scan more rows the caller does not read than the slices' own lists do. It takes the newest
+complete generation, its probes from `content_probe_table` at its list count and the
+caller's readable share as for one slice read whole, and the lists under enough middle nodes
+to hold twice them. On each shard where that generation covers every namespace the search
+reads, the candidate statement's vector leg scans those lists of `vector_codes_org` across
+the org's namespaces there, with the same code score, access test and order as a slice's
+scan; every other shard, and every shard when the org has no complete set or its read
+fails, reads its slices' own lists. The recall check samples only the shards that read their
+slices' own lists.
+
+**Erasure, restores and moves.** The masking pass deletes a version's `vector_codes_org`
+rows with its `vectors` rows and a dropped namespace's with its other rows, after taking
+them out of the sums, then deletes the dropped namespace's records on the shard. A restore
+of the cell's ClickHouse drops every set (`loom reconcile`, `org_lists_reset`), since its
+sums may predate subtractions whose records are gone; whole-org searches read the slices'
+own lists until each org trains again. A [restore](#restore) of a content shard, whole or
+one org, drops the sets of this cell's orgs with rows in its backup before any of them
+serves again (`org_lists.after_shard_restore`): their sums may count members the restored
+rows lack, and the restored org list rows lack the chunks the replay brings back. As when a
+check drops a generation, the sets' own and complete rows go first and the rest once every
+writer and search has read the state again, so a writer that read it before still finds
+its lists. A cell move refuses an org whose documents live in content shards, so a set
+never moves. The deletes of sets and org rows run under the housekeeping path
+`knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -1600,10 +1778,11 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
    `active` one, read back: no head of the old id lands from here, and no read serves it.
 4. Under the claim again, one Postgres transaction reads the holds again, gives the name a
    fresh `ns_id`, `active`, with released lease rows and `key_step` cleared (`renumber`),
-   for the scope's last namespace records the step in the erasure's ledger row, and deletes
-   the namespace's source keys, last. The fresh id's `active` `placement` rows go in after
-   it; a write that comes first is refused by the head-insert guard and retried. The
-   namespace is writable and empty at once.
+   for the scope's last namespace records the step in the erasure's ledger row, deletes the
+   namespace's [permission feed](document-sources.md#permission-feeds) rows, and deletes its
+   source keys, last. The fresh id's `active` `placement` rows go in after it; a write that
+   comes first is refused by the head-insert guard and retried. The namespace is writable
+   and empty at once.
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
@@ -1612,14 +1791,20 @@ ledger row in the transaction that deletes the last namespace's keys, or alone w
 namespace of the scope is on a shard, so a Postgres restore that keeps the mark keeps every
 namespace's drop, and its replay runs the step again only for an erasure whose mark the
 restore lost.
-
-Until the hold reads on content shards exist, a step that would change a namespace with an
-active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
-the saga runs it again without counting the attempt. A namespace step that fails after it
-set `key_step`, under a hold or not, clears it in a transaction of its own under the same
-claim. A first hold read that finds a hold also clears a `key_step` left by an earlier
-attempt that stopped. So a hold can be placed while the step waits or after the saga stops
-retrying.
+Under an active hold the namespace step keeps the namespace's `ns_id` in place of steps 3
+and 4: its directory row turns `dropping`, so reads leave it out and writes answer
+`ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
+namespace's permission feed rows and its source keys, writes an `erased` head for each
+version no hold keeps, marks the namespace for the recount and turns the row `active` again.
+The user step skips each document an active hold names, with a `hold_waits` row per hold,
+and the release leg runs it once no hold names it ([holds on content
+shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold everything:
+the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and the
+saga runs it again without counting the attempt. A namespace step that fails after it set
+`key_step` clears it in a transaction of its own under the same claim, and so does a first
+hold read that cannot read the holds, so a hold can be placed while the step waits or after
+the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
+no read serves the namespace, and only the unheld step can finish it.
 
 ## The masking pass
 
@@ -1629,8 +1814,9 @@ by default) and at start, on each shard's writer service, within
 `content_masking_pass_seconds`. A run of a shard reads every namespace's `placement` row. An
 `active` namespace whose directory row names it is masked from its `masking` watermark in
 `pass_marks`; a `dropping` one that no directory row names any more, the old id a namespace
-erasure renumbered, is dropped whole. A namespace with an active legal hold is left as it
-is, as the erasure steps refuse one.
+erasure renumbered, is dropped whole. The pass reads no legal holds: a hold never keeps an
+erased or withdrawn version, and a superseded or deleted version keeps its segments ([holds
+on content shards](legal-holds.md#holds-on-content-shards)).
 
 A run stages its keys in one `INSERT … SELECT` into `pass_sets` under a run number drawn at
 random, then reads them back by kind under sequential consistency:
@@ -1653,22 +1839,23 @@ random, then reads them back by kind under sequential consistency:
 
 Each table then gets one lightweight delete, with `allow_nondeterministic_mutations`, that
 reads the run's rows of the states it takes (`census.CONTENT_MASKS`) by its key's leading
-columns, and every row of a dropped namespace's `(org_id, ns_id)`:
+columns (on `vector_codes_org`, by the set index on `content_version`), and every row of a
+dropped namespace's `(org_id, ns_id)`:
 
 | Table                                                        | The versions whose rows go                                                 |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------- |
 | `heads`                                                      | the head rows below the newest of an erased, scrubbed or withdrawn version |
 | `segments`, `held_keys`, the per-document tables of the cell | erased and withdrawn                                                       |
-| `vectors`                                                    | superseded, erased and withdrawn                                           |
+| `vectors`, `vector_codes_org`                                | superseded, erased and withdrawn                                           |
 | `vector_codes`, `chunk_terms`, `postings`, `embed_queue`     | superseded, deleted, erased and withdrawn                                  |
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
-its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
-chunk terms and postings it writes again. A delete that takes deleted versions leaves each
-one whose newest head is `live` when it reads it, or that a restore's marker names at its
-newest head while that restore's head can still land. A writer's restore of a deleted
-version inserts that marker, a `pass_sets` row in partition 0, which no run number takes,
-before the version's rows, and its head after them ([the
+its vectors, org list rows and per-document rows, which `knowledge.restore` brings back with
+the code rows, chunk terms and postings it writes again ([org lists](#org-lists)). A delete
+that takes deleted versions leaves each one whose newest head is `live` when it reads it, or
+that a restore's marker names at its newest head while that restore's head can still land. A
+writer's restore of a deleted version inserts that marker, a `pass_sets` row in partition 0,
+which no run number takes, before the version's rows, and its head after them ([the
 batch](content-writers.md#the-batch)). A delete takes only rows inserted before it reads its
 subquery, so one that could take a restore's rows finds its marker or its head. A delete
 counts only the markers inserted after its run's window end less the orphan lag, by when an
@@ -1685,15 +1872,19 @@ bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
 patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
 staged keys' first 8 bytes, its `doc_key8`.
 
-Once every delete has returned, each dropped namespace's restore markers, its batch logs and
-term statistics (on the cell's service, [the batch log](content-writers.md#the-batch-log),
+Before the deletes, the members they name are taken out of the org lists' sums, while their
+vectors can still be read ([org lists](#org-lists)). Once every delete has returned, each
+dropped namespace's restore markers, its batch logs, term statistics and org lists' records
+on the shard (on the cell's service, [the batch log](content-writers.md#the-batch-log),
 [term statistics](#term-statistics)) and the old id's lease rows are deleted, its
 `placement` row turns `dropped` one generation up with its names cleared, and the rows below
-it are deleted, so a count without `FINAL` finds the `dropped` row alone. Then the run's
-partition is dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks
-advance, to the window's end. A run cut short advances nothing: the next one stages the same
-versions again, and an abandoned run's rows leave with the table's 30-day TTL. A `dropped`
-row whose older rows a cut run left is found at the next run's start.
+it are deleted, so a count without `FINAL` finds the `dropped` row alone. The org lists'
+sums then lose the members of models namespaces no longer serve and gain those of namespaces
+re-listed on the shard, in a run with nothing to stage too. Then the run's partition is
+dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks advance, to the
+window's end. A run cut short advances nothing: the next one stages the same versions again,
+and an abandoned run's rows leave with the table's 30-day TTL. A `dropped` row whose older
+rows a cut run left is found at the next run's start.
 
 The window ends the settle time before the shard's clock, so an ended version's postings
 stay at least that long, which the recount's check needs ([the daily
@@ -1704,9 +1895,10 @@ it when it is the earlier, and keeps the training's nonce on its own row, so no 
 goes back again. A version that ended during the re-list so loses the code row the re-list
 wrote for it.
 
-The deletes run under the housekeeping paths `content.masking` and, for the batch logs and
-term statistics, `content.namespace_drop` of the governance journal: the head check already
-refuses every row they remove, and the erasure, head or drop that ended them was recorded.
+The deletes run under the housekeeping paths `content.masking` and, for the batch logs, term
+statistics and org lists' records, `content.namespace_drop` of the governance journal: the
+head check already refuses every row they remove, and the erasure, head or drop that ended
+them was recorded.
 
 ## The compaction pass
 
@@ -1741,7 +1933,12 @@ run of a shard works on the namespaces the masking pass does:
    indexes is rebuilt ([bitmaps](#bitmaps)) before the leases go back. The groups no head
    row references now are recorded under a run of their own, up to
    `content_compaction_group_page` a namespace, and the records the run read are dropped.
-4. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
+4. The rows of each org list whose members were all erased, which no search probes, move to
+   their nearest remaining lists ([org lists](#org-lists)).
+5. Each user erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
+   key, `content_hold_release_page` keys a read, every row of the wait written before then
+   ([holds on content shards](legal-holds.md#holds-on-content-shards)).
+6. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
    `document_blobs` and `held_keys`, whose masked rows are sealed and leave with merges. A
    part a patch part masks has no mask of its own, so on `heads`, `vectors` and
    `chunk_terms` the pass sends
@@ -1750,7 +1947,7 @@ run of a shard works on the namespaces the masking pass does:
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
    merge pool's pace.
-5. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
+7. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
 
 Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
 leaves its watermarks, and the next one repeats what it had not finished. The delete on
@@ -1920,7 +2117,10 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    before anything is read for it; a retired id's counts stay under it, where no search
    reads;
 2. unwraps the live versions' document keys from one Postgres key statement for the batch
-   (`source_keys.read_org_keys`); a version whose source key is gone has ended;
+   (`source_keys.read_org_keys`), a deleted source key an active [legal
+   hold](legal-holds.md#holds-on-content-shards) keeps included, and opens a version whose
+   source key is gone through the `held_keys` row a document hold keeps of it; a version
+   neither opens has ended;
 3. rebuilds each chunk's embedding input from its window's segments, the text and context
    its write embedded ([segments](#segments)), so its input digest is the write's, and sends
    each chunk once to each provider call its models need, in a call of each org
@@ -2020,13 +2220,112 @@ the writer dropped or whose version ended before it was sent. A switch's exact r
 both models' counts to what it found ([a change of model](#a-change-of-model)), and a
 [restore](#restore) moves each model's count of every namespace it brings back to an exact
 read; the counts are approximate otherwise, and a chunk outside the cap whose version ended
-keeps its count until a recount.
+keeps its count until the daily recount corrects it
+([the daily recount](#the-daily-recount)).
 
 A search reads the serving model's count in its slices' plan statement, which the process
 keeps with the slice's statistics (`vector_codes.slice_stats`), and names the namespaces
 that count chunks in its `coverage`: the knowledge leg's `partial` entry, reason
 `unembedded`, with those namespaces, some of whose chunks only their words find. The search
 reads no `embed_queue` row and adds nothing to its candidate statement.
+
+## Metering
+
+Each content shard's `metering` rows hold its namespaces' usage, per namespace and UTC
+hour, as ids and numbers: a SummingMergeTree sums each `(org_id, ns_id, hour, metric)`.
+ClickHouse-only and Loom Lite have no content shard and keep their own counts and measures.
+
+| Measure                     | Kind          | Written by                                                              |
+| --------------------------- | ------------- | ----------------------------------------------------------------------- |
+| `documents`                 | running count | each writer batch, corrected by [the daily recount](#the-daily-recount) |
+| `written_bytes`             | per hour      | each writer batch: the text bytes of its new versions                   |
+| `stored_bytes`              | level         | the metering worker, once an hour: its bytes in every table             |
+| `search_cpu_us`             | per hour      | the metering worker, from the search service's query log                |
+| `unembedded_chunks:<model>` | running count | writer batches and the drain ([unembedded chunks](#unembedded-chunks))  |
+| `embedding_tokens:<model>`  | per hour      | the drain ([fair shares and budgets](#fair-shares-and-budgets))         |
+| `recall_*:<model>`          | per hour      | the recall check ([the recall check](#the-recall-check))                |
+
+A running count is a signed delta under one fixed hour, as the count of
+[unembedded chunks](#unembedded-chunks) is, so a read of it is a read by key. A writer batch
+inserts its namespace's `documents` delta with its other rows, before its heads and under
+the batch's deduplication token: +1 for a new document or a restore, -1 for a deletion, a
+take-back or an erasure of a live version, 0 for a new version or a metadata change. A
+batch retried past the table's deduplication window, or one whose outcome is unknown, marks
+its namespace for the recount, which brings the count back to the namespace's live heads,
+and a [restore](#restore) moves the count of each namespace it brings back to them too.
+
+The `content_metering` worker runs under the Postgres authority every
+`content_metering_interval_seconds` (`server/knowledge/app/content_metering.py`), on the
+writer service of each shard no [restore](#restore) replaced. For each full hour of the
+search service's query log once it is `content_metering_log_lag_seconds` old, it writes the
+ClickHouse CPU of the selects that read the shard's database, the candidate statements'
+vector legs included, to the org of their quota key, which carries `<org>:<subject>`. A
+content statement's query tag names the namespaces it reads after the operation and the
+request id (`ns=<id>,<id>`, `ch.namespaces_tag`); a statement over several is split over
+them in proportion to their chunks on the shard (their `segments` rows), and one that names
+none of the org's namespaces there, such as one run under the private-work rule, whose tag
+is empty, is split so over every one of them. While the chunks cannot be read the split is
+even. A writer's batch sends no quota key, so a shard whose search service is its writer's
+meters none of the writer's statements as a caller's. A first pass reads the last
+`content_metering_backfill_hours` hours of the log, and a pass at most that many.
+
+Then, once an hour, it reads every table of the shard that holds namespaces' rows (a
+MergeTree table with `org_id` and `ns_id` columns), `vectors`, `vector_codes`,
+`vector_centres` and `access_principal_groups` among them, and writes each namespace's bytes
+on disk, summed over them, as the hour's level: each active part's `bytes_on_disk` times the
+share of its rows that are the namespace's, as the usage reads apportion a part. Each table
+read, including the chunks read for the search CPU split, runs at most
+`content_metering_scan_seconds` (at most 600, below the 900 seconds a pass runs) and starts
+only while the pass has that long left. An hour whose read fails is not metered and is tried
+again the next hour. What a pass has no time left for stays due for the next pass, which
+starts after the first shard the pass ran out of time on and reads only the tables of the
+hour the process has not read yet: a shard whose reads take longer than a pass leaves the
+others theirs and is metered over several passes, and its search hours wait rather than
+split evenly. Either measure is metered whatever the other does.
+
+Each hour's rows of a measure go out in one insert with the worker's own marker row of that
+hour (`org_id` and `ns_id` 0, metric `metered:<measure>`), under a token of the shard,
+measure and hour, so a pass reads which hours are metered and writes none twice, and a
+runner past its workers lease writes nothing. A search sends no `metering` insert. A
+namespace that is `dropping` or `dropped`, or whose org takes no work, is not metered.
+
+## Quotas
+
+A content namespace's writer checks its org's quotas in each batch, before any insert
+(`server/knowledge/app/content_quotas.py`, [the batch](content-writers.md#the-batch)): the
+documents limit of [org quotas](org-quotas.md) (the org's own, else
+`org_default_max_documents`), `content_org_max_bytes` stored and
+`content_org_max_written_bytes_per_hour` written in a UTC hour. An entry that would take the
+org past one of them is refused `QUOTA_EXCEEDED` with the unit it passes (`documents`,
+`stored_bytes` or `written_bytes_per_hour`) and nothing of it is written; one that adds no
+document and no bytes (a deletion, a metadata change, a new version past the documents limit
+alone) is admitted whatever the org holds. An erasure step (an erasure or a scrub) is never
+refused and makes no room for the entries after it in its batch.
+
+The check reads the org's usage as this process last read it, plus what its batches
+committed since: its live documents, the running count of its content namespaces plus the
+count `loom.org_usage_counts` keeps of its other namespaces; its stored bytes at each
+shard's newest metered hour; and the bytes it wrote in the current UTC hour, from 0 once the
+hour turns. A deletion makes room for the entries after it in its batch. A batch adds its
+`metering` rows' change once its commit returns, an erasure's included. A read that landed
+while it committed may count the batch or not, so the batch then adds only a fall in live
+documents and no added documents or bytes, which errs toward admitting either way. A batch
+that raises adds nothing, and the next read counts what of it landed. Content namespaces
+write no `loom.org_usage_counts` row. A process reads an org's usage, one statement on each
+shard that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
+bucket's start waits for the read, and a batch that finds it due starts the next one and
+checks the last, so a batch sends no statement for it and keeps its two Postgres statements,
+the key read and the lease re-check. An org can pass a limit by what other processes write
+in that time. Until a first read lands, as when the shards do not answer, a process checks
+nothing. A failed read is logged and tried again after `content_quota_retry_seconds`, twice
+that after each further failure, up to the read interval.
+
+These quotas replace `knowledge_source_max_documents` in content namespaces: a source there
+holds any number of documents, since its sync reads its stored copies by key. A Notion
+workspace source still records at most that many page ids in its sync state, and a Slack
+source keeps at most that many of the bot threads it left out. The per-document
+`knowledge_ingest_max_chunks` stays. The knowledge writes' early document checks and the
+usage reads keep reading `loom.org_usage_counts` until content namespaces serve writes.
 
 ## Change feeds
 
@@ -2188,13 +2487,13 @@ A whole shard restores into a new shard:
    the backup holds, those the directory no longer places on the shard (an erased
    namespace's old id, a deleted org's, one moved away) have their rows deleted, and their
    `placement` rows stay `dropped` with their names cleared; an id no directory row names
-   also loses its batch logs, term statistics and leases. Each namespace that comes back is
-   checked against its `placement` row (`content_placement.check_target`) and fenced
-   `restoring` one generation up, as on the lost shard, so the passes that read the `active`
-   row the backup brought leave it alone until it serves. Another cell's namespaces, which
-   that cell's directory still places on the lost shard, have their rows deleted too, and
-   their `placement` rows turn `dropped` with their cell kept: no directory, pass or erasure
-   of either cell would reach that copy.
+   also loses its batch logs, term statistics, [org lists](#org-lists)' records and leases.
+   Each namespace that comes back is checked against its `placement` row
+   (`content_placement.check_target`) and fenced `restoring` one generation up, as on the
+   lost shard, so the passes that read the `active` row the backup brought leave it alone
+   until it serves. Another cell's namespaces, which that cell's directory still places on
+   the lost shard, have their rows deleted too, and their `placement` rows turn `dropped`
+   with their cell kept: no directory, pass or erasure of either cell would reach that copy.
 3. Each namespace comes back on its own, smallest first, as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
    check reaches it again, and it is not restored again. Where its service still answers,
@@ -2222,10 +2521,17 @@ namespaces are set `restoring` and fenced, and the run waits out the directory c
 staleness bound (`acl_watermark_max_stale_seconds`) and the read timeout, so no reader that
 still sees them `active` reaches a row the copy deletes. It restores the shard's backup into
 a scratch database of the run's own on the shard's service, so two orgs of a shard restore
-at once, deletes the org's rows from every table but `writer_epochs` and `placement`, copies
-them back from the scratch database (`vectors` in `content_version` order, so the parts stay
-in write order), and drops it. A ClickHouse Cloud backup restores only into a new service,
-so one org of a shard on ClickHouse Cloud is refused: such a shard restores whole.
+at once, deletes the org's rows from every table but `writer_epochs`, `metering` and
+`placement`, copies them back from the scratch database (`vectors` in `content_version`
+order, so the parts stay in write order), and drops it. The org's `metering` rows stay: they
+count the usage that happened, and its running counts are moved to exact reads (below). A
+ClickHouse Cloud backup restores only into a new service, so one org of a shard on
+ClickHouse Cloud is refused: such a shard restores whole.
+
+Either way, once the rows are back and before any namespace serves, the sets of [org
+lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
+trains again. A whole shard's run drops them before any `placement` row changes, while
+each row still names its org.
 
 Each namespace, under its writer leases:
 
@@ -2267,8 +2573,13 @@ Each namespace, under its writer leases:
   of `content_restore_queue_page_rows` at a time, so the drain sends no chunk again and
   takes no count off twice. Its count of chunks without a vector under each model it
   queues under is then moved to an exact read of its chunks, as a change of model moves it
-  ([unembedded chunks](#unembedded-chunks)). The tokens the drain sent since the backup
-  are not counted again, so its org's daily budget counts that day's spend from the backup.
+  ([unembedded chunks](#unembedded-chunks)), and its count of live documents to an exact
+  read of its heads, as the daily recount moves it ([metering](#metering)). A whole shard's
+  restore loses the usage rows the lost shard took since the backup, of every namespace on
+  it: the bytes written, the tokens the drain sent, the stored bytes levels and the search
+  CPU of those hours. Until the metering worker writes the next level, its orgs' stored
+  bytes read the backup's, and their bytes written in the hour and the day's spend count
+  only the rows the backup and the new shard hold.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
   For each such bucket the run reads the org's user erasures that are not failed and did not
   complete more than an hour before the batch was logged, the margin of the writer's clock
@@ -2276,14 +2587,23 @@ Each namespace, under its writer leases:
   have: an `erased` head for a version whose head is an erased user's, and `<erased>` in
   each person column that names an erased user.
 - Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
-  and every replayed head's, and the run's own heads go in that epoch, so the next holder's
-  heads outrank every replayed one.
+  and every replayed head's, and the heads the run writes for user erasures go in that
+  epoch, so the next holder's heads outrank every replayed one.
+- No batch log carries the `erased` heads of the [legal hold
+  rule](legal-holds.md#holds-on-content-shards), so a namespace whose holds' owner has a
+  hold record, active or released, gets them again: the rule runs on each of its buckets
+  with no placement guard, as the run's other inserts, and ends each version whose sealing
+  key is gone and that no active hold keeps with an `erased` head one head version above
+  that version's newest, below the next holder's epoch (`content_holds.rule_after_restore`).
 - Its masking, compaction and evidence watermarks start at the epoch, so the first masking
   pass looks at every head the restore left: an erasure whose earlier rows the backup caught
   before their mask is found by its erased head.
 - Its listings are written again with their start at the epoch, so the mirrored reads of a
   source judged by its listings admit nobody until one completes; a worker-assigned source's
-  copies keep the list times the restore brought back.
+  copies keep the list times the restore brought back. Its sources' permission feeds take a
+  gap at the restore's time, so a source judged by its feed admits nobody until a listing
+  that started after it completes ([permission
+  feeds](document-sources.md#permission-feeds)).
 - Its spaces keep, under each model, only the newest generation whose complete row the
   restore brought back, the others' centres and code rows deleted
   (`vector_training.keep_complete`): a backup copies `vector_centres` and `vector_codes` at

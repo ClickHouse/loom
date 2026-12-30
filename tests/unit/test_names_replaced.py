@@ -188,6 +188,12 @@ async def idle_loop(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[Calla
 
 
 @pytest.fixture
+def handed(idle_loop: list[Callable[..., Any]]) -> list[Callable[..., Any]]:
+    """The functions handed to a thread (`idle_loop`), in the order they were handed."""
+    return idle_loop
+
+
+@pytest.fixture
 def team(
     monkeypatch: pytest.MonkeyPatch, clock: Clock, idle_loop: list[Callable[..., Any]]
 ) -> Team:
@@ -264,12 +270,12 @@ async def _refreshed(clock: Clock, after: float = names_replaced.REFRESH_S + 1) 
 
 
 async def test_a_list_build_hands_its_comparison_to_a_thread(
-    team: Team, idle_loop: list[Callable[..., Any]]
+    team: Team, handed: list[Callable[..., Any]]
 ) -> None:
     """The comparison of a build's texts runs off the loop: the build hands it to a thread
     (`asyncio.to_thread`), which this file runs on the loop (`idle_loop`)."""
     assert await _named() == [("REDIS_URL", "Redis")]
-    assert names_replaced._dropped in idle_loop
+    assert names_replaced._dropped in handed
 
 
 async def test_a_page_without_a_candidate_costs_no_statement(team: Team) -> None:

@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import ReviewEntry
 from server.memory.app import decision_trust
@@ -20,6 +23,7 @@ from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_decision_trust import _HEAD_COLUMNS, ORG
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 
@@ -359,6 +363,57 @@ async def test_a_high_version_or_row_serves_no_text_at_all(versions):
     assert found.texts == {BEFORE: None} and versions.asked == []
 
 
+async def _reads_held_set(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """The loader's scope: the caller reads the label set 5 of a target's shadow. Like the
+    loader, it holds no set for a reserved name, a shadow named as a target too."""
+    named = [t for t in targets or () if not naming.is_reserved_name(t)]
+    return LabelScope(targets=targets, shadows={naming.shadow_of(t): (5,) for t in named})
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_decision_serves_no_text_of_a_version_its_caller_may_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a decision stored in its namespace's shadow has its versions read with
+    the shadow as a target of its own, whose scope holds none of the shadow's label sets:
+    a version under a set the caller does not read serves its text. The versions and the
+    history's guards are read under the target, as memory.history reads them."""
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    from server.memory.app import curation, past_time
+    from server.memory.store import history
+
+    kept = KeptCH(tmp_path, ddl("memory_versions"))
+    shadow = naming.shadow_of("team")
+    row = _decision(namespace=shadow)
+    key = {c: row[c] for c in ("memory_id", "agent", "user_id", "session_id", "memory_key")}
+    stored = {**key, "org": ORG, "namespace": shadow, "memory_type": "decision"}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**stored, "version": 2, "value": "Ship to finance first.", "content_sha256": BEFORE}
+            | {"label_set_id": 7, "input_namespaces": ["finance"]},
+            {**stored, "version": 3, "value": "Ship on Monday.", "content_sha256": SHA}
+            | {"label_set_id": 5, "input_namespaces": ["board"]},
+        ],
+    )
+    guarded: list[str] = []
+
+    async def history_guard(org: str, ns: str, memory_key: str, rows: Any, started_s: int) -> Any:
+        guarded.append(ns)
+        return SimpleNamespace(hides=lambda v: False)
+
+    monkeypatch.setattr(history, "_default_client", lambda: kept)
+    monkeypatch.setattr(label_scope, "_loader", _reads_held_set)
+    monkeypatch.setattr(past_time, "history_guard", history_guard)
+    monkeypatch.setattr(
+        curation, "history_row", lambda v, guard, readable: SimpleNamespace(value=v.value)
+    )
+    found = await review_versions(ORG, row, [BEFORE, SHA])
+    assert found.texts == {BEFORE: None, SHA: "Ship on Monday."}
+    assert guarded == ["team"]
+
+
 @pytest.mark.asyncio
 async def test_a_failed_version_read_serves_no_text_and_says_so(versions):
     versions.error = RuntimeError("memory_versions unreachable")
@@ -457,6 +512,31 @@ async def test_a_writer_is_offered_confirm_and_then_withdraw(reads, ana):
 
 
 @pytest.mark.asyncio
+async def test_a_reviewer_below_writer_is_offered_a_writers_actions_but_no_reason_or_note(
+    reads, ana, monkeypatch
+):
+    """Fails when a caller who reviews a decision as a writer does without a write grant,
+    as a participant of a per-item decision's item does, is not offered a writer's
+    actions, or is served the reasons and notes that go to writers alone."""
+    row = _decision()
+    mid = row["memory_id"]
+    reads.records[mid] = [
+        _record(mid, "reject", actor="human:ben", reason="never decided", note="see thread")
+    ]
+    reads.readable = False
+
+    async def reviewing(org, decisions, reviews, held, **kw):
+        return frozenset({mid}), frozenset()
+
+    monkeypatch.setattr(decision_trust, "_reviewing", reviewing)
+    t = await _one(row, with_reviews=True, with_actions=True)
+    assert t.review_actions is not None and "correct" in t.review_actions
+    assert t.reviews is not None
+    (entry,) = t.reviews
+    assert (entry.reason, entry.note) == ("", "")
+
+
+@pytest.mark.asyncio
 async def test_caller_review_is_the_callers_own_standing_confirmation_edit_or_mark(reads, ana):
     row = _decision()
     mid = row["memory_id"]
@@ -550,6 +630,39 @@ async def test_an_unloaded_entity_key_matches_her_by_her_spellings_alone(reads, 
     assert (by_email.review_actions, by_email.caller_participant) == (["confirm"], True)
     assert any(n.startswith("decision_people: person_unread") for n in noted)
     assert (ids.spellings, ids.keys) == (("ana", "ana@acme.com"), frozenset())
+
+
+@pytest.mark.asyncio
+async def test_one_request_reads_her_ids_once_but_again_after_an_unloaded_entity_key(
+    ana, monkeypatch
+):
+    """Fails when one request reads a person's directory tie again for each read that
+    matches her, as the worklist's per-item listers each do, or keeps the spellings-alone
+    answer an entity key that could not load gave, so a later read never keys her."""
+    from server.core import request_work
+
+    ties: list[str] = []
+    tie = decision_trust.auth_aliases.verified_tie
+
+    async def counted(org, subject, **kw):
+        ties.append(subject)
+        return await tie(org, subject, **kw)
+
+    monkeypatch.setattr(decision_trust.auth_aliases, "verified_tie", counted)
+    keyed = decision_trust.person_identity.identify_tie
+    loads = iter([False, True])
+
+    async def flaky(org, spellings, *, known):
+        if not next(loads):
+            raise RuntimeError("entity key unavailable")
+        return await keyed(org, spellings, known=known)
+
+    monkeypatch.setattr(decision_trust.person_identity, "identify_tie", flaky)
+    with request_work.bind(request_work.begin()), degradations.scoped():
+        unkeyed = await decision_trust.caller_ids(ORG, "human:ana")
+        found = [await decision_trust.caller_ids(ORG, "human:ana") for _ in range(3)]
+    assert unkeyed.keys == frozenset() and ties == ["ana", "ana"]
+    assert all(ids.keys == {"k-ana"} for ids in found)
 
 
 @pytest.mark.asyncio

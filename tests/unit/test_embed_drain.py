@@ -5,7 +5,8 @@ weight's share of the tokens within a quantum, however small its weight and howe
 its chunks a read holds; a turn takes each org's newest chunks first, each read starting
 below its last pick, picks an org that queues chunks while another's backlog drains in the
 next batch, and unwraps a batch's keys in one statement; a batch reads only the segments its
-chunks' windows reach; a version that ended after it was queued is neither opened nor sent;
+chunks' windows reach; a version that ended after it was queued is neither opened nor sent,
+and a live one whose source key is gone opens through a document hold's row or ends;
 each chunk is sent once and lands under every model in one call, and its namespace's rows
 are settled before the next namespace's call; each call's tokens are metered as it returns;
 an input refused as too long is that chunk's alone; a dropped vector takes its count back; a
@@ -14,8 +15,10 @@ and one of an id a namespace erasure retired is deleted unsent; the settled rows
 the org's backlog, the writer's rows under the serving model or, while this process cannot
 embed that model, under the model a switch moves to; a model this process cannot embed with,
 a writer's batch still landing, an org whose model calls are held and an org past its daily
-budget or whose spend cannot be read hold no other chunk back; an embedder that fails leaves
-every unsent row queued; a pass leaves out a shard a restore replaced.
+budget or whose spend cannot be read hold no other chunk back; an org's spend is read again
+once `content_embed_budget_read_seconds` passed; an embedder that fails leaves every unsent
+row queued; a pass leaves out a shard a restore replaced and holds each other shard's lease
+with `content_embed_drain_lease_ttl_seconds` to live.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, embed_controls, leases, org_registry, pg
+from server.core import content_directory, embed_controls, leases, org_registry, pg, ttl_cache
 from server.core.content_directory import Entry, Resolution
 from server.core.errors import ProviderUnavailableError
 from server.embedding import EmbedderInputTooLarge
@@ -42,13 +45,14 @@ from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.embed_drain import Fair
-from server.knowledge.store import content_metering, source_keys
+from server.knowledge.store import content_metering, shard_holds, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.knowledge.store.embed_queue import Cursor, QueueRow, VersionKey
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
+from tests.unit.clock_fake import ManualClock
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
@@ -220,6 +224,10 @@ class _World:
         self.reads: list[dict[str, Any]] = []
         self.segment_reads: list[dict[VersionKey, set[int]]] = []
         self.key_reads: list[set[tuple[str, str, uuid.UUID, int]]] = []
+        # The document keys the shard's `held_keys` rows keep, and each namespace's read of
+        # them: the versions it asked for.
+        self.held: dict[VersionKey, cs.DocumentKey] = {}
+        self.held_reads: list[tuple[str, set[tuple[bytes, int]]]] = []
         self.submitted: list[tuple[str, list[Embedded]]] = []
         # The queue as each writer call found it.
         self.queued_at_submit: list[set[FakeQueueKey]] = []
@@ -424,6 +432,13 @@ class _World:
         self.key_reads.append(wanted)
         return {r: self.keys[r] for r in wanted if r in self.keys}
 
+    async def held_document_keys(
+        self, entry: Entry, _client: Any, versions: Collection[tuple[bytes, int]]
+    ) -> dict[tuple[bytes, int], cs.DocumentKey]:
+        self.held_reads.append((entry.namespace, set(versions)))
+        ids = (entry.org_id, entry.ns_id)
+        return {v: self.held[(*ids, *v)] for v in versions if (*ids, *v) in self.held}
+
     async def resolve(self, org: str, names: Sequence[str]) -> Resolution:
         return Resolution(
             {
@@ -473,6 +488,7 @@ def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     monkeypatch.setattr(settings, "embedding_dim", 8)
     monkeypatch.setattr(settings, "content_embedding_provider", "")
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
+    monkeypatch.setattr(shard_holds, "held_document_keys", w.held_document_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
     monkeypatch.setattr(content_directory, "forget", w.forget)
     monkeypatch.setattr(content_directory, "org_places", w.org_places)
@@ -591,6 +607,26 @@ async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_se
     assert sent == world.texts[kept]
     # Its key was not even read, and its queue row is gone with its count.
     assert all(len(refs) == 1 for refs in world.key_reads)
+    assert world.queue == {}
+    assert world.counted(unembedded_metric(SERVING)) == -1
+
+
+async def test_a_live_version_whose_source_key_is_gone_opens_through_a_document_holds_row(
+    world: _World, base: _Base
+) -> None:
+    """A namespace erasure under a hold keeps a held version `live` and deletes its source
+    key: the drain opens it through the `held_keys` row a document hold keeps of it and
+    sends its chunk, and ends a version neither opens."""
+    world.place(ACME, "team", 11, SERVING)
+    held = world.write("acme", "team", "doc://held", ["held words"])
+    gone = world.write("acme", "team", "doc://gone", ["gone words"])
+    world.keys.clear()
+    world.held[held] = world.documents[held]
+    result = await embed_drain.drain([1])
+    assert (result.landed, result.ended) == (1, 1)
+    assert [t for call in base.calls for t in call] == world.texts[held]
+    # The shard's rows are read once, for the versions no source key opened.
+    assert world.held_reads == [("team", {held[2:], gone[2:]})]
     assert world.queue == {}
     assert world.counted(unembedded_metric(SERVING)) == -1
 
@@ -1149,6 +1185,30 @@ async def test_an_org_whose_spend_cannot_be_read_waits_alone(
     assert failures and set(failures) == {"content embedding budget"}
 
 
+@pytest.mark.parametrize("seconds", [5.0, 300.0])
+async def test_an_orgs_spend_is_read_again_once_the_budget_read_seconds_passed(
+    seconds: float, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of an org's spend answers its budget check for
+    `content_embed_budget_read_seconds`, here below and above the default: the tokens another
+    process sent since count from the read after them."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(embed_drain, "datetime", _At)
+    monkeypatch.setattr(settings, "content_embed_budget_read_seconds", seconds)
+    world.place(ACME, "team", 11, SERVING)
+    embed_controls.set_controls("acme", embed_controls.Controls(daily_tokens=10))
+    assert not await embed_drain.budget_spent("acme")
+    # Another process's call: its tokens are on the shard and not in this process's count.
+    world.metering.append(
+        {"org_id": 7, "ns_id": 11, "metric": store.tokens_metric("m"), "value": 10}
+    )
+    clock.advance(seconds - 1)
+    assert not await embed_drain.budget_spent("acme") and world.places == ["acme"]
+    clock.advance(1)
+    assert await embed_drain.budget_spent("acme") and world.places == ["acme", "acme"]
+
+
 async def test_a_shard_another_process_drains_is_passed_over(
     world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1162,3 +1222,23 @@ async def test_a_shard_another_process_drains_is_passed_over(
 
     monkeypatch.setattr(leases, "cluster_lease", busy)
     assert (await embed_drain.drain([1])).batches == 0 and len(world.queue) == 1
+
+
+async def test_each_shards_drain_lease_lives_the_configured_seconds(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass holds each shard's lease with `content_embed_drain_lease_ttl_seconds` as its
+    time to live, and drains under it."""
+    world.place(ACME, "team", 11, SERVING)
+    world.write("acme", "team", "doc://a", ["words"])
+    taken: list[tuple[str, float]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[object]:
+        taken.append((name, ttl_s))
+        yield object()
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
+    assert (await embed_drain.drain([1, 2])).landed == 1 and world.queue == {}
+    assert sorted(taken) == [(f"{embed_drain.LEASE}:1", 45), (f"{embed_drain.LEASE}:2", 45)]

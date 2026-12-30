@@ -6186,6 +6186,7 @@ type ConflictRow struct {
 	ContentSHA256      *string                  `json:"content_sha256,omitempty"`
 	Sensitivity        *string                  `json:"sensitivity,omitempty"`
 	CaptureOrigin      *string                  `json:"capture_origin,omitempty"`
+	SourceClass        *string                  `json:"source_class,omitempty"`
 }
 
 // ConflictSourceCounts is a model used by Loom operations.
@@ -8207,6 +8208,7 @@ type CuratorProposals struct {
 	Rejected7D            *int64           `json:"rejected_7d,omitempty"`
 	Accepted30D           *int64           `json:"accepted_30d,omitempty"`
 	Rejected30D           *int64           `json:"rejected_30d,omitempty"`
+	DecidedUnavailable    *string          `json:"decided_unavailable,omitempty"`
 	Overridden30D         *int64           `json:"overridden_30d,omitempty"`
 	OverriddenSince       Optional[string] `json:"overridden_since,omitempty"`
 	OverriddenUnavailable *string          `json:"overridden_unavailable,omitempty"`
@@ -8691,6 +8693,7 @@ type DecisionReviewInput struct {
 	Reason             *string                 `json:"reason,omitempty"`
 	Note               *string                 `json:"note,omitempty"`
 	ProposedRevisionID *string                 `json:"proposed_revision_id,omitempty"`
+	DryRun             *bool                   `json:"dry_run,omitempty"`
 	IncludePerItem     json.RawMessage         `json:"include_per_item,omitempty"`
 }
 
@@ -8716,7 +8719,9 @@ type DecisionReviewOutput struct {
 	Participant        *bool                       `json:"participant,omitempty"`
 	Reopened           *bool                       `json:"reopened,omitempty"`
 	AsAdmin            *bool                       `json:"as_admin,omitempty"`
+	ReviewRule         *string                     `json:"review_rule,omitempty"`
 	StoredPeople       Optional[DecisionPeopleOut] `json:"stored_people,omitempty"`
+	DryRun             *bool                       `json:"dry_run,omitempty"`
 }
 
 // DecisionReviewQueueInput is the request to decision.review_queue.
@@ -8755,6 +8760,8 @@ type DecisionReviewQueueOutput struct {
 	Total            int64              `json:"total"`
 	ParticipantItems int64              `json:"participant_items"`
 	OlderTotal       *int64             `json:"older_total,omitempty"`
+	NoReviewerCount  *int64             `json:"no_reviewer_count,omitempty"`
+	NoReviewerCapped *bool              `json:"no_reviewer_capped,omitempty"`
 	NextCursor       *string            `json:"next_cursor,omitempty"`
 }
 
@@ -8830,7 +8837,7 @@ type DecisionSampleOutput struct {
 	BySource             *map[string]SourceFigures  `json:"by_source,omitempty"`
 	BelowGate            *[]string                  `json:"below_gate,omitempty"`
 	ReportedAt           Optional[string]           `json:"reported_at,omitempty"`
-	PerItemCounted       *int64                     `json:"per_item_counted,omitempty"`
+	CallerCounted        *int64                     `json:"caller_counted,omitempty"`
 	PublicDefaultOrigins *[]string                  `json:"public_default_origins,omitempty"`
 }
 
@@ -14655,22 +14662,23 @@ type KnowledgeSourceAPIVersionHeld struct {
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
 type KnowledgeSourceAccessRule struct {
-	ReaderPolicy         string           `json:"reader_policy"`
-	Reason               *string          `json:"reason,omitempty"`
-	StoresCopy           Optional[bool]   `json:"stores_copy,omitempty"`
-	LaterMatches         Optional[bool]   `json:"later_matches,omitempty"`
-	Limits               *[]string        `json:"limits,omitempty"`
-	PermissionLagBoundS  Optional[int64]  `json:"permission_lag_bound_s,omitempty"`
-	Capped               *bool            `json:"capped,omitempty"`
-	RecheckAfterS        Optional[int64]  `json:"recheck_after_s,omitempty"`
-	AcknowledgedAt       Optional[string] `json:"acknowledged_at,omitempty"`
-	ReaderCount          Optional[int64]  `json:"reader_count,omitempty"`
-	Acknowledgement      Optional[string] `json:"acknowledgement,omitempty"`
-	AcknowledgementDueAt Optional[string] `json:"acknowledgement_due_at,omitempty"`
-	UpstreamRights       Optional[string] `json:"upstream_rights,omitempty"`
-	UpstreamRightsAt     Optional[string] `json:"upstream_rights_at,omitempty"`
-	UpstreamRightsBy     Optional[string] `json:"upstream_rights_by,omitempty"`
-	PublicGrant          *bool            `json:"public_grant,omitempty"`
+	ReaderPolicy          string           `json:"reader_policy"`
+	Reason                *string          `json:"reason,omitempty"`
+	StoresCopy            Optional[bool]   `json:"stores_copy,omitempty"`
+	LaterMatches          Optional[bool]   `json:"later_matches,omitempty"`
+	Limits                *[]string        `json:"limits,omitempty"`
+	PermissionLagBoundS   Optional[int64]  `json:"permission_lag_bound_s,omitempty"`
+	Capped                *bool            `json:"capped,omitempty"`
+	RecheckAfterS         Optional[int64]  `json:"recheck_after_s,omitempty"`
+	AcknowledgedAt        Optional[string] `json:"acknowledged_at,omitempty"`
+	ReaderCount           Optional[int64]  `json:"reader_count,omitempty"`
+	Acknowledgement       Optional[string] `json:"acknowledgement,omitempty"`
+	AcknowledgementDueAt  Optional[string] `json:"acknowledgement_due_at,omitempty"`
+	AcknowledgementNeeded Optional[bool]   `json:"acknowledgement_needed,omitempty"`
+	UpstreamRights        Optional[string] `json:"upstream_rights,omitempty"`
+	UpstreamRightsAt      Optional[string] `json:"upstream_rights_at,omitempty"`
+	UpstreamRightsBy      Optional[string] `json:"upstream_rights_by,omitempty"`
+	PublicGrant           *bool            `json:"public_grant,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
@@ -17119,6 +17127,7 @@ type KnowledgeSourceWorkerTableContract struct {
 	Access         string                                  `json:"access"`
 	DeletionMode   string                                  `json:"deletion_mode"`
 	PermissionLagS Optional[int64]                         `json:"permission_lag_s,omitempty"`
+	ACLColumns     Optional[string]                        `json:"acl_columns,omitempty"`
 	Kit            Optional[KnowledgeSourceWorkerTableKit] `json:"kit,omitempty"`
 }
 
@@ -28245,6 +28254,7 @@ type QueueRow struct {
 	Kinds                *[]string                     `json:"kinds,omitempty"`
 	ProposedRevision     Optional[ProposedRevisionOut] `json:"proposed_revision,omitempty"`
 	Returned             Optional[ReturnedOut]         `json:"returned,omitempty"`
+	Access               *string                       `json:"access,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.

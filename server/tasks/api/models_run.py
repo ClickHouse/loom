@@ -1070,7 +1070,8 @@ class RunGradeOutput(BaseModel):
     unchanged: int = 0
     # Distinct memories the graded runs used (memories_used).
     memories_counted: int = 0
-    # Proposals the namespace policy decided on this grade.
+    # Proposals the namespace policy decided on this grade, those whose row your label
+    # scope admits; none when that scope cannot be read.
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
