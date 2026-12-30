@@ -16,8 +16,10 @@ other scopes a decision restates or revises, its current version and the version
 version replaces; on the impact side the decisions that restate or revise it, each
 decision followed on the side of the seed it was reached on alone. Each is kept only as a
 links read keeps a link, so an end the caller cannot read is left out and counted
-nowhere, and a version serves its outcome only where `memory.history` would serve its
-statement without an audit. `current_across` names the version said latest among them.
+nowhere, a link kept notes the row of each item asserting it that is no decision on the
+run's record of the caller's reads, and a version serves its outcome only where
+`memory.history` would serve its statement without an audit. `current_across` names the
+version said latest among them.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.instances import fleet_at_cached
 from server.core.past_time import bound_time
 from server.knowledge.app import item_links_read
-from server.knowledge.app.item_links_read import EndRef, LinkScope, Resolved, SeedRef
+from server.knowledge.app.item_links_read import EndRef, LinkScope, NodeLinks, Resolved, SeedRef
 from server.knowledge.domain import addresses
 from server.knowledge.domain.addresses import (
     DecisionRef,
@@ -43,7 +45,7 @@ from server.knowledge.domain.addresses import (
     decision_address,
     parse_decision_address,
 )
-from server.knowledge.domain.item_links import LINK_STORE_MIGRATION
+from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, LogicalLink
 from server.memory.api.models_temporal import DecisionVersionOut, LineageOut
 from server.memory.app import decision_mirror, decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs, cited_documents
@@ -557,7 +559,10 @@ async def _walk(
     `limit`. On the why side a start's current version (`current`) joins the hop past its
     start unplaced, so its links are read there, and is placed, taking its room, with the
     first end it reaches; with none it is left out. A version is reached only from the one
-    that replaces it, so that end is one no other node reached first."""
+    that replaces it, so that end is one no other node reached first. Each link kept notes
+    the row of each item asserting it that is no decision (`_asserting_items`) on the
+    run's record of the reader's reads, so a write drawn from the chain carries a labelled
+    row's label set."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")
@@ -569,6 +574,7 @@ async def _walk(
     placed: dict[NodeId, ChainEnd] = {}
     waiting: dict[NodeId, ChainEnd] = {}  # current versions read and not yet placed
     found: dict[tuple[NodeId, NodeId, str], ChainLink] = {}
+    drawn: dict[tuple[NodeId, NodeId, str], tuple[item_links_read.ServedRow, ...]] = {}
     cut = False
     # Hop by hop up to `depth`, while a node is left to read: a hop with none reads nothing.
     while frontiers and (hop := min(frontiers)) < depth:
@@ -609,7 +615,9 @@ async def _walk(
                     continue
                 pair = (node, other) if link.direction == "out" else (other, node)
                 at = as_aware_utc(link.asserted_at)
-                found.setdefault((*pair, link.relation), ChainLink(*pair, link.relation, at))
+                if (*pair, link.relation) not in found:
+                    found[(*pair, link.relation)] = ChainLink(*pair, link.relation, at)
+                    drawn[(*pair, link.relation)] = _asserting_items(links, link)
                 reached_from[other].add(node)
                 if other not in reached:
                     reached[other] = ChainEnd(*other, hop + 1, side, end.title, end.source_class)
@@ -626,8 +634,24 @@ async def _walk(
             placed[node] = reached[node]
             frontiers[hop + 1].append(node)
     shown = {*starts, *placed}
-    kept = [x for x in found.values() if x.from_node in shown and x.to_node in shown]
-    return DecisionChain(sorted(placed.values(), key=_placed_order), kept, cut)
+    kept = {k: x for k, x in found.items() if x.from_node in shown and x.to_node in shown}
+    item_links_read.note_served(r for k in kept for r in drawn[k])
+    return DecisionChain(sorted(placed.values(), key=_placed_order), list(kept.values()), cut)
+
+
+def _asserting_items(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.ServedRow, ...]:
+    """The row of each item asserting `link` that its read checked and that is no decision
+    (`item_links_read.asserting_rows`), as the run's record of the reader's reads takes it.
+    A decision, as an end or as the owner of its lineage, is a node of the chain, read
+    only in a namespace the reader's label scope leaves nothing out of (`decision_ends`):
+    the leg that serves it notes it (`chain._decision_leg`), and the check that admitted
+    a per-item one noted its governing item (`decision_mirror.admit`)."""
+    return tuple(
+        row
+        for owner in link.owners
+        if parse_decision_address(owner[1]) is None
+        and (row := nl.owner_rows.get(owner)) is not None
+    )
 
 
 async def _served_versions(org: str, ends: Sequence[ChainEnd], started_s: int) -> list[ChainEnd]:

@@ -967,7 +967,8 @@ async def _resolve[K: Hashable](
     }
     owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
     listing = [end for end in ends.values() if end.listed]
-    # A per-item decision is stored in its mirror and served under its collection.
+    # A per-item decision is stored in its mirror and served under its collection; the
+    # check that admitted it noted its governing item (`_decision_end`).
     shown = {uri: node.shown for uri, node in decisions.items() if node is not None}
     record_rows = {(ns, uri): ServedRow(shown.get(uri) or ns) for ns, uri in record_owners}
     if not items and not owners and not listing:
@@ -1052,7 +1053,11 @@ def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
     """A decision or one of its versions, stored at `address`, as a link end: live in the
     namespace that stores it, titled with its outcome, of its class. A per-item decision
     is shown under its collection at its address there, never its mirror's, and its links
-    are read at the stored address (`with_keys`)."""
+    are read at the stored address (`with_keys`). Its row is noted by the namespace that
+    shows it: a decision is read only in a namespace its reader's label scope leaves
+    nothing out of (`_resolve`). A per-item decision's governing item is already noted as
+    an item read by the check that admitted it (`decision_mirror.admit`), for each one
+    the resolver admits, served or not: more than the answer serves, never less."""
     return Resolved(
         node.shown_address or address,
         node.namespace,
@@ -2004,13 +2009,19 @@ def link_proofs(nl: NodeLinks, link: LogicalLink) -> tuple[Admitted, ...]:
 
 def served_rows(seed: SeedRef, nl: NodeLinks, link: LogicalLink) -> tuple[ServedRow, ...]:
     """The rows `link`, served from the node of `seed` that `nl` read, draws on: the
-    node's own (`SeedRef.row`), its other end's (`Resolved.row`) and each asserting
-    item's the read checked (`NodeLinks.owner_rows`), whose row stored the link and its
-    attributes."""
+    node's own (`SeedRef.row`), its other end's (`Resolved.row`) and its asserting items'
+    (`asserting_rows`)."""
     end = nl.resolved.get(link.link)
     held = (seed.row, end.row if end is not None else None)
-    owned = (nl.owner_rows.get(owner) for owner in link.owners)
-    return tuple(r for r in (*held, *owned) if r is not None)
+    return (*(r for r in held if r is not None), *asserting_rows(nl, link))
+
+
+def asserting_rows(nl: NodeLinks, link: LogicalLink) -> tuple[ServedRow, ...]:
+    """The row of each item asserting `link` that the read of `nl` checked
+    (`NodeLinks.owner_rows`), which stored the link and its attributes: what a reader of
+    stored ends (`node_links` with `ends="stored"`), which resolves no other end, notes
+    for a link whose end it serves."""
+    return tuple(r for owner in link.owners if (r := nl.owner_rows.get(owner)) is not None)
 
 
 def _finding(

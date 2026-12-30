@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import item_links_read
-from server.knowledge.app.item_links_read import EndRef, NodeLinks, Resolved, SeedRef
+from server.knowledge.app.item_links_read import EndRef, NodeLinks, Resolved, SeedRef, ServedRow
 from server.knowledge.domain import addresses
 from server.knowledge.domain.addresses import (
     DecisionRef,
@@ -299,6 +299,54 @@ async def test_a_decision_reaches_the_decision_of_another_scope_it_revises(
         ORG, {DecisionRef(COMPANY, KEY): (0, "seed")}, depth=3, limit=200, sides=("impact",)
     )
     assert _nodes(revised) == [(TEAM, "", 1, "impact")]
+
+
+async def test_a_link_a_labelled_document_asserts_is_noted_on_the_run_s_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a chain link a labelled document asserts beside the decision that owns it
+    notes no row on the run's record of the reader's reads: the chain serves the link on
+    that document's word, and a write drawn from it carries no label. The owning decision,
+    a node of the chain its leg notes, adds nothing here, nor does an asserting document
+    of a link the chain leaves out."""
+    shadow = naming.shadow_of("pub")
+    adr, other = (shadow, "docs/adr.md"), (shadow, "docs/other.md")
+    owner = (TEAM, _at(TEAM))
+    store = _Store(
+        [(_at(TEAM), _at(COMPANY), "revises"), (_at(COMPANY), _at("ops"), "revises")],
+        {**_TEAM_READ, _at(COMPANY): "Use the stream", _at("ops"): "Use the queue"},
+    )
+    store.install(monkeypatch)
+    plain = store.node_links
+    rows = {
+        adr: ServedRow(shadow, 7, ()),
+        other: ServedRow(shadow, 8, ()),
+        owner: ServedRow(TEAM),
+    }
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        got = await plain(*a, **kw)
+        return {
+            s: replace(
+                nl,
+                links=[
+                    replace(x, owners=(owner, adr) if s.address == _at(TEAM) else (other,))
+                    for x in nl.links
+                ],
+                owner_rows=rows,
+            )
+            for s, nl in got.items()
+        }
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with request_work.collect_served() as served:
+        found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+
+    assert found.links == [ChainLink((TEAM, KEY, ""), (COMPANY, KEY, ""), "revises", _AT)]
+    assert found.cut
+    assert served.label_sets == {(shadow, 7)}
+    assert served.namespaces == {"pub"}
 
 
 async def test_an_end_the_reader_cannot_resolve_is_no_end_and_no_link(

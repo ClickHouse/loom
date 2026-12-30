@@ -1626,7 +1626,16 @@ mirrored copy is noted as an item read. A finding's record and a decision are no
 their namespace with no label columns, which records what any row of it could carry. So
 a write drawn from a links answer carries the label of each labelled document the
 answer served. `knowledge.get` notes the rows of the links its fitted graph keeps
-(`LinkWalk.note`), and a search with `expand` those of each hit's served links.
+(`LinkWalk.note`), and a search with `expand` those of each hit's served links. A read
+that keeps each other end as stored notes the rows of the items asserting a link whose
+end it serves (`asserting_rows`): the code plane's closure, each link that adds a change
+or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
+link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
+decision chain notes each item asserting a link it keeps that is no decision
+([lineage links](decision-lineage.md#lineage-links)). A per-item decision is
+noted as a read of the item it governs from by the check that admitted it
+(`decision_mirror.admit`), for each one a read resolves, which notes more than an
+answer that drops its link serves and never less.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
@@ -2108,6 +2117,10 @@ end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
 repositories, at the strongest authority of its links, and only once the tracker
 answers its `repo#number` as a pull request row under the authorized tracker namespace,
 so another repository's row of the same number neither stands in for it nor drops it.
+A cause kept notes the rows of the items asserting the links that name it at the
+authority it is held at on the run's record of the caller's reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)), so a write drawn from the
+answer carries a labelled document's label set.
 The tracker's edges are those of the issue's own `repo#number`, not of another
 repository's item of the same number. One row read asks at most 64 refs, strong links'
 first, then the tracker's edges', then the leads of links; any other end is used
@@ -2211,7 +2224,10 @@ An end counts when it is the entry repository's change or issue, and a change on
 the namespace's ledger holds it. A source's link that adds an end calls
 `degradations.unkeepable()`: the code plane's own links are the same for every reader of
 the namespace, a source's only for the callers who read it, so no cache keeps a response
-built on one.
+built on one, and notes the rows of the items asserting it on the run's record of the
+caller's reads ([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's
+link to an end the code plane's own links already name adds nothing and is noted
+nowhere.
 
 ### Re-deriving after a profile change
 

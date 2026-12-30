@@ -2468,7 +2468,9 @@ digest or a typed link as a row of its namespace, a link with the rows read at i
 (`link_ends.judged_ends`), whose writer may have drawn its explanation from them. A
 links answer notes each document it serves with the label columns of its head, and a
 link with the rows of the node that lists it, of its other end and of each item that
-asserts it ([links](links.md#resolution-and-visibility)).
+asserts it ([links](links.md#resolution-and-visibility)); the code plane's closure, the
+bisect's causes and a decision chain note the rows of the items asserting each link
+they serve.
 `session.brief_get` notes the head of the brief it finds, whose fields every answer of it
 carries, a deleted brief's and a missing revision's too, and the revision it serves, and
 `profile.render` each section it serves, with their label columns: a profile reads every
