@@ -28460,7 +28460,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step is needed. `tests/unit/test_document_past_time.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1109. **A write of a decision's or another kind's row refuses a label stored apart, and
+1110. **A write of a decision's or another kind's row refuses a label stored apart, and
       `memory.redact` pairs a kind's records with the key's versions under the target**
       (no migration; no wire field removed). N refuses 422 `label_too_wide`,
       `detail.cause` `record`, before anything is stored, a write of a decision's,
