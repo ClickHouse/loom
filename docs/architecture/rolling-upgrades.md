@@ -29202,7 +29202,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_revision.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1120. **`namespace.rollback` reports and audits the keys of the derived shadow as its caller
+1128. **`namespace.rollback` reports and audits the keys of the derived shadow as its caller
       sees them, writes the keys with a row it does not read after the answer, and plans no
       key whose head already holds its version then** (no migration, no setting, no wire
       field; no stored row changes shape). On N the plan of the shadow holds the keys whose
