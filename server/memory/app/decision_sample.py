@@ -78,6 +78,8 @@ class MinedOn:
 
     namespace: str
     memory_key: str
+    # The memory id of its newest edge on the items read; a move copies the edges with it.
+    memory_id: str
     # (doc_namespace, source_uri, char_start, char_end) of each located quote on a sampled
     # document, the offsets in the document's whole text at its pinned revision
     quotes: tuple[tuple[str, str, int, int], ...]
@@ -85,8 +87,6 @@ class MinedOn:
     maker: str = ""
     owner: str = ""
     due: date | None = None
-    # The memory id of its newest edge on the items read; a move copies the edges with it.
-    memory_id: str = ""
     # Whether a report's stored figures leave it out: the active record its key is judged
     # by (`records.judged_record_labels`), which the caller reads, carries a label. False
     # for a per-item decision, which is counted apart.
@@ -224,10 +224,10 @@ async def per_item_on_items(
 
 
 def not_held(own: Sequence[MinedOn], mirrored: Sequence[MinedOn]) -> list[MinedOn]:
-    """The decisions of `mirrored`, read in the namespace's mirror, but one `own`, the
-    namespace's decisions the caller's read keeps, holds under its key and memory id: a
-    decision a move holds in both, from its copy into the namespace until the mirror's
-    rows are purged, is one, the namespace's, as a draw takes it (`mined_candidates`)."""
+    """The decisions of `mirrored` that no decision of `own` (the namespace's decisions
+    the caller's read keeps) holds under the same key and memory id: a decision a move
+    holds in both, from its copy into the namespace until the mirror's rows are purged, is
+    one, the namespace's, as a draw takes it (`mined_candidates`)."""
     held = {(d.memory_key, d.memory_id) for d in own}
     return [d for d in mirrored if (d.memory_key, d.memory_id) not in held]
 
@@ -272,13 +272,13 @@ def _mined_on(
             MinedOn(
                 held,
                 key,
+                ids[(held, key)],
                 tuple(located),
                 maker=p.decision_maker.name
                 if p.decision_maker and p.decision_maker_basis in STATED_BASES
                 else "",
                 owner=p.owner.name if p.owner and p.owner_basis in STATED_BASES else "",
                 due=p.due if p.due_basis in STATED_BASES else None,
-                memory_id=ids[(held, key)],
             )
         )
     return out

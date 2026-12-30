@@ -1450,17 +1450,14 @@ async def _scored(
     carry a label the caller's label condition admits, the per-item decisions of its
     mirror that quote them and that the caller is admitted to
     (`decision_sample.per_item_on_items`), but none the caller's read of the namespace
-    keeps under its key and memory id (`decision_sample.not_held`). A decision a widening
-    holds in both stores is read in both only by a report whose checks admitted the copy
-    before the switch was stored (no list admits it after); it counts at most once, as
-    the namespace's, as a draw takes it, or as the mirror's for a caller whose read hides
-    the namespace's copy. It also adds the decisions whose judged record carries a label
-    and is the one the caller reads (`decision_sample.mined_on_items`); it is the first
-    when it adds none. A per-item item is a set of its own and the scope of its own gold,
-    so adding it changes no other item's pairs; an item that carries a label may share a
-    set, so its names settle that set in the second half alone. A per-item item the
-    caller's list refuses, or an item whose label the caller's condition leaves out, has
-    no head here, so neither its turn map nor its text is read."""
+    keeps under its key and memory id (`decision_sample.not_held`). It also adds the
+    decisions whose judged record carries a label and is the one the caller reads
+    (`decision_sample.mined_on_items`); it is the first when it adds none. A per-item
+    item is a set of its own and the scope of its own gold, so adding it changes no other
+    item's pairs; an item that carries a label may share a set, so its names settle that
+    set in the second half alone. A per-item item the caller's list refuses, or an item
+    whose label the caller's condition leaves out, has no head here, so neither its turn
+    map nor its text is read."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
     stored_heads = {
         a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at

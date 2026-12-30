@@ -332,8 +332,9 @@ report whose checks admitted the copy before the switch was stored can read the 
 in both stores, and matches it at most once: its answer adds no per-item decision
 ([per-item items](#per-item-items)) that the caller's read of the namespace keeps under
 its key and memory id, so the namespace's copy is the one matched, as a draw takes it,
-and `caller_counted` does not count it. For a caller whose read hides the namespace's
-copy, the mirror's copy counts. The stored report counts neither.
+and `caller_counted` counts it as it counts the namespace's other decisions. For a caller
+whose read hides the namespace's copy, the mirror's copy counts. The stored report
+counts neither.
 
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
