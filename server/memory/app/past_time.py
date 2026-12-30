@@ -52,8 +52,9 @@ from itertools import islice
 from typing import Any, Literal
 
 from server.core import audit_label, label_scope, pg
-from server.core.ch import caller_shaped, get_client, sequential_reads
+from server.core.ch import caller_shaped, get_client, op_named, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     PastTimeUnsupportedError,
@@ -82,7 +83,6 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
 from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.store import history as history_store
 from server.memory.store import past_time as store
 from server.memory.store import refusals as refusal_store
 from server.memory.store.history import HistoryVersion
@@ -815,25 +815,49 @@ async def _history_start(
     fenced_users: Sequence[str] = (),
     dated: bool = False,
 ) -> HistoryStart:
-    """Whether the time asked is before retained history. `held` says the read found a
-    version at or below the time asked inside the caller's scope: the answer is then no,
-    with no statement. Otherwise one statement asks. With `past_time_retained_from` on,
-    or with `dated` (a read whose answer is where the history starts), the oldest
-    version too, from an aggregate over the namespace's whole version range.
-    `fenced_users` are the users an erasure's fence holds, lowercased: the history
-    starts where it would without what that fence drops (`store.fenced_and`)."""
-    scope = request_scope()
-    if dated or settings.past_time_retained_from:
-        oldest = await history_store.earliest_version_in_namespace(
-            org, namespace, scope=scope, fenced_users=fenced_users
-        )
-        return HistoryStart.of(oldest, record_ns)
-    if held:
+    """Whether the time asked is before the retained history the caller reads: its
+    versions that the request's label condition admits. `held` says the read found such
+    a version at or below the time asked inside the caller's scope (`_holds_readable`):
+    the answer is then no, with no statement. Otherwise one statement asks. With
+    `past_time_retained_from` on, or with `dated` (a read whose answer is where the
+    history starts), the oldest version too, from an aggregate over the namespace's
+    whole version range (`store.oldest_version`). `fenced_users` are the users an
+    erasure's fence holds, lowercased: the history starts where it would without what
+    that fence drops (`store.fenced_and`).
+
+    Its statements pass over the versions the caller may not read, so they run as
+    private work under the op's name (`diagnostics.private_work`, `ch.op_named`): they
+    count in no `Server-Timing`, whose bytes read would grow with those versions. A
+    statement that fails still fails the read. The label scope is taken before them, so
+    the request notes what it lets in as every read of the scope does."""
+    dated = dated or settings.past_time_retained_from
+    if held and not dated:
         return HistoryStart()
-    before = await store.before_retained_history(
-        org, namespace, record_ns, scope=scope, fenced_users=fenced_users
-    )
+    scope = request_scope()
+    label = await label_scope.scope(org, [namespace])
+    with private_work(logs_after=True), op_named():
+        if dated:
+            oldest = await store.oldest_version(
+                org, namespace, label=label, scope=scope, fenced_users=fenced_users
+            )
+            return HistoryStart.of(oldest, record_ns)
+        before = await store.before_retained_history(
+            org, namespace, record_ns, label=label, scope=scope, fenced_users=fenced_users
+        )
     return HistoryStart(after_asked=before)
+
+
+async def _holds_readable(
+    org: str, namespace: str, versions: Mapping[Any, Sequence[MemoryRow]]
+) -> bool:
+    """Whether `versions`, versions of the keys a read asked at or below its bound, read
+    by the namespace's names alone, hold one the request's label scope admits: a read
+    that found only versions it may not read asks where the history starts as a read
+    that found none does (`_history_start`)."""
+    if not versions:
+        return False
+    label = await label_scope.scope(org, [namespace])
+    return any(label_scope.admits(r, label) for rows in versions.values() for r in rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -924,7 +948,10 @@ async def read_keys(
     with sequential_reads():
         content = await _content(org, namespace, identity, memory_keys, instants, widen=widen)
         history = await _history_start(
-            org, namespace, instants.record_ns, held=bool(content.versions)
+            org,
+            namespace,
+            instants.record_ns,
+            held=await _holds_readable(org, namespace, content.versions),
         )
     answers, window, _ = await _guarded(
         org,
@@ -979,11 +1006,12 @@ async def scope_coverage(
     org: str, namespace: str, instants: Instants, *, since: Instants | None = None
 ) -> ScopeCoverage:
     """What a read of `namespace` at `instants` would say it covers, with no key, value
-    or row read: where the retained history starts inside the caller's scope, the
-    retention window in force and whether the instant is settled, as the reads of
-    content gather them (`_history_start`, `_window`, `_coverage`). With `since`, the
-    same for the start of the period, and the counts `memory.changes` gives for the
-    period (`store.change_counts`).
+    or row read: where the retained history starts inside the caller's scope, at the
+    oldest version its label condition admits, the retention window in force and
+    whether the instant is settled, as the reads of content gather them
+    (`_history_start`, `_window`, `_coverage`). With `since`, the same for the start of
+    the period, and the counts `memory.changes` gives for the period
+    (`store.change_counts`).
 
     The oldest version is read whatever `past_time_retained_from` says: where the
     history starts is this read's answer. Under the Postgres authority the read first
@@ -1430,7 +1458,9 @@ async def _judged(
         # version's whole value in this process.
         versions = await store.versions_at(org, namespace, kept, record_ns, scope=scope, text=False)
         start = (
-            await _history_start(org, namespace, record_ns, held=bool(versions))
+            await _history_start(
+                org, namespace, record_ns, held=await _holds_readable(org, namespace, versions)
+            )
             if history
             else None
         )
@@ -1803,7 +1833,9 @@ async def read_ranked(
         versions = await store.versions_at(
             org, namespace, walked, record_ns, scope=scope, text=False
         )
-        history = await _history_start(org, namespace, record_ns, held=bool(versions))
+        history = await _history_start(
+            org, namespace, record_ns, held=await _holds_readable(org, namespace, versions)
+        )
 
     def kept(key: KeyId, answer: KeyAnswer) -> bool:
         row = answer.row

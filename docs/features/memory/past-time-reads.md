@@ -175,7 +175,7 @@ does: a search whose query could not be embedded lists `cut`.
 
 | Gap reason                | When it is listed                                                                                                                                                                           | What a caller does                                                      |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                                                                                       | Ask about a time at or after `retained_from`.                           |
+| `before_retained_history` | The record time is older than the oldest version of the namespace the caller may read.                                                                                                      | Ask about a time at or after `retained_from`.                           |
 | `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                  | Nothing: the versions were removed with their keys.                     |
 | `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                     | Treat the item as unknown for that time.                                |
 | `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                          | Ask again once the [settle window](#consistency) has passed.            |
@@ -198,15 +198,19 @@ rows differ in what a filter of the request tests: `memory_type`, `tags`,
 `source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
 either row alone.
 
-`retained_from` is the time of the oldest version the namespace holds. Computing it reads
-the namespace's whole version range, so a read of content reports it only with
+`retained_from` is the time of the oldest version of the namespace the caller may read.
+A version its labels leave out, a version of the derived shadow kept for another person
+or a row carrying a removal the caller does not hold, starts no history: the answer is
+the one a namespace without that version gives. Computing it reads the namespace's whole
+version range, so a read of content reports it only with
 `LOOM_PAST_TIME_RETAINED_FROM=true`; by default it is null and the read only checks
 whether the history reaches the record time, which decides `before_retained_history`
 either way. `namespace.history_coverage` always reports it
-([what can be answered](#what-can-be-answered)). A read that found a version of a key it asked for skips the check. Otherwise
-the check reads the namespace's versions in key order up to the first key that held one
-by the record time: one granule for a recent time, and up to the namespace's whole
-version range for a time near the start of its history.
+([what can be answered](#what-can-be-answered)). A read that found a version it may read
+of a key it asked for skips the check. Otherwise the check reads the namespace's versions
+in key order up to the first key that held one by the record time: one granule for a
+recent time, and up to the namespace's whole version range for a time near the start of
+its history.
 
 ## What a past-time read never returns
 
@@ -993,8 +997,9 @@ its derived shadow, was recorded: one aggregate each, with no text. A caller who
 write to the namespace is dated from the oldest `publish` act, since the time of a draft
 is its writers' to read. A caller who may not read the namespace is given neither.
 
-The bounds and the counts are read under the caller's read scope: a token bounded to
-one user learns where that user's rows start, not where the namespace's do. While an
+The bounds and the counts are read under the caller's read scope and labels: a token
+bounded to one user learns where that user's rows start, not where the namespace's do,
+and no caller learns where a version it may not read starts the history. While an
 erasure that may reach the namespace is unfinished, the answer is the one the
 namespace gives without the rows the erasure may reach, and nothing in it says an
 erasure is pending. The op writes nothing: no receipt, no exposure-ledger row and no

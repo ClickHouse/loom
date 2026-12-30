@@ -1147,7 +1147,14 @@ The other labelled tables follow the same placement:
   history holds only an older, readable version. A statement that only names keys or
   versions, or reads a fact of a key's whole history (its newest version, whether any
   version is `high`), reads the names alone, and the text of a version is read again under
-  the whole condition.
+  the whole condition. Where the namespace's history starts, which a read at a past time
+  reports as `before_retained_history` and `retained_from`, is read under the whole
+  condition on each version (`past_time.oldest_version`, `before_retained_history`), and a
+  read that found only versions the condition leaves out at the bound asks it as a read
+  that found none. Those statements pass over the versions the condition leaves out, so
+  they run as private work under the op's name and count in no `Server-Timing`. The oldest
+  version of the namespace's own rows that bounds `namespace.rollback` is read by its name
+  alone (`history.earliest_version_in_namespace`), with no version of the derived shadow.
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are
