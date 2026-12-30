@@ -1177,7 +1177,10 @@ async def page_documents(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    # A row stored in a derived shadow is judged under its target's scope: a scope of the
+    # shadow's own name holds none of its label sets and admits every row of it. The stored
+    # names bind the addresses alone.
+    names = await label_scope.where(params, org=org, targets={target_of(ns) for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     rows = await query_all_sliced(
@@ -1227,7 +1230,8 @@ async def set_members(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    # Under the addresses' targets' scope, as in `page_documents`.
+    names = await label_scope.where(params, org=org, targets={target_of(ns) for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one live row each.
     return await query_all_sliced(
         ch or _default_client(),
@@ -2685,7 +2689,8 @@ async def _rows_at(
         return []
     current = " AND superseded_at IS NULL" if live else ""
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    # Under the addresses' targets' scope, as in `page_documents`.
+    names = await label_scope.where(params, org=org, targets={target_of(ns) for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     return await query_all_sliced(
@@ -2721,7 +2726,9 @@ async def _live_chunk_counts(
         return {}
     nss = sorted({namespace for namespace, _ in keys})
     params: dict[str, Any] = {"org": org, "keys": keys, "nss": nss, "n": len(keys)}
-    names = await label_scope.where(params, org=org, targets=nss)
+    # Under the keys' targets' scope, as in `page_documents`; the stored names bind the
+    # retirements.
+    names = await label_scope.where(params, org=org, targets={target_of(ns) for ns in nss})
     rows = await ch.query_all(
         f"""
         SELECT namespace, source_uri, count() AS chunk_count

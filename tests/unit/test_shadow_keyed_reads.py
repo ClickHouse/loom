@@ -1,0 +1,322 @@
+"""A read at a document's stored address judges a row of a derived shadow
+(`naming.shadow_of`) under the label scope of the shadow's target, and a side table read
+beside the documents matches them by namespace and address, run as real SQL on
+clickhouse-local.
+
+A scope built for the shadow's own name loads none of its label sets, since the loader
+skips reserved names, and renders the plain filter that admits every row of the shadow.
+The hits a search admitted, a document set's members, a listing's page and a grep's hit
+keys are read again by their stored address: a row rewritten at such an address under a
+label set the reader does not hold, or one whose set the reader lost since a page was
+parked, must answer as missing.
+
+A defect these fail on: a keyed read that takes the stored shadow name as its scope's
+target, so it serves a hidden row's title, link, tags, chunk count, chunk text or grep text
+(`documents.page_documents`, `set_members`, `list_rows_at`, `admitted_at`,
+`source_candidates.chunks`, `document_grep.grep_texts`); a derived-from listing or a parse
+report that matches a link or a parse record to a live document by its address alone, so a
+hidden document's edges, record, warnings or section headings show under a readable
+document of the other name at the same address, or an address live under both names counts
+twice (`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`,
+`warned`).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.core.naming import is_reserved_name, shadow_of
+from server.knowledge.domain.check_rules import BYTES_SINCE_PARSE_VERSION as BYTES
+from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
+from server.knowledge.store import (
+    document_grep,
+    document_links,
+    document_parses,
+    documents,
+    source_candidates,
+)
+from server.knowledge.store.document_grep import GrepKey
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+ORG, NS = "acme", "team"
+SHADOW = shadow_of(NS)
+SET, OTHER = 7, 8  # the shadow's label set the reader holds, and one it does not
+ENTRY = "finance#0:default_label"  # a removal entry the reader does not hold
+MODEL = "m1"
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, ...] | None]]:
+    """A loader that, as the installed one does, reads the label sets of each named
+    target's shadow (the reader holds `SET`) and of no reserved name, and hides the
+    target's rows that carry `ENTRY`; the targets of every scope asked."""
+    calls: list[tuple[str, ...] | None] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        calls.append(targets)
+        named = [t for t in targets or () if not is_reserved_name(t)]
+        return LabelScope(
+            targets=targets,
+            shadows={shadow_of(t): (SET,) for t in named},
+            unheld={t: (ENTRY,) for t in named},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    yield calls
+
+
+def _doc(
+    uri: str,
+    *,
+    ns: str = SHADOW,
+    label: int = SET,
+    version: int = 1,
+    title: str = "",
+    content: str = "text",
+    sha: str = "",
+    removed: tuple[str, ...] = (),
+) -> str:
+    metadata = json.dumps({"source_link": f"https://example.com/{title}"})
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags,"
+        " metadata, version, revision, content_sha256, label_set_id, reach_removed) VALUES"
+        f" ('{ORG}', '{ns}', '{uri}', '{title}', '{content}', ['{title}'], '{metadata}',"
+        f" {version}, 1, '{sha}', {label}, {list(removed)!r})"
+    )
+
+
+def _chunk(uri: str, *, ns: str = SHADOW, label: int = SET, version: int = 1, idx: int = 0) -> str:
+    return (
+        "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx,"
+        " content, tags, chunk_metadata, doc_version, embedding_dim, embedding, label_set_id)"
+        f" VALUES ('{ORG}', '{ns}', '{MODEL}', '{uri}', {idx}, 'chunk of {uri} v{version}',"
+        f" [], '{{\"revision\": 1}}', {version}, 3, [0.1, 0.2, 0.3], {label})"
+    )
+
+
+# `u.md` in the shadow was rewritten under a set the reader does not hold after a search
+# admitted its first version; `kept.md` in the shadow and `own.md` in the target are
+# readable.
+REWRITTEN = (
+    _doc("u.md", title="first"),
+    _doc("u.md", label=OTHER, version=2, title="second", content="secret"),
+)
+READABLE = (_doc("kept.md", title="kept"), _doc("own.md", ns=NS, title="own"))
+ADDRESSES = [(SHADOW, "u.md"), (SHADOW, "kept.md"), (NS, "own.md")]
+
+
+def _documents_ch(*rows: str) -> LocalCH:
+    return LocalCH(
+        ddl("documents"),
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        *REWRITTEN,
+        *READABLE,
+        *rows,
+    )
+
+
+@pytest.mark.page_documents
+async def test_a_page_of_hits_reads_a_shadow_row_under_its_targets_scope(
+    asked: list[tuple[str, ...] | None],
+) -> None:
+    rows = await documents.page_documents(ORG, ADDRESSES, ch=_documents_ch())  # type: ignore[arg-type]
+    assert sorted((r["namespace"], r["source_uri"], r["title"]) for r in rows) == [
+        (NS, "own.md", "own"),
+        (SHADOW, "kept.md", "kept"),
+    ]
+    assert asked == [(NS,)]
+
+
+async def test_a_sets_members_read_a_shadow_row_under_its_targets_scope(
+    asked: list[tuple[str, ...] | None],
+) -> None:
+    rows = await documents.set_members(ORG, ADDRESSES, ch=_documents_ch())  # type: ignore[arg-type]
+    assert sorted((r["namespace"], r["source_uri"], r["title"]) for r in rows) == [
+        (NS, "own.md", "own"),
+        (SHADOW, "kept.md", "kept"),
+    ]
+    assert asked == [(NS,)]
+
+
+async def test_listed_rows_and_their_chunk_counts_judge_a_shadow_row_under_its_target(
+    asked: list[tuple[str, ...] | None],
+) -> None:
+    """The rewrite's chunks of `kept.md` land before its document row: the count holds the
+    readable version's chunks alone."""
+    ch = _documents_ch(
+        _chunk("kept.md", idx=0),
+        _chunk("kept.md", idx=1),
+        *(_chunk("kept.md", label=OTHER, version=2, idx=i) for i in range(3)),
+        _chunk("own.md", ns=NS),
+    )
+    rows = await documents.list_rows_at(ORG, ADDRESSES, ch=ch)  # type: ignore[arg-type]
+    assert sorted((r["namespace"], r["source_uri"], r["chunk_count"]) for r in rows) == [
+        (NS, "own.md", 1),
+        (SHADOW, "kept.md", 2),
+    ]
+    shown = await documents.admitted_at(ORG, ADDRESSES, ch=ch)  # type: ignore[arg-type]
+    assert shown == {(SHADOW, "kept.md"), (NS, "own.md")}
+    assert set(asked) == {(NS,)}
+
+
+async def test_chunks_at_admitted_keys_judge_a_shadow_chunk_under_its_target(
+    asked: list[tuple[str, ...] | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parked page's keys are read again in a later request: a chunk of a set the reader
+    no longer holds is neither served nor proved."""
+    ch = LocalCH(
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk("u.md", label=OTHER),
+        _chunk("kept.md"),
+        _chunk("own.md", ns=NS),
+    )
+    monkeypatch.setattr(source_candidates, "get_client", lambda: ch)
+    keys = [(SHADOW, "u.md", 0, 1, 1), (SHADOW, "kept.md", 0, 1, 1), (NS, "own.md", 0, 1, 1)]
+    rows = await source_candidates.chunks(ORG, MODEL, keys)
+    assert sorted((r["namespace"], r["source_uri"], r["content"]) for r in rows) == [
+        (NS, "own.md", "chunk of own.md v1"),
+        (SHADOW, "kept.md", "chunk of kept.md v1"),
+    ]
+    assert sorted(await source_candidates.chunk_keys(ORG, MODEL, keys)) == sorted(keys[1:])
+    assert set(asked) == {(NS,)}
+
+
+async def test_a_greps_hit_text_judges_a_shadow_row_under_its_target(
+    asked: list[tuple[str, ...] | None],
+) -> None:
+    keys = [GrepKey(ns, uri) for ns, uri in ADDRESSES]
+    texts = await document_grep.grep_texts(ORG, keys, bytes_max=None, ch=_documents_ch())  # type: ignore[arg-type]
+    assert sorted(texts) == [GrepKey(NS, "own.md"), GrepKey(SHADOW, "kept.md")]
+    assert "secret" not in {text for _, text in texts.values()}
+    assert asked == [(NS,)]
+
+
+@pytest.fixture
+def kept(tmp_path: Path) -> KeptCH:
+    return KeptCH(tmp_path, *(ddl(t) for t in ("documents", "document_parses", "document_links")))
+
+
+async def _edge(ch: KeptCH, ns: str, uri: str, edge: str) -> None:
+    await ch.execute(
+        "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+        " declared_by, state, target_key, version) VALUES"
+        f" ('{ORG}', '{ns}', '{uri}', 'derived_from', '{edge}', 'field', 'deleted', 5, 1)"
+    )
+
+
+async def test_gone_sources_list_only_the_edges_of_a_document_the_reader_reads(
+    kept: KeptCH, asked: list[tuple[str, ...] | None]
+) -> None:
+    """`a.md` is readable in the target and hidden in the shadow; `b.md` is hidden in the
+    target by a removal and readable in the shadow: each address lists only the readable
+    document's edges."""
+    await kept.execute(_doc("a.md", ns=NS))
+    await kept.execute(_doc("a.md", label=OTHER))
+    await kept.execute(_doc("b.md", ns=NS, removed=(ENTRY,)))
+    await kept.execute(_doc("b.md"))
+    edges = {
+        (NS, "a.md"): "00000000-0000-4000-8000-000000000001",
+        (SHADOW, "a.md"): "00000000-0000-4000-8000-000000000002",
+        (NS, "b.md"): "00000000-0000-4000-8000-000000000003",
+        (SHADOW, "b.md"): "00000000-0000-4000-8000-000000000004",
+    }
+    for (ns, uri), edge in edges.items():
+        await _edge(kept, ns, uri, edge)
+    found = await document_links.gone_sources(ORG, NS, after=None, limit=10, ch=kept)
+    assert [(uri, edge) for uri, edge, _ in found] == [
+        ("a.md", edges[(NS, "a.md")]),
+        ("b.md", edges[(SHADOW, "b.md")]),
+    ]
+
+
+async def _parse(
+    ch: KeptCH,
+    ns: str,
+    uri: str,
+    *,
+    sha: str,
+    warnings: list[dict[str, str]] | None = None,
+    big: bool = False,
+) -> None:
+    sections = [("k1", ["Guide", "Private heading"], 0, 2, 0, 10, "h", "", "", "")]
+    await ch.execute(
+        "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version,"
+        " content_sha256, parse_version, anchor_warnings, sections, content_bytes,"
+        " section_bytes, fm_check, version) VALUES"
+        f" ('{ORG}', '{ns}', '{uri}', 1, '{sha}', {max(LINKS, BYTES)},"
+        f" '{json.dumps(warnings or [])}', {sections if big else []},"
+        f" {900 if big else 10}, {[600] if big else []}, -1, 1)"
+    )
+
+
+WARNING = [{"code": "bad_syntax", "declared": "x", "channel": "", "section": "", "detail": ""}]
+
+
+@pytest.fixture
+async def parsed(kept: KeptCH) -> KeptCH:
+    """`a.md` is live and parsed under both names: its target record warns and its shadow
+    record is over the budgets. `h.md` is readable in the target and never parsed there;
+    its hidden shadow document holds the same text, and its record warns and is over the
+    budgets."""
+    await kept.execute(_doc("a.md", ns=NS, sha="a"))
+    await _parse(kept, NS, "a.md", sha="a", warnings=WARNING)
+    await kept.execute(_doc("a.md", sha="a2"))
+    await _parse(kept, SHADOW, "a.md", sha="a2", big=True)
+    await kept.execute(_doc("h.md", ns=NS, sha="h"))
+    await kept.execute(_doc("h.md", label=OTHER, sha="h"))
+    await _parse(kept, SHADOW, "h.md", sha="h", warnings=WARNING, big=True)
+    return kept
+
+
+async def test_the_parse_coverage_counts_each_live_document_once_by_its_own_record(
+    parsed: KeptCH, asked: list[tuple[str, ...] | None]
+) -> None:
+    coverage = await document_parses.parse_coverage(
+        ORG,
+        NS,
+        links_since=LINKS,
+        bytes_since=BYTES,
+        ch=parsed,
+    )
+    assert coverage == {
+        "live": 3,
+        "unparsed": 1,
+        "before_links": 0,
+        "links_cut": 0,
+        "before_bytes": 0,
+    }
+
+
+async def test_the_warnings_are_those_of_a_record_of_a_document_the_reader_reads(
+    parsed: KeptCH, asked: list[tuple[str, ...] | None]
+) -> None:
+    warned = await document_parses.warned(ORG, NS, after_uri="", limit=10, ch=parsed)
+    assert warned == [("a.md", json.dumps(WARNING))]
+
+
+async def test_the_budget_read_reads_no_record_of_a_hidden_document(
+    parsed: KeptCH, asked: list[tuple[str, ...] | None]
+) -> None:
+    over = await document_parses.over_budget(
+        ORG,
+        NS,
+        bytes_since=BYTES,
+        document_bytes=800,
+        section_bytes=400,
+        after_uri="",
+        limit=10,
+        ch=parsed,
+    )
+    assert [(r["source_uri"], r["big_paths"]) for r in over] == [
+        ("a.md", [["Guide", "Private heading"]])
+    ]

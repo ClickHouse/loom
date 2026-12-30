@@ -8,7 +8,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from server.core import bm25, label_scope
+from server.core import bm25, label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.assigned_source import counted_columns
@@ -135,13 +135,16 @@ async def _scope(
     org: str, model: str, keys: Sequence[ChunkKey] | Sequence[VersionKey], *, embedded_only: bool
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
-    one model, in the label scope's condition for them, embedded ones only unless a
-    document read asks for its stubs."""
+    one model, in the label scope's condition for their targets, embedded ones only unless
+    a document read asks for its stubs. A chunk stored in a derived shadow is judged under
+    its target's scope, since one of the shadow's own name holds none of its label sets and
+    admits every row of it; the stored names bind the retirements alone."""
     namespaces = sorted({key[0] for key in keys})
     params: dict[str, Any] = {"org": org, "nss": namespaces, "model": model}
+    targets = {naming.target_of(ns) for ns in namespaces}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=namespaces),
+        await label_scope.where(params, org=org, targets=targets),
         "embedding_model = {model:String}",
     ]
     if embedded_only:

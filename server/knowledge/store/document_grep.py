@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import label_scope
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.list_order import PathBound
 from server.knowledge.store.documents import excluded_sql, path_after_sql, prefixes_sql
@@ -167,7 +168,9 @@ async def grep_texts(
         "org": org,
         "keys": sorted({(k.namespace, k.source_uri) for k in keys}),
     }
-    names = await label_scope.where(params, org=org, targets={k.namespace for k in keys})
+    # Under the keys' targets' scope: one of a derived shadow's own name holds none of its
+    # label sets and admits every row of it. The stored names bind the keys alone.
+    names = await label_scope.where(params, org=org, targets={target_of(k.namespace) for k in keys})
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, revision, content
