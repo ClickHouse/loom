@@ -2030,8 +2030,7 @@ export interface CostSummary {
   total_estimated_cost_usd?: number | null;
   // True when a measure read has a unit price: each estimated cost is an estimate at those prices.
   estimated?: boolean;
-  // The first day whose compute is counted: the query log holds none before it, and for a
-  // caller who is not an org admin the org's ledger retention allows none before it.
+  // The first day the query log holds in the window; compute before it is not counted.
   compute_from?: string | null;
   // The request fields the server did not apply: `measures` from a server a release behind.
   ignored_args?: string[] | null;

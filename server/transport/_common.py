@@ -641,6 +641,7 @@ def begin_call() -> None:
     from server.core import source_context
     from server.core.ch import set_query_tag
     from server.core.logging_config import request_id_var
+    from server.core.request_ids import unbind_call
     from server.identity.domain.read_scope import clear_request_read_filters
     from server.observability.budget_shape import note_budget_shape
     from server.observability.consumer import set_current_consumer
@@ -664,8 +665,10 @@ def begin_call() -> None:
     source_context.note("")
     # The gate binds a call's own scope; a row filed with none takes the token's alone.
     clear_request_read_filters()
-    # An entry that files a row tags its statements with its own id (`bind_request`).
+    # An entry that files a row tags its statements with its own id and call tag
+    # (`bind_request`).
     request_id_var.set(None)
+    unbind_call()
     set_query_tag("")
 
 

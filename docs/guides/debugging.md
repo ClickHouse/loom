@@ -106,7 +106,10 @@ WHERE SpanAttributes['loom.request_id'] = 'dbg-0001'
 ORDER BY Timestamp;
 ```
 
-The `log_comment` tags are listed in
+A caller can send one `X-Request-Id` on several calls. The word after the id in each
+statement's `log_comment` is the call tag the server minted for that call, the `call_tag`
+of its ledger row, so `log_comment LIKE '% dbg-0001 <call_tag>%'` keeps one call's
+statements. The `log_comment` tags are listed in
 [query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
 `LIKE` above misses the request's private work, which carries no request id
 ([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)): what

@@ -582,6 +582,7 @@ def emit_agent_event(
     if attribution["consumer_source"]:
         args["consumer_source"] = attribution["consumer_source"]
 
+    from server.core.request_ids import call_tag_for
     from server.core.request_work import mirror_marked
 
     event = AgentEvent(
@@ -599,6 +600,7 @@ def emit_agent_event(
         audience=turn.audience,
         operation=op_name,
         request_id=request_id,
+        call_tag=call_tag_for(request_id),
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
