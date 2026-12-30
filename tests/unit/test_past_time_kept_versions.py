@@ -47,6 +47,7 @@ from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import HeadFilters, ScopeQuery
+from server.tasks.app import run_as_served
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -91,13 +92,14 @@ def _row(
     high: bool = False,
     key: str = KEY,
     expires: int | None = None,
+    agent: str = "a",
 ) -> str:
-    """A version of `key` under `IDENTITY`, in `namespace` under the label set `label`,
-    expiring at the version stamp `expires`."""
+    """A version of `key` under `IDENTITY`, or under `agent` with no user and no session,
+    in `namespace` under the label set `label`, expiring at the version stamp `expires`."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     expires_at = "NULL" if expires is None else f"toDateTime({expires // 1_000_000_000}, 'UTC')"
     return (
-        f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', '{MEMORY_ID}', 'semantic',"
+        f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', '{MEMORY_ID}', 'semantic',"
         f" '{value}', '{value.lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
         f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at})"
     )
@@ -642,3 +644,73 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
     shared = found[KEY_ID]
     assert (shared.newest, shared.last_delete, shared.high) == (V1, None, False)
     assert (found, sent) == await bounds(_without_kept())
+
+
+@KEPT_HISTORIES
+async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
+    kept: tuple[str, ...], served_by: Any
+) -> None:
+    """The ladder a run's items are read as served by (`store.ladder`, through
+    `version_ladder`) lists, for a reader who does not read the kept set, the key's other
+    versions alone, as a namespace that never held the kept version lists them, with the
+    same statements, so the version the run was served is superseded by none
+    (`run_as_served._served_version`). The holder's ladder lists the kept versions. Fails
+    when the ladder lists the kept version: it is then above the served version, whose
+    `superseded_at` gives its time, and takes a place in a cut list."""
+    started_s = int(START.timestamp())
+
+    async def rungs(ch: _Local, label: LabelScope) -> tuple[Any, list[Any]]:
+        served_by(ch, label)
+        return await store.ladder(ORG, NS, [KEY], scope=WHOLE_NAMESPACE), list(ch.sent)
+
+    ladder, sent = await rungs(_with_kept(kept), READER)
+    assert ladder == ({KEY: [(KEY_ID, V1, "a" * 64)]}, {})
+    read = await past_time.read_versions(
+        ORG, NS, [(KEY_ID, V1)], started_s=started_s, admitted=True
+    )
+    above = [v for k, v, _ in ladder[0][KEY] if k == KEY_ID and v > V1]
+    served = run_as_served._served_version(
+        read.answers[(KEY_ID, V1)], since="current", anonymized_at=None, above=above
+    )
+    assert served.superseded_at is None
+    assert (ladder, sent) == await rungs(_without_kept(), READER)
+    held, _ = await rungs(_with_kept(kept), HOLDER)
+    assert len(held[0][KEY]) == len(kept) + 1 and held[0][KEY][-1][1] == V1
+
+
+# Another person's kept set, which the first holder does not read.
+OTHER_KEPT = 24
+
+
+async def test_a_wildcard_read_takes_the_holder_as_if_another_kept_version_were_absent(
+    served_by: Any,
+) -> None:
+    """A read with the `*` agent takes, for a person who holds a kept version of the key
+    under one identity, the holder it takes where another person's newer kept version under
+    that identity was never written (`store.holders_at`): their own kept version answers,
+    not another identity's older version, and the statements are the same. Fails when the
+    holders group the shadow's versions of the identity with the other person's kept
+    version among them: its label hides the group, and the other identity answers."""
+    holder = LabelScope(
+        targets=(NS,),
+        shadows={SHADOW: (KEPT,)},
+        kept={SHADOW: frozenset({KEPT, OTHER_KEPT})},
+    )
+    # The identity's shared version, deleted, then the holder's kept version and another
+    # person's after it; and another identity's live version, older than the kept one.
+    shared = (_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True), _row(NS, V1, "C", agent="b"))
+    mine = _row(SHADOW, V3, "K", label=KEPT)
+    theirs = _row(SHADOW, V4, "L", label=OTHER_KEPT)
+    heads = (shared[1], shared[2])
+
+    async def holders(ch: _Local) -> tuple[Any, Any, list[Any]]:
+        served_by(ch, holder)
+        found = await store.holders_at(ORG, NS, [KEY], V4 + 1, user_id=None, scope=WHOLE_NAMESPACE)
+        read = await past_time.read_keys(ORG, NS, ("*", "-", "-"), [KEY], _at(V4))
+        return found, read.answers[KEY], ch.sent
+
+    found, answer, sent = await holders(_store((*shared, mine, theirs), (*heads, theirs)))
+    assert found == {KEY: KEY_ID}
+    assert answer.serves_value and answer.row is not None and answer.row.value == "K"
+    absent = await holders(_store((*shared, mine), (*heads, mine)))
+    assert (found, answer, sent) == absent

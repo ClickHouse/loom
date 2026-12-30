@@ -1865,7 +1865,11 @@ def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
     (`memory.store.past_time`). A kept set the loader did not reach (a shadow read short, a
     set stored since the copy was loaded) is not among them: its version stays among the
     key's versions and is judged as any hidden version is. Empty when the read names no
-    set of the shadow, since it then reads none of the shadow's rows (`key_sql`)."""
+    set of the shadow, since it then reads none of the shadow's rows (`key_sql`). A capped
+    shadow's kept sets are sets the loader read, and the loader puts each one of those the
+    request may read in `shadows` (`auth.namespace_labels._readable_sets`), so a kept set
+    the request reads is never among these; the sets past the cap that its term judges in
+    SQL are never in `kept`."""
     shadow = naming.shadow_of(target)
     kept = scope.kept.get(shadow, frozenset())
     if not kept:

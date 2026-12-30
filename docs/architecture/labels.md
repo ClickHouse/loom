@@ -1087,9 +1087,11 @@ The other labelled tables follow the same placement:
   `namespace.history_coverage` leave out the rows of the shadow's kept sets the request
   does not read (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a
   key's versions: in the versions, the bounds, the reduction, the search's as-of set, the
-  change statements, the heads the history lacks and the start of retained history. Such
-  a reader gets the answer a namespace that never held the kept version gives: it is no
-  head, delete, bound, change, `high` version or start of history. The statements depend
+  change statements, the ladder a run's items are read as served by, the holder a read
+  with the `*` agent or a widened read takes, the heads the history lacks and the start of
+  retained history. Such a reader gets the answer a namespace that never held the kept
+  version gives: it is no head, delete, bound, change, `high` version, ladder rung, holder
+  or start of history. The statements depend
   on the kept sets the scope holds, not on whether a key has a kept version. Its holder
   reads the newer of it and the shared version. Every other hidden version stays among
   the key's versions, hides the key where it decides and labels it `high` when it is. A
