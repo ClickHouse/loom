@@ -89,7 +89,6 @@ from server.memory.domain.record_kinds import (
     state_writer,
 )
 from server.memory.domain.resolved_head import stale_hash_refusal
-from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.upstream import WATCHED, counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import operator_edges, protection_gate, upstream_reads
@@ -252,7 +251,7 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     """The edges' part of the move, read before the destination is written: the counted
     edges out of the old key and an experiment's live evidence edges, with them the edges
     the new key stores and the rows of both keys. With no other live row left at the old
-    key, the writer's own other version (`_own_other_version`) and one the caller cannot
+    key, the writer's own other version (`_own_other_head`) and one the caller cannot
     read included (`_old_key_held`), the edges it carries are removed from it. With no
     counted edge out of it, the destination is marked only to keep a chain the rule
     follows (`_keeps_chain`). The answer lists the counted edges alone. The edges and the
@@ -286,9 +285,13 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     # writer's own other version and one the caller cannot read too; the answer names only
     # the rows the caller may read.
     others = any(i[:3] != writer for i in upstream.live_identities(read, from_key, now))
-    own = None if others else await _own_other_version(source, ch)
-    kept = others or (own is not None and await label_scope.admits_row(org, namespace, own))
-    held = kept or own is not None or await _old_key_held(source, namespace, now, ch)
+    own = None if others else await _own_other_head(source, ch)
+    # It rests on the edges while live, as `alive` judges every other row here.
+    own_live = own if own is not None and upstream.head_alive(own, now) else None
+    kept = others or (
+        own_live is not None and await label_scope.admits_row(org, namespace, own_live)
+    )
+    held = kept or own_live is not None or await _old_key_held(source, namespace, now, ch)
     scope = request_scope()
     sharing = sum(
         1
@@ -336,12 +339,13 @@ async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: An
     return any(i[:3] != writer for i in upstream.live_identities(read, key, now))
 
 
-async def _own_other_version(source: MemoryRow, ch: Any) -> MemoryRow | None:
+async def _own_other_head(source: MemoryRow, ch: Any) -> MemoryRow | None:
     """The writer's own other version at the old key, not deleted: its head under the other
-    name of the source's target (a kept version beside its shared one), which rests on the
-    old key's edges too. It holds the source's identity and can hold its memory id, so
-    neither the identities nor the memory ids of the history tell it apart. Read whatever
-    the request's label scope admits, as private work; None for none."""
+    name of the source's target (a kept version beside its shared one, or the shared one
+    beside a kept version), whose versions and edges are its own. It holds the source's
+    identity and can hold its memory id, so neither the identities nor the memory ids of
+    the history tell it apart. Read whatever the request's label scope admits, as private
+    work; None for none."""
     identity = memory_repo.Identity(
         org=source.org,
         namespace=source.namespace,
@@ -353,23 +357,17 @@ async def _own_other_version(source: MemoryRow, ch: Any) -> MemoryRow | None:
         heads = await memory_repo.live_heads_of_key(
             identity, source.memory_key, scope=WHOLE_NAMESPACE, strong=True, ch=ch
         )
-    return next(
-        (
-            h
-            for h in heads
-            if h.namespace != source.namespace
-            and h.tombstoned_at is None
-            and str(h.status or "") in SERVED_STATUSES
-        ),
-        None,
-    )
+    return next((h for h in heads if h.namespace != source.namespace), None)
 
 
 async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     """Whether a row with no edge out of its key is moved with the marker: a row rests on
     the old key, or a marked move wrote the source. The marker is on that move's version
     alone (a verify or a pin since drops it), so the source's history is read for it,
-    every version of it, one a reader may not see too, under either name of its target."""
+    every version of it, one a reader may not see too, under either name of its target: a
+    labelled revision moves a row across. The versions under the other name are another
+    row's while the writer's other version lives there (`_own_other_head`), and are left
+    out then."""
     if moved_from(source.source_trace) is not None:
         return True
     org, key = source.org, source.memory_key
@@ -387,10 +385,13 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
             ch=ch,
         ),
     )
+    if any(map(counted, into)):
+        return True
     mine = str(source.memory_id)
-    return any(map(counted, into)) or any(
-        v.moved_from for v in versions.get(key, []) if v.memory_id == mine
-    )
+    marked = {v.namespace for v in versions.get(key, []) if v.memory_id == mine and v.moved_from}
+    if source.namespace in marked:
+        return True
+    return bool(marked) and await _own_other_head(source, ch) is None
 
 
 def _copies(

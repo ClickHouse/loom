@@ -143,6 +143,7 @@ _VERSION_STATES_SQL = (
 def _version(r: dict[str, Any]) -> Version:
     sha = str(r["sha256"])
     return Version(
+        namespace=str(r["namespace"]),
         memory_key=str(r["memory_key"]),
         memory_id=str(r["memory_id"]),
         agent=str(r["agent"]),
