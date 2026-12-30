@@ -23,8 +23,13 @@ id is written. A caller who reads another memory of the id, one no served ref of
 names, sees its marker unmatched where a call without the hidden ref would resolve it, as a
 ref of any other namespace already causes. The statements a call runs depend on such refs
 (their heads are read, their markers are not looked up and the commit is written to them),
-so its answer withholds its store parts. The read of the repository's refs selects every
-namespace's, so it runs as private work, counted in no statement total.
+so its answer withholds its store parts. The read of the repository's refs selects those
+of the namespaces the call writes, each whole up to a cap of its own, and those of the ids
+it names in every namespace, so it runs uncounted in the request, in no statement total.
+A namespace whose refs pass the cap is left out of the call (`_read_refs`). A call that
+leaves out every namespace resolves nothing: it counts each loaded marker, decline, keep
+and undo unmatched, and names the namespaces it tried and could not write as for entries
+no namespace of the call resolves (`_unwritable`).
 
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
@@ -50,7 +55,7 @@ from server.core.ch import op_named, uncounted_in_request
 from server.core.ch_params import chunks
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
-from server.core.naming import key_names, target_of
+from server.core.naming import every_key_name, key_names, target_of
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_instructions import (
@@ -499,17 +504,32 @@ async def handle_instructions_sync(input: InstructionsSyncInput) -> Instructions
             return InstructionsSyncOutput(reason="not_writable", refused_namespace=readable[0])
         return InstructionsSyncOutput(reason="no_namespace")
 
-    # Every namespace's refs of the repository: read uncounted, so the ledger row's counts
-    # do not tell refs of namespaces the caller does not read.
-    with uncounted_in_request():
-        stored = await store.refs_for_repo(input.org, repo_id)
+    loaded = [m for m in input.markers if loaded_path(m.path)]
+    reviewed = [*input.declined, *input.kept]
+    stored, namespaces = await _read_refs(
+        input.org, repo_id, namespaces, [*(m.id12 for m in [*loaded, *reviewed]), *input.undeclined]
+    )
+    if not namespaces:
+        # Each namespace passed the cap, so no entry resolved: each counts unmatched, and
+        # the namespaces tried that hold one are named as for entries no namespace resolves.
+        unwritable = await _unwritable(
+            input,
+            tag,
+            [*refused, *skipped],
+            _Refs(stored, [], set()),
+            markers=[m.id12 for m in loaded],
+            reviewed=[m.id12 for m in reviewed],
+            undeclined=list(input.undeclined),
+        )
+        return InstructionsSyncOutput(
+            unmatched=len(loaded) + len(reviewed) + len(input.undeclined),
+            unwritable_namespaces=unwritable,
+        )
     hidden = await _hidden_refs(input.org, stored.values(), namespaces)
     refs = _Refs(stored, namespaces, hidden)
     applies = {ns for ns in namespaces if input.commit and input.committed_at > refs.watermark(ns)}
-    loaded = [m for m in input.markers if loaded_path(m.path)]
     # Markers count only where a namespace's watermark is older than the commit.
     markers = loaded if applies else []
-    reviewed = [*input.declined, *input.kept]
     resolved = await _resolve(input.org, tag, refs, (m.id12 for m in [*markers, *reviewed]))
 
     unread = [stored[key] for key in hidden]
@@ -549,6 +569,31 @@ async def handle_instructions_sync(input: InstructionsSyncInput) -> Instructions
         unmatched=len(missed_markers) + len(missed_reviewed) + len(missed_ids) + outside_loaded,
         unwritable_namespaces=unwritable,
     )
+
+
+async def _read_refs(
+    org: str, repo_id: str, namespaces: list[str], id12s: Iterable[str]
+) -> tuple[dict[Key, RefRow], list[str]]:
+    """The repository's refs of the namespaces this call writes and their derived shadows,
+    each name whole up to the read's cap, and with `id12s` the refs of every other
+    namespace whose memory id is one they name, so a ref there still holds its id
+    (`_Refs.anywhere`), and every namespace's watermark row (its all-zero id), which says
+    whether a namespace the call could not write synced the commit (`_unwritable`); and the
+    namespaces the call goes on with. A namespace whose refs, or its shadow's, pass the
+    cap is left out of the call, noted as a partial answer: a sync that missed a ref would
+    locate its marker again and write over the ref's decline or keep, or keep a `present`
+    ref whose line is gone. The read selects refs of namespaces and rows the caller does
+    not read, so it runs uncounted in the request (`ch.uncounted_in_request`): the ledger
+    row's counts do not tell them."""
+    ids = [uuid_prefix(p) for p in dict.fromkeys(id12s)]
+    if ids:
+        ids.append(uuid_prefix(id12(NIL_ID)))
+    with uncounted_in_request():
+        read = await store.refs_for_repo(org, repo_id, every_key_name(namespaces), ids=ids)
+    over = [ns for ns in namespaces if not read.over.isdisjoint(key_names(ns))]
+    if over:
+        degradations.partial(_SYNC, "refs_over_cap", ", ".join(over))
+    return read.refs, [ns for ns in namespaces if ns not in over]
 
 
 def _apply_markers(

@@ -114,7 +114,10 @@ def _postgres_stores(
     `head(block_key)` and hands the row it stores to `written`, which may raise as a
     commit does."""
 
-    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+    async def write(
+        identity: Any, block_key: str, decide: Any, *, actor: str = "", held: bool = True
+    ) -> Any:
+        assert held  # a write that stores text waits for an erasure that may reach it
         decided = decide([head(block_key)])
         written(decided.row)
         return decided
@@ -852,7 +855,7 @@ async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
 
     monkeypatch.setattr(offload_heads, "fetch", fake_fetch)
 
-    async def fake_pg_write(identity, block_key, decide, *, actor=""):
+    async def fake_pg_write(identity, block_key, decide, *, actor="", held=True):
         nonlocal in_tx
         in_tx = True
         try:
@@ -906,7 +909,7 @@ async def test_compact_retries_when_block_changes_between_offload_and_commit(mon
 
     monkeypatch.setattr(offload_heads, "fetch", fake_fetch)
 
-    async def fake_pg_write(identity, block_key, decide, *, actor=""):
+    async def fake_pg_write(identity, block_key, decide, *, actor="", held=True):
         rows = heads.pop(0)
         decided = decide(rows)
         if decided.row is not None:

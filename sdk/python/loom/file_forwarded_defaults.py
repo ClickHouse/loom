@@ -6,6 +6,7 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from enum import Enum
 from functools import cache, partial
 from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
@@ -23,7 +24,123 @@ if TYPE_CHECKING:
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _Terms = Callable[[str], Iterator[bytes]]
-_RUNTIME_INPUT = object()
+
+
+class _Runtime(NamedTuple):
+    # An empty tuple means unrestricted input. A branch can also retain
+    # concrete operands from a short circuit or an earlier assignment.
+    choices: tuple[object, ...]
+    # Aliases use the same position for the same input. Without a source,
+    # the choices can rule out a value but cannot prove a path is open.
+    source: object | None = None
+
+    @property
+    def live(self) -> bool:
+        return not self.choices or self.source is not None
+
+    @property
+    def may_be_object(self) -> bool:
+        return self.live and (
+            not self.choices or any(isinstance(item, _OtherValue) for item in self.choices)
+        )
+
+    @property
+    def position_source(self) -> object:
+        # Without a source, only aliases of this binding share its positions.
+        return self.source if self.source is not None else id(self)
+
+    @property
+    def receiver_key(self) -> object:
+        if not isinstance(self.source, _InputPair):
+            return self.source
+        # Two expressions can read the same pair but select objects in different positions.
+        positions = tuple(
+            (index, item)
+            for index, item in enumerate(self.choices)
+            if isinstance(item, _OtherValue)
+        )
+        return self.source, positions
+
+
+class _Field(NamedTuple):
+    receiver: object
+    name: str
+
+
+class _Known(dict[str | _Field, object]):
+    """Branches and forwarded arguments share receiver identities, but not local writes."""
+
+    def __init__(self, values: Mapping[str | _Field, object], parent: _Known | None = None) -> None:
+        super().__init__(values)
+        self.receivers: dict[object, object] = parent.receivers if parent is not None else {}
+
+    def copy(self) -> _Known:
+        return _Known(self, self)
+
+
+def _binding(value: ast.expr, known: _Known) -> str | _Field:
+    """A field follows the same receiver through aliases and forwarded arguments."""
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+        owner = known.get(value.value.id)
+        if isinstance(owner, _Runtime) and owner.may_be_object:
+            # A pair can refer to the same parent twice. Keep its history out of field keys.
+            receiver = known.receivers.setdefault(owner.receiver_key, object())
+            return _Field(receiver, value.attr)
+    return _name(value)
+
+
+class _InputPair(NamedTuple):
+    """Keep both operands in row-major order when the last can determine identity."""
+
+    first: object
+    second: object
+    rows: int
+    columns: int
+
+    def align(self, value: object, unknown: ast.expr) -> object:
+        if self.rows * self.columns > _MAX_INPUT_COMBINATIONS:
+            return unknown
+        if not isinstance(value, _Runtime) or value.source == self:
+            return value
+        inputs = value.choices or _IDENTITY_INPUTS
+        if value.source == self.first:
+            choices = tuple(item for item in inputs for _ in range(self.columns))
+        elif value.source == self.second:
+            choices = inputs * self.rows
+        elif isinstance(value.source, _InputPair):
+            if value.source != _InputPair(self.second, self.first, self.columns, self.rows):
+                return unknown
+            choices = tuple(item for row in range(self.rows) for item in inputs[row :: self.rows])
+        else:
+            return value
+        return _Runtime(choices, self) if len(choices) == self.rows * self.columns else unknown
+
+
+def _pair(*values: object) -> _InputPair | None:
+    for value in values:
+        if isinstance(value, _Runtime) and isinstance(value.source, _InputPair):
+            return value.source
+    return None
+
+
+class _UnresolvedComparison:
+    """A custom comparison can control an exit without identifying either operand."""
+
+
+class _OtherValue(Enum):
+    """A short circuit can return a non-singleton with known truth but unknown equality."""
+
+    FALSEY = False
+    TRUTHY = True
+
+    def __bool__(self) -> bool:
+        return self is _OtherValue.TRUTHY
+
+
+_IDENTITY_INPUTS = (None, False, True, _OtherValue.FALSEY, _OtherValue.TRUTHY)
+_TRUTH_OUTCOMES = tuple(bool(item) for item in _IDENTITY_INPUTS)
+_MAX_BRANCH_OUTCOMES = 8
+_MAX_INPUT_COMBINATIONS = _MAX_BRANCH_OUTCOMES**2
 
 
 class Site(NamedTuple):
@@ -132,8 +249,31 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
     return bound
 
 
-def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
-    """Decide simple tests on unchanged literals. A runtime input leaves both paths open."""
+def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
+    if isinstance(operator, (ast.Eq, ast.NotEq)):
+        if isinstance(left, _OtherValue) or isinstance(right, _OtherValue):
+            return None
+        return (left == right) != isinstance(operator, ast.NotEq)
+    if isinstance(operator, (ast.Is, ast.IsNot)) and (
+        left is None or right is None or isinstance(left, bool) or isinstance(right, bool)
+    ):
+        return (left is right) != isinstance(operator, ast.IsNot)
+    return None
+
+
+def _unrestricted(value: object) -> bool:
+    return isinstance(value, _Runtime) and not value.choices
+
+
+def _literal(expr: ast.expr, known: _Known) -> object:
+    if isinstance(expr, ast.Constant):
+        return expr.value
+    value = known.get(_binding(expr, known), expr)
+    return expr if _unrestricted(value) else value
+
+
+def _truth(test: ast.expr, known: _Known, depth: int = 0) -> bool | None:
+    """Decide simple tests on literals and comparisons that agree for every choice."""
     if depth > 8:
         return None
     match test:
@@ -150,30 +290,31 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
                 unknown |= result is None
             return None if unknown else not decisive
 
-    def literal(expr: ast.expr) -> object:
-        return expr.value if isinstance(expr, ast.Constant) else known.get(_name(expr), expr)
-
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
-        left, right = literal(test.left), literal(test.comparators[0])
+        left, right = _literal(test.left, known), _literal(test.comparators[0], known)
         if isinstance(left, ast.expr) or isinstance(right, ast.expr):
             return None
         operator = test.ops[0]
-        if isinstance(operator, (ast.Eq, ast.NotEq)):
-            return (left == right) != isinstance(operator, ast.NotEq)
-        if isinstance(operator, (ast.Is, ast.IsNot)) and (
-            left is None or right is None or isinstance(left, bool) or isinstance(right, bool)
-        ):
-            return (left is right) != isinstance(operator, ast.IsNot)
-        return None
-    value = literal(test)
+        if isinstance(right, _Runtime):
+            left, right = right, left
+        if isinstance(left, _Runtime):
+            if isinstance(right, _Runtime):
+                return None
+            results = {_compare(choice, operator, right) for choice in left.choices}
+            return results.pop() if len(results) == 1 else None
+        return _compare(left, operator, right)
+    value = _literal(test, known)
+    if isinstance(value, _Runtime):
+        outcomes = {bool(choice) for choice in value.choices}
+        return outcomes.pop() if len(outcomes) == 1 else None
     return None if isinstance(value, ast.expr) else bool(value)
 
 
 class _ExitReads(NamedTuple):
     fields: set[str]
     names: set[str]
-    known: dict[str, object]
-    assignments: list[tuple[str, ast.expr]]
+    known: _Known
+    assignments: list[tuple[str, ast.expr, tuple[ast.expr, ...]]]
     exits: list[tuple[ast.expr, bool]]
 
     def include(self, value: ast.expr) -> None:
@@ -185,9 +326,12 @@ class _ExitReads(NamedTuple):
 
     def trace(self) -> None:
         # Assignments are in reverse order. A later exit can refer to a local alias.
-        for name, value in self.assignments:
-            if name in self.names:
+        for name, value, selectors in self.assignments:
+            # A self-assignment keeps the same input on both paths.
+            if name in self.names and _name(value) != name:
                 self.include(value)
+                for test in selectors:
+                    self.include(test)
 
 
 def _inputs(value: ast.expr) -> Iterator[str]:
@@ -225,7 +369,7 @@ def _exit_inputs(reads: _ExitReads, needed: set[str], multiple: bool) -> set[str
         results[name] = missing
         needed.add(name)
     bound: set[str] = set()
-    for name, value in reads.assignments:
+    for name, value, _ in reads.assignments:
         if name not in needed:
             continue
         if name in results:
@@ -265,15 +409,18 @@ def _local_exits(
     )
 
 
-def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
+def _runtime_read(value: ast.expr, known: _Known, depth: int = 0) -> bool:
     """Limit reads to a name, a field or a simple operation on runtime inputs."""
     if depth > 3:
         return False
     match value:
-        case ast.Name(name) | ast.Attribute(ast.Name(name), _):
-            return name not in known
+        case ast.Name() | ast.Attribute(ast.Name(), _):
+            key = _binding(value, known)
+            if key in known:
+                return isinstance(runtime := known[key], _Runtime) and runtime.live
+            return isinstance(key, _Field)
         case ast.Call(ast.Attribute(ast.Name(name), _), [], []):
-            return name not in known
+            return isinstance(owner := known.get(name), _Runtime) and owner.may_be_object
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
             return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
         case ast.Subscript(ast.Call() as call, ast.Constant()):
@@ -281,62 +428,283 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
     return False
 
 
-def _runtime_expression(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
+def _input(value: ast.expr, known: _Known) -> _Runtime:
+    key = _binding(value, known)
+    if isinstance(bound := known.get(key), _Runtime):
+        return bound
+    return _Runtime((), key if isinstance(key, _Field) else value)
+
+
+def _condition(value: ast.expr, known: _Known, depth: int = 0) -> _Runtime | None:
+    """Preserve the order of outcomes when an alias reverses a test."""
+    kind = _runtime_expression(value, known, depth)
+    if kind and not kind.choices:
+        return _Runtime(_TRUTH_OUTCOMES, kind.source)
+    return kind
+
+
+def _runtime_expression(value: ast.expr, known: _Known, depth: int = 0) -> _Runtime | None:
     """An unresolved exit needs a runtime choice, even through a local assignment."""
     if depth > 8:
-        return False
+        return None
     match value:
+        case ast.Name(name) if isinstance(runtime := known.get(name), _Runtime):
+            return runtime if runtime.live else None
         case ast.UnaryOp(ast.Not(), operand):
-            return _runtime_expression(operand, known, depth + 1)
-        case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], [right]):
+            if test := _condition(operand, known, depth + 1):
+                return _Runtime(tuple(not item for item in test.choices), test.source)
+            return None
+        case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() as op], [right]):
             if isinstance(left, ast.Constant):
                 left, right = right, left
-            return isinstance(right, ast.Constant) and _runtime_read(left, known)
-        case ast.BoolOp(op, parts):
-            decisive = isinstance(op, ast.Or)
-            live = []
-            for part in parts:
-                result = _truth(part, known)
-                if result is decisive:
-                    return False
-                if result is None:
-                    live.append(part)
-            # A local can be the negation of another operand.
-            return len(live) == 1 and _runtime_expression(live[0], known, depth + 1)
-    return _runtime_read(value, known)
+            if not isinstance(right, ast.Constant) or not _runtime_read(left, known):
+                return None
+            source = _input(left, known)
+            inputs = source.choices
+            identity = isinstance(op, (ast.Is, ast.IsNot))
+            if not inputs and identity and (right.value is None or isinstance(right.value, bool)):
+                inputs = _IDENTITY_INPUTS
+            if inputs:
+                choices = tuple(_compare(item, op, right.value) for item in inputs)
+                if None not in choices:
+                    return _Runtime(choices, source.source)
+            # User-defined equality can return an arbitrary value.
+            origin = _UnresolvedComparison() if isinstance(source.source, _InputPair) else value
+            return _Runtime((False, True) if identity else (), origin)
+        case ast.BoolOp():
+            selected = _short_circuit(value, known, depth)
+            return selected if isinstance(selected, _Runtime) else None
+    return _input(value, known) if _runtime_read(value, known) else None
 
 
-def _blocked(
-    body: list[ast.stmt], known: dict[str, object], earlier: _ExitReads, depth: int = 0
-) -> bool:
+def _short_circuit(value: ast.BoolOp, known: _Known, depth: int) -> object:
+    """Return the selected operand for each supported input combination."""
+    if depth > 8:
+        return value
+    decisive = isinstance(value.op, ast.Or)
+    live = None
+    for part in value.values:
+        operand = _literal(part, known)
+        if isinstance(part, ast.BoolOp):
+            operand = _short_circuit(part, known, depth + 1)
+        elif isinstance(operand, ast.expr):
+            result = _truth(part, known)
+            operand = (
+                result
+                if result is not None
+                else _runtime_expression(part, known, depth + 1) or part
+            )
+        if isinstance(operand, ast.expr):
+            return value
+        if isinstance(operand, _Runtime):
+            truths = {bool(item) for item in operand.choices}
+            last = part is value.values[-1]
+            if not last and truths == {not decisive}:
+                continue
+            if not operand.live:
+                return value
+            if live:
+                if not last or truths != {not decisive}:
+                    return value
+                # The first operand determines truth. The last can still supply the value.
+                if live.source != operand.source:
+                    pair = _pair(live, operand) or _InputPair(
+                        live.source,
+                        operand.source,
+                        len(live.choices or _IDENTITY_INPUTS),
+                        len(operand.choices),
+                    )
+                    first, second = pair.align(live, value), pair.align(operand, value)
+                    if (
+                        not isinstance(first, _Runtime)
+                        or not isinstance(second, _Runtime)
+                        or first.source != second.source
+                    ):
+                        return value
+                    live, operand = first, second
+                inputs = live.choices or _IDENTITY_INPUTS
+                fallback = operand.choices
+                if len(inputs) != len(fallback):
+                    return value
+                return _Runtime(
+                    tuple(
+                        item if bool(item) is decisive else fallback[i]
+                        for i, item in enumerate(inputs)
+                    ),
+                    live.source,
+                )
+            if last or truths == {decisive}:
+                return operand
+            live = operand
+        elif bool(operand) is decisive or part is value.values[-1]:
+            if not live:
+                return operand
+            inputs = live.choices or _IDENTITY_INPUTS
+            selected = tuple(item if bool(item) is decisive else operand for item in inputs)
+            return _Runtime(selected, live.source)
+    return value
+
+
+def _same_value(left: object, right: object) -> bool:
+    return left is right or (
+        not isinstance(left, _Runtime) and type(left) is type(right) and left == right
+    )
+
+
+def _branch_value(
+    left: object,
+    right: object,
+    entry: object,
+    test: ast.expr,
+    selector: _Runtime | None,
+    joined: dict[tuple[object, object], object],
+    *,
+    field: bool,
+) -> object:
+    """Keep a bounded set of branch outcomes, distinguishing literals by type."""
+    if _same_value(left, right):
+        return left
+    if selector and isinstance(selector.source, _UnresolvedComparison):
+        return test
+    pair = _pair(selector, left, right)
+    if (
+        field
+        and selector
+        and not pair
+        and isinstance(entry, _Runtime)
+        and isinstance(entry.source, _Field)
+        and selector.source != entry.source
+    ):
+        # A conditional write still depends on the old field when the write is skipped.
+        pair = _InputPair(
+            selector.source,
+            entry.source,
+            len(selector.choices),
+            len(entry.choices or _IDENTITY_INPUTS),
+        )
+    if selector and pair:
+        aligned = pair.align(selector, test)
+        if not isinstance(aligned, _Runtime):
+            return test
+        selector = aligned
+        left, right = pair.align(left, test), pair.align(right, test)
+    shared = selector is not None and all(
+        not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
+    )
+    for value in (left, right):
+        if (
+            selector
+            and isinstance(value, _Runtime)
+            and value.source == selector.source
+            and len(value.choices or _IDENTITY_INPUTS) != len(selector.choices)
+        ):
+            return test
+        if isinstance(value, ast.expr) or not (
+            isinstance(value, (_Runtime, bool))
+            or _same_value(value, entry)
+            or (shared and value is None)
+        ):
+            return test
+
+    # A test and its aliases choose the same input in the same position.
+    if selector and shared:
+        choices = []
+        for index, truth in enumerate(selector.choices):
+            value = left if truth else right
+            if isinstance(value, _Runtime):
+                value = (value.choices or _IDENTITY_INPUTS)[index]
+            choices.append(value)
+        if all(_same_value(item, choices[0]) for item in choices):
+            return choices[0]
+        return _Runtime(tuple(choices), selector.source)
+
+    def retained(value: _Runtime, index: int, selected: bool) -> bool:
+        return (
+            not selector
+            or value.source != selector.source
+            or bool(selector.choices[index]) is selected
+        )
+
+    if _unrestricted(left) or _unrestricted(right):
+        other = right if _unrestricted(left) else left
+        if not (isinstance(other, _Runtime) or _same_value(other, entry)):
+            return test
+
+        # The two branches can share inputs without returning the same literals.
+        def branch(value: object, selected: bool) -> tuple[object, tuple[object, ...]]:
+            if isinstance(value, _Runtime):
+                inputs = value.choices or _IDENTITY_INPUTS
+                kept = tuple(i for i in range(len(inputs)) if retained(value, i, selected))
+                return (value.position_source, len(inputs), kept), tuple(inputs[i] for i in kept)
+            return None, (value,)
+
+        first, before = branch(left, True)
+        second, after = branch(right, False)
+        if len(before) + len(after) > _MAX_INPUT_COMBINATIONS:
+            return test
+        return _Runtime(before + after, joined.setdefault((first, second), object()))
+
+    # Number outcomes in first-use order. Complementary assignments share
+    # the same choice positions with opposite values.
+    outcomes: dict[tuple[type, object], int] = {}
+
+    def positions(value: object, branch: bool) -> object:
+        if not isinstance(value, _Runtime):
+            return outcomes.setdefault((type(value), value), len(outcomes))
+        indexes = tuple(
+            outcomes.setdefault((type(item), item), len(outcomes))
+            for i, item in enumerate(value.choices)
+            if retained(value, i, branch)
+        )
+        return value.position_source, indexes
+
+    key = positions(left, True), positions(right, False)
+    if len(outcomes) > _MAX_BRANCH_OUTCOMES:
+        # Losing track of the options cannot prove an exit is open.
+        return test
+    values = tuple(item for _, item in outcomes)
+    if len(values) == 1:
+        return values[0]
+    return _Runtime(values, joined.setdefault(key, object()) if selector else None)
+
+
+def _blocked(body: list[ast.stmt], known: _Known, earlier: _ExitReads, depth: int = 0) -> bool:
     if depth > 8:
         return True
     for step in body:
         if isinstance(step, ast.Raise):
             return True
-        name, value = _assigned(step)
+        match step:
+            case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
+                name = _binding(target, known)
+            case _:
+                name, value = "", None
         if name and value:
             if isinstance(value, ast.Constant):
                 known[name] = value.value
-            elif isinstance(value, ast.Name) and value.id in known:
-                known[name] = known[value.id]
+            elif (bound := _binding(value, known)) in known:
+                known[name] = known[bound]
             elif (
                 isinstance(value, (ast.Compare, ast.UnaryOp))
                 and (result := _truth(value, known)) is not None
             ):
                 known[name] = result
-            elif _runtime_expression(value, known) or (
+            elif isinstance(value, ast.BoolOp):
+                selected = _short_circuit(value, known, 0)
                 # A lookup may supply a data value before a named fallback is read.
-                isinstance(value, ast.BoolOp)
-                and isinstance(value.op, ast.Or)
-                and len(value.values) == 2
-                and isinstance(value.values[0], (ast.Call, ast.Subscript))
-                and isinstance(value.values[1], ast.Name)
-                and all(_runtime_read(part, known) for part in value.values)
-            ):
-                known.pop(name, None)
+                if (
+                    selected is value
+                    and isinstance(value.op, ast.Or)
+                    and len(value.values) == 2
+                    and isinstance(value.values[0], (ast.Call, ast.Subscript))
+                    and isinstance(value.values[1], ast.Name)
+                    and _runtime_read(value.values[0], known)
+                    and (value.values[1].id not in known or _runtime_read(value.values[1], known))
+                ):
+                    selected = _Runtime((), value)
+                known[name] = selected
             else:
-                known[name] = value
+                known[name] = _runtime_expression(value, known) or value
         if not isinstance(step, ast.If):
             continue
         choice = _truth(step.test, known)
@@ -358,15 +726,28 @@ def _blocked(
             known.clear()
             known.update(no if left else yes)
             continue
-        # Losing an entry value on one branch means a runtime input replaced it.
-        # Other disagreements could leave a local unbound or its literal unknown.
-        live = known.keys() & (yes.keys() ^ no.keys())
-        known.clear()
-        for key in (yes.keys() | no.keys()) - live:
-            if key in yes and key in no and type(yes[key]) is type(no[key]) and yes[key] == no[key]:
-                known[key] = yes[key]
-            else:
-                known[key] = step.test
+        selector = _condition(step.test, known)
+        joined: dict[tuple[object, object], object] = {}
+        for key in yes.keys() | no.keys():
+            if isinstance(key, _Field):
+                # A branch without a write still reads the incoming field.
+                initial = known.get(key, _Runtime((), key))
+                yes.setdefault(key, initial)
+                no.setdefault(key, initial)
+                known[key] = initial
+            known[key] = (
+                _branch_value(
+                    yes[key],
+                    no[key],
+                    known.get(key, step.test),
+                    step.test,
+                    selector,
+                    joined,
+                    field=isinstance(key, _Field),
+                )
+                if key in yes and key in no
+                else step.test
+            )
     return False
 
 
@@ -389,6 +770,7 @@ def _setup(
     receiver: str = "",
     constructor: ast.Call | None = None,
     method: str = "",
+    inherited: _Known | None = None,
 ) -> _ExitReads | None:
     """Accept local setup and conditional result configuration before the call."""
     # Bound the control flow analysis even if several wrappers share this body.
@@ -398,8 +780,11 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    # A fixed default outside the supported literal forms cannot stand for live input.
-    known = {k: v for k, v in values.items() if v is not _RUNTIME_INPUT}
+    known = _Known(
+        {a.arg: values.get(a.arg, _Runtime((), a)) for a in fn.args.args + fn.args.kwonlyargs},
+        inherited,
+    )
+    known.update((key, val) for key, val in (inherited or {}).items() if isinstance(key, _Field))
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
@@ -412,22 +797,21 @@ def _setup(
         or _blocked(body, known, earlier)
     ):
         return None
-    pending = list(body)
+    pending: list[tuple[ast.stmt, tuple[ast.expr, ...]]] = [(step, ()) for step in body]
     top_level = set(body)
     exposed: set[str] = set()
     while pending:
-        step = pending.pop()
+        step, selectors = pending.pop()
         match step:
             case ast.If(test, yes, no):
-                pending.extend(yes)
-                pending.extend(no)
+                pending.extend((child, (*selectors, test)) for child in (*yes, *no))
                 value = test
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
                 if isinstance(target, ast.Attribute) and value and writes[source]:
                     # A later call can change the forwarded input through this attribute.
                     earlier.include(value)
                 if isinstance(target, ast.Name) and value:
-                    earlier.assignments.append((target.id, value))
+                    earlier.assignments.append((target.id, value, selectors))
                     if target.id in exposed and isinstance(
                         value, (ast.Name, ast.Attribute, ast.Subscript)
                     ):
@@ -613,7 +997,7 @@ def _keyword_literals(
 
 def _forwarded_values(
     passed: Mapping[str, ast.expr],
-    known: Mapping[str, object],
+    known: _Known,
     defaults: Mapping[str, object],
     flag: str,
 ) -> dict[str, object] | None:
@@ -623,7 +1007,7 @@ def _forwarded_values(
         actual = (
             argument.value
             if isinstance(argument, ast.Constant)
-            else known.get(_name(argument), _RUNTIME_INPUT)
+            else known.get(_binding(argument, known), _input(argument, known))
         )
         if (
             key != flag
@@ -711,7 +1095,16 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             if effective is None:
                 return None
             setup = _setup(
-                direct, inner, effective, flag, obj, members, receiver, expr, call.func.attr
+                direct,
+                inner,
+                effective,
+                flag,
+                obj,
+                members,
+                receiver,
+                expr,
+                call.func.attr,
+                before.known,
             )
             if (
                 setup is None
