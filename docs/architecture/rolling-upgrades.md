@@ -28399,30 +28399,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       other name's newest version where that one is alive, by the rule's own liveness,
       which drops a version past its end as search's live window does (`memory.get`, on
       both builds, keeps serving a version past its `valid_to`), and dates the row's
-      departure by the line that left last; N-1 reads the row as lapsed at that end. Both
-      builds read a dependent's own claim from the versions its writers stored, so an end
-      on the dependent's own line settles none of its notes on either. So on N a
-      dependent hears `revised` at the end, with no `changed_by`, where N-1 answers
-      `expired`; a later delete or end of the other line reads `retired` or `expired` at
-      its own time; the expiry sweep's anonymize marker that then takes the row reads
-      `expired` at the marker, where N-1 answers `expired` at the end or `retired` at the
-      marker; and `memory.link`, the record ops and the decision key states read such a
-      key as live, where N-1 reads it as not live (`upstream_not_live`, a departed
-      decision). Each build stores what it reads. A `memory.link` re-point to the
-      successor of another row at such a key re-affirms the old edge on N
-      (`kept_old_edge` with `live_rows_remain`) and removes every author's row of the old
-      edge from the key on N-1; a removal N-1 wrote stays, and an author who still rests
-      on the key links it again. A document's `decisions:` entry N-1 resolves for such a
-      reader reads the decision as not live and stays unlinked, and N links it at the
-      document's next write. A confirm of a document's decision on N-1 stores its edge
-      `deleted` where N stores it `live`; the decision-link pass reads with no caller,
-      under the namespace alone, so it reads no kept version and plans alike on both
-      builds, and it moves that edge back to `live`, or to `revised` with a part for a
-      decision that changed since, when it next plans the key, within a day by its full
-      sweep. Only a reader of both names of a row held under both is answered
-      differently. A rollback needs no step. `tests/unit/test_upstream_name_lists.py` and
-      `tests/unit/test_upstream.py` check N's side; the mixed-version gate does not check
-      this rule.
+      departure by the line that left last; N-1 reads the row as lapsed at that end. So
+      on N a dependent hears `revised` at the end, with no `changed_by`, where N-1
+      answers `expired`; a later delete or end of the other line reads `retired` or
+      `expired` at its own time; the expiry sweep's anonymize marker that then takes the
+      row reads `expired` at the marker, where N-1 answers `expired` at the end or
+      `retired` at the marker; and `memory.link`, the record ops and the decision key
+      states read such a key as live, where N-1 reads it as not live
+      (`upstream_not_live`, a departed decision). On the dependent's side, N reads a row
+      whose newer kept version reached its end as live, its claim and state run dated by
+      the versions its writers stored, so neither the end nor the expiry sweep's
+      tombstone after it settles a note. N-1 reads such a row as gone: it lists no notes
+      for it, leaves it out of other writers' counts of open notes and answers nothing
+      for it in a still-changed check, until the sweep's tombstone of an expired version,
+      from which N-1 reads the row as live again with its claim restarted there. Each
+      build stores what it reads. A `memory.link` re-point to the successor of another
+      row at such a key re-affirms the old edge on N (`kept_old_edge` with
+      `live_rows_remain`); N-1 moves each author's live row of the old edge to every
+      replacement where that author holds no position and removes every author's row
+      from the key, though the row they rest on is live there. Such a removal stays, and
+      an author who still rests on the key links it again. A document's `decisions:`
+      entry N-1 resolves for such a reader reads the decision as not live and stays
+      unlinked, and N links it at the document's next write. A confirm of a document's
+      decision on N-1 stores its edge `deleted` where N stores it `live`; the
+      decision-link pass reads with no caller, under the namespace alone, so it reads no
+      kept version and plans alike on both builds, and it moves that edge back to `live`,
+      or to `revised` with a part for a decision that changed since, when it next plans
+      the key, within a day by its full sweep. Only a reader of both names of a row held
+      under both is answered differently. A rollback needs no step.
+      `tests/unit/test_upstream_name_lists.py` and `tests/unit/test_upstream.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

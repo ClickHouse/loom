@@ -577,9 +577,9 @@ def _own_claim(
 ) -> _OwnClaim | None:
     """What the row `ref` says now and since when, or None when its history cannot be read
     whole. The row's versions are read without a lapse copy (`Version.lapse`): a stated
-    end or expiry that passed on one name's line is no one's act, so the claim and its
-    state run are dated by the versions its writers stored, and the passing of time
-    settles no note."""
+    end or expiry that passed on one name's line, and the expiry sweep's tombstone after
+    it, are no one's act, so the claim and its state run are dated by the versions its
+    writers stored, and the passing of time settles no note."""
     identity = ref[1:]
     mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
     if not mine or identity in lagging:

@@ -103,8 +103,10 @@ class Version:
     ended its name's line keeps that version's number, stamp and actor, which date and name
     the change, and one it puts where a stated end or expiry passed (`lapse`) is numbered
     and stamped at the end and names no actor; either stands for the alive version
-    (`text_source`). A lapse copy is no one's act, so a dependent's own claim is read
-    without it."""
+    (`text_source`). `lapse` marks that copy, and one put in place of a version that
+    ends a line whose newest version had already reached its end (the expiry sweep's
+    tombstone): neither is anyone's act, so a dependent's own claim is read without
+    them."""
 
     memory_key: str
     memory_id: str
@@ -305,7 +307,9 @@ def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
     (`Version.lapse`). That is the rule's own liveness, as search's live window drops a
     version past its stated end or expiry; `memory.get` drops one past its expiry alone
     and keeps serving one past its stated end. One that passes while no other name's line
-    is alive ends the row there, as the version's own end."""
+    is alive ends the row there, as the version's own end. A version that ends a line
+    whose newest version had already reached its end, such as the expiry sweep's
+    tombstone, ends nothing more: the copy put in its place is marked as a lapse too."""
     out: list[Version] = []
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
@@ -319,6 +323,7 @@ def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
             if v.correction:
                 line.append(v)
                 continue
+            before = heads.get(v.namespace)
             heads[v.namespace] = v
             others = [
                 h for name, h in heads.items() if name != v.namespace and alive(h, v.stamped_at)
@@ -327,6 +332,8 @@ def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
                 line.append(v)
                 continue
             h = max(others, key=lambda h: h.version)
+            # The name's line already ended where its newest version reached its end.
+            lapsed = before is not None and standing(before) and not live(before, v.stamped_at)
             line.append(
                 replace(
                     h,
@@ -335,6 +342,7 @@ def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
                     actor=v.actor,
                     moved_from=None,
                     text_of=h,
+                    lapse=lapsed,
                 )
             )
         out += line + _lapses(line, heads, now, None)

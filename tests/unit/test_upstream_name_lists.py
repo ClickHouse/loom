@@ -1240,11 +1240,15 @@ _DEP_ENDS = {
     "text": (("D", ()), ("E", ()), V1),
     "state": (("D", _REFUTED), ("D", ()), V0),
 }
+# How the kept version ends: its stated end passes ("valid_to"), or its expiry passes and
+# the expiry sweep stores its tombstone at V3, after the end ("expires_at_swept").
+_KEPT_ENDINGS = ("valid_to", "expires_at_swept")
 
 
+@pytest.mark.parametrize("ending", _KEPT_ENDINGS)
 @pytest.mark.parametrize("held", sorted(_DEP_ENDS))
 async def test_a_dependent_whose_kept_version_reaches_its_end_stands_where_its_writers_left_it(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str, ending: str
 ) -> None:
     """Alice's shared version of the dependent and Bob's kept version beside it, the newer,
     rest on `KEY`, which changed at V2; the kept version's stated end passes later, while
@@ -1255,15 +1259,23 @@ async def test_a_dependent_whose_kept_version_reaches_its_end_stands_where_its_w
     a write, a search hit, Carol's count of other writers' open notes and a still-changed
     check. Fails too when the row is read as gone where its claim's newest version ended:
     its notes are then left out of Carol's count and the check answers nothing. The
-    passing of an end revises no belief, so the dependent's claim and its state run are
-    dated by its stored versions alone, and the row is live while its line serves an
-    alive version."""
+    sweep's tombstone of a version whose expiry passed is no one's act either: it restarts
+    nothing. The passing of an end revises no belief, so the dependent's claim and its
+    state run are dated by its stored versions alone, and the row is live while its line
+    serves an alive version."""
     _both(monkeypatch)
     (shared, shared_tags), (kept, kept_tags), stood = _DEP_ENDS[held]
     dep = partial(_row, key=DEP, agent="d", memory_id=DEP_ID, memory_type="hypothesis")
+    ends: dict[str, Any] = {"valid_to": END2} if ending == "valid_to" else {"expires_at": END2}
+    swept = (
+        (dep(SHADOW, V3, kept, tags=kept_tags, actor=BOB, deleted=True),)
+        if ending == "expires_at_swept"
+        else ()
+    )
     history = (
         dep(NS, V0, shared, tags=shared_tags, actor=ALICE),
-        dep(SHADOW, V1, kept, tags=kept_tags, actor=BOB, valid_to=END2),
+        dep(SHADOW, V1, kept, tags=kept_tags, actor=BOB, **ends),
+        *swept,
         _row(NS, V0, "C", key=DEP, agent="c", memory_id=OTHER_ID, actor=CAROL),
         _row(NS, V0, "A"),
         _row(NS, V2, "B"),
