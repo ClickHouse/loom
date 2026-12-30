@@ -76,6 +76,8 @@ function menuButton(el: HTMLElement): HTMLElement | null {
  *  holds it, else the last dialog still open (never the page behind it; a closed assistant
  *  panel stays in the document, hidden), else the page's heading. */
 function focusWithoutOpener(): void {
+  // A timer can outlive the page: the document is gone, and reading it must not throw.
+  if (typeof document === "undefined") return;
   const held = document.activeElement;
   if (held instanceof HTMLElement && held !== document.body) return;
   const still = [...document.querySelectorAll<HTMLElement>(`${DIALOG}:not([hidden])`)].at(-1);
@@ -122,6 +124,18 @@ export function Modal({
   const opener = useRef<HTMLElement | null>(null);
   // The dialog the opener sits in, if any.
   const under = useRef<Element | null>(null);
+  // A close that waits for the dialog under it queues the focus. The page leaving clears
+  // that timer; clearing it when this dialog merely closes would drop the focus it still owes.
+  const deferredFocus = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(deferredFocus.current);
+      deferredFocus.current = undefined;
+    };
+  }, []);
   useLayoutEffect(() => {
     if (!open) return;
     const active = document.activeElement;
@@ -149,8 +163,14 @@ export function Modal({
     // The opener is gone. When the dialog that held it has left too, that dialog may be
     // closing with this one: its own close is queued and places the focus, so look again
     // after it.
-    if (under.current && !under.current.isConnected) setTimeout(focusWithoutOpener, 0);
-    else focusWithoutOpener();
+    if (under.current && !under.current.isConnected) {
+      if (!mounted.current) return;
+      clearTimeout(deferredFocus.current);
+      deferredFocus.current = setTimeout(() => {
+        deferredFocus.current = undefined;
+        if (mounted.current) focusWithoutOpener();
+      }, 0);
+    } else focusWithoutOpener();
   };
   return (
     <Dialog open={open} onOpenChange={openChange}>

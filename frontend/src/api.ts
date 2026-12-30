@@ -103,7 +103,12 @@ async function sessionVault() {
 
 function token(): string | null {
   if (PROXY_MODE) return null;
-  return vault?.current()?.access ?? localStorage.getItem(KEY_TOKEN);
+  // A private window or a blocked store throws on read. That is no stored token.
+  try {
+    return vault?.current()?.access ?? localStorage.getItem(KEY_TOKEN);
+  } catch {
+    return null;
+  }
 }
 
 export function authHeader(t: string | null = token()): Record<string, string> {

@@ -443,6 +443,53 @@ describe("Modal whose opener is gone", () => {
     expect(focused).not.toHaveBeenCalled();
   });
 
+  // Fails when a page that leaves before the deferred focus runs still calls it, which throws
+  // once the document has been torn down.
+  it("clears a deferred focus when the page unmounts before it runs", async () => {
+    function Page() {
+      const [outer, setOuter] = useState(false);
+      const [inner, setInner] = useState(false);
+      return (
+        <main id="main">
+          <h1>Rules</h1>
+          <button type="button" onClick={() => setOuter(true)}>
+            Edit rule
+          </button>
+          <Modal open={inner} onOpenChange={setInner} title="Discard changes?" layer="confirm">
+            <button
+              type="button"
+              onClick={() => {
+                setInner(false);
+                setOuter(false);
+              }}
+            >
+              Discard
+            </button>
+          </Modal>
+          <Modal open={outer} onOpenChange={setOuter} title="Edit rule">
+            <button type="button" onClick={() => setInner(true)}>
+              Cancel
+            </button>
+          </Modal>
+        </main>
+      );
+    }
+    const user = userEvent.setup();
+    const { unmount } = render(<Page />);
+    await user.click(screen.getByRole("button", { name: "Edit rule" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    unmount();
+    const doc = globalThis.document;
+    Reflect.deleteProperty(globalThis, "document");
+    try {
+      await afterClose();
+      await afterClose();
+    } finally {
+      globalThis.document = doc;
+    }
+  });
+
   // Fails when a dialog whose opener sat in a dialog that closed earlier moves no focus.
   it("gives the focus to the page's heading when it took over from the dialog that held its opener", async () => {
     function Page() {

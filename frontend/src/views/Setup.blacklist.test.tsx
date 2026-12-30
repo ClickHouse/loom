@@ -329,7 +329,10 @@ describe("Setup's remembered connect choice", () => {
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
-    await userEvent.click(await screen.findByRole("button", { name: /Create token/ }, WAIT));
+    const create = await screen.findByRole("button", { name: /Create token/ }, WAIT);
+    // Memberships load after the first paint. A click before the button enables does not mint.
+    await waitFor(() => expect(create).toBeEnabled(), WAIT);
+    await userEvent.click(create);
     const picker = await screen.findByLabelText(/^Connect/, undefined, WAIT);
     expect(picker).toHaveTextContent("Claude Code");
   });
