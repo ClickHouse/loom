@@ -7,10 +7,13 @@ it. A grant or a request row of a namespace the caller does not administer makes
 user of the person, and the request counts the same statements, rows and bytes, and so the
 same `ch` part of `Server-Timing`, whether other namespaces hold ledger rows and grants and
 other principals hold accounts, or not: the grant and ledger reads are bound to the
-exported namespaces (`loom.agent_events` is sorted by `(org, namespace, agent, ts)`), and
-the account registry's reads run as private work. An org-wide export asks of the whole
-org. Each statement runs on clickhouse-local over the production tables, and its rows read
-are clickhouse-local's own progress."""
+exported namespaces by each table's `(org, namespace)` key prefix, and the account
+registry's reads run as private work. Rows inserted apart lie in parts of their own, which
+the key skips whole. Once a merge puts another namespace's rows in the same part, the
+granule at each end of the exported namespaces' key range can also hold rows of the
+namespace next to it, and the read counts those rows; the answer stays the same. An
+org-wide export asks of the whole org. Each statement runs on clickhouse-local over the
+production tables, and its rows read are clickhouse-local's own progress."""
 
 from __future__ import annotations
 
@@ -79,6 +82,10 @@ _OTHER_ACCOUNTS = (
     " SELECT 'acme', concat('home-member', toString(number)), concat('member', toString(number)),"
     " concat('member', toString(number), '@example.com') FROM numbers(300)"
 )
+# Merges each world's ledger into one part a partition, as a background merge does.
+_MERGED = "OPTIMIZE TABLE loom.agent_events FINAL"
+# `loom.agent_events`'s index granularity: the rows of one granule at most.
+_GRANULE = 8192
 # What the person's receipts name her by when she is no Loom user, and the spellings of her
 # Loom user id `ana` when she is one.
 _UNMAPPED = [EMAIL, f"unmapped:{EMAIL}"]
@@ -93,12 +100,15 @@ def _world(path: Path, *rows: str) -> Path:
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """Orgs' stores that differ only in another namespace's rows and other principals'
-    accounts, with the person's request in `sales` or not."""
+    accounts, with the person's request in `sales` or not, and with the ledger's parts
+    merged or not."""
     made = {
         "alone": (*_PERSON, _SALES_LEDGER),
         "crowded": (*_PERSON, _SALES_LEDGER, *_HR, _OTHER_ACCOUNTS),
         "in sales": (*_PERSON, _SALES_LEDGER, _SALES_REQUEST),
         "in sales, crowded": (*_PERSON, _SALES_LEDGER, _SALES_REQUEST, *_HR, _OTHER_ACCOUNTS),
+        "alone, merged": (*_PERSON, _SALES_LEDGER, _MERGED),
+        "crowded, merged": (*_PERSON, _SALES_LEDGER, *_HR, _OTHER_ACCOUNTS, _MERGED),
     }
     return {
         name: _world(tmp_path_factory.mktemp(name.replace(", ", "-").replace(" ", "-")), *rows)
@@ -181,21 +191,29 @@ def _export(p: pe.Person) -> Callable[[], Awaitable[tuple[tuple[str, ...], list[
     return read
 
 
+@pytest.mark.parametrize("merged", [False, True], ids=["parts apart", "merged"])
 async def test_another_namespaces_rows_make_no_loom_user_of_the_person_for_a_namespace_admin(
-    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch, merged: bool
 ) -> None:
     """Fails when a namespace admin's export asks whether the person is a Loom user of the
     whole org: her request and grant in `hr`, which the caller does not administer, would
     make her one, so the receipts it serves would name her by her account's spellings too
     and its cursors carry her user id, and the read of the org's whole ledger would tell
     the caller, through the request's rows and bytes and the `ch` part of
-    `Server-Timing`, how many rows other namespaces hold."""
+    `Server-Timing`, how many rows other namespaces hold. Once the ledger's parts are
+    merged, the granule that holds the start of `sales`'s key range holds `hr`'s rows too:
+    the answer is the same, and the rows counted differ by no more than a granule at each
+    end of that range."""
     p = _person(org_wide=False)
-    alone = await _counted(monkeypatch, worlds["alone"], _export(p))
-    crowded = await _counted(monkeypatch, worlds["crowded"], _export(p))
+    suffix = ", merged" if merged else ""
+    alone = await _counted(monkeypatch, worlds["alone" + suffix], _export(p))
+    crowded = await _counted(monkeypatch, worlds["crowded" + suffix], _export(p))
     assert alone.answer == crowded.answer == ((), sorted(_UNMAPPED))
+    assert crowded.work[0] == alone.work[0] == 1  # the grants and requests of `sales`
+    if merged:
+        assert 0 <= crowded.work[1] - alone.work[1] <= 2 * _GRANULE
+        return
     assert (crowded.work, crowded.timing) == (alone.work, alone.timing)
-    assert crowded.work[0] == 1  # the grants and requests of `sales`
     # No statement reads another namespace's ledger rows or grants.
     ledger = [sql for sql in crowded.statements if "agent_events" in sql]
     assert ledger and all("namespace IN {ns:Array(String)}" in sql for sql in ledger)

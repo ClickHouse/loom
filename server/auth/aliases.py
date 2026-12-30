@@ -1083,17 +1083,12 @@ _CH_ACCOUNT_HELD = f"""
               AND (lowerUTF8(owner_email) = {{e:String}}
                    OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
                        AND {VERIFIED_EMAIL_SQL}))"""
-# Its grant branch, of every namespace and of those an administrator asks of.
+# Its grant branch, `{within}` the namespaces asked of ('' for every one).
 _CH_GRANTS_HELD = """
             SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND lowerUTF8(subject) = {e:String}
-            UNION ALL"""
-_CH_GRANTS_HELD_WITHIN = """
-            SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-              AND lowerUTF8(subject) = {e:String}
-            UNION ALL"""
-# The term that binds the ledger branch to the namespaces an administrator asks of.
+            WHERE org = {{org:String}}{within} AND lowerUTF8(subject) = {{e:String}}"""
+# The term that binds the grant and ledger branches to the namespaces an administrator
+# asks of.
 _WITHIN = " AND namespace IN {ns:Array(String)}"
 
 
@@ -1132,32 +1127,34 @@ async def held_by_loom_principal(
     client = ch or get_client()
     if namespaces is not None:
         return await _held_within(org, e, sorted(set(namespaces)), client)
-    heads = _CH_ACCOUNT_HELD + "\n            UNION ALL" + _CH_GRANTS_HELD
+    heads = [_CH_ACCOUNT_HELD, _CH_GRANTS_HELD.format(within="")]
     if pg.enabled():
         # The ClickHouse grants and links stopped at their copies: a later one is the head's.
         if await pg_grants.subject_held(org, e) or await _account_held(org, e):
             return True
-        heads = ""
+        heads = []
     return await _ledger_held(client, heads, "", {"org": org, "e": e})
 
 
 async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> bool:
     """`held_by_loom_principal` as an administrator of `namespaces` alone can tell: a grant
     on one of them or a request row of one of them, read on the request in one statement
-    (under the Postgres authority, the grants from their head first), the ledger by its
-    sort key's `(org, namespace)` prefix; then, only when neither holds `e`, an account as
-    for the whole org, read as private work inside a request (`ch.uncounted_in_request`):
-    the registry is the org's, and its read takes in other principals' accounts. So
-    neither the answer nor the statements, rows and bytes the request counts depend on
-    another namespace's rows or another principal's account."""
+    (under the Postgres authority, the grants from their head first), each table by its
+    `(org, namespace)` key prefix; then, only when neither holds `e`, an account as for
+    the whole org, read as private work inside a request (`ch.uncounted_in_request`): the
+    registry is the org's, and its read takes in other principals' accounts. So the
+    answer does not depend on another namespace's rows or another principal's account,
+    and the statements the request counts read those namespaces' rows. The granule at
+    each end of their key range in each part can also hold rows of the namespace next to
+    it, and the read counts those rows; the Postgres grant head has no such edge."""
     from server.core import pg, pg_grants
     from server.core.ch import own_write_reads, uncounted_in_request
 
-    heads = _CH_GRANTS_HELD_WITHIN
+    heads = [_CH_GRANTS_HELD.format(within=_WITHIN)]
     if pg.enabled():
         if await pg_grants.subject_held(org, e, namespaces=namespaces):
             return True
-        heads = ""
+        heads = []
     if await _ledger_held(client, heads, _WITHIN, {"org": org, "e": e, "ns": namespaces}):
         return True
     with uncounted_in_request():
@@ -1170,18 +1167,20 @@ async def _held_within(org: str, e: str, namespaces: list[str], client: Any) -> 
     return bool(rows)
 
 
-async def _ledger_held(client: Any, heads: str, within: str, params: dict[str, Any]) -> bool:
+async def _ledger_held(client: Any, heads: list[str], within: str, params: dict[str, Any]) -> bool:
     """Whether a request row of the org `within` the namespaces bound (every one for ''),
-    or a row one of `heads` reads, holds `params["e"]`: one statement."""
+    or a row one of the branches `heads` reads, holds `params["e"]`: one statement."""
     from server.core.ch import class_timeout_s, own_write_reads, statement_timeout
     from server.core.event_source import ALL_EVENTS
 
-    # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
-    sql = f"""
-        SELECT 1 AS held FROM ({heads}
+    ledger = f"""
             SELECT 1 FROM {ALL_EVENTS}
             WHERE org = {{org:String}}{within} AND kind = 'request'
-              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''
+              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''"""
+    branches = "\n            UNION ALL".join([*heads, ledger])
+    # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
+    sql = f"""
+        SELECT 1 AS held FROM ({branches}
         )
         LIMIT 1
         """
