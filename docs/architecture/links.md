@@ -1036,9 +1036,9 @@ declare a key kind are read in one statement and kept 60 s per org
 (`key_outputs.declared_key_kinds`), and only the readable sources' are answered; an
 apply drops this replica's entry of the org. The read is private work of the request
 that finds no entry kept, so it counts in none of that request's `Server-Timing` or
-ledger figures. A key kind declared only where the caller
-cannot read selects nothing, as an unknown kind does, so no answer tells it exists, and
-a key kind with no term in the query is refused (`key_kind_needs_query`).
+ledger figures. A key kind declared only where the caller cannot read selects nothing, as
+an unknown kind does, so no answer tells it exists, and a key kind with no term in the
+query is refused (`key_kind_needs_query`).
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,

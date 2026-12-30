@@ -722,8 +722,9 @@ start. A search reads a shadow through its copy where that row says `ready` for 
 model and is not stale, read with the beats first and kept `vi.STATE_CACHE_SECONDS`, and
 scans its chunks otherwise. The read covers every shadow of the org and every process
 sharing the store, so it is private work of the search that finds no answer kept: it
-counts in none of that search's `Server-Timing` or ledger figures. An embedding rebuild's publication marks every shadow
-unfilled (`shadow_copy.unmark`), since the copy it publishes holds no shadow's rows
+counts in none of that search's `Server-Timing` or ledger figures. An embedding rebuild's
+publication marks every shadow unfilled (`shadow_copy.unmark`), since the copy it
+publishes holds no shadow's rows
 ([rolling upgrades](rolling-upgrades.md), rule 1031), and stamps its time on the row
 (`shadow_copy.UNMARKED_AT`), which every later write keeps. A walk that began before
 that stamp, such as one a pass under way goes on with, copied the rows behind its place

@@ -1278,12 +1278,14 @@ ClickHouse; a process that loses its cache reads them again. The read covers eve
 namespace of the org, so the request that finds the cache empty or expired runs it as
 private work ([query attribution](#query-attribution)): it counts in none of that
 request's `Server-Timing` or ledger figures, which are then the same whatever other
-namespaces hold and whichever request read first. A state that cannot be
-read means no index: the writer writes no index row. The process that took a
-`knowledge.vector_search_set` drops its copy of the org's state, so its next write and
-search read the rows. Two processes whose caches differ
-in age disagree about a changed method for at most 30 s, and a write that started under
-the older cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
+namespaces hold and whichever request read first. A write or an erasure step that reads
+the state fresh, for what it writes next (`state.fresh_slot_values`, `state.state_rows`
+with `fresh`), reads every namespace of the org too, so that read is private work on every
+call. A state that cannot be read means no index: the writer writes no index row. The
+process that took a `knowledge.vector_search_set` drops its copy of the org's state, so
+its next write and search read the rows. Two processes whose caches differ in age
+disagree about a changed method for at most 30 s, and a write that started under the older
+cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
 default). A chunk written in the 90 s after a method row changes can therefore lack its
 index row under the defaults, and so can one written in the 90 s after an embedding
 rebuild declares the index for another width. So can a chunk written while its process
@@ -4733,23 +4735,33 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary` (`ch.gather_uncounted`), a derived
-shadow's document heads read by address and the read that fills a process's cache of state
-past the caller's scope when the request finds it empty or expired,
-`ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns one), and
-it records no span. Those caches hold
-what every caller of the process reads, so what a request counts does not depend on other
-namespaces' rows or on whether another request read first:
+shadow's document heads read by address and the read that fills one of the process caches
+below, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns
+one), and it records no span. Its statements are left out of the statement capture
+(`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
+(`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
+(`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches empty or
+expired fills it as private work, and one that joins a fill under way counts none of it.
+Each holds state past the caller's scope that every caller of the process reads, so what a
+request counts does not depend on other namespaces' rows or on whether another request read
+first:
 
-- the fleet's processes and replicas: the lowest schema version every rollout gate reads,
-  the egress and decision review gates, the replicas' starts a graph read checks
-  (`vector.replicas`), the relink worker's cursor and the code workers' passes;
+- the fleet's processes and replicas: the cached rollout gates
+  (`instances.fleet_at_cached`), the egress and decision review gates, the newest beat of
+  a process that records no run reads (`run_reads.unrecorded_until`), the replicas' starts
+  a graph read checks (`vector.replicas`), the relink worker's cursor and the code
+  workers' passes;
+- the deployment's content shards and warehouses (`content_directory.registry`) and the
+  patch parts of the memory copy's table (`patch_parts.patch_free`);
 - an org's rows past the caller's namespaces: its vector index state, the shadows a search
   reads through their copy, the serving state of its extractors (whose read carries
-  `knowledge.extractor_serving`), the key kinds its source profiles declare, the
-  namespaces of its entity kinds and person kinds, its namespace kinds (under the
-  Postgres authority every per-org registry snapshot, `registry_snapshots.OrgSnapshots`)
-  and its code repository groups;
-- every org's rows: the registries of tracker sources, tracker bindings and code
+  `knowledge.extractor_serving`), the key kinds its source profiles declare (whose read
+  carries `knowledge.source.key_kinds`), the namespaces of its entity kinds and person
+  kinds, its namespace kinds (under the Postgres authority every per-org registry
+  snapshot, `registry_snapshots.OrgSnapshots`), the people who left its directory and
+  their person keys (`decision_owners.inactive_keys`), and its code repository groups;
+- every org's rows: the blacklist's patterns, with the watermark or the generations that
+  say they changed, and the registries of tracker sources, tracker bindings and code
   repositories.
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
