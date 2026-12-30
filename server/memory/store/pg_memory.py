@@ -5060,10 +5060,11 @@ async def usage_rows(
     memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
     when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
     heads of `user_id`, of `session_id` and of the sessions in `session_ids` count when
-    given, inside the request's label scope: the copies the reader may see. The three are
-    required, so no caller counts every user's or session's heads by leaving them out. A
-    set none of whose sessions Postgres can store names no head. None of those fields is
-    sealed, so the rows are not opened."""
+    given, inside the request's label scope with no version an open publication request
+    lets in, which no search serves (`label_scope.without_requested`): the copies the
+    reader may see. The three are required, so no caller counts every user's or session's
+    heads by leaving them out. A set none of whose sessions Postgres can store names no
+    head. None of those fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     sessions = pg.storable(session_ids)
@@ -5073,7 +5074,7 @@ async def usage_rows(
         return []
     args: list[Any] = [org, memory_keys]
     in_label = await label_scope.where_pg(
-        args, org=org, targets=namespaces, alias="c", table="loom.memory"
+        args, org=org, targets=namespaces, alias="c", table="loom.memory", requested=False
     )
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"

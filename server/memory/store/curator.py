@@ -29,6 +29,7 @@ from server.core import audit_label, label_scope, org_registry, pg, pg_registry
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import key_names
 from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
@@ -133,7 +134,7 @@ _DECISIONS_BY_PEOPLE_SQL = (
 _HARMED_SQL = """
     SELECT toString(memory_id) AS id, sum(harm_count) AS harm
     FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND harm_count != 0
     GROUP BY memory_id
     HAVING harm > 0
@@ -260,18 +261,20 @@ _SERVED_DAYS_OF_SQL = """
 _USAGE_LABELLED_SQL = """
     SELECT 1 AS labelled
     FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND used_count != 0
     LIMIT 1
 """
 
-# A range of the sort key (org, namespace, memory_id, ts) for each id; the time bound keeps
+# The credits of a labelled memory are recorded under the namespace's derived shadow, and
+# by an earlier build under its own name, so each read below takes both names.
+# A range of the sort key (org, namespace, memory_id, ts) for each name and id; the time bound keeps
 # the read from the whole history of a pin, inside what a usage retention keeps (at least
 # 31 days). A retracted label subtracts its count.
 _USED_SQL = """
     SELECT toString(memory_id) AS id, sum(event_count) AS used
     FROM loom.memory_usage_events
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND memory_id IN {ids:Array(UUID)}
       AND ts >= now() - toIntervalDay({days:UInt32})
       AND event_type = 'used'
@@ -377,7 +380,7 @@ async def harmed(
     """Up to `limit` of the namespace's memory ids with a harm report left after
     retractions, most reports first: each with its `id` and `harm` count."""
     return await (ch or _default_client()).query_all(
-        _HARMED_SQL, params={"org": org, "ns": namespace, "lim": int(limit)}
+        _HARMED_SQL, params={"org": org, "nss": key_names(namespace), "lim": int(limit)}
     )
 
 
@@ -681,7 +684,7 @@ async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = Non
     """Whether any memory of the namespace has a `used` label: false where no caller
     labels what it used."""
     row = await (ch or _default_client()).query_one(
-        _USAGE_LABELLED_SQL, params={"org": org, "ns": namespace}
+        _USAGE_LABELLED_SQL, params={"org": org, "nss": key_names(namespace)}
     )
     return row is not None
 
@@ -701,7 +704,13 @@ async def used_since(
     rows = await query_all_sliced(
         ch or _default_client(),
         _USED_SQL,
-        {"org": org, "ns": namespace, "ids": sorted(set(ids)), "days": int(days), "lim": len(ids)},
+        {
+            "org": org,
+            "nss": key_names(namespace),
+            "ids": sorted(set(ids)),
+            "days": int(days),
+            "lim": len(ids),
+        },
         "ids",
     )
     return {str(r["id"]): int(r["used"]) for r in rows}
