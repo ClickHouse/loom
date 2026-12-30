@@ -1286,6 +1286,9 @@ Changing the date or origin filter does not narrow that count. A list for one ki
 The count reveals no content. Check that a namespace writer, admin or verified participant in the discussion can read
 both the source item and the namespace. If the list was incomplete, **Retry checks** reads every loaded page again.
 If only the count or owner lookup failed, the list stays open. **Load more** can find decisions after an empty page.
+When Loom cannot match a person to their account, the personal list may miss decisions. Try **Retry checks**
+or run `loom review list --mine` again. A decision with too many review records stays out of the list even
+after a retry. The dashboard and command report this limit separately.
 
 `loom review list` shows the same counts. With `--key`, `--source-uri` or `--source` it omits unrelated ownership
 tasks. To list private decisions whose owner lost access, run

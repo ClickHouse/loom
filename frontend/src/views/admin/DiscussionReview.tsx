@@ -16,7 +16,7 @@ import {
   type ReviewQueuePage,
   UNADMITTED_KIND,
 } from "../../api/reviewQueue";
-import { decisionCheckFailed, type ReviewWork } from "../../api/reviewWork";
+import { accessRefused, decisionCheckFailed, type ReviewWork } from "../../api/reviewWork";
 import {
   CheckFlagChips,
   ConfirmationLabel,
@@ -139,9 +139,37 @@ function actionsUnread(notes: string[] | undefined) {
   return notes?.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note)));
 }
 
-// Missing roles or item facts can hide decisions from a participant.
-function incompleteQueue(notes: string[] | undefined) {
-  return decisionCheckFailed(notes) || !!actionsUnread(notes);
+const ACCESS_WARNING = "Some ownership and access checks are unavailable.";
+
+// A failed identity lookup can omit a decision even when the caller has a matching person key.
+function queueWarning(notes: string[] | undefined) {
+  if (decisionCheckFailed(notes) || actionsUnread(notes)) return ACCESS_WARNING;
+  if (notes?.some((note) => note.startsWith("decision_people: person_unread")))
+    return "Loom couldn't check some names or contact details. Your list may be incomplete.";
+  return "";
+}
+
+function overReviewLimit(notes: string[] | undefined) {
+  return !!notes?.some((note) => note.startsWith("decision_trust: review_records_over_cap"));
+}
+
+const countFailed = (note: string) => note.startsWith("decision_trust: reviewer_count_unread");
+
+function queueCount(page: ReviewQueuePage) {
+  return {
+    total: page.total,
+    participant_items: page.participant_items,
+    empty: !(page.total || page.older_total || page.next_cursor || page.no_reviewer_count),
+    warning: queueWarning(page.degraded) || (page.degraded?.some(countFailed) ? ACCESS_WARNING : ""),
+    overLimit: overReviewLimit(page.degraded),
+  };
+}
+
+interface QueueCount {
+  total: number;
+  participant_items: number;
+  warning?: string;
+  overLimit?: boolean;
 }
 const OLDER_CHIP = `Include older than ${WINDOW_DAYS} days`;
 const NO_ENTRIES: DecisionEntries = { entries: [], more: 0 };
@@ -262,37 +290,51 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
 function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
   const identity = useIdentity();
   const [reviews, setReviews] = useState(0);
-  const [probe, setProbe] = useState<
-    { total: number; participant_items: number; empty: boolean; incomplete?: boolean } | "unavailable" | null
-  >(null);
+  const [probe, setProbe] = useState<(QueueCount & { empty: boolean }) | { denied: unknown } | "unavailable" | null>(
+    null,
+  );
   useAbortableEffect(
     (signal, live) => {
       listReviewQueue(identity, { limit: 1 }, { signal })
         .then((p) => {
           if (!live()) return;
-          setProbe({
-            total: p.total,
-            participant_items: p.participant_items,
-            empty: !(p.total || p.older_total || p.next_cursor || p.no_reviewer_count),
-            incomplete: incompleteQueue(p.degraded),
-          });
+          setProbe(queueCount(p));
         })
         .catch((e) => {
+          if (!live()) return;
+          if (accessRefused(e)) {
+            setProbe({ denied: e });
+            return;
+          }
           const unavailable = e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED";
-          if (live())
-            setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0, empty: false, incomplete: true });
+          setProbe(
+            unavailable ? "unavailable" : { total: 0, participant_items: 0, empty: false, warning: ACCESS_WARNING },
+          );
         });
     },
     [identity.org, identity.namespace, reviews],
   );
   if (probe === "unavailable") return <p className="m-0 text-sm text-text-muted">{MEETINGS_UNAVAILABLE}</p>;
   if (probe === null) return <TableSkeleton label="Loading decisions" />;
+  if ("denied" in probe)
+    return (
+      <ListState
+        kind="error"
+        things="the decisions that wait for review"
+        error={probe.denied}
+        onRetry={() => {
+          setProbe(null);
+          setReviews((n) => n + 1);
+        }}
+      />
+    );
   return (
     <DiscussionReviewPanel
       probe={probe}
-      marked={marked && probe.empty && !probe.incomplete}
-      onReviewed={() => {
-        setReviews((n) => n + 1);
+      marked={marked && probe.empty && !probe.warning && !probe.overLimit}
+      onReviewed={(count) => {
+        if (count) setProbe(queueCount(count));
+        else setReviews((n) => n + 1);
         onReviewed?.();
       }}
     />
@@ -307,9 +349,9 @@ export function DiscussionReviewPanel({
   marked: openMarked = false,
   onReviewed,
 }: {
-  probe: { total: number; participant_items: number; incomplete?: boolean };
+  probe: QueueCount;
   marked?: boolean;
-  onReviewed?: () => void;
+  onReviewed?: (count?: ReviewQueuePage) => void;
 }) {
   const identity = useIdentity();
   const sourceUri = useUrlParam("source_uri") ?? "";
@@ -374,20 +416,35 @@ export function DiscussionReviewPanel({
 
   // Read ownership and access checks above the main list. One failed check still
   // leaves the others and the queue itself available.
-  const entriesShow = entriesWaiting && !marked && !kind && !pinned;
-  useAbortableEffect(
-    (signal, live) => {
-      setEntries(null);
-      if (!entriesShow) return;
-      listDecisionEntries(identity, { fresh: reviews > 0, signal })
-        .then((e) => {
-          if (live()) setEntries(e);
-        })
-        .catch(() => {
-          if (live()) setEntries({ ...NO_ENTRIES, unavailable: true });
-        });
+  const denied = accessRefused(error);
+  const entriesShow = entriesWaiting && !marked && !kind && !pinned && !denied;
+  const ownerSignal = useRef<AbortSignal | null>(null);
+  const [readingOwners, setReadingOwners] = useState(false);
+  const readOwners = useCallback(
+    async (signal: AbortSignal, fresh: boolean) => {
+      if (signal.aborted) return;
+      setReadingOwners(true);
+      try {
+        const next = await listDecisionEntries(identity, { fresh, signal });
+        if (!signal.aborted) setEntries(next);
+      } catch (e) {
+        // Preserve completed checks on a transient failure, never on a refusal.
+        if (!signal.aborted)
+          setEntries((prev) => ({ ...(accessRefused(e) ? NO_ENTRIES : (prev ?? NO_ENTRIES)), unavailable: true }));
+      } finally {
+        if (!signal.aborted) setReadingOwners(false);
+      }
     },
-    [identity.org, identity.namespace, reviews, entriesShow],
+    [identity],
+  );
+  useAbortableEffect(
+    (signal) => {
+      ownerSignal.current = signal;
+      setEntries(null);
+      setReadingOwners(false);
+      if (entriesShow) void readOwners(signal, reviews > 0);
+    },
+    [readOwners, reviews, entriesShow],
   );
 
   useAbortableEffect(
@@ -408,11 +465,28 @@ export function DiscussionReviewPanel({
     [identity.org, identity.namespace, filters, reload],
   );
 
-  const readPages = async (mode: "next" | "retry") => {
+  const readPages = async (mode: "next" | "retry" | "count") => {
     const signal = listSignal.current;
     if (!listed || !signal || signal.aborted || more || (mode === "next" && !listed.cursor)) return;
     setMore(true);
     try {
+      // The admin count is the same for every date and source. Its failure never
+      // changes which decisions the list holds or where the next page starts.
+      if (mode === "count") {
+        const count = await listReviewQueue(identity, { limit: 1 }, { signal });
+        if (signal.aborted) return;
+        setListed({
+          ...listed,
+          noReviewer: count.no_reviewer_count ?? 0,
+          noReviewerCapped: count.no_reviewer_capped ?? false,
+          degraded: [
+            ...listed.degraded.filter((note) => !countFailed(note)),
+            ...(count.degraded ?? []).filter(countFailed),
+          ],
+        });
+        onReviewed?.(count);
+        return;
+      }
       // A retry must cover every page that contributed a warning. Follow the new
       // cursors and keep the current rows until the whole read succeeds.
       let held: Listed | null = mode === "next" ? listed : null;
@@ -425,8 +499,18 @@ export function DiscussionReviewPanel({
       }
       setListed(held);
     } catch (e) {
-      if (!signal.aborted) {
-        toastError(mode === "next" ? "Couldn't load more decisions" : "Couldn't recheck decisions", e, { read: true });
+      if (signal.aborted) return;
+      if (accessRefused(e)) {
+        setListed(null);
+        setError(e);
+      } else {
+        const title =
+          mode === "next"
+            ? "Couldn't load more decisions"
+            : mode === "count"
+              ? "Couldn't refresh the reviewer count"
+              : "Couldn't recheck decisions";
+        toastError(title, e, { read: true });
       }
     } finally {
       if (!signal.aborted) setMore(false);
@@ -440,8 +524,14 @@ export function DiscussionReviewPanel({
   // The collection's one orphaned entry and its one entry of private decisions whose owner
   // can no longer read them, apart from the people who left.
   const checks = entries ?? NO_ENTRIES;
-  const queueIncomplete = (!marked && probe.incomplete) || incompleteQueue(listed?.degraded);
-  const checksUnavailable = queueIncomplete || (entriesShow && checks.unavailable);
+  const listWarning = queueWarning(listed?.degraded);
+  const countMissing = listed?.degraded.some(countFailed);
+  const warning =
+    listWarning ||
+    (countMissing && ACCESS_WARNING) ||
+    (!marked && probe.warning) ||
+    (entriesShow && checks.unavailable && ACCESS_WARNING);
+  const overLimit = overReviewLimit(listed?.degraded) || (!marked && probe.overLimit);
   const orphaned = checks.entries.find((e) => e.kind === ORPHANED_KIND);
   const unadmitted = checks.entries.find((e) => e.kind === UNADMITTED_KIND);
   const ownersLeftListed = {
@@ -464,17 +554,30 @@ export function DiscussionReviewPanel({
   // A failed check leaves the positive counts and their links usable.
   const mineOnly = mine && !pinned;
   const earlier = listed && listed.olderTotal > 0 && !older && !kind;
-  const emptyText = checksUnavailable
-    ? null
-    : marked
-      ? words.noneMarked
-      : mineOnly
-        ? words.noneMine
-        : kind
-          ? KIND_FILTERS[kind].none
-          : earlier
-            ? `None from the last ${WINDOW_DAYS} days.`
-            : none;
+  const failure = error !== null && (
+    <ListState
+      kind="error"
+      things="the decisions that wait for review"
+      error={error}
+      onRetry={() => {
+        setReload((n) => n + 1);
+        if (denied) onReviewed?.();
+      }}
+    />
+  );
+  if (denied) return failure;
+  const emptyText =
+    warning || overLimit
+      ? null
+      : marked
+        ? words.noneMarked
+        : mineOnly
+          ? words.noneMine
+          : kind
+            ? KIND_FILTERS[kind].none
+            : earlier
+              ? `None from the last ${WINDOW_DAYS} days.`
+              : none;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -517,16 +620,25 @@ export function DiscussionReviewPanel({
           )}
         </div>
       )}
-      {checksUnavailable && (
+      {overLimit && (
+        <p role="status" className="m-0 text-sm">
+          Loom left out decisions with too many review records.
+        </p>
+      )}
+      {warning && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
-          <span>Some ownership and access checks are unavailable.</span>
+          <span>{warning}</span>
           <Button
             type="secondary"
             htmlType="button"
-            disabled={more}
+            disabled={more || readingOwners}
             onClick={() => {
-              if (incompleteQueue(listed?.degraded)) void readPages("retry");
-              setReviews((n) => n + 1);
+              if (entriesShow && checks.unavailable && ownerSignal.current) void readOwners(ownerSignal.current, true);
+              if (countMissing && !listWarning) {
+                void readPages("count");
+                return;
+              }
+              if (listWarning) void readPages("retry");
               onReviewed?.();
             }}
           >
@@ -568,14 +680,7 @@ export function DiscussionReviewPanel({
           </fieldset>
         )
       )}
-      {error !== null && (
-        <ListState
-          kind="error"
-          things="the decisions that wait for review"
-          error={error}
-          onRetry={() => setReload((n) => n + 1)}
-        />
-      )}
+      {failure}
       {error === null && listed === null && <TableSkeleton label="Loading decisions" />}
       {error === null && listed !== null && (
         <>

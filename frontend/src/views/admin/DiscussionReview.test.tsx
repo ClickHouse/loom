@@ -501,16 +501,40 @@ describe("DiscussionReviewPanel", () => {
     expect(sent().cursor).toBe("more");
   });
 
-  it("withholds a claim of no participation when the item facts are missing", async () => {
-    answered({ degraded: ["decision_trust: item_facts_unread (TimeoutError)"] });
-    show({ total: 1, participant_items: 1 });
-    await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(1));
-    expect(sent().participantMine).toBe(true);
-    expect(screen.queryByText("Nothing you took part in, own or confirmed.")).toBeNull();
-    answered({ rows: [row()] });
-    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+  it.each(["decision_trust: item_facts_unread", "decision_people: person_unread"])(
+    "withholds a claim of no participation after %s",
+    async (reason) => {
+      answered({ degraded: [reason + " (TimeoutError)"] });
+      show({ total: 1, participant_items: 1 });
+      await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(1));
+      expect(sent().participantMine).toBe(true);
+      expect(screen.queryByText("Nothing you took part in, own or confirmed.")).toBeNull();
+      answered({ rows: [row()] });
+      await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+      await screen.findByText(row().outcome, {}, WAIT);
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "reports decisions over the review limit without offering a retry, other rows %s",
+    async (more) => {
+      answered({ rows: more ? [row()] : [], degraded: ["decision_trust: review_records_over_cap"] });
+      show();
+      await screen.findByText(/too many review records/, {}, WAIT);
+      expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry checks" })).toBeNull();
+      if (more) expect(screen.getByText(row().outcome)).toBeInTheDocument();
+    },
+  );
+
+  it("keeps a readable row when Loom cannot match a person", async () => {
+    answered({ rows: [row()], degraded: ["decision_people: person_unread (TimeoutError)"] });
+    show();
     await screen.findByText(row().outcome, {}, WAIT);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/names or contact details/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry checks" })).toBeInTheDocument();
+    expect(screen.queryByText(ACTIONS_UNREAD)).toBeNull();
   });
 
   it("rechecks every loaded page with fresh cursors before clearing a partial result", async () => {
@@ -540,6 +564,83 @@ describe("DiscussionReviewPanel", () => {
     answered({});
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(sent().cursor).toBe("last");
+  });
+
+  it("keeps verified owners and the warning while refreshing an incomplete worklist", async () => {
+    vi.mocked(listDecisionEntries).mockResolvedValueOnce({
+      entries: [entry({ open_count: 1 })],
+      more: 0,
+      unavailable: true,
+    });
+    show();
+    await screen.findByRole("button", { name: SHOW_OWNER_LEFT }, WAIT);
+    const waiting = deferred<Awaited<ReturnType<typeof listDecisionEntries>>>();
+    vi.mocked(listDecisionEntries).mockReturnValueOnce(waiting.promise);
+    const retry = screen.getByRole("button", { name: "Retry checks" });
+    await userEvent.click(retry);
+    expect(screen.getByRole("button", { name: SHOW_OWNER_LEFT })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry checks" })).toBeDisabled();
+    await act(async () => waiting.resolve(NO_ENTRIES));
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+    expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry checks" })).toBeNull();
+  });
+
+  it.each([503, 403])("handles a worklist retry returning %s", async (status) => {
+    vi.mocked(listDecisionEntries).mockResolvedValueOnce({
+      entries: [entry({ open_count: 1 })],
+      more: 0,
+      unavailable: true,
+    });
+    show();
+    await screen.findByRole("button", { name: SHOW_OWNER_LEFT }, WAIT);
+    vi.mocked(listDecisionEntries).mockRejectedValueOnce(
+      new ApiError({
+        status,
+        code: status === 503 ? "UNAVAILABLE" : "AUTH_INSUFFICIENT",
+        message: "failed",
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+    await waitFor(() => expect(listDecisionEntries).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry checks" })).toBeEnabled());
+    expect(!!screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBe(status === 503);
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+  });
+
+  it.each([
+    ["Load more", 403],
+    ["Retry checks", 401],
+    ["Retry checks", 403],
+    ["Load more", 503],
+    ["Retry checks", 503],
+  ] as const)("handles %s returning %s after a private page", async (label, status) => {
+    vi.mocked(listDecisionEntries).mockResolvedValue({ entries: [entry({ open_count: 2 })], more: 0 });
+    answered({ rows: [row()], next_cursor: "next", no_reviewer_count: 1, degraded: ["decision_trust: roles_unread"] });
+    show();
+    await screen.findByText(row().outcome, {}, WAIT);
+    expect(screen.getByRole("button", { name: SHOW_OWNER_LEFT })).toBeInTheDocument();
+    vi.mocked(listReviewQueue).mockRejectedValueOnce(
+      new ApiError({ status, code: status === 503 ? "UNAVAILABLE" : "AUTH_INSUFFICIENT", message: "refused" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: label }));
+    await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(2));
+    if (status === 503) {
+      expect(screen.getByText(row().outcome)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: label })).toBeEnabled();
+      return;
+    }
+    const retry = await screen.findByRole("button", { name: "Retry" }, WAIT);
+    expect(screen.queryByText(row().outcome)).toBeNull();
+    expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
+    expect(screen.queryByText(/1 private decision/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    answered({});
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    await userEvent.click(retry);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+    expect(sent().cursor).toBeUndefined();
+    expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
   });
 
   it("discards a later page retry when the filters change", async () => {
@@ -1122,6 +1223,7 @@ describe("the orphaned decisions", () => {
 describe("DiscussionReviewTab", () => {
   beforeEach(() => {
     vi.mocked(listReviewQueue).mockReset();
+    vi.mocked(listDecisionEntries).mockReset().mockResolvedValue(NO_ENTRIES);
     act(() => {
       useStore.setState({ identity: { org: "acme", namespace: "ns-a", agent: "loom-ui" } });
     });
@@ -1148,24 +1250,42 @@ describe("DiscussionReviewTab", () => {
     expect(sent().markedWrong).toBe(true);
   });
 
-  it.each(["decision_trust: reviewers_unread", "decision_trust: roles_unread (TimeoutError)"])(
-    "keeps Waiting open and retries an incomplete count for %s",
-    async (reason) => {
-      window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
-      vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
-      vi.mocked(listReviewQueue)
-        .mockResolvedValueOnce({ ...PAGE, degraded: [reason] })
-        .mockResolvedValue(PAGE);
-      render(<DiscussionReviewTab marked />);
-      const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
-      expect(sent().markedWrong).toBeFalsy();
-      expect(screen.queryByText("No decisions wait for review.")).toBeNull();
-      await userEvent.click(retry);
-      await screen.findByText("No decisions wait for review.", {}, WAIT);
-      expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit === 1)).toHaveLength(2);
-      expect(screen.queryByRole("alert")).toBeNull();
-    },
-  );
+  it.each([
+    "decision_trust: reviewers_unread",
+    "decision_trust: roles_unread (TimeoutError)",
+    "decision_people: person_unread",
+  ])("keeps Waiting open and retries an incomplete count for %s", async (reason) => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    vi.mocked(listReviewQueue)
+      .mockResolvedValueOnce({ ...PAGE, degraded: [reason] })
+      .mockResolvedValue(PAGE);
+    render(<DiscussionReviewTab marked />);
+    const retry = await screen.findByRole("button", { name: "Retry checks" }, WAIT);
+    expect(sent().markedWrong).toBeFalsy();
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
+    await userEvent.click(retry);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+    expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit === 1)).toHaveLength(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("drops a private list when the new count refuses access", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    vi.mocked(listReviewQueue)
+      .mockResolvedValueOnce({ ...PAGE, degraded: ["decision_trust: reviewers_unread"] })
+      .mockResolvedValueOnce({ ...PAGE, rows: [row()] })
+      .mockRejectedValueOnce(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "refused" }))
+      .mockResolvedValue(PAGE);
+    render(<DiscussionReviewTab />);
+    await screen.findByText(row().outcome, {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+    const retry = await screen.findByRole("button", { name: "Retry" }, WAIT);
+    expect(screen.queryByText(row().outcome)).toBeNull();
+    await userEvent.click(retry);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+  });
 
   it("keeps the warning when a request to recheck access fails", async () => {
     window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
@@ -1183,6 +1303,39 @@ describe("DiscussionReviewTab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
     await screen.findByText("No decisions wait for review.", {}, WAIT);
     expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit !== 1)).toHaveLength(1);
+  });
+
+  it("refreshes just the missing reviewer count from page one without replacing either loaded page", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    const later = row({ memory_id: "m-2", outcome: "Ship on Friday" });
+    const note = "decision_trust: reviewer_count_unread (RuntimeError)";
+    vi.mocked(listReviewQueue)
+      .mockResolvedValueOnce(PAGE)
+      .mockResolvedValueOnce({ ...PAGE, rows: [row()], next_cursor: "more", degraded: [note] })
+      .mockResolvedValueOnce({ ...PAGE, rows: [later], next_cursor: "last" })
+      .mockResolvedValueOnce({ ...PAGE, degraded: [note] })
+      .mockResolvedValueOnce({ ...PAGE, no_reviewer_count: 3 })
+      .mockResolvedValue(PAGE);
+    const refresh = vi.fn();
+    render(<DiscussionReviewTab onReviewed={refresh} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+    await screen.findByText(later.outcome, {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+    await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(4));
+    expect(sent()).toEqual({ limit: 1 });
+    expect(screen.queryByText(noReviewerLine(3))).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+    await screen.findByText(noReviewerLine(3), {}, WAIT);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(sent()).toEqual({ limit: 1 });
+    expect(listReviewQueue).toHaveBeenCalledTimes(5);
+    expect(listDecisionEntries).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(row().outcome)).toBeInTheDocument();
+    expect(screen.getByText(later.outcome)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry checks" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(sent().cursor).toBe("last");
   });
 
   it("retries a failed count without rereading healthy pages", async () => {

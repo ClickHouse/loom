@@ -324,6 +324,44 @@ test("Retry checks follows the new cursor to the last page the participant read"
   expect(cursors).toEqual(["", "part-1", "", "part-2"]);
 });
 
+test("a failed reviewer count leaves both decision pages available on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installApi(page);
+  let counts = 0;
+  const cursors: string[] = [];
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: { kinds: (posted(r).kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })) },
+    }),
+  );
+  await page.route("**/v1/decision.review_queue", (r) => {
+    const read = posted(r);
+    const first = queueRow("decision-rollout");
+    if (read.limit === 1) {
+      counts++;
+      return r.fulfill({ json: { ...queuePage([first]), no_reviewer_count: counts > 1 ? 2 : 0 } });
+    }
+    cursors.push(String(read.cursor ?? ""));
+    if (read.cursor === "second")
+      return r.fulfill({ json: queuePage([queueRow("decision-staffing", { outcome: "Hire two engineers" })]) });
+    return r.fulfill({
+      json: { ...queuePage([first]), next_cursor: "second", degraded: ["decision_trust: reviewer_count_unread"] },
+    });
+  });
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  await page.getByRole("button", { name: "Load more", exact: true }).click();
+  await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry checks" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(page.getByText(/2 private decisions have no eligible reviewer/)).toBeVisible();
+  await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
+  await expect(page.getByText("Roll out payments in Rusk at 18%", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(cursors).toEqual(["", "second"]);
+  expect(counts).toBe(2);
+});
+
 test("retrying an incomplete owner check keeps the decision list open", async ({ page }) => {
   await installApi(page);
   let checked = false;

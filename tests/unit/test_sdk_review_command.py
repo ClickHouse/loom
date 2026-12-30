@@ -1266,7 +1266,9 @@ def test_a_reader_can_see_why_a_decision_by_key_has_no_reviewer(
     assert reason in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("source", ["worklist", "queue", "filter", "others", "roles", "facts"])
+@pytest.mark.parametrize(
+    "source", ["worklist", "queue", "filter", "others", "roles", "facts", "person", "count"]
+)
 def test_a_failed_access_check_does_not_mean_no_decisions_wait(
     server: _Server, capsys: pytest.CaptureFixture[str], source: str
 ) -> None:
@@ -1276,10 +1278,16 @@ def test_a_failed_access_check_does_not_mean_no_decisions_wait(
         server.worklist_degraded = [missed]
     elif source == "filter":
         args = ("--kind", "owner_unadmitted")
+    elif source == "count":
+        missed = "decision_trust: reviewer_count_unread (TimeoutError)"
     elif source == "roles":
         missed = "decision_trust: roles_unread (TimeoutError)"
-    elif source == "facts":
-        missed = "decision_trust: item_facts_unread (TimeoutError)"
+    elif source in ("facts", "person"):
+        missed = (
+            "decision_people: person_unread (RuntimeError)"
+            if source == "person"
+            else "decision_trust: item_facts_unread (TimeoutError)"
+        )
         args = ("--mine",)
     else:
         missed = "decision_trust: reviewers_unread"
@@ -1287,12 +1295,38 @@ def test_a_failed_access_check_does_not_mean_no_decisions_wait(
             args = ("--mine",)
             server.queue.append(_page())
     server.queue.append(_page(degraded=[] if source == "worklist" else [missed]))
-    if source == "facts":
+    if source in ("facts", "person"):
         server.queue.append(_page())
     assert _list_cmd(*args) == 0
     result = capsys.readouterr()
     assert not result.out.strip()
     assert missed in result.err and "Run the command again." in result.err
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_a_decision_past_the_review_limit_is_not_an_empty_list(
+    server: _Server, capsys: pytest.CaptureFixture[str], more: bool
+) -> None:
+    rows = [_queue_row()] if more else []
+    server.queue.append(_page(*rows, degraded=["decision_trust: review_records_over_cap"]))
+    assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert "too many review records" in result.err
+    assert "Run the command again." not in result.err
+    if more:
+        assert MID in result.out
+    else:
+        assert not result.out.strip()
+
+
+def test_a_failed_person_lookup_preserves_decisions_and_actions(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(_queue_row(), degraded=["decision_people: person_unread"]))
+    assert _list_cmd() == 0
+    result = capsys.readouterr()
+    assert "names or contact details" in result.err
+    assert MID in result.out and cli_review.ACTIONS_UNREAD not in result.out
 
 
 @pytest.mark.parametrize("mode", ["all", "mine", "page"])

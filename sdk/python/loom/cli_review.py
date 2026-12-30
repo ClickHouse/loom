@@ -280,7 +280,8 @@ AS_ADMIN = "as_admin"
 REVIEWS_UNREAD = "reviews could not be read"
 HISTORY_UNREAD = "The review history could not be read."
 # The `degraded` notes of a read whose review records were not folded.
-_UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: review_records_over_cap")
+_OVER_CAP = "decision_trust: review_records_over_cap"
+_UNREAD_NOTES = ("decision_trust: review_records_unread", _OVER_CAP)
 # What `list` prints for an empty page, by --origin ('' for none, which any other falls
 # back to); with --mine, for the caller's decisions.
 EMPTY: Mapping[str, str] = {
@@ -321,6 +322,7 @@ _ACTIONS_UNREAD_NOTES = ("decision_trust: item_facts_unread", "decision_trust: r
 _ACCESS_UNREAD_NOTES = (
     "decision_people: owners_unjudged",
     "decision_trust: reviewers_unread",
+    "decision_trust: reviewer_count_unread",
     *_ACTIONS_UNREAD_NOTES,
 )
 _ACCESS_UNREAD = "Some ownership and access checks are unavailable. Run the command again."
@@ -571,12 +573,19 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
-        if not warning and any(
-            str(note).startswith(_ACCESS_UNREAD_NOTES)
-            for page in (answer, worklist, whole)
-            for note in page.get("degraded") or ()
-        ):
+        notes = tuple(
+            str(note) for page in (answer, worklist, whole) for note in page.get("degraded") or ()
+        )
+        if not warning and any(n.startswith(_ACCESS_UNREAD_NOTES) for n in notes):
             warning = _ACCESS_UNREAD
+        if not warning and any(n.startswith("decision_people: person_unread") for n in notes):
+            warning = (
+                "Loom couldn't check some names or contact details. Your list may be incomplete. "
+                "Run the command again."
+            )
+        if any(n.startswith(_OVER_CAP) for n in notes):
+            skipped = "Loom left out decisions with too many review records."
+            warning = f"{warning}\n{skipped}" if warning else skipped
         lines = render_list(
             answer,
             args,
