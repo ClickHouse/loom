@@ -34,6 +34,7 @@ _QUERY = (
     "observation",
     [
         "The parcel weighs too much outside Europe.",
+        "The parcel amount is omitted from the result.",
         "A parcel amount turned negative when ignoring an override.",
         "A parcel amount turned negative after leaving out the shipping fee.",
     ],

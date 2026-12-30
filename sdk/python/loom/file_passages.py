@@ -155,12 +155,7 @@ _LIMITED = re.compile(
 
 # A warning can say "Please retry" and a symptom can occur strictly
 # after an event. Require a directive or a location with a modifier.
-_PASSIVE_OMISSION = r"(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|skipped|avoided)"
 _SEARCH_SCOPE = re.compile(
-    rf"\b{_PASSIVE_OMISSION} (?:of|from|during|in|for) (?:\w+ ){{0,3}}"
-    r"(?:search(?:es)?|answers?|results?|reviews?|investigations?|inspections?|analysis)\b|"
-    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|code)"
-    rf" (?:\w+ ){{0,2}}{_PASSIVE_OMISSION}\b|"
     r"\b(?:(?:keep|limit|restrict|narrow|confine|focus|scope) (?:\w+ ){0,3}"
     r"(?:search(?:es)?|answers?|scope|results?|reviews?|investigations?|files?|code|work)\b|"
     r"(?:stay|look|search|inspect|check|read|consider|use|stick|focus|(?:i|we) (?:want|need))"
@@ -234,6 +229,23 @@ def _omits_scope(query: str) -> bool:
     )
 
 
+# A restriction can use any verb. Look for the search it modifies or a
+# qualification on a source location. A missing result alone is a symptom.
+_REPORT_TARGET = re.compile(
+    r"\b(?:(?:of|from|during|in|for|to|within|outside|your|this) (?:[\w-]+ ){0,3}"
+    r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)|"
+    r"your (?:answers?|results?|recommendations?|suggestions?|responses?)|"
+    r"out of (?:bounds|scope))\b",
+    re.I,
+)
+_SOURCE_LOCATION = re.compile(
+    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|code)\b",
+    re.I,
+)
+_QUALIFIED_SOURCE = re.compile(
+    r"\b(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|removed|skipped)\b",
+    re.I,
+)
 _PROGRESSIVE_SKIP = re.compile(
     rf"\b(?:why|where|how) (?:is|are) (?:the|my|our) (?!(?:{_NOT_A_SYMPTOM})\b)[\w-]+ skipping\b",
     re.I,
@@ -241,6 +253,13 @@ _PROGRESSIVE_SKIP = re.compile(
 
 
 def _limited_questions(query: str) -> bool:
+    if _REPORT_TARGET.search(query):
+        return True
+    for clause in re.split(r"[?!;]|\.\s", query):
+        if _SOURCE_LOCATION.search(clause) and (
+            _QUALIFIED_SOURCE.search(clause) or _REQUEST_PREFIX.match(clause.strip())
+        ):
+            return True
     # "Why is the importer skipping a row?" describes the program's action.
     return _omits_scope(query) or bool(_LIMITED_REPORT.search(_PROGRESSIVE_SKIP.sub("", query)))
 
