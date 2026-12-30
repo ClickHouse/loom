@@ -350,7 +350,7 @@ async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_s
     ref = CitationRef(namespace=NS, key=URI, version=version)
     pending = citations._Pending(index=0, ref=ref, needle="quarterly", token="")
     answers: dict[int, Any] = {}
-    needed = await citations._identified(ORG, {NS: [pending]}, answers, noted=False)
+    needed = await citations._identified(ORG, {NS: [pending]}, answers)
     citations._within_budget(needed, answers)
     assert answers[0].reason == ("missing" if unheld else visible)
     assert len(ch.statements(_SERVED)) == 1 and not ch.statements(_LABELS)

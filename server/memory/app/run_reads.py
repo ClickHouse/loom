@@ -584,7 +584,8 @@ async def _record_served(
     replay: bool = False,
 ) -> None:
     try:
-        names = served_names(op, namespace, served, answer) | set(checked)
+        # The rows noted beside the reply's own are recorded whatever it noted.
+        names = served_names(op, namespace, served, answer) | set(checked) | served.aside
     except AnswerTooLarge:
         await _failed(rec, ANSWER_TOO_LARGE, item_keys=await _lost_item_keys(rec))
         return

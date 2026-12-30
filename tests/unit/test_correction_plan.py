@@ -1933,38 +1933,158 @@ def test_the_dry_run_of_a_revision_reads_the_row_s_steps_and_tags_as_the_revisio
     assert (write.tags, write.value["steps"]) == (["procedure", "refunds"], ["Ask", "Refund"])
 
 
-@pytest.mark.parametrize("noted", [True, False], ids=["memory_noted", "nothing_noted"])
-def test_the_plans_quote_check_notes_its_documents_once_the_reply_notes_a_row(
-    monkeypatch: pytest.MonkeyPatch, noted: bool
+def _cited_in_the_shadow(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A reference to `doc` of `kb`, which a labelled write stored in the derived shadow
+    under a set the caller reads (`test_citation_check`), as a plan keeps it once the
+    quote check found it; the check's reads answered from there, its passages served
+    unmasked; and memory.get_by_id and memory.get serving the plan's target, each noting
+    the row it serves on the run's record as their reads do (`read_receipts.note_row`)."""
+    from server.memory.app import read_receipts
+    from tests.unit import test_citation_check as cc
+
+    docs = cc.Documents()
+    cc._labelled(docs)
+    cc._shadow_scope(monkeypatch, cc.LABELLED)
+    docs.install(monkeypatch)
+
+    async def unmasked(_org: str, checks: Any, *, written: bool) -> list[list[Any]]:
+        return [list(own) for own in checks]
+
+    async def read(*_: Any, **_named: Any) -> SimpleNamespace:
+        identity = {"agent": "-", "user_id": "-", "session_id": "-"}
+        row = _served(namespace=cc.NS, version=7, memory_key="pricing/plan", **identity)
+        row.label_set_id, row.reach_removed = 0, []
+        read_receipts.note_row(row)
+        return row
+
+    monkeypatch.setattr(plans.citation_passage, "masked", unmasked)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get_by_id", read)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", read)
+    found = {"namespace": cc.NS, "key": "doc", "version": 2, "sha256": cc.TEXT_SHA}
+    return _reference(**found, recheck=[cc.TOKEN])
+
+
+def _shadow_set() -> tuple[str, int]:
+    from tests.unit import test_citation_check as cc
+
+    return (cc.SHADOW, cc.LABELLED)
+
+
+def test_a_plan_read_records_the_set_of_a_shadow_document_it_quotes_beside_its_target(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the quote check of a plan whose reply has noted a row (a memory target
-    memory.get read) leaves the documents it serves unnoted: the run's record of such a
-    reply takes the noted rows' sets alone, so a labelled document's passage would reach
-    it without its set. A reply that noted no row keeps the check unnoted, and its record
-    takes every set its label scopes admit."""
+    """Fails when the run's record of a plan read (`knowledge.corrections.get`, `open`,
+    `checkpoint`, `cancel`) lacks the set of a labelled document whose passage it serves:
+    the read of its `revise` target notes that row, after the quote check served the
+    passage, and a reply that notes a row records the noted rows' sets alone."""
     from server.core import request_work
-    from server.knowledge.api.models_citations import Citation, CitationAnswer
+    from tests.unit import test_citation_check as cc
 
-    asked: list[bool] = []
+    item = _stored(_item("price"), _cited_in_the_shadow(monkeypatch))
+    row = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1"}
+    with request_work.collect_served() as served:
+        (out,) = asyncio.run(plans.served(row, [item], {}, written=False))
+    assert [c["verdict"] for c in out["citations"]] == ["found"]
+    assert out["citations"][0]["passage"] and out["existing"] is not None
+    assert served.namespaces == {cc.NS}
+    assert _shadow_set() in served.label_sets
 
-    async def check_citations(
-        org: str, namespace: str, every: Any, *, noted: bool = False, **_: Any
-    ) -> Any:
-        asked.append(noted)
-        return SimpleNamespace(
-            citations=[CitationAnswer(verdict="not_in_cited_revision") for _ in every]
+
+def test_a_close_records_the_set_of_a_shadow_document_its_plan_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the run's record of a close that submits a plan lacks the set of the
+    labelled document its quote check served: the check runs before anything is noted,
+    and the plan the close then serves notes its `revise` target."""
+    from contextlib import asynccontextmanager
+
+    from server.core import request_work
+    from server.knowledge.api.models_corrections import Correction
+    from server.knowledge.app import corrections
+    from tests.unit import test_citation_check as cc
+
+    _cited_in_the_shadow(monkeypatch)
+    cited = {"ref": {"key": "doc", "version": 2}, "quote": cc.QUOTE}
+    asked = plans.asked(
+        cc.ORG, cc.NS, [CorrectionPlanItem.model_validate(_item("price", citations=[cited]))]
+    )
+    head = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1", "state": "open"}
+    head |= {"result": "", "plan": "", "people": [], "report_ids": [], "inputs": "[]"}
+    head |= {"version": 1}
+    served_plans: list[list[dict[str, Any]]] = []
+
+    async def own(*_: Any) -> dict[str, Any]:
+        return dict(head)
+
+    @asynccontextmanager
+    async def claimed(*_: Any) -> Any:
+        yield dict(head)
+
+    async def target(_row: Any, item: dict[str, Any]) -> tuple[dict[str, Any], None]:
+        return {**item["target"], "memory_key": "pricing/plan"}, None
+
+    async def nothing(*_: Any, **_named: Any) -> None:
+        return None
+
+    async def served_to(row: dict[str, Any], _caller: Any, checks: Any, *, written: bool) -> Any:
+        items = rules.stored_items(row["plan"])
+        served_plans.append(await plans.served(row, items, {}, checks, written=written))
+        return Correction.model_construct()
+
+    monkeypatch.setattr(corrections, "_own", own)
+    monkeypatch.setattr(corrections, "_claimed", claimed)
+    monkeypatch.setattr(corrections, "write_version", nothing)
+    monkeypatch.setattr(corrections, "served_to", served_to)
+    monkeypatch.setattr(plans, "_target", target)
+    monkeypatch.setattr(plans, "_dry_run", nothing)
+    monkeypatch.setattr(plans.citations_app, "first_unshared", nothing)
+    caller = corrections.Caller(opener="human:p", person="p", admin=False)
+    with request_work.collect_served() as served:
+        asyncio.run(
+            corrections.close_correction(
+                cc.ORG, cc.NS, "c1", rules.RESULT, "fixed", caller, plan=asked
+            )
         )
+    ((out,),) = served_plans
+    assert [c["verdict"] for c in out["citations"]] == ["found"]
+    assert served.namespaces == {cc.NS}
+    assert _shadow_set() in served.label_sets
 
-    monkeypatch.setattr(plans.citations_app, "check_citations", check_citations)
-    quote = "the sweep keeps every pinned row"
-    cited = [Citation.model_validate({"ref": {"key": "doc", "version": 1}, "quote": quote})]
-    plan: Any = SimpleNamespace(items=[{"item": "a"}], citations=[cited], namespaces=[["kb"]])
 
-    async def checked() -> None:
-        if noted:
-            request_work.note_served_row("kb", label_set_id=0, reach_removed=[])
-        await plans._references({"org": "o", "namespace": "kb"}, plan)
+def test_an_accept_records_the_set_of_a_shadow_document_its_recheck_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the run's record of an accept lacks the set of the labelled document
+    its recheck served: the resume read of the `revise` target (`plans.exact_row`, a
+    memory.get) notes that row before the recheck runs."""
+    from server.core import request_work
+    from server.knowledge.app import corrections_apply
+    from tests.unit import test_citation_check as cc
 
-    with request_work.collect_served():
-        asyncio.run(checked())
-    assert asked == [noted]
+    item = _stored(_item("price"), _cited_in_the_shadow(monkeypatch))
+    row = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1", "people": []}
+    row |= {"plan": rules.canonical([item]), "outcomes": "[]"}
+
+    async def not_written(*_: Any) -> tuple[None, bool]:
+        return None, False
+
+    async def same(row: dict[str, Any], *_: Any) -> dict[str, Any]:
+        return row
+
+    async def published(_row: Any, item: dict[str, Any], _head: Any) -> dict[str, Any]:
+        return {"item": item["item"], "state": "applied"}
+
+    async def nothing(*_: Any, **_named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(corrections_apply, "_found_again", not_written)
+    monkeypatch.setattr(corrections_apply, "_store", same)
+    monkeypatch.setattr(corrections_apply, "_settle_reports", same)
+    monkeypatch.setattr(corrections_apply, "_publish", published)
+    monkeypatch.setattr(corrections_apply.record_writes, "refuse_erased", nothing)
+    caller = SimpleNamespace(opener="human:p", person="p", admin=True)
+    with request_work.collect_served() as served:
+        _, checks = asyncio.run(corrections_apply._accept(row, caller, 0))
+    assert [check.answer.verdict for own in checks for check in own] == ["found"]
+    assert served.namespaces == {cc.NS}
+    assert _shadow_set() in served.label_sets

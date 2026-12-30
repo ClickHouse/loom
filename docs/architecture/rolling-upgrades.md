@@ -27819,13 +27819,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       restore of ClickHouse before the reconcile, and answers from ClickHouse's row as
       `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
       proposal source answers such a head `readable` where N answers `unavailable` when
-      ClickHouse holds no row of the document. N's draft check, and the quote check of a
-      correction plan whose reply noted a memory target, note each document row they
-      serve on the run's record with its label columns, so a reply that also reads a
-      memory, whose row memory.get notes, records the document's set; N-1's note none,
-      and its record of such a reply takes the noted memory rows alone. The other readers
-      note no row on either build, so their record takes every set their label scopes
-      admit. N refuses a proposal or a correction item every reader of the namespace
+      ClickHouse holds no row of the document. N's citation check notes each document row
+      it serves on the run's record with its label columns, beside the reply's own rows,
+      so a reply that also reads a memory (a draft's memory citation, a correction plan's
+      target, the target an accept reads again) records the document's set whatever it
+      notes and in whatever order, and one that notes no row of its own still records
+      every set its label scopes admit; N-1's check notes none, and its record of a reply
+      that noted a memory row takes the noted memory rows alone. The outline and a
+      proposal's document source note no row on either build, so their record takes
+      every set their label scopes admit. N refuses a proposal or a correction item every reader of the namespace
       reads, with 422 `citation_not_shared`, when it cites a live document of one user
       that the writer reads under the namespace, or one under the shadow that is the head
       the writer is served; a one-user head the writer does not read or is not served

@@ -319,10 +319,9 @@ async def served_document_heads(
     `namespace` does not withhold (`copy_freshness.served`), the names read at once; each
     head is judged on the columns it carries, as `served_document` judges it, so no label
     set is read by its id. An address with no served document is absent. Each one served
-    is noted for the request's audit rows that name its address (`audit_label.note`). The
-    run's record is the caller's to note (`citations.check_citations` with `noted`): a
-    note here would leave out every set the reply's other rows carry when they are not
-    noted, which a reply that notes no row records whole (`run_reads`)."""
+    is noted for the request's audit rows that name its address (`audit_label.note`); the
+    caller notes it on the run's record beside the reply's own rows
+    (`citations.served_revision_heads`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))

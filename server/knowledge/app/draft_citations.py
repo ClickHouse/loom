@@ -14,8 +14,9 @@ cannot read answers as an address that holds nothing. No source text is returned
 nothing is stored.
 
 A memory read notes its row on the run's record, so the record takes the sets of the
-noted rows alone: each document row the check serves, a head and a row it compares, is
-noted with its label columns too (`check_citations` with `noted`).
+noted rows alone; each document row the check serves, a head and a row it compares, is
+noted beside them with its label columns (`citations.served_revision_heads`,
+`citations.check_citations`), so the record takes the documents' sets too.
 """
 
 from __future__ import annotations
@@ -168,7 +169,7 @@ async def _documents(
     if not docs and not links:
         return False
     listed = keys_that_fit(chain((c.ref for _, c in docs), (c.ref for _, c in links)))
-    heads = await served_revision_heads(org, namespace, listed, noted=True)
+    heads = await served_revision_heads(org, namespace, listed)
     # The links no document's address answers: looked up by the documents' source links.
     unmatched = [c.ref for _, c in links if c.ref not in heads]
     looked_up = keys_that_fit(unmatched)
@@ -180,7 +181,7 @@ async def _documents(
     except documents_repo.LinkScanTooLarge:
         by_link, overflowed = {}, True
     candidates = keys_that_fit(u for u in chain.from_iterable(by_link.values()) if u not in heads)
-    heads.update(await served_revision_heads(org, namespace, candidates, noted=True))
+    heads.update(await served_revision_heads(org, namespace, candidates))
 
     for n, c in links:
         carriers = by_link.get(c.ref, [])
@@ -212,9 +213,7 @@ async def _documents(
             ref = CitationRef(kind="document", key=c.ref, version=head.revision)
             quoted.append((n, Citation(ref=ref, quote=c.quote)))
     if quoted:
-        compared = await check_citations(
-            org, namespace, [q for _, q in quoted], folded=True, noted=True
-        )
+        compared = await check_citations(org, namespace, [q for _, q in quoted], folded=True)
         for (n, _), answer in zip(quoted, compared.citations, strict=True):
             assert answer.state is not None  # check_citations sets every answer's
             answers[n] = (answer.state, answer.reason)

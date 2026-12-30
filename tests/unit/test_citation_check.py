@@ -895,13 +895,14 @@ async def test_a_labelled_document_stored_in_the_shadow_is_checked_there(
     assert [(r["namespace"], r["label_set_id"]) for r in noted] == [(SHADOW, LABELLED)]
 
 
-async def test_a_check_notes_no_row_so_its_record_takes_every_set_its_scope_admits(
+async def test_a_check_notes_its_rows_aside_so_its_record_still_takes_every_admitted_set(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the structured check notes a row on the run's record: its reply also
-    serves what no read notes (the turns of a meeting it cites), and a reply that notes a
-    row records the sets of the noted rows alone (`run_reads`). Noting none, its record
-    takes every set its label scopes admit, the served document's among them."""
+    """Fails when the structured check notes its document rows as the reply's own: its
+    reply also serves what no read notes (the turns of a meeting it cites), and a reply
+    that notes a row records the sets of the noted rows alone (`run_reads`). Noted beside
+    the reply's rows, the served document's set is recorded and the reply, which noted
+    none, still records every set its label scopes admit."""
     from server.memory.app import run_reads
 
     _labelled(docs)
@@ -910,33 +911,38 @@ async def test_a_check_notes_no_row_so_its_record_takes_every_set_its_scope_admi
     with request_work.collect_served() as served:
         out = await app.handle_knowledge_citations_check(_input(_cite(version=2)))
     assert [c.verdict for c in out.citations] == ["found"]
-    assert served.namespaces == set() and served.label_sets == set()
+    assert served.namespaces == set() and served.aside == {NS}
+    assert served.label_sets == {(SHADOW, LABELLED)}
     assert served.admitted == {SHADOW: {LABELLED}}
     assert not run_reads._served_none(OPERATIONS_BY_NAME["knowledge.citations.check"], out)
 
 
 @pytest.mark.parametrize("readable", [(LABELLED, OTHER), (OTHER,)], ids=["served", "hidden"])
-async def test_a_noted_check_notes_the_head_and_the_row_it_compares(
+async def test_a_check_notes_the_head_and_the_row_it_compares_after_a_noted_row(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...]
 ) -> None:
-    """With `noted`, for a reply that notes other rows, the check notes each document row
-    it serves with its label columns: the head it identifies and the row it compares,
-    which a write between the two reads can have stored under another set the caller
-    reads. Fails when the compared row's set is left off. A document the scope hides is
-    served and noted by neither read."""
+    """In a reply that has already noted a row of its own (a memory row), so its record
+    takes the noted rows' sets alone, the check notes each document row it serves with
+    its label columns: the head it identifies and the row it compares, which a write
+    between the two reads can have stored under another set the caller reads. Fails when
+    the compared row's set is left off. A document the scope hides is served and noted
+    by neither read."""
     _labelled(docs)
     docs.put_text("doc", TEXT, namespace=SHADOW, revision=2, label_set_id=OTHER)
     _shadow_scope(monkeypatch, *readable)
     docs.install(monkeypatch)
     cited = [Citation.model_validate(_cite(version=2))]
     with request_work.collect_served() as served:
-        out = await app.check_citations(ORG, NS, cited, noted=True)
+        request_work.note_served_row(NS, label_set_id=0, reach_removed=[])
+        out = await app.check_citations(ORG, NS, cited)
+    assert served.namespaces == {NS}
     if LABELLED in readable:
         assert [c.verdict for c in out.citations] == ["found"]
         assert served.label_sets == {(SHADOW, LABELLED), (SHADOW, OTHER)}
+        assert served.aside == {NS}
     else:
         assert [c.reason for c in out.citations] == ["missing"]
-        assert served.label_sets == set() and served.namespaces == set()
+        assert served.label_sets == set() and served.aside == set()
 
 
 @pytest.mark.parametrize("oversized", [False, True], ids=["fits", "oversized"])
