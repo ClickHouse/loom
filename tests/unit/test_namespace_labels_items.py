@@ -1283,8 +1283,8 @@ async def test_a_hidden_cited_head_records_the_grants_a_missing_one_does(
     expected = [(ORG, "r1" if granted == "loaded set" else "s")]
     assert await recorded(_head(26)) == await recorded() == expected
     # Beside a head of 24, which the writer reads, the scope the block yields is built over
-    # 24 and takes the removal holder's read from the request's memo: only the first build
-    # records its grant.
+    # 24 and takes the removal holder's read from the memo the first build filled: only the
+    # first build records its grant.
     assert await recorded(_head(24), _head(26)) == await recorded(_head(24)) == expected
 
 
