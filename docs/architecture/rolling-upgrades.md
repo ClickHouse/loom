@@ -29517,16 +29517,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       in an org that may hold a labelled row, and of a request whose caller judges those
       rows by a scope whose condition reads a label column (`older_notes`,
       `instructions_plan.read_heads` and `read_moved`,
-      `summary_sources.current_summary_sources`): `memory.set`, `memory.bulk_set`,
-      `memory.delete`, `memory.clear`, `memory.touch`, `memory.reindex`, `memory.promote`,
-      `memory.search`, `memory.clean_up`, `memory.instructions_plan`, `namespace.restore`,
-      `question.ask`, `decision.precedents`, `knowledge.inspect` and
-      `ops.projection_failures.retry` among them. Its `Server-Timing` carries no `ch` or
-      `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms`
-      or `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
-      reports for such a request still grow with a row at an asked key that the caller is
-      not served. Both builds answer the same body and write the same rows. A rollback needs
-      no step. `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
+      `summary_sources.current_summary_sources`, and under Postgres
+      `bulk_set._keepers_on_the_authority`, `conflicts._peer_heads` and
+      `retrieval.pool._row_values`): `memory.set`, `memory.bulk_set`, `memory.delete`,
+      `memory.clear`, `memory.touch`, `memory.reindex`, `memory.promote`, `memory.search`,
+      `memory.clean_up`, `memory.instructions_plan`, `namespace.restore`, `question.ask`,
+      `decision.precedents`, `knowledge.inspect` and `ops.projection_failures.retry` among
+      them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
+      them, so while both builds serve, the figures N-1 reports for such a request still
+      grow with a row at an asked key that the caller is not served. Both builds answer the
+      same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

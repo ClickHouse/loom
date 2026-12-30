@@ -9,8 +9,8 @@ holds the request's store figures back in an org that may hold a labelled row
 request's scope hands that scope to the decision (`judged_under`,
 `request_work.withhold_store_parts_under`): one whose condition reads a label column holds
 them back whatever this replica knows yet of the org's labels. A scope only adds a hold: a
-key of a target can share a granule with the first rows of its shadow, so the plain filter
-takes the org's check too.
+granule at the edge of a target's rows can hold rows of a derived shadow sorted beside it,
+its own or another namespace's, so the plain filter takes the org's check too.
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
@@ -222,18 +222,21 @@ async def test_the_scope_a_caller_judges_by_only_adds_a_hold(
 ) -> None:
     """A scope that reads a label set can leave a row at the key out, so it holds the
     figures back wherever this replica's check of the org stands, and asks it nothing. The
-    plain filter takes that check as no scope does, at a key of its own name too, which
-    can share a granule with the first rows of its shadow: it holds them back where the
-    org may hold a labelled row and keeps them where it holds none."""
+    plain filter takes that check as no scope does, at a key of the shadow and at a key of
+    its own name alike, since a granule at the edge of a target's rows can hold rows of a
+    derived shadow sorted beside it, its own or another namespace's: it holds them back
+    where the org may hold a labelled row and keeps them where it holds none. Each key is
+    read in a request of its own."""
     asked = org_labels(possible)
-    work = request_work.RequestWork()
-    with request_work.bind(work):
-        for key in (KEY, (ORG, NS, *KEY[2:])):
+    for key in (KEY, (ORG, NS, *KEY[2:])):
+        asked.clear()
+        work = request_work.RequestWork()
+        with request_work.bind(work):
             await reads.memory_rows_by_identity_keys(
                 [key], ch=_KeysCH(True), judged_under=judged_under
             )
-    assert work.store_parts_withheld is withheld
-    assert set(asked) == (set() if judged_under is READS_A_SET else {ORG})
+        assert work.store_parts_withheld is withheld, key
+        assert asked == ([] if judged_under is READS_A_SET else [ORG]), key
 
 
 # Other keys of the namespace and its shadow, another agent's, a part each, as a namespace
@@ -313,7 +316,7 @@ async def test_heads_by_ids_under_the_plain_filter_decides_by_the_org_check(
     which under the plain filter holds the figures back where the org may hold a labelled
     row and keeps them where it holds none. Its key read, which runs here after the locate
     finds the key, asks the same check again and changes nothing."""
-    org_labels(possible)
+    asked = org_labels(possible)
     scope_of(PLAIN)
     ch = _KeysCH(True)
     work = request_work.RequestWork()
@@ -321,6 +324,7 @@ async def test_heads_by_ids_under_the_plain_filter_decides_by_the_org_check(
         await reads.heads_by_ids(ORG, NS, [MID], ch=ch)
     assert ch.statements == 2
     assert work.store_parts_withheld is possible
+    assert asked == [ORG, ORG]
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -480,8 +484,9 @@ async def test_a_digest_check_decides_by_the_readers_scope_and_the_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every source key of a digest is of the digest's namespace. The plain filter holds
-    the figures back in an org that may hold a labelled row, since a key of the name can
-    share a granule with its shadow's first rows, and keeps them in one that holds none; a
+    the figures back in an org that may hold a labelled row, since a granule at the edge of
+    the name's rows can hold rows of a derived shadow sorted beside it, its own or another
+    namespace's, and keeps them in one that holds none; a
     scope that reads a set holds them back where the org check has seen none. The same
     under the Postgres authority, whose heads the check reads directly."""
     org_labels(possible)
