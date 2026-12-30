@@ -562,12 +562,18 @@ async def test_an_entry_whose_commits_answer_was_lost_is_named_as_unknown(
     if lost == "batch":
         assert refused == [(0, "outcome_unknown")]
     else:  # the later entry of the key is not tried
-        assert refused == [(1, "outcome_unknown"), (2, "POSTGRES_UNAVAILABLE")]
+        assert refused == [(1, "outcome_unknown"), (2, "not_tried")]
         assert [b.value for b in calls.alone] == ["1", "3"]
     key.landed, key.pending = [], {}
-    first = (await key.call(body))["written"][0 if lost == "batch" else 1]
+    written = (await key.call(body))["written"]
+    first = written[0 if lost == "batch" else 1]
     assert (first["version"], first["conflict_verdict"]) == (0, "write_refused")
     assert "may be stored; read its key" in first["next"]
+    if lost == "labelled":
+        later = written[2]
+        assert (later["version"], later["conflict_verdict"]) == (0, "write_refused")
+        assert later["next"] == "not tried: an earlier entry of this key has an unknown outcome"
+        assert later["label_checked"]
 
 
 @pytest.mark.parametrize("lost", ["batch", "labelled"])

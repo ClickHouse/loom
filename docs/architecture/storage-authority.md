@@ -1379,7 +1379,8 @@ call answers no 5xx for an entry, but its result:
   so, and its `reason` in `refused_entries` is `outcome_unknown`: the caller reads the key
   before it sends the entry again. When that commit is the call's only one and holds every
   entry not known to be stored, the call answers `POSTGRES_UNAVAILABLE` instead: a repeat
-  answers the commit if it landed, and runs the call if it did not.
+  answers the commit if it landed, and runs the call if it did not. The later entries of
+  that key are not written: `write_refused` with the `reason` `not_tried`.
 
 The refusal of these three ops lists in `refused_entries` every entry the call did not store,
 or cannot say it stored, and the delivery will not bring, empty for none: each entry's
@@ -1400,6 +1401,11 @@ one key are written one after another, so a `memory.bulk_set` with many of one k
 the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
 No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
 its key are not tried, and the call answers as for any 5xx, above.
+
+The Python and TypeScript SDKs wait 300 seconds for the answer of `memory.bulk_set`
+(`Operation.client_timeout_s`) unless their caller sets a timeout. A caller that stops
+waiting first, or loses the answer another way, does not learn what `refused_entries` held:
+it reads the keys it sent.
 
 A repeat under the same idempotency key does not answer the refusal again. `memory.bulk_set`
 answers 200 `idempotent_replay: committed` with the rows it committed and no

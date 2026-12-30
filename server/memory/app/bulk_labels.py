@@ -23,7 +23,8 @@ later entries of its key unwritten, which a retry restates. A repeat of a
 `memory.bulk_set` call under its idempotency key would not, once the call has committed a
 row (`idempotency.committed`): it answers what was committed. So such a call answers those
 entries `write_refused` in place of the 5xx (`_write_keys`), and an entry whose commit's
-answer was lost, which may be stored, with the reason `outcome_unknown`. A write that is
+answer was lost, which may be stored, with the reason `outcome_unknown`, the later ones of
+its key, not written, with `not_tried`. A write that is
 committed but not yet published (`PublicationPending`) stops no other: the call answers
 that refusal, which forbids a retry, only once every entry is settled. An extraction's
 entry written alone keeps the batch's scope and extracted marks; an extraction no per-item
@@ -84,6 +85,8 @@ MEMORY_SET_FROM_MESSAGES: Final = "memory.set_from_messages"
 
 # In one word, why an entry that may be stored is not answered as stored.
 OUTCOME_UNKNOWN: Final = "outcome_unknown"
+# In one word, why an entry after such a one of its key is not written.
+NOT_TRIED: Final = "not_tried"
 
 # The verdict of an entry written alone that its write refused, by the refusal's code; any
 # other 4xx answers `WRITE_REFUSED`.
@@ -357,6 +360,17 @@ def _lost_result(memory_key: str) -> _BulkSetResult:
     return result
 
 
+def _not_tried(memory_key: str) -> _BulkSetResult:
+    result = _BulkSetResult(
+        memory_key=memory_key,
+        version=0,
+        conflict_verdict=WRITE_REFUSED,
+        next="not tried: an earlier entry of this key has an unknown outcome",
+    )
+    result._refusal_word = NOT_TRIED
+    return result
+
+
 def _late_step(code: str) -> str:
     return f"stored; a step after the write failed: {code}"
 
@@ -485,8 +499,8 @@ async def _write_keys(
     Once the request has committed a row under its idempotency key, in this call's batch
     too, a repeat runs nothing (`idempotency.committed`), so a 5xx does not fail the call:
     an entry whose own row is in comes to that row (`_stored_past`), one whose commit's
-    answer was lost to `_lost_result`, and any other, with the later ones of its key, to the
-    error."""
+    answer was lost to `_lost_result`, with the later ones of its key to `_not_tried`, and
+    any other, with the later ones of its key, to the error."""
     by_key: dict[str, list[int]] = {}
     for i, (body, _) in labelled.items():
         by_key.setdefault(body.memory_key, []).append(i)
@@ -515,9 +529,10 @@ async def _write_keys(
                 if row.lost is None:
                     done[i] = _stored_past(key, row, error)
                     continue
-                update = labels.reply_fields(labelled[i][1], stored=False)
-                done[i] = _lost_result(key).model_copy(update=update)
-                failed.update(dict.fromkeys(indices[n + 1 :], error))
+                for j in indices[n:]:
+                    answer = _lost_result(key) if j == i else _not_tried(key)
+                    update = labels.reply_fields(labelled[j][1], stored=False)
+                    done[j] = answer.model_copy(update=update)
                 return
             if i in failed:
                 failed.update(dict.fromkeys(indices[n:], error))
@@ -538,7 +553,8 @@ async def _write_keys(
 
 
 def _counted(done: _Done) -> bool:
-    """Whether the write alone counted its own outcome: not for a label refused before it."""
+    """Whether the write alone counted its own outcome: not for a label refused before it,
+    nor an entry not tried."""
     return not isinstance(done, _BulkSetResult) or done._refusal_word == OUTCOME_UNKNOWN
 
 

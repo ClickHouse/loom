@@ -157,7 +157,8 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   `memory.import` says the rows are stored and follow shortly, so the call is not sent
   again. `refused_entries` lists every entry that was not stored, each with its `index`,
   `key` and `reason`. Send only those again, once the reason is dealt with. An entry with the
-  reason `outcome_unknown` may be stored, so read its key first. Without that list, which
+  reason `outcome_unknown` may be stored, so read its key first, and so for the later entries
+  of that key, whose reason is `not_tried`. Without that list, which
   only `memory.import` leaves out, the call does not know what it stored: read the keys
   ([the write path](../../architecture/storage-authority.md#publication)).
 - An entry whose text a
