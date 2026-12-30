@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import audit_label, label_scope, pg, usage_counters
+from server.core import audit_label, label_scope, pg, request_work, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
@@ -139,6 +139,21 @@ _BULK_FETCH_WHOLE_SQL = (
 )
 
 
+def _hold_figures_under(label: LabelScope, own_actor: str = "") -> None:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`) for a
+    read at keys or ids under `label` that can leave a row at its keys out: one whose
+    condition reads a label column (`LabelScope.reads_labels`), one over a derived
+    shadow's own name, whose scope keeps every row there whatever its caller reads, and a
+    write's own-writer read (`own_actor`), which reads every shadow. Such a read prunes by
+    the names alone and applies the condition after the merge, so the rows and bytes it
+    reads grow with a row at the key its caller is not served, a version of another label
+    set in the shadow; `Server-Timing` and the ledger row would tell that version from no
+    version. Decided by the scope, before the read and whatever it finds. A read under the
+    plain filter of a target reads no shadow and leaves no row out, and keeps them."""
+    if label.reads_labels or own_actor or any(is_shadow(t) for t in label.targets or ()):
+        request_work.withhold_store_parts()
+
+
 def _reads_a_miss_again() -> bool:
     """A miss is read again with sequential consistency, unless the read already had it:
     inside a `sequential_reads()` scope every statement carries the setting, so the second
@@ -211,9 +226,11 @@ async def get_by_key(
     session it reads: the caller's own kept row of the key, whatever row the identity's
     user holds; None where the request reads no kept row (`own_kept_read`).
 
-    A head the request's label scope leaves out reads as None. A write that goes above
-    the key's head, or refuses or scrubs by it, calls `get_by_key_for_write`. The head
-    served is noted for the request's audit rows that name it (`audit_label.note`).
+    A head the request's label scope leaves out reads as None, and a scope that can leave
+    one out holds the request's store figures back (`_hold_figures_under`). A write that
+    goes above the key's head, or refuses or scrubs by it, calls `get_by_key_for_write`.
+    The head served is noted for the request's audit rows that name it
+    (`audit_label.note`).
     """
     row = await _get_by_key(
         identity,
@@ -247,7 +264,9 @@ async def get_by_key_for_write(
     scope: a write that goes above the key's head (`memory.set`), or whose refusals guard
     live data (a redaction's live version and lock, the key a summary may take), must see
     the head whatever its caller may read, so it keeps the head's memory_id and label
-    columns and answers to its lock and pin. A read that serves the row calls
+    columns and answers to its lock and pin. What it reads, and what the write does next,
+    follow a head its caller may not be served, so the request holds its store figures
+    back (`request_work.withhold_store_parts`). A read that serves the row calls
     `get_by_key`."""
     return await _get_by_key(
         identity,
@@ -277,6 +296,12 @@ async def _get_by_key(
 ) -> MemoryRow | None:
     """`get_by_key`'s read; `for_write` leaves out no row (`get_by_key_for_write`)."""
     ch = ch or _default_client()
+    if for_write:
+        label = label_scope.every_row(identity.namespace)
+        request_work.withhold_store_parts()
+    else:
+        label = await label_scope.scope(identity.org, [identity.namespace])
+        _hold_figures_under(label)
     if pg.enabled():
         head = await pg_memory.head_by_key(
             (
@@ -297,10 +322,6 @@ async def _get_by_key(
         if head is None:
             return None
         return _hydrate(head)
-    if for_write:
-        label = label_scope.every_row(identity.namespace)
-    else:
-        label = await label_scope.scope(identity.org, [identity.namespace])
     tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
     if not include_expired:
         tomb_clause += " AND (expires_at IS NULL OR expires_at > now())"
@@ -353,7 +374,9 @@ async def _get_by_key(
     # a row's versions, so the filter cannot drop a newer version or
     # resurrect an older one: the namespace names alone go there. The label
     # condition, `tombstoned_at` and `expires_at` are not key columns and
-    # stay in WHERE, after the merge, so a hidden head hides its key.
+    # stay in WHERE, after the merge, so a hidden head hides its key. The
+    # granules read then hold a row the condition leaves out, which is why a
+    # scope that can leave one out held the store figures back above.
     # A point read's cost is the value column of the granule that holds the
     # row, whatever the statement shape (the same row read with or without
     # FINAL, located first or not, costs one granule); the table's granule is
@@ -399,7 +422,11 @@ async def live_heads_of_key(
     one it can. `strong`: read with sequential consistency, as a write's read of the head it
     replaces is. `include_tombstoned`: a name's deleted head too, which a write goes above.
     Under the Postgres authority, from the authority, which orders a name's heads by the
-    scope, then as `get_by_key` does: there a deleted head can come before a live proposal."""
+    scope, then as `get_by_key` does: there a deleted head can come before a live proposal.
+    What it reads, and what the write does next (it supersedes a version under the other
+    name, and is refused over a protected one), follow a head its caller may not be served,
+    so the request holds its store figures back (`request_work.withhold_store_parts`)."""
+    request_work.withhold_store_parts()
     target = target_of(identity.namespace)
     if pg.enabled():
         heads = await pg_memory.live_heads_of_key(
@@ -496,6 +523,8 @@ async def statuses_by_ids(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
+    # A person's kept version shares the shared row's id (`_hold_figures_under`).
+    _hold_figures_under(label)
     sql = _newest_by_ids_sql(_STATUSES_SQL, label, scope, params)
     return [
         {
@@ -533,11 +562,12 @@ async def versions_by_ids(
     label scope and a `high` row past its retention are absent, as a read by id finds none
     of them. Each mode reads the store `get_by_id` reads, so a version compares with one
     read by id."""
+    label = await label_scope.scope(org, [namespace])
+    _hold_figures_under(label)  # as `statuses_by_ids`
     if pg.enabled():
         return await pg_memory.live_versions_by_ids(org, namespace, ids, scope=scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    label = await label_scope.scope(org, [namespace])
     sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
     return {
         str(r["id"]): int(r["newest"])
@@ -850,7 +880,10 @@ async def get_by_id(
     found too (`label_scope.OWN_ACTOR_COLUMNS`); a read never passes it.
 
     The row found is noted for the request's audit rows that name it (`audit_label.note`),
-    a writer's own shadow row too, as the row builders note it when it is written.
+    a writer's own shadow row too, as the row builders note it when it is written. A
+    scope that can leave a row holding the id out, such as a person's kept version that
+    shares the shared row's id, holds the request's store figures back
+    (`_hold_figures_under`).
     """
     ch = ch or _default_client()
     row = await _row_by_id(
@@ -885,6 +918,9 @@ async def _row_by_id(
     at_key: KeyInNamespace | None,
 ) -> MemoryRow | None:
     """`get_by_id`'s read, under either authority, without the usage totals."""
+    target = target_of(namespace) if at_key is not None else namespace
+    label = await label_scope.scope(org, [target])
+    _hold_figures_under(label, own_actor)
     if pg.enabled():
         head = await pg_memory.head_by_id(
             memory_id,
@@ -901,8 +937,6 @@ async def _row_by_id(
     except ValueError:
         return None  # a text that is no id names no row, as under the other authority
     params: dict[str, Any] = {"mid": mid, "org": org}
-    target = target_of(namespace) if at_key is not None else namespace
-    label = await label_scope.scope(org, [target])
     names = label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
     keys = f"org = {{org:String}} AND {names}" + scope_and(scope, params)
     if at_key is None:
@@ -2219,10 +2253,14 @@ async def get_many_by_keys(
     A key written again while the read runs is returned at the version the read last
     located (`fetch_located`), and a deleted one is left out; a key written again
     before every fetch raises BackendUnavailableError. `own_kept`: the caller's own kept
-    rows beside the identity's user (`user_sql`), as `get_by_key` reads them.
+    rows beside the identity's user (`user_sql`), as `get_by_key` reads them. A scope that
+    can leave a head at a key out holds the request's store figures back
+    (`_hold_figures_under`).
     """
     if not memory_keys:
         return []
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    _hold_figures_under(label)
     if pg.enabled():
         heads = await pg_memory.heads_for_identity(
             (
@@ -2241,7 +2279,6 @@ async def get_many_by_keys(
         )
         return _hydrate_bulk(list(heads.values()), max_value_chars)
     ch = ch or _default_client()
-    label = await label_scope.scope(identity.org, [identity.namespace])
     # Locate the heads (key columns only) under
     # FINAL, then fetch the rows by their exact (memory_id, version) without
     # FINAL — 19 MB → about 1 MB for twenty keys on a namespace of 5 KB values.
@@ -2307,10 +2344,12 @@ async def head_versions_by_keys(
     if not memory_keys:
         return []
     ch = ch or _default_client()
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    _hold_figures_under(label)  # as `get_many_by_keys`
     body, params = _keys_locate(
         identity,
         memory_keys,
-        label=await label_scope.scope(identity.org, [identity.namespace]),
+        label=label,
         scope=scope,
         strong=False,
         exclude_high_sensitivity=exclude_high_sensitivity,
@@ -2347,10 +2386,12 @@ async def label_heads_by_keys(
         if pg.enabled():
             rows = await get_many_by_keys(identity, memory_keys, scope=scope, strong=True)
             return [{c: getattr(r, c) for c in _LABEL_HEAD_COLUMNS} for r in rows]
+        label = await label_scope.scope(identity.org, [identity.namespace])
+        _hold_figures_under(label)  # as `get_many_by_keys`
         body, params = _keys_locate(
             identity,
             memory_keys,
-            label=await label_scope.scope(identity.org, [identity.namespace]),
+            label=label,
             scope=scope,
             strong=True,
             exclude_high_sensitivity=False,

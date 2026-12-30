@@ -28801,6 +28801,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1119. **A read of memory at keys or ids under a label scope that can leave a row at the key
+      out holds the request's store figures back** (no migration, no setting, no stored
+      form, no wire field; `reads._hold_figures_under`). N holds back the statement
+      count, rows and bytes read of a request whose `reads.get_by_key`, `get_by_id`,
+      `get_many_by_keys`, `head_versions_by_keys`, `label_heads_by_keys`,
+      `statuses_by_ids` or `versions_by_ids` reads under a scope whose condition reads a
+      label column, under a derived shadow's own name or with a write's own-writer
+      clause, and of every request that reads a key's head for a write
+      (`get_by_key_for_write`) or a key's versions under both names (`live_heads_of_key`,
+      `labels.key_pairs`, `records.active_records_of_key`): `memory.get`,
+      `memory.get_by_id`, `memory.bulk_get`, `memory.statuses`, `memory.set`,
+      `memory.pin`, `memory.update_by_id`, `memory.unpin` and `memory.bulk_set` among
+      them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      sends them, so while both builds serve, the rows and bytes N-1 reports for such a
+      read still grow with a version at the key that the caller is not served. Both
+      builds answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

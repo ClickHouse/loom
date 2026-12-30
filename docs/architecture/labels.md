@@ -1013,6 +1013,26 @@ withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serv
 the request's, and a write passes the plain filter of the namespace it rewrites
 (`label_scope.every_row`).
 
+A read of memory at keys or ids prunes by the names alone and applies the condition after
+the merge, so the rows and bytes it reads grow with a row at its key that the condition
+leaves out: a version of another label set in the shadow, or a person's kept version, which
+holds the shared row's id. `Server-Timing` and the request's ledger row would tell such a
+key from a key with no version. So `reads.get_by_key`, `get_by_id`, `get_many_by_keys`,
+the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`),
+`statuses_by_ids` and `versions_by_ids` hold the request's store figures back
+(`request_work.withhold_store_parts`) when the scope they read under can leave such a row
+out: its condition reads a label column (`LabelScope.reads_labels`), it is the scope of a
+derived shadow's own name, which keeps every row there, or a write's own-writer clause
+reads every shadow. Under either memory authority such a `memory.get`, `memory.get_by_id`,
+`memory.bulk_get` or `memory.statuses` carries no `ch` or `pg` part in `Server-Timing`, and
+its ledger row no statement count, rows or bytes read. The scope decides before the read,
+whatever it finds. A read under the plain filter names no shadow and leaves out no row of
+its target, so it keeps them. A read of a key's head or versions whatever its caller reads
+holds them back in every request: a write's head read (`get_by_key_for_write`) and the read
+of a key's versions under both names (`live_heads_of_key`, `labels.key_pairs`,
+`records.active_records_of_key`), since what the write does next follows a version its
+caller is not served too. Private work counts no statement and holds nothing back.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -4052,7 +4072,8 @@ declassification lifts namespace entries, which no turn carries, so it reaches n
 A memory key, a record key and a memory id are each one logical row across a target and
 its shadow. A write reads the key's live versions under both names (`labels.key_pair`,
 `labels.record_pair`; one statement over the two names, the only read of a shadow that
-does not take the label condition) and splits them by the request's label scope
+does not take the label condition, so the request holds its store figures back, as in
+[reading labelled rows](#reading-labelled-rows)) and splits them by the request's label scope
 (`server.memory.domain.labels.Pair`): `served` is the newest version the scope admits,
 under either name, and `hidden` holds the rest. After a rollback both names may hold a
 live version; the newest served one wins. Under the Postgres authority the head a write's

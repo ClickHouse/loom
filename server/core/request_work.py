@@ -1301,7 +1301,12 @@ def withhold_store_parts() -> None:
     `Server-Timing`: the request asked for rows that may be a per-item copy or decision
     its caller is not admitted to. The bytes read tell a row a skip index finds and the
     check then refuses from no row, however the check itself is counted, so every answer
-    of such a request leaves them out, whether or not anything was refused."""
+    of such a request leaves them out, whether or not anything was refused. Inside private
+    work (`diagnostics.private_work`), whose statements the request does not count, it
+    holds nothing back: a private check of a row the caller may not read must not tell by
+    the answer's diagnostics that it ran."""
+    if codes_only():
+        return
     for bag in (_current.get(), _http_owner.get()):
         if bag is not None:
             bag.store_parts_withheld = True
