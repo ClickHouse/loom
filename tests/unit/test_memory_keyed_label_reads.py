@@ -1184,6 +1184,20 @@ def test_a_grouped_read_on_a_table_that_names_its_writer_selects_the_writer() ->
     label_scope.fill(row_wise, OWN_ROWS, {}, table="loom.memory")
 
 
+def test_each_grouped_read_of_a_statement_selects_the_writer() -> None:
+    """Two argMax reads joined in one statement each test the condition in their HAVING:
+    each selects the newest version's writer. Fails when `fill` takes one
+    `/*newest_writer*/` of the statement for both."""
+    one = (
+        "SELECT memory_key/*newest_label*//*newest_writer*/ FROM loom.memory WHERE /*key*/"
+        " GROUP BY namespace, memory_key HAVING /*label*/"
+    )
+    other = one.replace("/*newest_writer*/", "")
+    with pytest.raises(ValueError, match="newest_writer"):
+        label_scope.fill(f"{one} UNION ALL {other}", OWN_ROWS, {}, table="loom.memory")
+    label_scope.fill(f"{one} UNION ALL {one}", OWN_ROWS, {}, table="loom.memory")
+
+
 async def test_with_nothing_left_out_a_key_read_is_the_plain_filter() -> None:
     ch = RecordingCH(strict=False)
     await memory_reads.get_by_key(_identity(), "k", scope=WHOLE_NAMESPACE, ch=ch)

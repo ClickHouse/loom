@@ -801,7 +801,9 @@ async def earliest_version_in_namespace(
     past reports the stamp as the start of retained history, and leaves out what the
     fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
     lowercased. A fact of the namespace's whole history, which a rollback acts on: it is
-    read by the namespace's names alone, whatever version a reader may see."""
+    read by the namespace's names alone, whatever version a reader may see, less a shadow
+    the request reads only its own rows of (`label_scope.without_own_rows`), whose other
+    writers' versions it may not count."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     where = scope_and(scope, params) + fenced_and(fenced_users, params)
@@ -812,8 +814,7 @@ async def earliest_version_in_namespace(
         SELECT min(version) AS v FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
         """
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    label = label_scope.without_own_rows(await label_scope.scope(org, [namespace]))
+    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)

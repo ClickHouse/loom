@@ -2849,7 +2849,8 @@ admitted, but some only past a collection limit that refuses the caller
 limits](access-lists.md#collection-limits)), is read on the reader's own rows alone:
 `LabelScope.own_only` names it, and it renders through the own term, bound to the
 request's writer (`LabelScope.own_actor`), on a read that names the memory table
-(`table="loom.memory"`), or one of a memory row's search documents
+(`table="loom.memory"`) or its history (`loom.memory_versions`), or one of a memory row's
+search documents
 (`loom.memory_embeddings`, `loom.memory_chunks`), which binds the writer to the memory row
 a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row in
 either spelling of an anonymous user or session, and a key's point-write chunk, stored
@@ -2864,7 +2865,19 @@ never more. The history (`loom.memory_versions`) names each version's writer as 
 do, so its reads render the own term too and judge each version by its own writer:
 `memory.history`, the reads at another time and `memory.changes`, the upstream ladder, and
 a search at another time, whose as-of set, words leg and vector legs read the reader's own
-rows as today's legs do. `tests/unit/test_memory_label_table.py` checks each condition
+rows as today's legs do. The vector leg at another time ranks today's search documents, so
+it judges a key by its current head's writer, as by its current head's label set: it may
+miss a version the reader wrote under a key another writer now heads, which the words leg
+still finds. The sets a reader's own rows hold are loaded from `loom.memory`
+(`namespace_labels._holding_own_rows`), so a set that only versions a merge has since
+replaced held is not loaded, and the history's versions under it are not served to their
+writer. A statement that tests the names alone for a fact of the namespace's whole history
+(where it starts, whether a time is before it) leaves out a shadow the request reads only
+its own rows of (`label_scope.without_own_rows`), whose other writers' rows no term there
+tells apart; the reduction that names a list's keys at another time and the check that
+decides whether a state leg runs read each row under the whole condition instead, so
+neither names a key, nor runs a leg, for rows the request may not read alone.
+`tests/unit/test_memory_label_table.py` checks each condition
 rendered in the function that holds the read's `FROM`, or in a helper of it that reads no
 labelled table itself. It lists as naming no table the reads of the promoted copies
 (`loom.shared`) and their vectors, which carry no label and no writer; the two reads that

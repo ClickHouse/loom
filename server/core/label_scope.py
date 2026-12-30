@@ -409,7 +409,7 @@ def newest_label(order: str = "version") -> str:
 # name it (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests
 # the condition rendered on one of them selects it beside `newest_label`, where an own-row
 # term tests it, as `fill` renders it at `/*newest_writer*/` while the condition holds one
-# (`tests_writer`).
+# (`_tests_writer`).
 NEWEST_WRITER: Final = (
     f"argMax({OWN_ACTOR_COLUMNS['loom.memory']}, version) AS {OWN_ACTOR_COLUMNS['loom.memory']}"
 )
@@ -1343,6 +1343,17 @@ def without_requested(scope: LabelScope) -> LabelScope:
     return replace(scope, requested={}) if scope.requested else scope
 
 
+def without_own_rows(scope: LabelScope) -> LabelScope:
+    """`scope` with no set read on the reader's own rows alone: no `own_only` set, and no
+    writer, so a request that serves its own per-item rows reads no row of a set that
+    carries items (`_render`). For a statement that tests the names alone (`/*key*/`) for
+    a fact of a namespace's whole history: no term there judges a row's writer, so a
+    shadow only those sets reach would count every writer's rows of it."""
+    if not scope.own_only and not scope.own_actor:
+        return scope
+    return replace(scope, own_only={}, own_actor="")
+
+
 def withheld_scope(scope: LabelScope) -> LabelScope:
     """What the request's audience withheld for their label under `scope`: the rows of the
     sets its caller reads and the audience does not (`LabelScope.withhold`), under the same
@@ -1890,14 +1901,15 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 _PLACE: Final = re.compile(r"/\*(label_columns|newest_\w+|\w+_label|label|key)(?::(\w+))?\*/")
 _FILLED: Final = frozenset({"label_columns", "newest_label", "newest_writer", "label", "key"})
 # What ends or nests a `HAVING` clause, and the place of the whole condition
-# (`_having_tests_label`).
+# (`_havings_testing_label`).
 _HAVING_TOKENS: Final = re.compile(r"[()]|/\*label(?::\w+)?\*/|\b(?:SELECT|WHERE|UNION)\b")
 
 
-def _having_tests_label(sql: str) -> bool:
-    """Whether a `HAVING` of `sql` tests the whole condition (`/*label*/`) in its own
-    clause, which a closing parenthesis, or a `SELECT`, `WHERE` or `UNION` of its own
-    level, ends: an argMax read that resolves each group's newest version first."""
+def _havings_testing_label(sql: str) -> int:
+    """The `HAVING` clauses of `sql` that test the whole condition (`/*label*/`) in their
+    own clause, which a closing parenthesis, or a `SELECT`, `WHERE` or `UNION` of its own
+    level, ends: each an argMax read that resolves each group's newest version first."""
+    count = 0
     for having in re.finditer(r"\bHAVING\b", sql):
         depth = 0
         for token in _HAVING_TOKENS.finditer(sql, having.end()):
@@ -1908,13 +1920,14 @@ def _having_tests_label(sql: str) -> bool:
                 if depth < 0:
                     break
             elif token[0].startswith("/*label"):
-                return True
+                count += 1
+                break
             elif depth == 0:
                 break
-    return False
+    return count
 
 
-def tests_writer(scope: LabelScope, per_item: Rows = Rows.ADMITTED, table: str = "") -> bool:
+def _tests_writer(scope: LabelScope, per_item: Rows, table: str) -> bool:
     """Whether `scope`'s condition on `table`, under `per_item`, tests the writer column:
     a target's readable shadow holds sets read on the reader's own rows (`_Shadow.own`). A
     read passes no writer of its own, so no write's own-writer clause applies."""
@@ -1944,15 +1957,15 @@ def fill(
     of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`),
     `/*newest_writer*/` the writer of the newest version (`NEWEST_WRITER`) on a `table`
     that names its writer (`OWN_ACTOR_COLUMNS`), only while an own-row term of the
-    condition tests it in the `HAVING` (`tests_writer`), and `/*label_columns*/` the
+    condition tests it in the `HAVING` (`_tests_writer`), and `/*label_columns*/` the
     columns of the row itself. The last two take no column or alias: a place that names
     one raises ValueError, as do `/*newest_writer*/` on a table that names no writer, a
     place named like these that `fill` does not render (`_PLACE`), and a statement on a
-    table that names its writer whose `HAVING` tests `/*label*/` with no
-    `/*newest_writer*/` (`_having_tests_label`), where an own-row term would test a column the
-    group does not hold. `table` renders both places as `namespaces_sql` does."""
-    if table in OWN_ACTOR_COLUMNS and "/*newest_writer*/" not in sql and _having_tests_label(sql):
-        raise ValueError("a HAVING that tests /*label*/ selects /*newest_writer*/ beside it")
+    table that names its writer with fewer `/*newest_writer*/` places than `HAVING` clauses
+    that test `/*label*/` (`_havings_testing_label`), where an own-row term would test a
+    column a group does not hold. `table` renders both places as `namespaces_sql` does."""
+    if table in OWN_ACTOR_COLUMNS and sql.count("/*newest_writer*/") < _havings_testing_label(sql):
+        raise ValueError("each HAVING that tests /*label*/ selects /*newest_writer*/ beside it")
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
@@ -1974,7 +1987,7 @@ def fill(
             elif kind == "newest_label":
                 rendered[place[0]] = f", {newest_label(arg or 'version')}"
             elif kind == "newest_writer":
-                writer = tests_writer(scope, per_item, table)
+                writer = _tests_writer(scope, per_item, table)
                 rendered[place[0]] = f", {NEWEST_WRITER}" if writer else ""
             else:
                 rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"

@@ -26,11 +26,12 @@ The namespace condition comes from `label_scope`. The statements read the namesp
 names alone: the ladder judges each version it reads by its label columns
 (`ladder_versions`), and the states, the change reads and the reads that name identities or
 keys only name what the ladder then judges. The oldest version of each row that
-`memory.chain`'s ladder reads beside it (`ladder_versions_by_name`) takes the whole
-condition. The rule reads a key's versions as a run in time, so a version the request may
-not read is not dropped from the run, which would give its time to the version below it:
-the identity's list ends above it and reads as cut there, and the rule answers unknown
-where it would need the versions below. Under the Postgres authority the heads read beside
+`memory.chain`'s ladder reads beside it (`ladder_versions_by_name`) and the check that
+decides whether a state leg runs (`holds_state_rows`) take the whole condition. The rule
+reads a key's versions as a run in time, so a version the request may not read is not
+dropped from the run, which would give its time to the version below it: the identity's
+list ends above it and reads as cut there, and the rule answers unknown where it would
+need the versions below. Under the Postgres authority the heads read beside
 the ladder are judged the same way, so an identity whose head is hidden reads as cut even
 before the history holds that head.
 """
@@ -435,15 +436,18 @@ async def pg_head_versions(
 # Whether the namespace holds a requirement, hypothesis or experiment row, or a decision row
 # the server set aside, inside the scope: each leg is pruned by its own skip index
 # (`type_skip`, then `tags_skip` on the set-aside tags), so a namespace without kind rows
-# reads no granule. Any version counts, which can only add a state leg that finds nothing.
+# reads no granule. Any version the request may read counts, which can only add a state
+# leg that finds nothing; each is judged by its own label columns and writer, so a row the
+# request may not read never adds the leg, and its own rows of a set it reads on them
+# alone do.
 _HOLDS_STATE_ROWS_SQL = """
         SELECT 1 AS held FROM loom.memory
-        WHERE org = {org:String} AND /*key*/
+        WHERE org = {org:String} AND /*label*/
           AND memory_type IN {ndk:Array(String)}/*scope*/
         LIMIT 1
         UNION ALL
         SELECT 1 AS held FROM loom.memory
-        WHERE org = {org:String} AND /*key*/
+        WHERE org = {org:String} AND /*label*/
           AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
         LIMIT 1
         """
@@ -580,9 +584,9 @@ def _changed_sql(states: bool, label: LabelScope, params: dict[str, Any]) -> str
 async def holds_state_rows(
     org: str, namespace: str, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> bool:
-    """Whether the namespace may hold a refuted or set-aside row inside `scope`: a
-    requirement, hypothesis or experiment row, or a decision row set aside. Without one,
-    `changed_upstreams` needs no state leg."""
+    """Whether the namespace may hold a refuted or set-aside row inside `scope` that the
+    request may read: a requirement, hypothesis or experiment row, or a decision row set
+    aside. Without one, `changed_upstreams` needs no state leg."""
     params: dict[str, Any] = {
         "org": org,
         "ndk": sorted(NON_DECISION_KINDS),

@@ -14,14 +14,17 @@ key, and the version below it does not answer in its place. A head, a holder's v
 at the bound and the two versions a change compares are judged where the statement
 resolves them, and a version read whole after the caller decided it on its own row. A
 statement that only names keys or versions, or reads a fact of a key's whole history
-(its newest version, whether any version is `high`), reads the names alone.
+(its newest version, whether any version is `high`), reads the names alone. One that
+reads a fact of the namespace's whole history (whether a time is before it) reads them
+less a shadow the request reads only its own rows of (`label_scope.without_own_rows`).
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
 bound. It reads without `FINAL` (measured at an eighth more time with it over 2,500,000
 version rows and half again over 50,000: `tests/integration/test_past_time_list_scale.py`),
 so it flags a key whose head version holds rows that differ and leaves that key to the
-statements above, which do read with `FINAL`.
+statements above, which do read with `FINAL`. It reads each version under the whole
+condition, so it names no key the request reads no version of.
 """
 
 from __future__ import annotations
@@ -762,8 +765,11 @@ def scope_reduction(
     state, so a key whose head version holds rows that differ in a column the statement
     judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
     is returned whatever its head passes: the caller judges it over the versions it
-    reads with `FINAL`. The namespace is read by the names of `label` alone: the
-    versions of a key it names are read again under the whole condition."""
+    reads with `FINAL`. Each version is read under `label`'s whole condition, so no key
+    is named that the request reads no version of, and another writer's rows of a set
+    the request reads on its own rows alone name nothing; a key whose newest version the
+    request may not read is named by the versions it may, and the guards drop it when
+    they read its versions again (`app.past_time.judge`)."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -808,7 +814,7 @@ def scope_reduction(
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
                countIf({_COUNTED}) AS counted_rows
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND /*key*/{where}
+        WHERE org = {{org:String}} AND /*label*/{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
         GROUP BY {_KEY_COLS}
         HAVING counted_rows > 0 AND (head_differs OR ({passes}))
@@ -1046,7 +1052,9 @@ async def before_retained_history(
     `tags` over the namespace's whole version range, for the keys `fenced_and` leaves
     out. A caller that has read a version at or below the bound inside `scope` knows
     the answer is False and does not call this. A fact of the namespace's whole history:
-    it is read by the namespace's names alone."""
+    it is read by the namespace's names alone, less a shadow the request reads only its
+    own rows of (`label_scope.without_own_rows`), whose other writers' versions it may
+    not count."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "k": int(record_ns)}
     held = f"""
@@ -1054,9 +1062,8 @@ async def before_retained_history(
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{scope_and(scope, params)}"""
     held += fenced_and(fenced_users, params)
-    held = await label_scope.filled(
-        held, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    label = label_scope.without_own_rows(await label_scope.scope(org, [namespace]))
+    held = label_scope.fill(held, label, params, table="loom.memory_versions")
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
         return False

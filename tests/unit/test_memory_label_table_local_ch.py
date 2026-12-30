@@ -18,11 +18,13 @@ import pytest
 from server.core import ch as core_ch
 from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope, RequestedRow
+from server.core.past_time import Instants
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_graph import MemoryLineageInput
 from server.memory.app import dedup
-from server.memory.store import curator, history, lookups, past_time, reads
+from server.memory.app import past_time as reads_at
+from server.memory.store import curator, history, lookups, past_time, reads, upstream_reads
 from server.memory.store.rows import Identity
 from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
@@ -469,3 +471,146 @@ async def test_a_list_names_a_key_once_where_the_kept_version_is_read_on_own_row
         counted = await reads.count_by_namespace(identity, scope=WHOLE_NAMESPACE, ch=kept)
     assert [(r.namespace, r.version) for r in listed] == [(SHADOW, 2)]
     assert counted == 1
+
+
+# A reader of a set of the shadow on its own rows alone, beside another writer's older row of
+# that set there: each read below answers, and sends its statements, as for the namespace
+# without that row.
+
+
+def _theirs_older(**kw: Any) -> dict[str, str]:
+    """Another writer's row of the set, older than the reader's, under an identity and key
+    that sort before the reader's."""
+    return _row(THEIRS, actor="other", agent="0", version=5, **kw) | {"memory_key": "'j'"}
+
+
+async def _with_and_without_theirs(
+    tmp_path: Path,
+    rows: list[dict[str, str]],
+    theirs: dict[str, str],
+    read: Callable[[KeptCH], Awaitable[Any]],
+) -> tuple[Any, Any]:
+    """What `read` answers over `rows` in the memory rows and their history, and over
+    `rows` beside `theirs`."""
+    answers = []
+    for name, held in (("without", rows), ("with", [theirs, *rows])):
+        kept = KeptCH(
+            tmp_path / name,
+            ddl("memory"),
+            ddl("memory_versions"),
+            ddl("namespaces"),
+            ddl("org_retention"),
+        )
+        await _insert(kept, *held)
+        await _versions(kept, *held)
+        answers.append(await read(kept))
+    return answers[0], answers[1]
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_the_facts_of_the_whole_history_count_no_other_writers_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """Where the namespace's history starts (`retained_from`, a rollback's floor) and
+    whether a time is before it are read by the names alone, which leave out a shadow
+    the reader reads only its own rows of. Fails when they name it, and count the other
+    writer's older row there."""
+    target = _target_row(ASKED, agent="t", version=20) | {"memory_key": "'t'"}
+    mine = _row(MINE, actor=WRITER, agent="a", version=30)
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+
+    async def facts(kept: KeptCH) -> Any:
+        return (
+            await history.earliest_version_in_namespace(ORG, TARGET, ch=kept),
+            await past_time.before_retained_history(
+                ORG, TARGET, 10, scope=WHOLE_NAMESPACE, ch=kept
+            ),
+            await past_time.before_retained_history(
+                ORG, TARGET, 25, scope=WHOLE_NAMESPACE, ch=kept
+            ),
+        )
+
+    with block:
+        without, with_theirs = await _with_and_without_theirs(
+            tmp_path, [target, mine], _theirs_older(), facts
+        )
+    assert without == (20, True, False)
+    assert with_theirs == without
+
+
+class _Counted(KeptCH):
+    """A `KeptCH` that keeps each read it answers."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sent: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        self.sent.append(sql)
+        return await super().query_all(sql, params, **kw)
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self.sent.append(sql)
+        return await super().query_one(sql, params)
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_a_list_at_another_time_sends_no_statement_for_another_writers_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """A page of one entry lists the reader's own key, with the statements of a namespace
+    that holds no other row: the reduction that names the keys judges each version, so
+    another writer's key that sorts first is never named, judged and dropped by a further
+    run. Fails when the reduction reads the shadow by its names alone."""
+    rows = [_row(MINE, actor=WRITER, agent="a", version=10)]
+    pages = []
+    for name, held in (("without", rows), ("with", [_theirs_older(), *rows])):
+        reader, block = own_reader(own)
+        _install(monkeypatch, reader)
+        kept = _Counted(
+            tmp_path / name,
+            ddl("memory"),
+            ddl("memory_versions"),
+            ddl("namespaces"),
+            ddl("org_retention"),
+        )
+        await _insert(kept, *held)
+        await _versions(kept, *held)
+        monkeypatch.setattr(past_time, "_default_client", lambda kept=kept: kept)
+        kept.sent.clear()
+        with block:
+            page = await reads_at.read_scope(
+                past_time.ScopeQuery(ORG, TARGET, "*", "*", "*"),
+                Instants(clock="record", record_ns=time.time_ns()),
+                after=None,
+                limit=1,
+                stated_dates_only=False,
+                rule=reads_at.ReadRule(("active",), ("active",), expiry_applies=False),
+                lists=lambda answer: answer.found,
+            )
+        pages.append((list(page.answers), len(kept.sent)))
+    assert pages[0][0] == [("a", "-", "-", "k")]
+    assert pages[1] == pages[0]
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+@pytest.mark.parametrize("kind", ["fact", "requirement"])
+async def test_the_state_leg_runs_for_the_readers_own_row_and_not_another_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, kind: str
+) -> None:
+    """The upstream reads run a state leg for a requirement row of the reader's own, and
+    not for another writer's of the same set. Fails when the check reads the shadow by its
+    names alone, which counts the other writer's row, or leaves the shadow out."""
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+    mine = _row(MINE, actor=WRITER, agent="a", version=10) | {"memory_type": f"'{kind}'"}
+    theirs = _theirs_older() | {"memory_type": "'requirement'"}
+
+    async def holds(kept: KeptCH) -> bool:
+        return await upstream_reads.holds_state_rows(ORG, TARGET, scope=WHOLE_NAMESPACE, ch=kept)
+
+    with block:
+        without, with_theirs = await _with_and_without_theirs(tmp_path, [mine], theirs, holds)
+    assert without is (kind == "requirement")
+    assert with_theirs is without
