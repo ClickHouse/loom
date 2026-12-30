@@ -28,6 +28,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import request_work
+from server.core.event_source import ARGS_WITHHELD
 from server.identity.domain import read_scope
 from server.operations.base import Role
 from server.settings import settings
@@ -407,14 +408,21 @@ def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
 
 
 def _held(hold: Callable[[], None]) -> Callable[[Any], Any]:
-    """A handler that runs `_two_stores`' statements, then holds the store parts back."""
+    """A handler that runs `_two_stores`' statements and waits for a pooled connection,
+    then holds the store parts back."""
 
     async def handler(inp: Any) -> _Out:
         out = await _two_stores(inp)
+        request_work.note_pg_wait(_PG_MS)
         hold()
         return out
 
     return handler
+
+
+def _figures(row: Any) -> dict[str, str]:
+    """The store figures of a ledger row's `args`."""
+    return {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
 
 
 @pytest.mark.parametrize(
@@ -426,11 +434,12 @@ def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
     monkeypatch: pytest.MonkeyPatch, hold: Callable[[], None]
 ) -> None:
     """A request that asked for rows its caller may not be admitted to, or answered an id
-    as missing, writes its row with none of the figures its header leaves out, over either
-    transport: a namespace's admin reads the row (`erasure.export`) and may not be admitted
-    to the rows those bytes count. A request that holds nothing back keeps every figure,
-    beside a held one in the same MCP batch too. A row built from the bag whatever it held
-    back fails the first."""
+    as missing, writes its row with none of the figures its header leaves out, nor its
+    wait for a pooled connection, which adds the time of every checkout, over either
+    transport: a namespace's admin reads the row (`erasure.export`) and may not be
+    admitted to the rows those bytes count. A request that holds nothing back keeps every
+    figure, beside a held one in the same MCP batch too. A row built from the bag whatever
+    it held back fails the first."""
     rows: list[Any] = []
     held = probe("test.timing_held", _Plain, _Out, _held(hold), writes=False)
     plain = probe("test.timing_plain", _Plain, _Out, _two_stores, writes=False)
@@ -439,7 +448,7 @@ def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
     def figures(name: str) -> dict[str, str]:
         (row,) = [r for r in rows if r.operation == name]
         rows.remove(row)
-        return {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
+        return _figures(row)
 
     answer = wired.post(held, IDENT)
     assert answer.status_code == 200, answer.text
@@ -455,3 +464,27 @@ def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
     assert batch.status_code == 200, batch.text
     assert figures(held.name) == {}
     assert figures(plain.name) == _STORE_FIGURES
+
+
+def test_the_payload_free_row_of_a_held_request_has_no_store_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held request that also acted on a labelled row writes the payload-free row, which
+    keeps the numeric work of a request (`private_work_columns`): its arguments are
+    withheld, and it keeps none of the store figures either. A payload-free row that keeps
+    the bag's figures whatever it held back fails this."""
+    rows: list[Any] = []
+    hold = _held(request_work.withhold_store_parts)
+
+    async def labelled(inp: Any) -> _Out:
+        request_work.note_labelled_row()
+        return await hold(inp)
+
+    held = probe("test.timing_held_labelled", _Plain, _Out, labelled, writes=False)
+    wired = wire(monkeypatch, [held], rows)
+    answer = wired.post(held, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
+    (row,) = [r for r in rows if r.operation == held.name]
+    assert row.args[ARGS_WITHHELD] == "true"
+    assert _figures(row) == {}

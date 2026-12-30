@@ -256,24 +256,39 @@ def test_request_work_columns_flatten_the_bag() -> None:
     }
 
 
-def test_a_bag_that_holds_its_store_parts_back_keeps_only_its_waits_and_refusals() -> None:
+def test_a_bag_that_holds_its_store_parts_back_keeps_only_its_refusals_and_share() -> None:
     """A request that holds its store parts back leaves its statements' figures off the
     row, as its `Server-Timing` does: their bytes count rows its caller may not be
-    admitted to. Its waits for a slot or a connection and its refusals stay."""
+    admitted to. Its Postgres wait goes too, since every checkout adds to it, so it grows
+    with the statements. Its refusals and the share's longest wait and peak stay."""
     bag = rw.begin()
     rw.note_ch_summary(_CLOUD_SUMMARY)
     rw.note_ch_refused()
     rw.note_share_wait(4.0)
+    rw.note_share_held(1)
+    rw.note_share_held(-1)
     rw.note_pg_wait(0.3)
     rw.note_pg_statement(2.0)
     rw.withhold_store_parts()
     assert request_work_columns(bag) == {
         "out_ch_refused": "1",
         "out_ch_share_wait_ms": "4.0",
-        "out_pg_wait_ms": "0.3",
+        "out_ch_share_peak": "1",
     }
-    bag.pg_wait_ms = 0.0
-    assert "out_pg_wait_ms" not in request_work_columns(bag)
+
+
+def test_a_held_bag_whose_only_figure_is_a_postgres_wait_yields_nothing() -> None:
+    """A wait for a pooled connection is on the row of a request that holds nothing back,
+    with no statement, and on no row of one that holds its store parts back."""
+    bag = rw.begin()
+    rw.note_pg_wait(2.0)
+    assert request_work_columns(bag) == {
+        "out_pg_statements": "0",
+        "out_pg_elapsed_ms": "0.0",
+        "out_pg_wait_ms": "2.0",
+    }
+    rw.withhold_store_parts()
+    assert request_work_columns(bag) == {}
 
 
 def test_refusals_and_the_pool_share_reach_the_row_and_a_marked_row_keeps_counts() -> None:

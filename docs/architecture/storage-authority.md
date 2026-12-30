@@ -1290,8 +1290,11 @@ its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements
 pooled connections and their time, each from send to answer as the driver measures it. The
 ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
 when the pool runs out, and opening a connection when the pool replaces one that idled out
-or expired; a wait that got none counts too. A cursor's statements and those on a connection
-outside the pool are not counted. The figures cover the request up to its answer, while
+or expired; a wait that got none counts too. The row of a held request, whose
+`Server-Timing` leaves out the store parts, has none of the three
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
+statements in `system.query_log` by request id. A cursor's statements and those on a
+connection outside the pool are not counted. The figures cover the request up to its answer, while
 `app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
 after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
 handler, and statements on connections held at the same time each add their own time. A

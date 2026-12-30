@@ -1792,8 +1792,8 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   such as `memory.get_by_id` also omits them when it clears the row's namespace on a miss
   (`request_work.drop_row_namespace`). The request's ledger row leaves out the same
   figures (`event_args.request_work_columns`): no statement count, rows, bytes or time of
-  its ClickHouse or Postgres statements, since an admin of the namespace reads the row
-  through `erasure.export`. So a refused or orphaned decision leaves the answer
+  its ClickHouse or Postgres statements and no wait for a pooled connection, since an admin
+  of the namespace reads the row through `erasure.export`. So a refused or orphaned decision leaves the answer
   exactly as a key nobody holds leaves it. A request cut to an
   audience, a request of no per-item scope and a failed read admit none, and a list or
   timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
