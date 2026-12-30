@@ -86,11 +86,17 @@ def entity_keyed(label: bytes, value: str) -> str:
     return hmac.digest(_label_keys[label], value.encode(), "sha256").hex()
 
 
-def person_key(email_hash: str) -> str:
+def person_key(email_hash: str, *, entity_key: bytes | None = None) -> str:
     """The person key of a contact, from its person hash (64 hex); ValueError for any
-    other argument, so a raw email is never keyed."""
+    other argument, so a raw email is never keyed. An offline transfer can name
+    either store's key without replacing the one loaded for the serving process."""
     if not _HEX64.fullmatch(email_hash):
         raise ValueError("a person key is drawn from a person hash")
+    if entity_key is not None:
+        if len(entity_key) != ENTITY_KEY_BYTES:
+            raise ValueError(f"an entity hash key is {ENTITY_KEY_BYTES} bytes")
+        key = hmac.digest(entity_key, PERSON_LABEL, "sha256")
+        return hmac.digest(key, email_hash.encode(), "sha256").hex()
     return entity_keyed(PERSON_LABEL, email_hash)
 
 
