@@ -1368,7 +1368,7 @@ export function CuratorPanel() {
   const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [view, setView] = useState<CuratorView>("overview");
-  const focusSection = useRef<{ title: string; key?: string } | null>(null);
+  const focusSection = useRef<{ title: string; key?: string } | HTMLElement | null>(null);
   const show = (next: CuratorView) => {
     if (view === next) return;
     setAsked(null);
@@ -1380,6 +1380,12 @@ export function CuratorPanel() {
     const focus = focusSection.current;
     if (!focus) return;
     focusSection.current = null;
+    if (focus instanceof HTMLElement) {
+      // A refresh can remove the shortcut the reader moved to while waiting.
+      if (!focus.isConnected && document.activeElement === document.body)
+        document.getElementById("curator-report")?.focus();
+      return;
+    }
     const target = document.getElementById(sectionId(focus.title));
     const key = focus.key;
     const action =
@@ -1497,6 +1503,8 @@ export function CuratorPanel() {
                     title: section,
                     key: active.dataset.finding,
                   };
+              } else if (active instanceof HTMLElement && active.closest("#curator-report")) {
+                focusSection.current = active;
               }
               setStatus(fresh);
               setAsked(null);

@@ -973,6 +973,28 @@ describe("CuratorPanel", () => {
     expect(count === 10 ? card(title) : more()).toHaveFocus();
   });
 
+  it.each(["removed", "retained", "other"])("tracks the active finding shortcut during refresh (%s)", async (kind) => {
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));
+    await show(FULL, "overview");
+    const selected = screen.getByRole("button", { name: /^Needs a second look/ });
+    await userEvent.click(selected);
+    await userEvent.click(within(card("Needs a second look")).getByRole("button", { name: "refund-window" }));
+    const refresh = await screen.findByRole("button", { name: "Refresh findings" });
+    let finish!: (answer: CuratorStatus) => void;
+    vi.mocked(curatorStatus).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await userEvent.click(refresh);
+    const shortcut = kind === "other" ? screen.getByRole("button", { name: /^Out of date/ }) : selected;
+    shortcut.focus();
+    expect(shortcut).toHaveFocus();
+    const empty = { items: [], unavailable: "" };
+    await act(async () => finish(kind === "retained" ? { ...FULL } : { ...FULL, flagged: empty, stale: empty }));
+    expect(kind === "retained" ? shortcut : screen.getByRole("region", { name: "Curator" })).toHaveFocus();
+  });
+
   it.each(["success", "failure", "moved focus"])("refreshes the selected finding in place (%s)", async (outcome) => {
     const title = "Needs a second look";
     vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));
