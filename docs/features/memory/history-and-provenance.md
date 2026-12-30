@@ -1352,11 +1352,18 @@ version it was written over, and the rollback's audit row names who rolled back
   reads is a key created after `as_of` to the caller: it takes its place in `max_keys`,
   sets `truncated` and sorts with those keys, `sample` lists the keys in key order, and
   the call deletes its live row as it deletes a key created since, with a delete that
-  carries that row's label. The version at `as_of` is not written back over it: the live
-  row would then be one the caller does not read, so `memory.history` would list it
-  nothing of the key, where it lists the delete of a key created since, and under the
-  Postgres authority its audit rows would tell the two apart too. A reader of that version
-  brings it back with a rollback of its own to the same `as_of`.
+  carries that row's label. The version at `as_of` is not written back over it, then or
+  after the call: the live row would then be one the caller does not read, so
+  `memory.history` would list it nothing of the key, where it lists the delete of a key
+  created since, and under the Postgres authority its audit rows would tell the two apart
+  too. So the key stays deleted to the readers of that version until an administrator who
+  reads it sends a rollback to the same `as_of` that names the key in `memory_keys`, which
+  writes that version back and sets no other key back again. A reader of that version
+  without the administrator role cannot run the rollback, and no other op writes that
+  version back.
+- In the shadow, the call deletes a key created after `as_of`, or one that goes out of
+  the caller's reads, only over the live row it read: a live row written since, whatever
+  its label, is left and counts under `skipped_already_gone`.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.

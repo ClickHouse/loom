@@ -12,12 +12,13 @@ the row's label decides who reads it, not the caller's role on the namespace.
 The plan and its checks are made of the shadow's keys the caller sees change, by their head
 and their version as of the instant (`change_rows`, `earliest_version`), and its bound of
 those whose rows it reads whole (`bounded`); the reads that judge the others run as private
-work (`_unseen`). The call writes every key whose head the caller reads, under labels it
-reads: a key whose version then it does not read is tombstoned under its head's label, as a
-key created since is. The keys whose head the caller does not read are written after the
-answer, apart and as private work too, page by page to the last, and nothing the call
-answers, counts or audits for its caller depends on what is checked or found there
-(`roll_back_apart`)."""
+work (`_unseen`). The call writes every key whose head the caller reads: a key whose
+version then it does not read is tombstoned under its head's label, as a key created since
+is, and a key to remove whose head was written since the plan is left as one gone already,
+whatever label that head carries (`_remove`). The keys whose head the caller does not read
+are written after the answer, apart and as private work too, page by page to the last, and
+nothing the call answers, counts or audits for its caller depends on what is checked or
+found there (`roll_back_apart`)."""
 
 from __future__ import annotations
 
@@ -295,14 +296,13 @@ async def note_seen(
     so each is noted), else from the versions `plan.seen` names, read by identity and
     noted when admitted. The reads run as private work (`_unseen`), on an applied call
     alone, whose store parts are withheld."""
-    back = plan.seen
-    if not back and not plan.seen_reinstate:
+    if not plan.seen and not plan.seen_reinstate:
         return
     if not memory_keys:
         request_work.note_labelled_row()
         return
-    past = plan.seen_reinstate > len(back)
-    wanted = {(a.agent, a.user_id, a.session_id, a.memory_key, a.version_to) for a in back}
+    past = plan.seen_reinstate > len(plan.seen)
+    wanted = {(a.agent, a.user_id, a.session_id, a.memory_key, a.version_to) for a in plan.seen}
     rows: list[store.MemoryRow] = []
     labels: list[dict[str, Any]] = []
     with _history_reads(), _unseen():
@@ -317,9 +317,9 @@ async def note_seen(
                 now_s=int(now.timestamp()),
                 ch=ch,
             )
-        elif back:
+        elif plan.seen:
             versions = await store.fetch_version_rows(
-                org, shadow, [(a.memory_key, a.version_to) for a in back], ch=ch
+                org, shadow, [(a.memory_key, a.version_to) for a in plan.seen], ch=ch
             )
             rows += [
                 h
@@ -485,8 +485,9 @@ async def apply_rollback(
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
     batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again but is reinstated, unless the deletion refuses the text, and one protected
-    since stays (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
+    removed again but is reinstated, unless the deletion refuses the text, one of the shadow
+    whose head was written since is not removed (`_remove`), and one protected since stays
+    (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
     answered for a check of this plan beside the others of one rollback, so a refusal comes
     before any of them writes.
 
@@ -560,7 +561,7 @@ async def apply_rollback(
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
         # Without the keys erased since the plan: a rollback never brings one back.
-        unmoved = _planned(org, namespace, part, apart=apart)
+        unmoved = _planned(org, namespace, part, exact=apart)
         found = [
             (h, head)
             for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
@@ -634,12 +635,12 @@ async def apply_rollback(
 
 
 def _planned(
-    org: str, namespace: str, part: list[svc.RollbackAction], *, apart: bool
+    org: str, namespace: str, part: list[svc.RollbackAction], *, exact: bool
 ) -> Callable[[store.MemoryRow], bool]:
-    """Whether a head read for `part` is the one the plan read, for the keys written
-    `apart`; every head for the others."""
+    """Whether a head read for `part` is the one the plan read, with `exact`; every head
+    without."""
     read = {identity(org, namespace, a): a.version_from for a in part}
-    return lambda head: not apart or read.get(store.identity_key(head)) == head.version
+    return lambda head: not exact or read.get(store.identity_key(head)) == head.version
 
 
 def _landed(
@@ -666,12 +667,14 @@ async def _remove(
     ch: Any,
 ) -> None:
     """Each key of `part`, born after `as_of`, is tombstoned (`apply_rollback`), with its
-    `stub` embedding row when it is embedded."""
+    `stub` embedding row when it is embedded. Of the shadow, a head other than the one the
+    plan read is left, as one gone already: it may carry a label the caller does not read,
+    which the tombstone would carry too."""
     from server.memory.domain.memory_types import is_embedded
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     # Their live heads now, read current as the reinstated ones are; one gone is left.
-    unmoved = _planned(org, namespace, part, apart=apart)
+    unmoved = _planned(org, namespace, part, exact=apart or naming.is_shadow(namespace))
     heads = {
         k: head
         for k, head in (
@@ -874,7 +877,7 @@ def _reinstate_event(historical: store.MemoryRow, head: store.MemoryRow) -> Even
     return "memory.restored" if head.tombstoned_at else "memory.revised"
 
 
-# The name of the task that rolls back the keys of the shadow with a row the caller does not
+# The name of the task that rolls back the keys of the shadow whose head the caller does not
 # read (`roll_back_apart`).
 APART_TASK = "namespace.rollback.apart"
 # The heads of the shadow a page of such a pass spans, and the most change rows it takes,

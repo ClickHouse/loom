@@ -2435,18 +2435,27 @@ bound as they are, the sample lists every name's keys in key order, and the call
 tombstones its head under the head's label as it tombstones a key created since
 (`rollback.plan_rollback`), so its row, the `memory.revision` row that row commits under
 the Postgres authority, its webhook and what `memory.history` lists the caller are those
-of a key created since. The version then is not written back over that head. The key's
-head would then be one the caller does not read, and a hidden head drops its key from the
-caller's history, its reads at a past time and the change feed ([reading labelled
-rows](#reading-labelled-rows)), where a key created since lists its delete; that
-version's `memory.revision` row, labelled as the version is, would be one the caller is
-not served where it is served the delete of a key created since. One head serves each
-reader the same row, so no label on the rows written could give the head's readers the
-delete and the version's readers the version. A reader of the version then returns the
-key to it with a rollback of its own to the same instant: the deleted head and the version
-it reads are a key it sees come back. A reader of both rows is listed every version, the
-delete included. A key no plan writes, protected or settled, takes no place in the bound the
-namespace and its shadow share either. The oldest version that bounds `as_of` is the oldest
+of a key created since. A head written since the call read it, whatever its label, is left
+and counted under `skipped_already_gone`, for this key and a key created since alike
+(`namespace_rollback._remove`), so the call tombstones no head the caller does not read.
+The version then is not written back over that head. The key's head would then be one the
+caller does not read, and a hidden head drops its key from the caller's history, its reads
+at a past time and the change feed ([reading labelled rows](#reading-labelled-rows)),
+where a key created since lists its delete; that version's `memory.revision` row, labelled
+as the version is, would be one the caller is not served where it is served the delete of
+a key created since. One head serves each reader the same row, so no label on the rows
+written could give the head's readers the delete and the version's readers the version.
+Nor can the pass write the version then back after the call's tombstone: the head would
+again be one the caller does not read. So the key stays deleted to the readers of the
+version then until an administrator who reads it returns the key: a rollback to the same
+instant that names the key in `memory_keys`, so no other key is set back again, writes
+that version back, by the call when that administrator reads the deleted head too, else by
+its pass, as a key that comes into its reads. A reader of that version without the
+administrator role cannot run the rollback, and no other op writes that version back. That
+is the trade-off taken: what the caller is served stays independent of rows it does not
+read. A reader of both rows is listed every version, the delete included. A key no plan
+writes, protected or settled, takes no place in the bound the namespace and its shadow
+share either. The oldest version that bounds `as_of` is the oldest
 of the namespace's own versions, read by its name alone, and of the shadow's versions the
 scope admits, each judged by its own label (`store.earliest_readable_version`). The reads
 that judge the shadow's rows pass over rows the caller does not read, so they run as private
