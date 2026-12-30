@@ -20,7 +20,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -161,6 +161,15 @@ LIKELY_USED = "memories_likely_used"
 RECALLED = "recalled_keys"
 # The fields of a report that are plain lists of memory keys.
 _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used", "recalled_keys")
+# The lists of a run row that name the keys its client reported, and with them the one that
+# names the keys its close counted as written. A read serves each key only while the caller
+# reads a row at it now (`_keep_served`): the caller who stored them may read rows the reader
+# does not.
+_REPORTED_LISTS: Final = ("memories_used", "misled", "likely_used")
+_STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
+# The fields of a run.list row that `_keep_served` changes: those lists and the versions
+# beside `memories_used`.
+_JUDGED_FIELDS: Final = frozenset({*_STORED_LISTS, "used_versions"})
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
 # not a setting: only a store that is down takes longer
@@ -479,6 +488,25 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
     )
 
 
+def _stored_keys(runs: Iterable[RunRow], lists: Sequence[str]) -> set[str]:
+    """Every key, stripped, that the lists `lists` of `runs` name."""
+    return {k.strip() for run in runs for name in lists for k in getattr(run, name) if k.strip()}
+
+
+def _keep_served(run: RunRow, served: AbstractSet[str], lists: Sequence[str]) -> None:
+    """Leave in the lists `lists` of `run`, `memories_used` among them, only the keys of
+    `served`, in place, so a key the caller reads no row of answers as one the list never
+    held. `used_versions` keeps the version beside each `memories_used` key kept, and none
+    when none of those names one, as a report of the kept keys alone stores them
+    (`_kept_versions`)."""
+    if run.used_versions:
+        pairs = zip(run.memories_used, run.used_versions, strict=True)
+        kept = [version for key, version in pairs if key.strip() in served]
+        run.used_versions = kept if any(version != "0" for version in kept) else []
+    for name in lists:
+        setattr(run, name, [k for k in getattr(run, name) if k.strip() in served])
+
+
 def _report(r: RunLedgerRow) -> list[Reported]:
     """The report the run row `r` stores: its keys, each with the version named for it."""
     return reported_entries(r.get("memories_used") or [], r.get("used_versions") or [])
@@ -511,14 +539,14 @@ async def _recalled(
 ) -> tuple[list[str] | None, set[str]]:
     """The keys memory.search returned under `run` that the caller is served
     (`_served_recalled`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
-    of telemetry is not zero recalls); and those of `also`, the recalled keys the run's row
-    stores (run.get's), served, judged with the first page of the trace's keys, or alone
-    when the log is off, empty or not, as an empty list and one of hidden keys must cost
-    the same. With no `also` (run.complete's) and the log off, nothing is judged. The log
-    is read a page at a time in key order, each page judged before the cut
-    (`key_holders.run_keys_served`), so a key left out takes no place in it, and from
-    `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with the run's id
-    earlier than that, before its `run.begin`, is not counted."""
+    of telemetry is not zero recalls); and those of `also`, the keys the run's row stores
+    (run.get's: its recalled keys and its report's), served, judged with the first page of
+    the trace's keys, or alone when the log is off, empty or not, as an empty list and one
+    of hidden keys must cost the same. With no `also` (run.complete's) and the log off,
+    nothing is judged. The log is read a page at a time in key order, each page judged
+    before the cut (`key_holders.run_keys_served`), so a key left out takes no place in
+    it, and from `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with the
+    run's id earlier than that, before its `run.begin`, is not counted."""
     if not settings.search_trace_log_enabled:
         return None, set() if also is None else await _served_recalled(org, ns, also)
     started = run.get("started_at")
@@ -2381,8 +2409,10 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     # The traced keys and the stored ones are judged together, the stored ones kept in
-    # the metadata only while the caller is served them.
+    # the metadata only while the caller is served them, and so are the keys of the
+    # report the row stores.
     stored = _key_list(run.metadata, RECALLED)
+    also = {k.strip() for k in stored if k.strip()} | _stored_keys([run], _REPORTED_LISTS)
     written, observations, (recalled, served), story, signals = await asyncio.gather(
         runs_store.written_keys(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
@@ -2390,9 +2420,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         runs_store.observation_count(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
-        _recalled(
-            ch, input.org, input.namespace, existing, also={k.strip() for k in stored if k.strip()}
-        ),
+        _recalled(ch, input.org, input.namespace, existing, also=also),
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
@@ -2403,6 +2431,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         run.metadata[RECALLED] = kept
     else:
         run.metadata.pop(RECALLED, None)
+    _keep_served(run, served, _REPORTED_LISTS)
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
@@ -2696,6 +2725,15 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     # the namespace's rows at every key a page stores. run.get serves a run's, judged.
     for run in runs:
         run.metadata.pop(RECALLED, None)
+    # The keys the rows' reports store and those their closes counted as written take the
+    # judgment of a run's recalled keys, one for the page. It runs whenever the fields
+    # serve a list that names them, so neither its cost nor a refusal while ClickHouse
+    # lags tells a page whose keys are hidden from the caller from one that names none.
+    if shown is None or not shown.isdisjoint(_JUDGED_FIELDS):
+        keys = _stored_keys(runs, _STORED_LISTS)
+        served = await _served_recalled(input.org, input.namespace, keys)
+        for run in runs:
+            _keep_served(run, served, _STORED_LISTS)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

@@ -992,9 +992,13 @@ class RunRow(ProjectedRow):
     grade_reason: Annotated[str, CONTENT] = ""
     grade_ref: str = ""
     graded_at: str = ""
+    # The memory_keys the run's client reported it used. Like `misled`, `likely_used` and
+    # a run.list row's `memories_written`, each key only while your labels read a row at it
+    # now.
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
-    # order, as decimal text ("0" = none named); empty when the report named no version.
+    # order, as decimal text ("0" = none named); empty when the report named no version
+    # for any of those keys.
     used_versions: list[str] = Field(default_factory=list)
     # The memory_keys the run's client said misled it, and those it judged likely used.
     # Metadata past its limit loses the last of them; the usage events keep every one.

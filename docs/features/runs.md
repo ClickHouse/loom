@@ -1182,8 +1182,8 @@ can say what was used. These lists travel on `run.complete`:
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
 people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-serves no such key that a stored row holds unless the namespace holds a row at it that you
-read. The plugins send no key served with `access: "per_item"` in
+and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
+it that you read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
@@ -1195,6 +1195,14 @@ whose stored `recalled_keys` are all hidden from you answers with no `recalled_k
 `metadata`, as one that stored none does.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
 namespace's rows at every key a page of runs stores.
+The keys of the report a run's row stores, in `memories_used`, `misled` and `likely_used`,
+and on `run.list` the `memories_written` its close counted, are judged the same way: a key
+whose rows your labels read none of now is left out as if the list never held it, with its
+version in `used_versions`. `run.get` judges them in the read that judges its recalled keys.
+`run.list` judges every key of a page in one read, made only when `fields` asks for one of
+those lists or for `used_versions`. Under the Postgres memory authority that read waits for
+ClickHouse as `run.get` does, and `run.list` answers 503 when ClickHouse lags past the wait,
+whatever keys the page stores.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote
 before it credits the memories you name, so a count that fails fails the call with nothing
 credited, and the call can be sent again. A failed wait for Postgres is the exception: the

@@ -2448,13 +2448,19 @@ and cut before any key is judged, by its columns other than the keys, their scor
 their count, then by a hash of the keys and scores, which orders only rows equal in every
 other column.
 
-`run.get` judges the run's trace keys and the recalled keys its row stores in one read, and
-leaves the keys not served out of `recalled_keys`, its `recalled` count and the row's
-metadata; a row whose stored keys are all hidden answers with no `recalled_keys` in its
-metadata, as one that stored none does. `run.list` leaves `recalled_keys` out of each
-row's metadata and judges none: a `memory_key IN` list cannot use `loom.memory`'s primary
-key, so judging a page's stored keys would read up to every row the namespace holds, on
-each page. `run.complete` leaves them out of its `recalled` count, which it counts under a
+`run.get` judges the run's trace keys, the recalled keys its row stores and the keys of the
+report it stores (`memories_used`, `misled`, `likely_used`) in one read, and leaves the keys
+not served out of `recalled_keys`, its `recalled` count, the row's metadata and those
+lists, with the version beside each `memories_used` key left out; a row whose stored
+recalled keys are all hidden answers with no `recalled_keys` in its metadata, as one that
+stored none does. `run.list` leaves `recalled_keys` out of each row's metadata. It judges
+the report lists and the `memories_written` its rows store in one read a page, through the
+same rule, made whenever the request's `fields` serve one of those lists or
+`used_versions`, so neither its cost nor its refusal while ClickHouse lags tells a page of
+hidden keys from one of none; a projection without them reads nothing. A `memory_key IN`
+list cannot use `loom.memory`'s primary key, so that read takes up to every row the
+namespace and its shadow hold, once for each 64 KiB of the page's keys, as private work.
+`run.complete` leaves them out of its `recalled` count, which it counts under a
 narrowed request too, as it names no key. A client's close counts before it writes anything, so a count that fails writes
 nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
 session's end) counts none. A client's close whose wait for Postgres fails is not refused,
