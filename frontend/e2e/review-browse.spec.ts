@@ -91,67 +91,95 @@ for (const timing of ["immediate", "delayed"]) {
   });
 }
 
-test("the resolver history distinguishes pairs from individual memories", async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 850 });
-  await installApi(page);
-  const entry = (key: string, peers: string[]) => ({
-    memory_key: key,
-    memory_id: key,
-    conflict_with: peers,
-    memory_type: "semantic",
-    agent: "support",
-    created_at: "2026-01-01T00:00:00Z",
-    version: 7,
-    value: `Claim about ${key}`,
-    pinned: false,
+for (const [reason, title] of [
+  ["clear", "the resolver history distinguishes pairs from individual memories"],
+  ["low_confidence", "a comparison can explain an open pair without suggesting a bulk change"],
+] as const) {
+  test(title, async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 850 });
+    await installApi(page);
+    const entry = (key: string, peers: string[]) => ({
+      memory_key: key,
+      memory_id: key,
+      content_sha256: key,
+      conflict_with: peers,
+      memory_type: "semantic",
+      agent: "support",
+      created_at: "2026-01-01T00:00:00Z",
+      version: 7,
+      value: `Claim about ${key}`,
+      pinned: false,
+    });
+    const rows = [
+      entry("plan", ["draft", "guide"]),
+      entry("draft", ["plan"]),
+      entry("guide", ["plan"]),
+      entry("note", []),
+    ];
+    await page.route("**/v1/conflicts.list", (route) => {
+      const body = posted(route);
+      const json = body.count_only
+        ? { rows: [], total: 4, open_conflicts: 3 }
+        : body.keys_only
+          ? { rows: [], keys: rows.map((r) => r.memory_key) }
+          : { rows, next_before_version: null };
+      return route.fulfill({ json });
+    });
+    const reads: unknown[] = [];
+    await page.route("**/v1/audit.list", (route) => {
+      const body = posted(route);
+      if (body.event_type !== "memory.conflict_resolver") return route.fallback();
+      reads.push(body.cursor);
+      const event = {
+        ts: "2026-01-02T00:00:00Z",
+        event_type: body.event_type,
+        row_hash: "comparison",
+        subject: JSON.stringify({
+          memory_id: "plan",
+          content_sha256: "plan",
+          pairs:
+            reason === "clear"
+              ? [{ peer_id: "draft", action: "clear", verdict: "related" }]
+              : [
+                  {
+                    peer_id: "draft",
+                    memory_sha256: "plan",
+                    peer_sha256: "draft",
+                    action: "nothing",
+                    verdict: "update",
+                    same_entity: true,
+                    same_attribute: true,
+                    reason,
+                    confidence: 0.42,
+                  },
+                ],
+        }),
+      };
+      const json = body.cursor ? { rows: [event], next_cursor: null } : { rows: [], next_cursor: "older" };
+      return route.fulfill({ json });
+    });
+    await page.route("**/v1/conflicts.propose_revision", (route) =>
+      route.fulfill({ json: { found: true, suggestions: [], memories: rows } }),
+    );
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+    const show = page.getByRole("button", { name: "Show resolver suggestions" });
+    await show.click();
+    const note = page.getByRole("status").filter({ hasText: "No verified updates" });
+    await expect(note).toContainText("1 of 2 loaded pairs has a saved comparison.");
+    await expect(note).toContainText("1 memory is listed without a pair.");
+    if (reason === "clear") {
+      await expect(note).toContainText("There is no update to apply for 1 pair.");
+    } else {
+      await expect(note).toContainText("1 pair needs an individual decision.");
+      await expect(page.getByText(/confidence was too low/i)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Accept selected" })).toHaveCount(0);
+    }
+    expect(reads).toEqual([undefined, "older"]);
+    await expect(show).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Load older suggestions" })).toHaveCount(0);
+    expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   });
-  const rows = [
-    entry("plan", ["draft", "guide"]),
-    entry("draft", ["plan"]),
-    entry("guide", ["plan"]),
-    entry("note", []),
-  ];
-  await page.route("**/v1/conflicts.list", (route) => {
-    const body = posted(route);
-    const json = body.count_only
-      ? { rows: [], total: 4, open_conflicts: 3 }
-      : body.keys_only
-        ? { rows: [], keys: rows.map((r) => r.memory_key) }
-        : { rows, next_before_version: null };
-    return route.fulfill({ json });
-  });
-  const reads: unknown[] = [];
-  await page.route("**/v1/audit.list", (route) => {
-    const body = posted(route);
-    if (body.event_type !== "memory.conflict_resolver") return route.fallback();
-    reads.push(body.cursor);
-    const event = {
-      ts: "2026-01-02T00:00:00Z",
-      event_type: body.event_type,
-      row_hash: "comparison",
-      subject: JSON.stringify({
-        memory_id: "plan",
-        pairs: [{ peer_id: "draft", action: "clear", verdict: "related" }],
-      }),
-    };
-    const json = body.cursor ? { rows: [event], next_cursor: null } : { rows: [], next_cursor: "older" };
-    return route.fulfill({ json });
-  });
-  await page.route("**/v1/conflicts.propose_revision", (route) =>
-    route.fulfill({ json: { found: true, suggestions: [], memories: rows } }),
-  );
-  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
-  const show = page.getByRole("button", { name: "Show resolver suggestions" });
-  await show.click();
-  const note = page.getByRole("status").filter({ hasText: "No verified updates" });
-  await expect(note).toContainText("1 of 2 loaded pairs has a saved comparison.");
-  await expect(note).toContainText("1 memory is listed without a pair.");
-  await expect(note).toContainText("There is no update to apply for 1 pair.");
-  expect(reads).toEqual([undefined, "older"]);
-  await expect(show).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Load older suggestions" })).toHaveCount(0);
-  expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-});
+}
 
 for (const [groups, capped, notice, via] of [
   [0, false, "No memories need review for earlier decisions."],
