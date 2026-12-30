@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 _LINES = 96
 _BYTES = 4800
+_SHORT = 32
+_Links = dict[tuple[str, int], set[tuple[str, int]]]
 _CALL = re.compile(r"([\w$.:]+)\s*\(")
 _QUOTED = re.compile(r"""([`'"])([^\s`'"]+)\1""")
 
@@ -126,7 +128,7 @@ def _words(line: str) -> set[str]:
     return {word for word, _ in _tokens(line, {})}
 
 
-def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) -> None:
+def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) -> _Links:
     """Use a unique spelling to find lines to inspect. It cannot prove dispatch."""
     defs: dict[str, list[tuple[str, int]]] = defaultdict(list)
     calls: dict[str, list[tuple[str, int]]] = defaultdict(list)
@@ -149,11 +151,15 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
                 calls[_text(node)].append((path, node.start_point.row))
     # Only carry original query evidence by one hop.
     hints = set()
+    links: _Links = defaultdict(set)
     for name, sites in calls.items():
         if len(defs.get(name, ())) != 1 or len(sites) > 8:
             continue
         target, n = defs[name][0]
         for caller, i in sites:
+            if (caller, i) != (target, n):
+                links[caller, i].add((target, n))
+                links[target, n].add((caller, i))
             if caller == target:
                 continue
             if any(matches[target][n : n + 12]) or any(matches[caller][max(0, i - 6) : i + 7]):
@@ -162,6 +168,7 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
     for path, line, name in hints:
         if line < len(matches[path]):
             matches[path][line].add("call:" + name)
+    return links
 
 
 def _windows(
@@ -196,7 +203,7 @@ def _windows(
         # A match in the description should lead to the implementation.
         summary = {term for i in omit for term in matches[i]}
         for start in range(0, len(indexes), 9):
-            ns = indexes[start : start + 23] if len(indexes) > 32 else indexes
+            ns = indexes[start : start + 23] if len(indexes) > _SHORT else indexes
             last = ns[-1] == indexes[-1]
             required = group if group and not set(group).isdisjoint(ns) else ()
             if required:
@@ -482,24 +489,18 @@ def _isolated_windows(
     return [_Window(path, (i,), {}, i) for i in dict.fromkeys((anchor, cheapest))]
 
 
-def _plan(
+def _candidate_windows(
     roots: dict[str, Node | None],
     lines: dict[str, list[str]],
     matches: dict[str, list[set[str]]],
     question: str,
-) -> tuple[ReadingRange, ...]:
-    sizes = {
-        p: [len(s.encode()) + len(str(i + 1)) + 2 for i, s in enumerate(src)]
-        for p, src in lines.items()
-    }
-    chosen: dict[str, set[int]] = {p: set() for p in lines}
-    budget = _BYTES - sum(len(p.encode()) + 1 for p in lines)
-    space = budget
-    count = _LINES
+    sizes: dict[str, list[int]],
+    budget: int,
+) -> tuple[list[_Window], dict[str, float], bool]:
     # A short file may spend its entire share on a description before the body.
     windows: list[_Window] = []
     for p, src in lines.items():
-        whole = len(src) <= min(36, count // len(lines)) and sum(sizes[p]) + 4 <= space // len(
+        whole = len(src) <= min(36, _LINES // len(lines)) and sum(sizes[p]) + 4 <= budget // len(
             lines
         )
         windows.extend(_windows(p, roots[p], src, matches[p], whole=whole, question=question))
@@ -521,11 +522,36 @@ def _plan(
                 and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
             )
             windows.extend(_isolated_windows(p, windows, independent, sizes[p]))
+    return windows, values, bool(groups)
+
+
+def _select(
+    roots: dict[str, Node | None],
+    lines: dict[str, list[str]],
+    matches: dict[str, list[set[str]]],
+    question: str,
+    sizes: dict[str, list[int]],
+    links: _Links | None = None,
+) -> dict[str, set[int]]:
+    chosen: dict[str, set[int]] = {p: set() for p in lines}
+    budget = _BYTES - sum(len(p.encode()) + 1 for p in lines)
+    space = budget
+    count = _LINES
+    windows, values, grouped = _candidate_windows(roots, lines, matches, question, sizes, budget)
     seen: dict[str, set[str]] = defaultdict(set)
     floors = _reservations(windows, sizes, budget)
     order = list(lines)
     if floors:
         order.sort(key=lambda p: (floors.get(p, _Reservation(0, 0)), p))
+    adjacent: set[tuple[str, int]] = set()
+
+    def linked(window: _Window) -> bool:
+        return bool(adjacent) and any((window.path, i) in adjacent for i in window.lines)
+
+    def priority(window: _Window) -> float:
+        score = _score(window, values, seen)
+        return 2 * score if linked(window) else score
+
     # Reserve a turn for each file before spending the balance on new terms.
     for turn, path in enumerate([*order, None, None, None, None]):
         if path is None and (not count or space < 7):
@@ -538,7 +564,7 @@ def _plan(
             cost, height, reserved = floors.pop(path, _Reservation(0, 0))
             share = min(max(share, cost), space - sum(c.size for c in floors.values()))
             quota = min(max(quota, height), count - sum(c.height for c in floors.values()))
-        options = [
+        options = (
             w
             for w in windows
             if w.path == path
@@ -546,10 +572,11 @@ def _plan(
             and (
                 any(w.path not in seen[t] for t in w.weights)
                 or any(n not in chosen[w.path] for n in w.required)
+                or linked(w)
             )
-        ]
-        for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
-            intact = bool(groups) and len(lines) > 1 and not w.required
+        )
+        for w in sorted(options, key=priority, reverse=True):
+            intact = grouped and len(lines) > 1 and not w.required
             # The strongest ordinary match can be far from the substitutions.
             if reserved and not w.required:
                 w = w._replace(lines=w.lines + reserved, required=reserved)
@@ -557,6 +584,8 @@ def _plan(
             if extra:
                 chosen[w.path].update(extra)
                 for i in extra:
+                    if links:
+                        adjacent.update(links.get((w.path, i), ()))
                     for term in matches[w.path][i]:
                         seen[term].add(w.path)
                 space -= _size(w.path, extra, sizes[w.path])
@@ -564,7 +593,7 @@ def _plan(
                 break
         else:
             if path is not None:
-                return ()
+                return {}
             break
     # Keep every selected line. Charge separators only between the final spans.
     if len(lines) == 1 and count:
@@ -576,6 +605,155 @@ def _plan(
                     combined.update(w.required)
             if len(combined) <= _LINES and _size(p, combined, sizes[p]) - 4 <= budget:
                 chosen[p] = combined
+    return chosen
+
+
+def _references(question: str) -> set[str]:
+    """Keep exact references even if splitting the words loses the distinction."""
+    names = {
+        s for s in _spellings(question) if "_" in s or "$" in s or any(c.isupper() for c in s[1:])
+    }
+    for name in _CALL.findall(question):
+        names.update(_spellings(name))
+    for _, name in _QUOTED.findall(question):
+        names.update(_spellings(name))
+    return names
+
+
+class _Bodies(NamedTuple):
+    anchors: set[int]
+    neighbors: list[tuple[int, set[int]]]
+    protected: set[int]
+
+
+def _bodies(
+    path: str,
+    root: Node | None,
+    lines: list[str],
+    matches: list[set[str]],
+    picked: set[int],
+    original: set[int],
+    names: set[str],
+) -> _Bodies:
+    """Prefer complete named routines, then the one covering the most distinct terms."""
+    result = _Bodies(set(), [], set())
+    best: set[int] = set()
+    strength = 0
+    for first, end, head, omit, routine in _sections(path, root, lines):
+        if head is None or routine is None:
+            # A use of a constant in a routine cannot stand in for its value.
+            result.protected.update(i for i in range(first, end) if i in original)
+            continue
+        if head not in picked and original.isdisjoint(range(head, end)):
+            continue
+        named = _routine_name(routine) in names
+        if named:
+            # The same name in a caller cannot replace a selected branch.
+            result.protected.update(i for i in original if head <= i < end)
+        if end - head - len(omit) > _LINES:
+            continue
+        body = {i for i in range(head, end) if i not in omit}
+        terms = {w for i in body if i != head for w in matches[i]}
+        # A predicate may explain a limit without repeating a single query term.
+        if body <= original:
+            result.protected.update(body)
+        if not terms or head not in picked or len(body) > _SHORT:
+            continue
+        rows = body | (set(range(first, head)) & picked)
+        result.neighbors.append((head, rows))
+        if body <= picked:
+            if named:
+                result.anchors.update(rows)
+            if len(terms) > strength:
+                strength, best = len(terms), rows
+    if not result.anchors:
+        result.anchors.update(best)
+    return result
+
+
+def _compact(
+    roots: dict[str, Node | None],
+    lines: dict[str, list[str]],
+    matches: dict[str, list[set[str]]],
+    question: str,
+    sizes: dict[str, list[int]],
+    links: _Links,
+    original: dict[str, set[int]],
+) -> dict[str, set[int]]:
+    """Try a shorter read anchored in query words. Use calls to connect the matches."""
+    plain = {
+        p: [{w for w in row if not w.startswith("call:")} for row in rows]
+        for p, rows in matches.items()
+    }
+    if not all(any(rows) for rows in plain.values()):
+        return original
+    picked = _select(roots, lines, plain, question, sizes, links)
+    if not picked:
+        return original
+    names = _spellings(question)
+    bodies = {
+        p: _bodies(p, roots[p], src, plain[p], picked[p], original[p], names)
+        for p, src in lines.items()
+    }
+    if any(not b.anchors for b in bodies.values()):
+        return original
+
+    # A called helper can explain the result. In a caller, keep just the
+    # selected window around the call. Do not follow another hop from either.
+    near = {v for p, b in bodies.items() for i in b.anchors for v in links.get((p, i), ())}
+    chosen = {p: b.anchors.copy() for p, b in bodies.items()}
+    for p, b in bodies.items():
+        for head, rows in b.neighbors:
+            if (p, head) in near:
+                chosen[p].update(rows)
+            elif any((p, i) in near for i in rows & picked[p]):
+                chosen[p].update(rows & picked[p])
+    if sum(map(len, chosen.values())) > _LINES:
+        return original
+    explicit = _references(question)
+    for p, rows in chosen.items():
+        if not bodies[p].protected <= rows or not any(
+            q != p and j in chosen[q] for i in rows for q, j in links.get((p, i), ())
+        ):
+            return original
+        if explicit:
+            lost = {w for i in original[p] - rows for w in _spellings(lines[p][i])} & explicit
+            if lost and not lost <= {w for i in rows for w in _spellings(lines[p][i])}:
+                return original
+
+    def cost(plan: dict[str, set[int]]) -> int:
+        return sum(_size(p, rows, sizes[p]) for p, rows in plan.items())
+
+    def covered(plan: dict[str, set[int]]) -> set[str]:
+        return {term for p, rows in plan.items() for i in rows for term in plain[p][i]}
+
+    if cost(chosen) >= cost(original) or not covered(original) <= covered(chosen):
+        return original
+    return chosen
+
+
+def _plan(
+    roots: dict[str, Node | None],
+    lines: dict[str, list[str]],
+    matches: dict[str, list[set[str]]],
+    question: str,
+) -> tuple[ReadingRange, ...]:
+    sizes = {
+        p: [len(s.encode()) + len(str(i + 1)) + 2 for i, s in enumerate(src)]
+        for p, src in lines.items()
+    }
+    links = _related(roots, matches) if len(roots) > 1 else {}
+    chosen = _select(roots, lines, matches, question, sizes)
+    if (
+        chosen
+        and links
+        # A token in another file cannot replace a verified group of substitutions.
+        and not _placeholders(question)
+        and all(roots.values())
+        and len({p.rpartition(".")[2] for p in lines}) == 1
+        and any(p != q for (p, _), edges in links.items() for q, _ in edges)
+    ):
+        chosen = _compact(roots, lines, matches, question, sizes, links, chosen)
     return tuple(r for p, numbers in chosen.items() for r in _ranges(p, numbers))
 
 
@@ -619,6 +797,4 @@ def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRa
         rows[path] = text.removesuffix("\n").split("\n")
         trees[path] = _root(path, text.encode())
     matches = {p: [_words(line) & terms for line in lines] for p, lines in rows.items()}
-    if len(trees) > 1:
-        _related(trees, matches)
     return _plan(trees, rows, matches, question)

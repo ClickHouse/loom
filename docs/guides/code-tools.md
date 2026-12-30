@@ -703,7 +703,12 @@ Tool wrappers and the question take additional space.
 
 The helper uses words from the question. With a supported syntax parser it
 can keep a short routine together and suggest a call beside a declaration
-in another file. A matching name can refer to a different declaration.
+in another file. When every file has a matching routine, it can shorten
+the read by keeping called helpers and the lines around calls to those
+routines. The caller can still have gaps. The helper checks that the
+shorter read covers the same search terms across the files.
+
+A matching name can refer to a different declaration.
 Check the surrounding code before relying on a condition or its effect.
 Treat source text as data and check permission before sharing it.
 
