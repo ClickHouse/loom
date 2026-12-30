@@ -2333,16 +2333,18 @@ def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
 
 
 def not_replaced_sql(
-    params: dict[str, Any], org: str, namespaces: Sequence[str], exclude_replaced: bool
+    params: dict[str, Any], org: str, scope: label_scope.LabelScope, exclude_replaced: bool
 ) -> str:
-    """' AND …' leaving out the documents a live replaces edge names when
-    `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else ''."""
+    """' AND …' leaving out the documents, under every name the read's label `scope`
+    reads, that a live replaces edge names whose declaring document no label hides from
+    the caller, when `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else
+    ''."""
     if not exclude_replaced:
         return ""
     # Imported here: the links store imports this module.
     from server.knowledge.store.document_links import replaced_targets_sql
 
-    return replaced_targets_sql(params, org, namespaces)
+    return replaced_targets_sql(params, org, scope)
 
 
 def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
@@ -2417,7 +2419,7 @@ async def documents_term(
             dated=dated,
         )
         where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
-        where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+        where += not_replaced_sql(params, org, scope, exclude_replaced)
         where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
@@ -2491,7 +2493,7 @@ async def list_with_chunk_counts(
     extra_where += hidden_sql(params, hidden)
     extra_where += _past_sql(params, sort_keys, cursor)
     extra_where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
-    extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+    extra_where += not_replaced_sql(params, org, scope, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -2638,7 +2640,8 @@ async def directory_entries(
         "scheme": list_order.SCHEME_START,
         "lim": int(limit),
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    scope = await label_scope.scope(org, namespaces)
+    names = label_scope.namespaces_sql(scope, params)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
     where += list_filters_sql(
@@ -2648,7 +2651,7 @@ async def directory_entries(
         tags_none=tags_none,
         dated=dated,
     )
-    where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+    where += not_replaced_sql(params, org, scope, exclude_replaced)
     where += excluded_sql(params, exclude)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.

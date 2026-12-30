@@ -1486,8 +1486,8 @@ decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
-namespaces' live parse records are scoped to (`document_parses.repos_of_namespaces`, at
-most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
+live parse records of the documents the caller's label scope admits are scoped to
+(`document_parses.repos_of_namespaces`, at most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
 every field, and one they cannot read only when a served row's open code marks or
 tracking sections name it, with its state and reason alone. A scope alone never puts an
 unreadable repository in `checked`, so it answers as an unknown one does
@@ -2450,9 +2450,11 @@ link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
 `page_links` also reads the ended replaces edges naming the document, and `serve` maps
 each edge id to its declaring document as the reader may know of it. `exclude_replaced`
 adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
-of the listed namespaces, decided on `document_links FINAL`, binding its own org and
-namespaces) to the list and folder statements and to a stale list's document term; a
-mirrored copy is never a target, so the mirror leg is unchanged.
+of every name the list reads documents under, decided on `document_links FINAL`, binding
+its own org and names) to the list and folder statements and to a stale list's document
+term; a mirrored copy is never a target, so the mirror leg is unchanged. An edge counts
+only when no label hides its declaring document from the caller
+([labels](labels.md#one-current-version-per-key)).
 
 ## Resting on decisions
 

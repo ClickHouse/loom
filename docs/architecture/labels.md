@@ -4067,7 +4067,18 @@ tombstoned one included.
   and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
   matches protection rules, `protected_prefix` and the items under stewardship of a stale
-  or `mine` list by the document's target. `knowledge.outline`, `knowledge.citations.check`
+  or `mine` list by the document's target. The repositories a stale list, an inspection's
+  anchor and repository totals and the document check read as a namespace's scope are
+  those of the live parse records of the documents the condition admits under either name
+  (`document_parses.repos_of_namespaces`), so a hidden document names no repository and
+  takes no place of the cut. `exclude_replaced` leaves out a document under either name
+  that a live replaces edge names by the name it is stored under, as a get's
+  `replaced_by` matches it, and counts only an edge whose declaring document no label
+  hides from the caller: one the condition admits, or a plain document of another
+  namespace that carries no removal entry, which a get names `readable: false` to a caller
+  without a grant there. A document of another namespace's shadow, or one there that
+  carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
+  (`document_links.replaced_targets_sql`). `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

@@ -1397,7 +1397,7 @@ records a namespace's link format once, before its first key link or row link
 (`graph_support.claim`): the current format when the namespace holds no key link or row
 link yet, legacy when it does. Every link this build writes carries its row's key, and
 no build that writes one without it serves beside this one
-([rolling upgrades](rolling-upgrades.md), rule 1105), so a namespace recorded at the
+([rolling upgrades](rolling-upgrades.md), rule 1106), so a namespace recorded at the
 current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
 and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
@@ -4731,8 +4731,11 @@ both tables (`server/memory/app/webhook_boot.py`).
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
   author rows as one edge, live while any of them is (`operator_edges.collapse`). A
-  re-point and a changed experiment outcome remove every author's row of the edge they
-  replace, as the writer asked for that edge to go.
+  re-point removes every author's row of the edge it replaces, as the writer asked for
+  that edge to go. A changed experiment outcome removes the caller's own row of the
+  outcome it replaces and leaves every other author's: an experiment record is its
+  writer's own, so another author's row of an outcome is that author's to remove. The
+  author is the token subject, so the writers under one subject share one row.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

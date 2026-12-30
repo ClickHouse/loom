@@ -153,8 +153,8 @@ author holds its own row of an edge, so a second author's link of the same two k
 first, and every read takes the rows as one edge, live while any author's row is. `tombstone: true` retracts the
 caller's row alone: its answer's `other_authors` counts the authors whose rows still hold the edge, and while that
 is above 0 the edge is still served. A re-point moves the dependency and removes every author's row of the old
-edge, and a changed `experiment.record` outcome removes every author's row of the outcome it replaces. A self link
-stored before the refusal can still be retracted with a tombstone.
+edge, and a changed `experiment.record` outcome removes the caller's own row of the outcome it replaces, leaving
+every other author's row. A self link stored before the refusal can still be retracted with a tombstone.
 
 ### Entities on a revision
 
