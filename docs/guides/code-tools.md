@@ -1274,6 +1274,25 @@ whether the format gets changed to ZIP?” For Python, the client checks
 that the factory tests the field and the flag together before writing
 the constant to the returned object.
 
+When a Python wrapper and a direct call behave differently, describe both
+results and the input that fails. For example, “A report respects a filter
+through the dashboard but returns the full dataset directly. Which default
+controls this behavior? Why do multiple filters fail?” In a Python-only
+source catalog of up to 1 MiB without a directory filter, the client can
+suggest the file that forwards a different boolean default and the file
+that rejects the collection size. It checks the return type and requires
+one method that accepts the arguments.
+
+The client follows simple assignments and conditional exits. For a direct
+call to a named class, it skips subclasses with a base other than the
+built-in `object`, even when the call has no arguments. It also skips
+constructors it cannot verify and calls that pass an input field or a
+local alias to the constructor. An earlier method check needs a visible
+path through independent fields or
+membership tests. The client skips checks that require a call it cannot
+trace. Inspect other control flow and runtime overrides of the returned
+class separately.
+
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
 values before scaling the input to grams?”

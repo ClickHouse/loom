@@ -4194,16 +4194,43 @@ tombstoned one included.
   carries none of its held rows through a placeholder its text keeps: each held row carries
   the label set and removals of the document version it describes, and the write reads only
   the rows the label scope it decides over the head with admits
-  ([held values](../features/knowledge.md#held-values)). Its revision still numbers the
-  write's, as the side tables of a document are keyed by revision, and a legal hold on its
-  source tags still refuses a write that changes them. A head stored there
-  since the write read the address is judged under the claim as that read judges a head
-  (`labels.over_other_side`), and one it refuses is never removed or written over in
+  ([held values](../features/knowledge.md#held-values)). Its revision still
+  numbers the write's, as the side tables of a document are keyed by revision. A write
+  that cannot remove that head stores nothing: a row stored above a hidden document that
+  stays would leave its open marks and live edges at the address, served to the new
+  document's readers. A legal hold that covers the hidden document, by its address or its
+  source tags, refuses the write 422 `row_key_held`. So does a hold on a source tag the
+  write drops from a head there the caller is not served, live or deleted, and a hidden
+  kept version at the address: one answer for every version at the address the caller does
+  not read and the write may not land on or remove, so the answer never says which, nor
+  names a hold. Every `knowledge.upsert` over the wire, and each `knowledge.bulk_add`
+  entry written alone, reads the target's holds before it claims the address, once per
+  request (`writes._target_holds`, beside the address's documents; a bulk call reads them
+  before any write), and again under the claim (`writes._holds_under_claim`): one
+  statement each, whatever the address holds. Before the claim the write checks a live
+  head there the caller is not served against them, before it is judged against a kept
+  version (`labels.refuse_over_other_side`) and before it embeds anything; before the
+  claim and again under it, a held source tag the write drops from such a head, live or
+  deleted; and the removal of a live one decides from the holds read under the claim. Each
+  check takes the held set and the head's own source tags, with no read of either name's
+  heads, so no statement for holds depends on a head the caller is not served or on the
+  tags the write carries. The head still changes the write's other statements: an
+  unguarded write over a hidden live head sends the removal's, and a refusal over a held
+  hidden deleted head comes from `prepare_text`, after the head, verdict and link reads,
+  where one over a held live head comes before them. Holds that cannot be read refuse
+  every such write 503 `HOLDS_UNREADABLE`, worded as the write's own hold check words it,
+  and so does a target with more active holds than the build takes (`MAX_ACTIVE_HOLDS`,
+  [legal holds](legal-holds.md#fail-closed)). A head that moved since the claim's read, or
+  one ClickHouse does not hold, answers 409 as the write's commit would (a `conflict` for
+  a write that sends `expected_revision`). A hidden document an erasure took meanwhile is
+  gone with its marks and edges, and the write lands above its tombstone. A head stored
+  there since the write read the address is judged under the claim as that read judges a
+  head (`labels.over_other_side`), and one it refuses is never removed or written over in
   passing: a person's kept version the caller is not served, a shared version under a kept
   write, and the caller's own kept version under a write that is not kept while the caller
-  is served a newer version under the other name. A write of the text the head holds, which
-  applies its links to that head, judges it so too. The write is refused 409, and its
-  retry's read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
+  is served a newer version under the other name. A write of the text the head holds,
+  which applies its links to that head, judges it so too. The write is refused 409, and
+  its retry's read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

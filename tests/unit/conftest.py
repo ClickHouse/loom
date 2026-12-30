@@ -1088,7 +1088,8 @@ def _no_retirement_records(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     """A delete, move, exclusion, retag, source retirement, a turn of namespace
-    retention on and an admin's document or source read read the active legal holds
+    retention on, a `knowledge.upsert` over the wire, a `knowledge.bulk_add` entry written
+    alone and an admin's document or source read read the active legal holds
     (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
     source read and a source removal also read what waits on them, and a sync turn's
     retirement reads what of its source already waits, and the repository document leg the
