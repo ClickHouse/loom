@@ -160,6 +160,9 @@ def count_write(outcome: str) -> None:
     successful POST, so a namespace that has stopped learning anything new
     is indistinguishable from one that is ingesting steadily.
 
+    `error` also counts a bulk entry never sent, since an earlier entry of its
+    key failed (`bulk_labels._write_keys`).
+
     Outcome is a bounded enum:
 
       served    created / updated / merged / duplicate / conflicted

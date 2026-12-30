@@ -1165,7 +1165,7 @@ module ClickHouse
       CODE = "PROVIDER_UNAVAILABLE"
     end
 
-    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; do not repeat it, but for each bulk entry in `refused_entries`: it is not stored, or, if `outcome_unknown`, may be: read its key first.
+    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; do not repeat the call: send again only the entries in `refused_entries`; for `outcome_unknown` or `not_tried`, read the key first.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
     end

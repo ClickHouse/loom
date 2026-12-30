@@ -432,9 +432,10 @@ async def test_a_keyed_call_that_committed_names_the_entries_a_5xx_left_out(
     ]
     assert out["written"][0]["version"] and not any(r["version"] for r in out["written"][1:])
     assert out["written"][1]["next"].startswith("BACKEND_UNAVAILABLE: ")
-    again = "To store the entry, send it again under another idempotency key"
-    assert out["written"][3]["next"] == f"INTERNAL_ERROR: internal error. {again}"
-    assert all(r["next"].endswith(again) and r["label_checked"] for r in out["written"][1:])
+    again = "send it again under another idempotency key"
+    codes = ["BACKEND_UNAVAILABLE", "BACKEND_UNAVAILABLE", "INTERNAL_ERROR"]
+    assert [r["next"] for r in out["written"][1:]] == [f"{code}: {again}" for code in codes]
+    assert all(r["label_checked"] for r in out["written"][1:])
     assert [b.value for b in calls.alone].count("2") == 0  # never written over a failed one
     assert await key.send(body) == out  # the answer is the key's
 
@@ -461,7 +462,7 @@ async def test_a_keyed_call_not_yet_published_names_the_entries_a_5xx_left_out(
 
 
 @pytest.mark.parametrize("lost", [False, True])
-async def test_an_entry_after_a_failed_one_of_its_key_counts_rejected(
+async def test_an_entry_after_a_failed_one_of_its_key_counts_error(
     calls: Calls, monkeypatch: pytest.MonkeyPatch, lost: bool
 ) -> None:
     """Fails when an entry never sent, since an earlier one of its key failed, ticks nothing
@@ -480,7 +481,26 @@ async def test_an_entry_after_a_failed_one_of_its_key_counts_rejected(
         )
     )
     assert [r["conflict_verdict"] for r in out["written"]] == ["", *["write_refused"] * 3]
-    assert counted == ["rejected"] * 2
+    assert counted == ["error"] * 2
+
+
+async def test_an_entry_whose_person_could_not_be_read_counts_error(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry that fails before its write, which counts its own outcome, ticks
+    nothing on `loom.memory.writes`."""
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
+
+    async def file_under_person(*_: Any) -> LabelSet:
+        raise BackendUnavailableError("people")
+
+    monkeypatch.setattr(labels, "file_under_person", file_under_person)
+    entries = [{"memory_key": "plain", "value": "0"}]
+    entries += [{"memory_key": "down", "value": "1", "labels": ["r1"]}]
+    out = await _KeyRow(calls, monkeypatch).call(_input(*entries))
+    assert out["written"][1]["conflict_verdict"] == "write_refused"
+    assert counted == ["error"] and not calls.alone
 
 
 async def test_a_step_that_failed_after_a_commit_is_not_logged_as_a_failed_write(

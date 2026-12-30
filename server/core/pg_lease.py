@@ -32,9 +32,9 @@ HELD_BY_RECONCILE = "held by loom reconcile"
 
 
 class PublicationPending(LoomServerError):
-    """503: the write is committed and its rows follow; do not repeat it, but for each bulk
-    entry in `refused_entries`: it is not stored, or, if `outcome_unknown`, may be: read its
-    key first. Each has an `index`, a `key` and a `reason` (`naming`). Which ops answer it:
+    """503: the write is committed and its rows follow; do not repeat the call: send again
+    only the entries in `refused_entries`; for `outcome_unknown` or `not_tried`, read the key
+    first. Each has an `index`, a `key` and a `reason` (`naming`). Which ops answer it:
     storage-authority.md, "The write path" (memory) and "Knowledge documents"."""
 
     code = "PUBLICATION_PENDING"

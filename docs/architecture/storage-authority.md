@@ -1401,9 +1401,12 @@ four keys at once: about 255 seconds with the batch when every write waits it ou
 one key are written one after another, so a `memory.bulk_set` with many of one key can reach
 the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
 No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
-its key are not tried, and the call answers as for any 5xx, above. A 200 answered past the
-deadline is not stored under the call's key (`server/transport/post_rows.py`), so a repeat
-under that key answers the committed rows alone and does not name what was left out.
+its key are not tried, and the call answers as for any 5xx, above.
+
+A 200 answered past that deadline is not stored under the call's key
+(`server/transport/post_rows.py`), nor is one whose store failed (`idempotency._pg_store`).
+A repeat under that key then answers the committed rows alone and does not name what was
+left out.
 
 The Python and TypeScript SDKs wait 300 seconds for the answer of `memory.bulk_set`
 (`Operation.client_timeout_s`) unless their caller sets a timeout. A caller that stops

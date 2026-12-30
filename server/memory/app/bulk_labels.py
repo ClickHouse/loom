@@ -535,6 +535,8 @@ async def _write_keys(
                     done[i] = _stored_past(key, row, error)
                     continue
                 for j in indices[n:]:
+                    if j != i:
+                        count_write("error")
                     answer = _lost_result(key) if j == i else _not_tried(key)
                     update = labels.reply_fields(labelled[j][1], stored=False)
                     done[j] = answer.model_copy(update=update)
@@ -556,14 +558,15 @@ async def _write_keys(
         ended_in = {i: _failure(e, "a labelled entry's write") for i, e in failed.items()}
         done.update(ended_in)
         for j, i in unsent.items():
+            count_write("error")
             done[j] = _left_out(labelled[j][0].memory_key, ended_in[i], labelled[j][1])
     return done, unpublished
 
 
 def _counted(done: _Done) -> bool:
-    """Whether the write alone counted its own outcome: not for a label refused before it,
-    nor an entry not tried."""
-    return not isinstance(done, _BulkSetResult) or done._refusal_word == OUTCOME_UNKNOWN
+    """Whether the entry's outcome is counted: by its write, or as an `error` where an
+    earlier entry of its key failed; not for a label refused before the write."""
+    return not isinstance(done, _BulkSetResult) or done.conflict_verdict == WRITE_REFUSED
 
 
 def _row_since(before: int, key: str) -> idempotency.CommittedRow | None:
@@ -609,6 +612,10 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
         body._label = await labels.file_under_person(ctx, label, body)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
+    except Exception:
+        if not body.dry_run:
+            count_write("error")  # the write below, which counts its own, is not reached
+        raise
     try:
         with protection.unanswered():
             return await write.handle_memory_set(body, op=body._audited_as)
@@ -710,9 +717,9 @@ def _left_out(
     """The result of an entry the 5xx `e` of its write, or of an earlier one of its key, left
     unwritten in a call whose repeat replays its commit (`_write_keys`)."""
     no = labels.refused_detail(e)
-    code, message = str(no["code"]), str(no.get("message", "")).rstrip(".")
-    result = _write_refused_result(memory_key, code, message, str(no.get("reason", "")))
-    result.next += f". To store the entry, {_RESEND}"
+    # Not the error's message, which can say to retry the call.
+    code, reason = str(no["code"]), str(no.get("reason", ""))
+    result = _write_refused_result(memory_key, code, _RESEND, reason)
     return result.model_copy(update=labels.reply_fields(label, stored=False))
 
 

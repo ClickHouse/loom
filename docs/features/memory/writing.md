@@ -150,9 +150,9 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   error after others were stored. With an idempotency key, under the Postgres authority, the
   call then still answers 200: that entry has `version: 0`, `conflict_verdict` is
   `write_refused` and `next` holds the error's code, as for the later entries of its key.
-  Send those again under another key, since the same key answers the first call. A call
-  answered more than 600 seconds after it was admitted is the exception: the same key then
-  answers only the rows it stored, so keep the first answer. When the store lost the answer
+  Send those again under another key, since the same key answers the first call. Keep that
+  answer: when Loom could not store it, or the call ended more than 600 seconds after it was
+  admitted, the same key answers only the rows the call stored. When the store lost the answer
   to an entry's commit, `next` says that the entry may be stored, and that the later entries
   of its key were not tried: read that key before you send any of them again. Without a key
   the call answers the error, and sending it again runs it again.
