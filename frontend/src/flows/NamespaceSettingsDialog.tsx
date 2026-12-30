@@ -177,11 +177,22 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     const savedKey = key;
     setSaving(true);
     try {
-      const answer = await reregisterNamespace({ org, namespace }, ns, patch);
+      let target = ns;
+      const schedule = patch.proposal_policy?.maintenance;
+      if (schedule) {
+        const fresh = await getNamespace({ org, namespace });
+        if (!fresh?.proposal_policy || keyRef.current !== savedKey) return null;
+        target = fresh;
+        patch = { proposal_policy: { ...fresh.proposal_policy, maintenance: schedule } };
+      }
+      const answer = await reregisterNamespace({ org, namespace }, target, patch);
       // A field the server ignored was not saved: no success is said, and its draft stays.
       const missed = notApplied(answer, Object.keys(patch));
-      if (!missed.length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
+      if (schedule && next?.proposal_policy?.maintenance?.mode !== schedule.mode) {
+        throw new Error("Loom could not confirm this maintenance schedule. Refresh the team settings.");
+      }
+      if (!missed.length) toast("Settings saved", "ok");
       // The dialog moved to another namespace while this save was in flight.
       if (keyRef.current !== savedKey) return answer;
       setLoaded({ key: savedKey, info: next });
