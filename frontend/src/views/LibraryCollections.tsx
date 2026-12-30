@@ -33,7 +33,6 @@ import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
 import { invalidateSharedCollections, onCollectionsChanged, readCollections } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
-import { hasPlatformAdminClaim } from "../lib/role";
 import { docsText } from "../lib/docsText";
 import { setViewParam, urlParam, useStore } from "../lib/state";
 import { oneOf } from "../lib/oneOf";
@@ -313,9 +312,9 @@ export function LibraryCollections({
     setRuling(null);
     setProtecting(null);
   }, [org, current?.namespace, current?.role]);
-  // Why the collection's settings stay shut: they open for its admin, or a platform admin.
+  // Why the collection's settings stay shut: they open for its admin.
   const settingsReason = (c: CollectionEntry) =>
-    c.role === "admin" || hasPlatformAdminClaim(whoami) ? null : needsRole("admin", collectionTitle(c), whoami, c.role);
+    c.role === "admin" ? null : needsRole("admin", collectionTitle(c), whoami, c.role);
   // A link's `?settings_tab=` opens the shown collection's settings on that tab, once the
   // list confirms the collection. My files, which has no settings, and a collection whose
   // settings stay shut drop the key, so a later move opens none unasked; the shut one says why.
@@ -411,7 +410,7 @@ export function LibraryCollections({
     if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
       items.push({ label: docsText("ui.sessions.take_up"), icon: "check", onSelect: () => onTakeUp(collection) });
     }
-    // Its settings' tabs: for its admin, or a platform admin.
+    // Its settings' tabs: for its admin.
     items.push({
       label: "Settings…",
       icon: "gear",

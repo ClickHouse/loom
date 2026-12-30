@@ -17,7 +17,9 @@ export function openedOrg(whoami: WhoAmI | null): string | null {
   }
 }
 
-/** Open `org` in this tab (null: the token's own org again) and load its Users page. */
+/** Open `org` in this tab (null: the token's own org again) and load its home page, where a
+ *  link opens a namespace the org's platform grants admit the operator to; Users is its org
+ *  admins' page. */
 export function openOrg(org: string | null): void {
   try {
     if (org) sessionStorage.setItem(KEY, org);
@@ -25,5 +27,5 @@ export function openOrg(org: string | null): void {
   } catch {
     return; // storage refused: the page would load the same org again
   }
-  replacePage("/admin/users");
+  replacePage("/");
 }

@@ -41,6 +41,7 @@ from scripts.gates.testsupport.fault_gate.workload import (
     Workload,
     refused_for_good,
 )
+from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 from tests.unit.clock_fake import ManualClock, idle_time
 
 # Refusals the server says may pass: a busy process, and a reach check a store did not answer.
@@ -224,6 +225,34 @@ async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores
         erasure = Erasure(1, scope, "fg-a", value, math.inf)
         load.ledger.erasures[:] = [erasure]
         assert {erasure.holds(w) for w in stored} == {load.blocked(op)}, scope
+
+
+async def test_a_failed_erasure_is_followed_until_recovery_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recovery worker resumes a saga that failed at a step, so only one it abandoned or
+    never takes is at its end."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers: list[dict[str, Any]] = []
+
+    async def call(*_: Any, **__: Any) -> Answer:
+        return Answer(200, answers.pop(0))
+
+    async def now(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(load.client, "call", call)
+    monkeypatch.setattr(asyncio, "sleep", now)
+    failed = {"status": "failed", "failure_reason": "memory.tombstone: OVERLOADED: busy"}
+    for last, state in (
+        ({"status": "completed", "census": {"loom.memory": 0}}, "completed"),
+        ({"status": "failed", "failure_reason": "max_attempts (5) exceeded"}, "failed"),
+        ({"status": "failed", "failure_reason": REPLAY_PENDING_REASON}, "failed"),
+    ):
+        answers[:] = [failed, {"status": "in_progress"}, last]
+        e = Erasure(1, "user_id", "fg-a", "u", 0.0, ref="e-1")
+        await load.follow(e)
+        assert (e.state, answers, e.open()) == (state, [], False)
 
 
 async def test_the_ledger_keeps_what_an_answer_leaves_open(

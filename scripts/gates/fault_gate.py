@@ -230,6 +230,8 @@ async def _self_check(runner: Runner) -> list[str]:
     expected = [
         ("I1", oracle.request_ref(lost)),
         ("I2", "covered sentinel in ch"),
+        # The erasure's own census run again: it counts the planted rows.
+        ("I2", f"{erased.id}: "),
         ("I3", oracle.read_ref(leak)),
     ]
     # R names the key whose ClickHouse rows went: the unsent one's from both replicas under

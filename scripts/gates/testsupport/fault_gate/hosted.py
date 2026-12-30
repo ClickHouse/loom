@@ -41,11 +41,11 @@ import httpx
 from scripts.gates.testsupport.fault_gate import child, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.control import Control
 from scripts.gates.testsupport.fault_gate.deployment import (
-    _OWED,
     ROOT,
     Deployment,
     GateError,
     _quietly,
+    owed_sql,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.faults import DELIVERIES_HELD, GUARDED, Runner
@@ -384,11 +384,8 @@ class HostedDeployment(Deployment):
         except _PG_ERRORS:
             return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        counts = " + ".join(
-            f"(SELECT count(*) FROM {t} WHERE org = ANY($1::text[]))" for t in _OWED
-        )
-        return int(self.pg(f"SELECT {counts}", list(orgs)) or 0)
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        return int(self.pg(owed_sql("= ANY($1::text[])", stopped), list(orgs)) or 0)
 
     # -- setup and teardown -----------------------------------------------------------------
 
@@ -892,8 +889,10 @@ class HostedRunner(Runner):
 
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
-        while pending := [e for e in self.wl.ledger.erasures if e.state == "in_progress"]:
+        while pending := [e for e in self.wl.ledger.erasures if e.open()]:
             if time.monotonic() > end:
+                if all(e.state == "failed" for e in pending):
+                    return  # the oracle reports each as an I2 violation
                 raise GateError(f"F4 not done: {len(pending)} erasures open")
             await asyncio.sleep(15)
 
@@ -927,20 +926,10 @@ class HostedRunner(Runner):
             "orgs": list(wl.orgs),
             "rung": True,
             "watched": sorted(covered),
-            "erasures": [
-                {
-                    "id": e.id,
-                    "scope_type": e.scope_type,
-                    "org": e.org,
-                    "value": e.value,
-                    "contended": e.contended,
-                    "meetings": list(e.meetings),
-                }
-                for e in wl.ledger.erasures
-                if e.state != "refused"
-            ],
+            "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
             "ch_ports": list(self.d.ch_ports),
             "keys": oracle.unfound(judged, readback),
+            "rewritten": oracle.rewritten(judged, readback),
         }
         snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
         for e in wl.ledger.erasures:
