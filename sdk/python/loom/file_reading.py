@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 
 _LINES = 96
 _BYTES = 4800
-_IDENTIFIERS = ("identifier", "property_identifier", "field_identifier", "type_identifier")
 _CALL = re.compile(r"([\w$.:]+)\s*\(")
 _QUOTED = re.compile(r"""([`'"])([^\s`'"]+)\1""")
 
@@ -123,7 +122,14 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
     for path, root in roots.items():
         if root is None:
             continue
-        for node in _nodes(root, *_ROUTINES, *_IDENTIFIERS):
+        for node in _nodes(
+            root,
+            *_ROUTINES,
+            "identifier",
+            "property_identifier",
+            "field_identifier",
+            "type_identifier",
+        ):
             if node.type in _ROUTINES:
                 name = _text(node.child_by_field_name("name"))
                 if name:
@@ -184,27 +190,31 @@ def _windows(
                 break
 
 
-def _checks(routine: Node, matches: list[set[str]]) -> dict[int, set[str]]:
+def _checks(routine: Node, matches: list[set[str]], literals: set[str]) -> dict[Node, set[str]]:
     """Match leaves of each condition, including continuations but excluding comments."""
-    checks: dict[int, set[str]] = defaultdict(set)
-    stack: list[tuple[Node, int | None]] = [(child, None) for child in routine.named_children]
+    checks: dict[Node, set[str]] = defaultdict(set)
+    stack: list[tuple[Node, Node | None]] = [(child, None) for child in routine.named_children]
     while stack:
-        node, row = stack.pop()
+        node, test = stack.pop()
         if node.is_extra or node.type in _ROUTINES:
             continue
-        if row is not None and not node.named_child_count:
-            if words := matches[node.start_point.row] & _words(_text(node)):
-                checks[row].update(words)
+        if test is not None and not node.named_child_count:
+            spelling = _text(node)
+            words = matches[node.start_point.row] & _words(spelling)
+            if node.type.endswith("identifier") and spelling in literals:
+                words.add(spelling)
+            if words:
+                checks[test].update(words)
             continue
         condition = node.child_by_field_name("condition")
-        if node.type in ("conditional_expression", "if_clause"):
+        if condition is None and node.type in ("conditional_expression", "if_clause"):
             # Python gives the test no field name. Inline expressions put
             # a result on each side of it. A filter holds only the test.
             children = _items(node)
             if children:
                 condition = children[len(children) // 2]
         for child in node.named_children:
-            stack.append((child, child.start_point.row if child == condition else row))
+            stack.append((child, child if child == condition else test))
     return checks
 
 
@@ -216,29 +226,33 @@ def _routine_name(routine: Node) -> str:
     return _text(name)
 
 
-def _mentions(question: str, shared: set[str]) -> set[str]:
-    names = set()
+def _spellings(question: str) -> set[str]:
     # Preserve identifier spelling even when ranking splits or skips the name.
     text = "".join(c if c == "$" or ("a" + c).isidentifier() else " " for c in question)
-    for match in re.finditer(r"\S+", text):
-        spelling = match[0]
-        words = _words(spelling)
-        # A word common to several predicates can describe the data. A call
-        # or a quoted name still identifies a routine with that spelling.
-        if (
-            words
-            and words <= shared
-            and not question[match.end() :].lstrip().startswith(("(", "`", "'", '"'))
-        ):
-            continue
-        names.add(spelling)
-    return names
+    return set(text.split())
 
 
-def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> Node | None:
-    """Narrow only if one routine explains checks that no single window covers."""
+class _Focus(NamedTuple):
+    routine: Node
+    conditions: tuple[Node, ...] = ()
+
+
+def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> _Focus | None:
+    """Find a single routine with matching checks that span multiple windows."""
     routines = {w.routine for w in windows if w.routine is not None}
-    checks = {routine: _checks(routine, matches) for routine in routines}
+    if not routines:
+        return None
+    explicit = set(_CALL.findall(question))
+    explicit.update(value.removesuffix("()") for _, value in _QUOTED.findall(question))
+    spellings = _spellings(question)
+    literals: set[str] = set()
+    if explicit:
+        routines = {r for r in routines if _routine_name(r) in explicit}
+        if len(explicit) != 1 or len(routines) != 1:
+            return None
+        # An identifier omitted by ranking can still be the entire test.
+        literals = {name for name in spellings - explicit if not _words(name)}
+    checks = {routine: _checks(routine, matches, literals) for routine in routines}
     owners: dict[str, set[Node]] = defaultdict(set)
     for routine, guards in checks.items():
         for words in guards.values():
@@ -247,30 +261,30 @@ def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> No
     # Only words can identify a routine. Other evidence, including numbers,
     # can still require a second routine.
     lexical = {word: rs for word, rs in owners.items() if word[0].isalpha()}
-    names = _mentions(question, {word for word, rs in lexical.items() if len(rs) > 1})
+    # A word shared by several conditions can describe the data.
+    shared = {word for word, rs in lexical.items() if len(rs) > 1}
+    names = explicit or {s for s in spellings if not (words := _words(s)) or not words <= shared}
     named = [r for r in routines if _routine_name(r) in names]
-    # A call or quoted name can refer to an indirect binding with no name on its syntax node.
-    explicit = set(_CALL.findall(question))
-    explicit.update(value.removesuffix("()") for _, value in _QUOTED.findall(question))
-    if explicit and (len(named) != 1 or explicit != {_routine_name(named[0])}):
-        return None
     if named:
-        if len(named) > 1 or not _words(_routine_name(named[0])):
+        if len(named) != 1:
             return None
         only = named[0]
-        if any(only not in rs for rs in owners.values()):
+        if not explicit and (
+            not _words(_routine_name(only)) or any(only not in rs for rs in owners.values())
+        ):
             return None
-        rows = set(checks[only])
+        conditions = tuple(checks[only])
     else:
         distinct = {term: next(iter(rs)) for term, rs in owners.items() if len(rs) == 1}
         terms = distinct.keys() & lexical.keys()
         if len(terms) < 2 or len(set(distinct.values())) != 1:
             return None
         only = next(iter(distinct.values()))
-        rows = {i for i, words in checks[only].items() if words & terms}
+        conditions = tuple(test for test, words in checks[only].items() if words & terms)
+    rows = {test.start_point.row for test in conditions}
     if len(rows) < 2 or any(rows.issubset(w.lines) for w in windows):
         return None
-    return only
+    return _Focus(only, conditions if explicit else ())
 
 
 def _score(w: _Window, values: dict[str, float], seen: dict[str, set[str]]) -> float:
@@ -311,67 +325,35 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     return set()
 
 
-def _other_evidence(root: Node, matches: list[set[str]], selected: set[int]) -> bool:
-    # A second occurrence can be an independent comparison or call, even
-    # when the same number or compound name appears in the chosen routine.
-    if any(
-        term.startswith(("#", "@"))
-        for i, words in enumerate(matches)
-        if i not in selected
-        for term in words
-    ):
-        return True
-    # Inspect statements across the whole tree. A section can miss a sibling
-    # declaration and some grammars leave the controlling expression unnamed.
-    inside: set[str] = set()
-    outside: set[str] = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.named_child_count:
-            stack.extend(_items(node))
-            continue
-        i = node.start_point.row
-        if not matches[i]:
-            continue
-        name = _text(node)
-        words = matches[i] & _words(name)
-        if not words:
-            continue
-        # A type annotation can share words with the selected routine.
-        # Construction is a separate action even for a familiar type.
-        if i not in selected and node.type == "type_identifier" and _invocation(node):
-            return True
-        parent = node.parent
-        if node.type not in _IDENTIFIERS:
-            # Keep a single status or an operand such as the string in
-            # status == "on hold". A standalone sentence can be prose.
-            operand = parent and (parent.prev_named_sibling or parent.next_named_sibling)
-            if i not in selected and (operand or re.fullmatch(r"\S+", name)):
-                return True
-            continue
-        # A directly returned field is identified by the field it selects.
-        if node.next_sibling and node.next_sibling.type == ".":
-            if parent and parent.parent and parent.parent.type == "return_statement":
-                continue
-        terms = inside if i in selected else outside
-        terms.update(words)
-    return bool(outside - inside)
-
-
 def _routine_lines(
-    root: Node, windows: list[_Window], question: str, lines: list[str], matches: list[set[str]]
+    windows: list[_Window], question: str, lines: list[str], matches: list[set[str]]
 ) -> set[int]:
-    routine = _focus(windows, matches, question)
-    if routine is None:
+    focus = _focus(windows, matches, question)
+    if focus is None:
         return set()
-    first = next(w for w in windows if w.routine == routine)
-    omit = _docstring(routine, lines) if first.path.endswith(".py") else range(0)
-    body = range(first.lines[0], routine.end_point.row + 1)
+    routine = focus.routine
+    if focus.conditions:
+        # A direct request can use the complete branches without paying for
+        # intervening work. Only take the immediate owner of an identified test.
+        selected: set[int] = set()
+        for condition in focus.conditions:
+            control = condition.parent
+            if control is None or control.type in _ROUTINES:
+                continue
+            span = range(control.start_point.row, control.end_point.row + 1)
+            if len(span) > _LINES:
+                return set()
+            selected.update(span)
+            if len(selected) > _LINES:
+                return set()
+        if selected:
+            selected.add(routine.start_point.row)
+        return selected
+    body = range(routine.start_point.row, routine.end_point.row + 1)
+    omit = _docstring(routine, lines) if windows[0].path.endswith(".py") else range(0)
     if len(body) - len(omit) > _LINES:
         return set()
-    selected = set(body) - set(omit)
-    return set() if _other_evidence(root, matches, selected) else selected
+    return {i for i in body if i not in omit}
 
 
 def _plan(
@@ -385,7 +367,8 @@ def _plan(
         for p, src in lines.items()
     }
     chosen: dict[str, set[int]] = {p: set() for p in lines}
-    space = _BYTES - sum(len(p.encode()) + 1 for p in lines)
+    budget = _BYTES - sum(len(p.encode()) + 1 for p in lines)
+    space = budget
     count = _LINES
     # A short file may spend its entire share on a description before the body.
     windows: list[_Window] = []
@@ -394,10 +377,6 @@ def _plan(
             lines
         )
         windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
-        if len(lines) == 1 and not whole and (root := roots[p]) is not None:
-            body = _routine_lines(root, windows, question, src, matches[p])
-            if body and _size(p, body, sizes[p]) <= space:
-                return tuple(_ranges(p, body))
     freqs = Counter(w for part in windows for w in part.weights)
     values = {
         w: math.log1p(len(windows) / n)
@@ -429,6 +408,13 @@ def _plan(
             if path is not None:
                 return ()
             break
+    # Keep every selected line. Charge separators only between the final spans.
+    if len(lines) == 1 and count:
+        p = next(iter(lines))
+        if extra := _routine_lines(windows, question, lines[p], matches[p]):
+            combined = chosen[p] | extra
+            if len(combined) <= _LINES and _size(p, combined, sizes[p]) - 4 <= budget:
+                chosen[p] = combined
     return tuple(r for p, numbers in chosen.items() for r in _ranges(p, numbers))
 
 

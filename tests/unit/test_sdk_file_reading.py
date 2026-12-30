@@ -153,8 +153,7 @@ def test_a_named_routine_keeps_a_second_check_of_the_same_field() -> None:
         "What default deadline does prepare_batch set? Under what terms is the deadline copied?"
     )
     selected = _selected({"jobs.py": source}, question)["jobs.py"]
-    assert {32, 33, 34, 88, 89} <= selected
-    assert selected <= set(range(32, 91))
+    assert selected == set(range(1, 91)) | {92, 93}
 
 
 def test_overlapping_matches_leave_room_for_the_later_branch_body() -> None:
@@ -177,8 +176,7 @@ def test_overlapping_matches_leave_room_for_the_later_branch_body() -> None:
     )
     question = "How are expired and pending entries archived? What label does a receipt get?"
     selected = _selected({"archive.py": source}, question)["archive.py"]
-    assert {20, 21, 27, 28, 59, 60, 61, 62, 63} <= selected
-    assert max(selected) == 64
+    assert selected == set(range(1, 65)) | {66, 67}
 
 
 _PROCESS_ITEMS = (
@@ -186,6 +184,130 @@ _PROCESS_ITEMS = (
     + "    prepare()\n" * 48
     + "    if items.pending:\n        enqueue(items)\n\n"
 )
+
+
+@pytest.mark.parametrize(
+    "fallback",
+    [
+        "function fallback(timeout) { return new Retry(timeout); }",
+        "function fallback(timeout) { return jobs.retry(timeout); }",
+    ],
+)
+def test_a_call_keeps_its_range_when_its_terms_also_name_fields(fallback: str) -> None:
+    source = (
+        "function process(items) {\n  if (items.expired) discard(items);\n"
+        + "  prepare();\n" * 23
+        + "  const retry = items.retry;\n  const timeout = items.timeout;\n"
+        + "  prepare();\n" * 23
+        + "  if (items.pending) enqueue(items);\n}\n"
+        + fallback
+        + "\n"
+    )
+    question = (
+        "How does process() handle expired and pending items? Who constructs Retry with a timeout?"
+    )
+    assert _selected({"jobs.ts": source}, question)["jobs.ts"] == set(range(1, 24)) | set(
+        range(37, 54)
+    )
+
+
+@pytest.mark.parametrize("name", ["process()", "`process`"])
+@pytest.mark.parametrize(
+    "middle",
+    [
+        "peek() if items.ready else None",
+        "[item for item in items if item.ready]",
+    ],
+)
+def test_an_explicit_routine_adds_the_whole_control_and_keeps_other_ranges(
+    name: str, middle: str
+) -> None:
+    source = (
+        "def process(items):\n    if items.ready:\n        inspect(items)\n"
+        + "    prepare()\n" * 24
+        + f"    value = {middle}\n"
+        + "    prepare()\n" * 23
+        + "    if items.ready:\n        submit(items)\n    else:\n        restore(items)\n"
+        "\ndef display(receipt):\n    if receipt.empty:\n        clear()\n"
+    )
+    question = f"How does {name} handle ready items? What happens with an empty receipt?"
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    original = set(range(1, 24)) | {57, 58, 59}
+    assert selected == original | {28, 52, 53, 54, 55}
+
+
+@pytest.mark.parametrize("term", ["files", "method"])
+def test_a_skipped_word_can_name_a_test_in_an_explicit_routine(term: str) -> None:
+    name = f"process_{term}"
+    source = (
+        f"def {name}(items, {term}):\n    if items.ready:\n        inspect(items)\n"
+        + "    prepare()\n" * 48
+        + f"    if not {term}:\n        return None\n"
+    )
+    files = {"jobs.py": source}
+    question = f"How does {name}() handle ready items and missing {term}?"
+    first = set(range(1, 24))
+    assert _selected(files, question)["jobs.py"] == first | {52, 53}
+    assert _selected(files, f"How does {name}() handle ready items?")["jobs.py"] == first
+    assert _selected(files, question.replace("()", ""))["jobs.py"] == first
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "        submit(items)\n" * 120,
+        '        note = "' + "文" * 1600 + '"\n',
+    ],
+)
+def test_a_control_that_cannot_fit_leaves_the_original_ranges(branch: str) -> None:
+    source = (
+        "def process(items):\n    if items.ready:\n        inspect(items)\n"
+        + "    prepare()\n" * 48
+        + "    if items.ready:\n"
+        + branch
+        + "\ndef display(receipt):\n    if receipt.empty:\n        clear()\n"
+    )
+    question = "How does process() handle ready items? What happens with an empty receipt?"
+    last = source.count("\n")
+    assert _selected({"jobs.py": source}, question)["jobs.py"] == set(range(1, 24)) | {
+        last - 2,
+        last - 1,
+        last,
+    }
+
+
+_TIMEOUT_HELPER = "def fallback():\n    return retry(timeout)\n"
+_TIMEOUT_QUESTION = (
+    "How does process handle expired and pending items? Who retries after a timeout?"
+)
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_the_combined_read_must_fit_the_line_limit(extra: int) -> None:
+    source = _PROCESS_ITEMS.replace("    prepare()\n" * 48, "    prepare()\n" * (89 + extra))
+    selected = _selected({"jobs.py": source + _TIMEOUT_HELPER}, _TIMEOUT_QUESTION)["jobs.py"]
+    # The routine alone fits in both cases. The helper needs two more lines.
+    if extra:
+        assert selected == set(range(1, 24)) | set(range(73, 96)) | {97, 98}
+    else:
+        assert selected == set(range(1, 95)) | {96, 97}
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_the_combined_read_charges_only_the_final_gaps(extra: int) -> None:
+    path = "jobs/文.py"
+    rows = (_PROCESS_ITEMS + _TIMEOUT_HELPER).splitlines()
+    rows[27] = "    note = '文'"
+    # One gap separates the routine from the helper. The path appears once.
+    size = len(path.encode()) + 1 + 4
+    size += sum(len(f"{i}\t{line}\n".encode()) for i, line in enumerate(rows, 1) if line)
+    rows[27] = rows[27].replace("文", "文" + "x" * (4800 - size + extra))
+    source = "\n".join(rows) + "\n"
+    selected = _selected({path: source}, _TIMEOUT_QUESTION)[path]
+    if extra:
+        assert selected == set(range(1, 24)) | set(range(37, 54)) | {55, 56}
+    else:
+        assert selected == set(range(1, 54)) | {55, 56}
 
 
 @pytest.mark.parametrize(
@@ -406,7 +528,7 @@ def test_a_requested_constructor_keeps_its_call(name: str, statement: str) -> No
     )
     question = "How does process() handle expired and pending items?"
     files = {"Jobs.java": source}
-    assert _selected(files, question)["Jobs.java"] == set(range(2, 54))
+    assert _selected(files, question.replace("()", ""))["Jobs.java"] == set(range(2, 54))
     both = f"{question} Where is {name} constructed?"
     assert {54, 55, 56} <= _selected(files, both)["Jobs.java"]
 
