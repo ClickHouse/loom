@@ -31,7 +31,7 @@ from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from server.memory.store.copy_rules import candidates as read_candidates
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
@@ -720,7 +720,7 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     out = await one.copy()
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
-    assert tombstoned == [([one.other], labels.SUPERSEDED_TRACE, "memory.copy_rule.run", True)]
+    assert tombstoned == [([one.other], SUPERSEDED_TRACE, "memory.copy_rule.run", True)]
 
 
 async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(

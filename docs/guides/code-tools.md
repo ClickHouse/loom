@@ -1113,6 +1113,17 @@ uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
 
+For a Go package setting, ask about its default and the effect of
+setting it to zero. For example, “The parcel stays in the queue. What
+is the default number of attempts? If I set it to zero, why does
+delivery cancel?” With `include_links=True` and the Python SDK's
+`scip` extra, the catalog can suggest the file declaring the positive
+default and the file that checks it. The variable's doc comment must
+match the report. One branch must pass the value to a call and the
+other must pass a message that matches the reported effect. Another
+use of the variable rules out this suggestion. If the declaration or
+reader targets one platform, name that platform in the observation.
+
 For a Go list that stays unchanged after a conversion fails, give the
 integer type and the comma-separated input. For example, “My list of
 unsigned 8-bit levels stays unchanged after I enter 4,256. Where is the

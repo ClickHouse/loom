@@ -37,6 +37,7 @@ from loom import (
     file_factory_defaults,
     file_field_writes,
     file_generators,
+    file_go_settings,
     file_java_conditions,
     file_local_calls,
     file_optional_components,
@@ -1417,6 +1418,7 @@ def source_catalog(
         _operations=operation_sites(catalog, go, _terms),
         _field_writes=MappingProxyType(file_field_writes.sites(catalog, scripts, _digest)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
+        _go_settings=file_go_settings.sites(catalog, scripts, passage_docs, digest),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
@@ -2003,6 +2005,7 @@ class SourceCatalog:
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _diagnostics: Mapping[bytes, tuple[str, str] | None] = field(repr=False)
     _collection_errors: Mapping[str, tuple[str, str] | None] = field(repr=False)
+    _go_settings: tuple[file_go_settings.Setting, ...] = field(repr=False)
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
@@ -2720,6 +2723,12 @@ class SourceCatalog:
             return ()
         return _locations(query, (path,))
 
+    def _only_go(self) -> bool:
+        return self.catalog.extension == ".go" or (
+            not self.catalog.extension
+            and all(m.path.endswith(".go") for m in self.catalog._modules)
+        )
+
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
@@ -2738,6 +2747,12 @@ class SourceCatalog:
             parts = file_passages.questions(query) if not paths else None
             if not parts or _claimed(query, self.catalog):
                 return paths
+            if self._only_go():
+                settings = file_go_settings.paths(
+                    query, parts, self._go_settings, self._passage_docs, _digest
+                )
+                if settings is not None:
+                    return settings
             owner = file_passage_terms.agreed_owner(self._passage_docs, parts, _digest)
             return _locations(query, (owner,), same_owner=True) if owner else ()
         if pair and (spelling := self._spelling_paths(pair)) is not None:
@@ -2746,10 +2761,7 @@ class SourceCatalog:
         if not paths and _claimed(query, self.catalog):
             return ()
         if pair:
-            if self.catalog.extension == ".go" or (
-                not self.catalog.extension
-                and all(m.path.endswith(".go") for m in self.catalog._modules)
-            ):
+            if self._only_go():
                 typed = file_collection_errors.paths(
                     query, pair, self._collection_errors, self.catalog
                 )
