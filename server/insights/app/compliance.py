@@ -23,8 +23,6 @@ from datetime import datetime
 from typing import IO, Any, Final, Literal
 
 from server.auth import machines
-from server.auth.context import current_auth
-from server.auth.jwt import AuthInfo
 from server.core import leases
 from server.core.ch import get_client, set_query_tag, stops_when_cut
 from server.core.datetimes import iso_utc_ms, utc_now
@@ -42,13 +40,13 @@ from server.insights.api.models_compliance import (
     StreamPlan,
 )
 from server.insights.app import audit_signing
-from server.insights.app.compliance_sections import READERS, cache_scope_for_pack, role_of
+from server.insights.app.compliance_sections import READERS, cache_scope_for_pack
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
-    MANIFEST_SENTENCES,
+    ROLE,
+    SCOPE_STATEMENT,
     ZIP_TIME,
     PackFile,
-    PackRole,
     Window,
     check_window,
     files_of,
@@ -88,7 +86,6 @@ class Plan:
     window: Window
     sections: tuple[str, ...]  # the pack's files, in their order
     read_rows: bool
-    role: PackRole
     estimates: dict[str, int]
     # The key active at prepare, which the plan answers; the manifest names the key read
     # at signing, after the files.
@@ -131,7 +128,7 @@ async def _estimate(section: str, org: str, window: Window) -> int:
         raise section_unavailable(section) from e
 
 
-async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, window: Window) -> Plan:
+async def plan_window(input: ComplianceExportInput, window: Window) -> Plan:
     """The plan of the pack over `window`: the audit key, and each file's size estimate
     against `compliance_export_max_bytes`. It caches the namespaces in scope for the rest
     of the request's context (`cache_scope_for_pack`): the route's probe and stream, run
@@ -162,12 +159,12 @@ async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, windo
             sections=estimates,
             max_bytes=limit,
         )
-    return Plan(input.org, window, sections, input.read_rows, role_of(auth), estimates, kid, limit)
+    return Plan(input.org, window, sections, input.read_rows, estimates, kid, limit)
 
 
-async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: datetime) -> Plan:
+async def prepare(input: ComplianceExportInput, *, now: datetime) -> Plan:
     """The pack's plan, or the refusal the plan and the route both answer."""
-    return await plan_window(auth, input, await check_request(input, now=now))
+    return await plan_window(input, await check_request(input, now=now))
 
 
 async def _export_running(org: str) -> bool:
@@ -190,7 +187,7 @@ async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceEx
             raise PreconditionFailedError(
                 RUNNING_TEXT.format(org=input.org), reason="export_running"
             )
-        plan = await plan_window(current_auth(), input, window)
+        plan = await plan_window(input, window)
     except LoomServerError as e:
         result = "refused" if 400 <= e.status_code < 500 else "failed"
         record_compliance_export(result, 0, 0.0)
@@ -199,8 +196,8 @@ async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceEx
         org=plan.org,
         since=plan.window.since,
         until=plan.window.until,
-        role=plan.role,
-        scope_statement=MANIFEST_SENTENCES[plan.role],
+        role=ROLE,
+        scope_statement=SCOPE_STATEMENT,
         sections=[SectionEstimate(section=s, bytes=n) for s, n in plan.estimates.items()],
         estimated_bytes=sum(plan.estimates.values()),
         max_bytes=plan.max_bytes,

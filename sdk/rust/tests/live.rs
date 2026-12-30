@@ -4,6 +4,9 @@ use clickhouse_loom::{
 };
 use serde_json::json;
 
+#[path = "live_protection/mod.rs"]
+mod live_protection;
+
 #[tokio::test]
 #[ignore = "requires the authenticated integration server and disposable tenant tokens"]
 async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_single_finish() {
@@ -114,6 +117,8 @@ fn client(base_url: &str, org: &str, namespace: &str, token: &str) -> Client {
         .api_key(token)
         .user_id("reader")
         .session_id("conversation")
+        .session_protection(live_protection::LiveStore::default())
+        .declare_session_protection(true)
         .build()
         .unwrap()
 }

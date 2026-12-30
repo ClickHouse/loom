@@ -20,16 +20,15 @@ under `acl_stale`: the access lists its sync reads carry no read time of their o
 evidence being the listing's time, and a recorded listing has just completed.
 
 `knowledge.source.list` and `knowledge.source.inspect` serve the summary to namespace
-admins alone (`answers`): a platform admin both parts, any other admin the shared part
-alone, so nothing it receives is computed from a private entry, and for a source whose
-every item is a private entry only that its record is shown to platform admins
+admins alone (`answers`): the shared part, so nothing an admin receives is computed from a
+private entry, and for a source whose every item is a private entry only that it is
 (`private_only`)."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -38,11 +37,8 @@ from typing import Any
 from server.core import instances
 from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
-from server.core.diagnostics import private_work
 from server.erasure.app import speaker_entries
 from server.knowledge.api.models_source_unread import KnowledgeSourceUnread, UnreadItem
-from server.knowledge.app.source_passes import MirrorSide
-from server.knowledge.domain import catalog_card
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.source_unread import (
     PERSON_REASON,
@@ -245,26 +241,23 @@ def _row_item(row: Mapping[str, Any]) -> UnreadItem:
 
 
 async def _view(
-    src: KnowledgeSource, detail: Mapping[str, Any], *, whole: bool, mirror: str, rows: bool
+    src: KnowledgeSource, detail: Mapping[str, Any], *, rows: bool
 ) -> KnowledgeSourceUnread | None:
-    """The summary the sync-state `detail` holds, to an admin shown every item (`whole`:
-    both parts merged) or not (the shared part alone); None before a listing was
-    recorded. With `rows` (inspect), the sampled rows follow the lines: those of the
-    source's namespace, which holds the shared part's alone, and only `whole` those of
-    `mirror`, the private part's ('' for a source whose listing does not live there). A
-    read that finds fewer rows than the part stored (they expired) answers truncated.
-    Raises when the rows cannot be read."""
+    """The shared part of the summary the sync-state `detail` holds; None before a listing
+    was recorded. With `rows` (inspect), the sampled rows of the source's namespace, which
+    holds the shared part's alone, follow the lines. A read that finds fewer rows than the
+    part stored (they expired) answers truncated. Raises when the rows cannot be read."""
     summary = Summary.of(detail.get(SUMMARY_KEY))
     if summary is None:
         return None
-    part = merged(summary.shared, summary.private) if whole else summary.shared
+    part = summary.shared
     items = _kept_out_items(part)
     truncated = part.truncated
     if rows:
-        reads_mirror = whole and bool(mirror)
-        namespaces = [src.namespace, mirror] if reads_mirror else [src.namespace]
-        with query_tag(QUERY_TAG), private_work() if reads_mirror else nullcontext():
-            found = await store.read_listing(src.org, namespaces, src.source_id, summary.listing_id)
+        with query_tag(QUERY_TAG):
+            found = await store.read_listing(
+                src.org, [src.namespace], src.source_id, summary.listing_id
+            )
         items += map(_row_item, found)
         truncated = truncated or len(found) < part.stored_rows
     return KnowledgeSourceUnread(
@@ -282,39 +275,23 @@ async def answers(
     details: Mapping[str, Mapping[str, Any]],
     *,
     admin: Callable[[KnowledgeSource], Awaitable[bool]],
-    platform_admin: bool,
-    side: MirrorSide,
     op: str,
     rows: bool = False,
 ) -> dict[str, KnowledgeSourceUnread | None]:
     """{name: unread} of the sources of `srcs` whose namespace the caller administers
-    (`admin`), from their sync states `details` by name; a source whose sync state lives
-    in the mirror reads it from `side`, the mirror the request read once for a platform
-    admin (`source_passes.mirror_side`). An admin shown every item
-    (`catalog_card.visible_item` of a private one) gets both parts; any other admin the
-    shared part alone, or, for a source whose every item is a private entry
-    (`all_private`), `private_only` with nothing else, from its config and no read. A
-    source whose summary or rows could not be read answers None, noted as
-    `unread_failed`."""
-    viewer = catalog_card.Viewer(namespace_admin=True, platform_admin=platform_admin)
-    whole = catalog_card.visible_item(True, mirrored=True, admitted=False, viewer=viewer) == "full"
+    (`admin`), from their sync states `details` by name: the shared part, or, for a source
+    whose every item is a private entry (`all_private`), `private_only` with nothing else,
+    from its config and no read. A source whose summary or rows could not be read answers
+    None, noted as `unread_failed`."""
     out: dict[str, KnowledgeSourceUnread | None] = {}
     for src in srcs:
         if not await admin(src):
             continue
-        if not whole and all_private(src):
+        if all_private(src):
             out[src.name] = KnowledgeSourceUnread(listing_id="", at="", private_only=True)
             continue
-        in_mirror = passes.listing_in_mirror(src)
-        if in_mirror and side.failed:
-            degradations.partial(op, "unread_failed")
-            out[src.name] = None
-            continue
-        detail = side.states.get(src.source_id) if in_mirror else details.get(src.name)
         try:
-            out[src.name] = await _view(
-                src, detail or {}, whole=whole, mirror=side.mirror if in_mirror else "", rows=rows
-            )
+            out[src.name] = await _view(src, details.get(src.name) or {}, rows=rows)
         except Exception as e:  # noqa: BLE001 — an unread record must not fail the answer
             degradations.partial(op, "unread_failed", e)
             out[src.name] = None

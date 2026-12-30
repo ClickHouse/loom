@@ -346,7 +346,7 @@ it("names a platform admin's opened org and goes back to the token's own", async
     await screen.findByRole("menu", { name: "Signed in as w@example.com, org acme, Platform admin" });
     await userEvent.click(screen.getByRole("menuitem", { name: "Back to org dev" }));
     expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
-    expect(replacePage).toHaveBeenCalledWith("/admin/users");
+    expect(replacePage).toHaveBeenCalledWith("/");
   } finally {
     sessionStorage.clear();
   }

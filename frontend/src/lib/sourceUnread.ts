@@ -45,7 +45,7 @@ export const UNREAD_REASON_WORDS = {
 export const NOT_COUNTED_YET = "Not counted yet: no complete listing has finished since this server started counting";
 export const UNREAD_FAILED = "The count could not be read; it is read again on the next refresh.";
 export const ALL_READ = "Every item the last full listing saw was read";
-export const PRIVATE_ONLY = "Shown to platform admins only: every item of this source is private";
+export const PRIVATE_ONLY = "Not shown: every item of this source is private";
 /** The note an answer's `degraded` carries when the summary could not be read. */
 export const UNREAD_FAILED_NOTE = "unread_failed";
 

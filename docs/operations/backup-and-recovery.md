@@ -2267,11 +2267,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   restored outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
-  namespace's readers and an org's event to the org's admins and to platform admins. A
-  deployment's event (a revocation lifted, a rate limit, budget or setting raised) is read
-  by a platform admin whose token spans orgs (`*`), naming org `-`; a token of one org that
-  names `-` reads its own org. The report of each run of the restore lists every event for
-  the operator who ran it. A change filed on a namespace the restore lacks is filed on its
+  namespace's readers and an org's event to the org's admins; a token of one org that names
+  `-` reads its own org. A deployment's event (a revocation lifted, a rate limit, budget or
+  setting raised) is read by no token through `audit.list`, since `platform_admin` reaches
+  no org's reads: the report of each run of the restore lists every event for the operator
+  who ran it. A change filed on a namespace the restore lacks is filed on its
   org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id` (a
   request id may name the namespace): that namespace's readers went with it, and the org's
   admins may not read the namespace or what it holds. The report names the namespace, the

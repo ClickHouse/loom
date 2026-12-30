@@ -332,10 +332,8 @@ once.
 Who sees what (`source_passes.counts_shown`): every reader of the namespace sees the
 listing, the write rate and the counts of the last good passes of a source with a shared
 connection or assigned to a worker subject whose copies every reader of the namespace
-reads. Any other source's counts describe copies only some readers may read: a platform
-admin whose request is not narrowed to an audience sees them, read from the mirror's rows
-and sync state, and anyone else, a platform admin's narrowed request included, gets
-`scope: admitted` with only the documents they may read, which the catalogue counts
+reads. Any other source's counts describe copies only some readers may read: every caller
+gets `scope: admitted` with only the documents they may read, which the catalogue counts
 from its card. A source's last good passes go only to a caller shown its `sync` block,
 read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
@@ -396,15 +394,12 @@ An entry is private when every item of its source is a private entry (a source w
 are not shown to every reader of its namespace, live in the mirror, or that reads private
 chat channels: `all_private`); only such a source lists private items.
 `knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a namespace admin
-alone (`answers`): a platform admin sees both parts summed, and any other admin the shared
-part alone, byte-identical whether or not the listing noted private entries, so nothing such
-an admin receives is computed from one. For a source whose every item is private that admin
-gets `private_only: true` with no counts, from the source's configuration and with no read,
-so it is never told that the listing read everything. List and inspect both carry the
-keep-out lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a
-platform admin; the source's namespace holds the shared part's rows alone. Only a platform
-admin's request reads the mirror, once for the progress and the record of every source whose
-sync state lives there (`source_passes.mirror_side`). A failed read answers `unread: null`
+alone (`answers`): the shared part, byte-identical whether or not the listing noted private
+entries, so nothing an admin receives is computed from one. For a source whose every item is
+private the admin gets `private_only: true` with no counts, from the source's configuration
+and with no read, so it is never told that the listing read everything. List and inspect
+both carry the keep-out lines in `items`, and inspect adds the sampled rows of the source's
+namespace, which holds the shared part's rows alone. A failed read answers `unread: null`
 and names `unread_failed` in `degraded`.
 
 A native listing counts no copy under `acl_stale`: the access lists its sync reads carry no
@@ -470,7 +465,6 @@ Each address answers the first state that holds:
 | `retired`     | its head is deleted                                                                                                                                                                                                       | the removal's cause; empty for none                                                      |
 | `withheld`    | a live copy in the namespace of a source assigned to a worker subject whose worker has not verified it within the bound ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified))               | `unverified_copy`; `stale_copy` past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` |
 | `withheld`    | a live document in the namespace of a native source whose admin chose withhold, while its deletion clock is past its bound or unknown                                                                                     | `deletion`                                                                               |
-| `withheld`    | to a platform admin, a live mirror copy whose source's last listing started longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, or never                                                                           | `acl_stale`                                                                              |
 | `indexed`     | a live head                                                                                                                                                                                                               | empty                                                                                    |
 | the listing's | its source's last complete full listing recorded it unread: `excluded`, `ignored_label`, `creator_excluded` and `shared_channel` read `excluded`, `pending_notice` `pending`, `acl_stale` `withheld`, the rest `not_seen` | the unread reason, with its rule and `seen_at`                                           |
 | `not_seen`    | none of these                                                                                                                                                                                                             | `not_listed`                                                                             |
@@ -512,10 +506,9 @@ Otherwise it answers its source, its kind and its listing state alone
 (`catalog_card.visible_item`), the same whether or not Loom stores the item. A mirror copy
 named only by its stored link is taken only once the check admits it, checked 64 rows at
 a time as mirror search checks its candidates, so a copy the admin may not read changes
-neither the copies shown nor `more`. A platform admin sees every state and address; with
-sign-in off no caller is one, so a match read per item answers its listing state alone.
-Any other admin is shown the shared unread rows of the namespace alone, as the unread
-list shows them ([what Loom has not read](#what-loom-has-not-read)).
+neither the copies shown nor `more`. With sign-in off a match read per item answers its
+listing state alone. An admin is shown the shared unread rows of the namespace alone, as
+the unread list shows them ([what Loom has not read](#what-loom-has-not-read)).
 
 A failed read of a stored row, a keep-out entry, an exclusion list, an unread row, the
 withhold state or the caller's access plan answers 503 with nothing partial: a keep-out list
@@ -528,7 +521,7 @@ granules of the sort key's `(org, namespace)` prefix, which the `source_link_blo
 index (migration 440) narrows; the index does not prune a part written before the
 migration, whose granules of the namespace are all read until a merge rewrites it, and
 each read stops after 10 seconds.
-When many of a link's mirror copies are hidden from a caller below platform admin, the
+When many of a link's mirror copies are hidden from a caller, the
 stream checks each of them before the caller's own copies fill the pool, so it can reach
 its 10 second bound; the call then answers 503 rather than a partial answer.
 Under the Postgres authority the lookup reads the ClickHouse projection, so a document
@@ -1964,8 +1957,8 @@ both to zero whatever its listing: it carries `absence_retires: false`, and no l
 of that reader reports a held copy again, so nothing is left for a person to accept.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
-callers that may remove the source, the subject that assigned it and a platform admin
-(`SOURCE_MANAGED_BY_REGISTRANT` for anyone else), always writes a request of its own in
+callers that may remove the source, the subject that assigned it and an org admin of its
+org (`SOURCE_MANAGED_BY_REGISTRANT` for anyone else), always writes a request of its own in
 place of one that waits, and asks for a full turn. The acceptance is stored as the stamp
 of its request and is read only while that request is the one stored, so it belongs to
 the one turn that starts with the request and is cleared with it when that turn's
@@ -2229,13 +2222,13 @@ op that names a namespace.
 ### Removing an assigned source
 
 `knowledge.source.remove` of an assigned source is accepted from the subject that
-assigned it and from a token that wields `platform_admin`
-([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
-namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
-copies always go: restorably, or for good with `delete_documents`, which reaches its key
-range in the namespace and in the namespace's mirror whatever its access, so the copies a
-switch left at the previous home go too
-([removal and retirement](access-lists.md#removal-and-retirement)).
+assigned it and from an org admin of its org on a token it uses itself
+(`authz.org_reach`). Any other caller, the namespace's administrator, a platform admin
+and a scoped or delegated token or third-party session of an org admin included, is
+answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its copies always go: restorably, or for
+good with `delete_documents`, which reaches its key range in the namespace and in the
+namespace's mirror whatever its access, so the copies a switch left at the previous home
+go too ([removal and retirement](access-lists.md#removal-and-retirement)).
 
 A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
 the sync worker's actor. So what a source owns is one key range of `loom.documents`,
@@ -2840,11 +2833,11 @@ bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first
 
 ### The org-wide list
 
-`knowledge.source.list_org` answers an org or platform admin every source of the org, a
-page at a time ([every source's health](../features/knowledge.md#every-sources-health)).
-It skips the per-namespace gate, so its one guard is `authz.org_wide_admin`: a token of org
-`*` or of another org, a token with per-namespace roles and a delegated token are refused
-whatever their flat roles. The rows it may show are those of the caller's org-wide scope
+`knowledge.source.list_org` answers an org admin every source of the org, a page at a time
+([every source's health](../features/knowledge.md#every-sources-health)). It skips
+the per-namespace gate, so its one guard is `authz.org_reach`: a token of org `*` or of
+another org, a token with per-namespace roles and a delegated token are refused whatever
+their flat roles. The rows it may show are those of the caller's org-wide scope
 (`context.resolve_org_scope`): a restricted namespace only with a grant on it, and never a
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
@@ -2934,8 +2927,7 @@ copies retire, or a lowered setting) holds back new documents only: it finishes 
 listing, rewrites changed lists, retires, and lands its listing row, so its copies drain
 back under the bound and no list goes stale; `inspect` and `loom doctor` show
 `too_many_documents` meanwhile, with the count, for a `namespace` source; for a mirrored
-source, its connected owner sees the code without the count, and a platform admin sees
-both (exception 4).
+source, its connected owner sees the code without the count.
 
 A sync turn's reads of a source's stored copies are linear in their number: a full
 listing reads them once, in address ranges, and an incremental turn reads the copies at
@@ -3016,11 +3008,11 @@ can read:
 - A mirrored source's probe answers reachability, the number of items checked and codes,
   never a count, a sample of titles or a summary that names a file, since it lists as
   the owner or as crawled people; which items were checked goes only to a connected
-  source's owner and a platform admin. Of a connected Drive source's audio and video,
-  its add's dry run and its owner's check answer only the transcription `route` and the
-  kinds no file of which is transcribed (`untranscribed`), when some of its media is not
-  transcribed (a kind is named, or the route is `none` or `unpriced`) or the daily quota
-  is 0, which transcribes none of them, with nothing counted
+  source's owner. Of a connected Drive source's audio and video, its add's dry run and
+  its owner's check answer only the transcription `route` and the kinds no file of which
+  is transcribed (`untranscribed`), when some of its media is not transcribed (a kind is
+  named, or the route is `none` or `unpriced`) or the daily quota is 0, which transcribes
+  none of them, with nothing counted
   ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
@@ -3028,10 +3020,10 @@ can read:
   `rate_limited`, which grows with how much a source lists, an item refusal, a per-file
   or per-item code (`item <n>: http_404`, `too_large`,
   `extraction_failed:<code>`), the oldest listing start and every last-sync time go only
-  to the owner and a platform admin.
+  to the owner.
 - A refused item of the sample refuses `add` or `update` only on a `namespace` source
-  and on a connected source probed by its owner; on any other mirrored probe, a platform
-  admin's included, items never refuse, and only the source-level codes do. The next
+  and on a connected source probed by its owner; on any other mirrored probe items never
+  refuse, and only the source-level codes do. The next
   sync turn reports a refused item as `item <n>: http_404`, to those who see per-item
   codes, and goes on with the rest.
 
@@ -3132,7 +3124,7 @@ ends ([rolling sources](source-governance.md#rolling-sources)).
 
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
-waits; its pending retirement shows to a platform admin only. `remove` with
+waits; its pending retirement shows to no caller. `remove` with
 `delete_documents` removes the source's documents for good, and without it they stay as
 kept documents, which `add` of the same name refuses to take over
 (`SOURCE_DOCUMENTS_KEPT`), unless the source was rolling: its removal purges them, and
@@ -3148,11 +3140,11 @@ A source has a `credential_mode`:
 | ----------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | `shared`    | Today's: a service-account key, an integration token, an API key                                           | an `admin` of the namespace                                                         | the namespace, or its mirror when `access: mirrored` |
 | `connected` | The registering person's own connected account for the kind's store                                        | a person named as `writer` or `admin` on the namespace itself; the source is theirs | that namespace's mirror                              |
-| `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin`          | the namespace's mirror                               |
+| `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who is also an org admin of the org                     | the namespace's mirror                               |
 
 The gate of `add`, `update`, `check`, `sync_now` and `remove` drops from `admin` to
 `writer`. The handler then requires `admin` for a `shared` source, and for a `crawl`
-source `admin` of the namespace with `org_admin` or `platform_admin` on every one of
+source `admin` of the namespace who is also an org admin of the org on every one of
 those ops. A `connected` source's owner is named as `writer` or `admin` on the namespace itself: a
 grant held through a group, or on a collection above the place, admits the person at the
 gate but is not the owner's standing, which is read from the grants of the place under
@@ -3413,10 +3405,10 @@ the stored addresses the source's own items would have there, on the documents t
 key, so a person's small source counted against a large central one reads its own share
 of it. Inspect answers the counts as `overlaps`, most first, naming only the
 registrations in namespaces the caller reads. A count describes the copies of both
-registrations, so one of copies read per item, a shared source's own or the other
-registration's, goes only to a platform admin whose request is not narrowed to an
-audience, as a mirrored source's other counts do, and is read from the request's one read
-of the mirror's row. The counts hold no person data.
+registrations, so one against a registration whose copies are read per item goes to no
+caller, and a shared source whose own copies are read per item answers none, as a mirrored
+source's other counts do. A connected source's owner, who reads every copy of it, reads
+its counts from its row in the mirror. The counts hold no person data.
 
 During a rolling upgrade an N-1 replica's connected turn stores every item: wider
 storage, never wider reads, since a connected copy reads for its owner alone
@@ -3705,27 +3697,29 @@ same code for any cause. The exceptions are these:
    - Its spend (input, output and embedding tokens, and cost) depends only on what
      exception 1 lets the answer depend on: no model or embedding call runs, or is
      chosen, on a mirror candidate before the check. It counts in its namespace's totals
-     and cap. Except to a verified platform admin without namespace-role restrictions,
-     it shows only in the per-namespace-day total and in
+     and cap. Except to an org admin of the org on a token it uses itself, it shows
+     only in the per-namespace-day total and in
      `cost.budget_status`'s live namespace or org total, and every other `cost.summary` dimension leaves
      it out. The fold carries ops, those tokens and cost only, and leaves marked
      requests out of `errors` and the latency figures. A viewer can still difference a
      live or daily total around another person's marked request and so learn that
      request's spend; that residual is accepted. Named-user caps also count marked
      spend. Their public status exposes the cap and whether the user or namespace
-     ceiling is reached, but exact user spend and percentage are `null` except to that
-     operator. User warnings expose the selected user, cap, warning share and threshold
-     crossing, with exact spend withheld from every recipient, including an operator's
-     configured inbox or webhook. Namespace warnings retain the allowed namespace
-     total. These policy signals expose bounds; an admin changing caps can infer tighter
-     bounds. That residual is accepted, not a claim of full noninterference or a grant
-     to marked work, models or outcome fields.
+     ceiling is reached, but exact user spend and percentage are `null` except to an
+     org admin of the org. User warnings expose the selected user, cap, warning share and
+     threshold crossing, with exact spend withheld from every recipient, including an
+     operator's configured inbox or webhook. Namespace warnings retain the allowed
+     namespace total. These policy signals expose bounds; an admin changing caps can infer
+     tighter bounds. That residual is accepted, not a claim of full noninterference or a
+     grant to marked work, models or outcome fields.
    - Its work figures (statements, rows and bytes read, chunks injected, `llm_calls`,
-     `response_tokens`, the stored duration), its `model` and the outcome fields a model
-     call can change (`success`, `error_code`, `status_class`) go to a platform admin
-     only, and the error-rate and model metrics leave marked requests out. The answer's
-     `Server-Timing` header carries `app`, `handler` and `provider`, and neither store
-     part (`ch`, `pg`).
+     `response_tokens`, the stored duration) and the outcome fields a model call can
+     change (`success`, `error_code`, `status_class`) go to a platform admin only, in the
+     deployment's event views. Its `model`, and the unpriced count that tells of it, go
+     only to an org admin of the org on a token it uses itself, in `cost.summary` and
+     `cost.budget_status`. The error-rate and model metrics leave marked requests out.
+     The answer's `Server-Timing` header carries `app`, `handler` and `provider`, and
+     neither store part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,
      a closed outcome status, and the MCP listing the request came from (`toolset`): a
      label from a closed set, named by the caller's connection or header and never
@@ -3757,29 +3751,30 @@ same code for any cause. The exceptions are these:
    and on a request that can be marked and is not narrowed to an audience; a grant
    that cannot be verified answers no state, and a reader who is no administrator
    gets `""`.
-4. A platform admin's view of a mirror's sources (every mirrored source's status, the
-   probe's sampled items and their codes, and the oldest listing start), its sync and
-   spend, and its erasure counts, as codes and counts, through `loom doctor`,
-   `knowledge.source.inspect` on a request that is not narrowed to an audience, and the
-   erasure ops.
+4. The deployment's own views, which no op that names a namespace answers: a platform
+   admin's admin routes (`/v1/admin/*`, such as `workers.status`), which carry a marked
+   row's work figures and a worker's outcome in full, and `audit.mirror_purges`, which
+   names each purged document by the digest of its address ([the mirror](#the-mirror)).
+   A source's status, probe, counts, clocks, spend and erasure receipts answer a platform
+   admin no more of a mirror than any other caller.
 
 The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
 `catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
-its copies' access lists admits, counted from those copies alone (exception 1), and to a
-platform admin with every copy counted (exception 4). An administrator of a source no
+its copies' access lists admits, counted from those copies alone (exception 1). An
+administrator of a source no
 person owns whom the lists do not admit sees its name, confirmation, follow state and
 listing state, each a code (exception 3), and nothing counted; anyone else sees nothing of
 it, an administrator of a connected source or of a worker's source included. A reader is
 admitted to an item through the copies counted under it, which only an item a copy's
 address names has (a chat channel): an item whose copies no address names, such as a
-folder, admits no reader and shows only to the two kinds of administrator, while the
+folder, admits no reader and shows only to such an administrator, while the
 copies a reader may read still count toward the source's total. With sign-in off, or on a
 call that carries no principal, the grant check passes any role, so there no caller is
 such an administrator. A request narrowed to an audience has no administrator of either
 kind ([reading for an audience](sharing.md#reading-for-an-audience)). The source's counts
 and clocks are written in its mirror at the end of its sync turn and read in the request's
 private scope once the request is marked; an administrator gets the clocks a listing sets
-as codes, and their times go to a platform admin alone.
+as codes, and their times go to no caller.
 
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain
@@ -3851,7 +3846,6 @@ it changes, its added and removed items included, judge each channel by
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A reader one of the channel's copies' access lists admits | The channel and its item in full, with `documents` counted over the copies that admit it                                                                                     |
 | A namespace admin the lists do not admit                  | Its id, name, status, follow state, waiting age (`pending_since`), confirmation and listing state, and the item's type and id; no count, reading position or oldest day seen |
-| A platform admin                                          | Everything, with every copy counted                                                                                                                                          |
 | Anyone else                                               | Nothing: neither the channel nor its id, in `channels` or in `items`                                                                                                         |
 
 Every channel of a mirrored source (`access: "members"`) is private, and so is each
@@ -3861,32 +3855,31 @@ until its members are told, one the follow limit left out before it was read, on
 older source reads, which may be a channel that source's members alone read, and one
 stopped. Every other channel shows to every reader of the namespace, counted over every
 copy (`catalog_card.private_item`, which the catalogue's item rows take too). A private
-channel with no copies yet admits no member, so only the two kinds of administrator see
-it. The administrator's fields are an allow-list (`listing_visibility.NAME_ONLY_FIELDS`):
-a field added to a channel's entry later reaches that administrator only once the list
-names it, so the read of the channel's members (`acl_state`: `ok`, `unread` or
+channel with no copies yet admits no member, so only a namespace admin sees it. The
+administrator's fields are an allow-list (`listing_visibility.NAME_ONLY_FIELDS`): a field
+added to a channel's entry later reaches that administrator only once the list names it,
+so the read of the channel's members (`acl_state`: `ok`, `unread` or
 `members_over_limit`) reaches only a caller shown the channel in full. The follow item,
 and the follow block's patterns and channel names, of a source of private channels go to
-the two kinds of administrator alone; a member of one of its channels gets the counts.
+a namespace admin alone; a member of one of its channels gets the counts.
 
 A tracker source's team is a container too, judged by the same rule, its fields'
 allow-list `listing_visibility.TEAM_NAME_ONLY_FIELDS` (id, key, name, status, whether it
 is private, listing state and withheld count): every team of a source in the mirror is
 private, counted from the catalogue's `team:<id>` rows, which group a tracker issue's
 copies by their `source_container`; on another source a private team it withholds, or
-one the key's account no longer sees (`linear.team_held`), is private, shown in full to a
-platform admin and by name to a namespace admin, and every other team shows to every
-reader, counted as the source's last turn counted it. A team item is projected as its
-team is; on a source in the mirror one whose team no state names, before the first turn
-or when the mirror's state row cannot be read, is projected as a private team whose
-copies admit no one. The mirror's state rows of a page's tracker sources are read in one
-statement. The catalogue's team items take the same privacy and tags that reach their
-issues' copies.
+one the key's account no longer sees (`linear.team_held`), is private, shown by name to a
+namespace admin, and every other team shows to every reader, counted as the source's last
+turn counted it. A team item is projected as its team is; on a source in the mirror one
+whose team no state names, before the first turn or when the mirror's state row cannot be
+read, is projected as a private team whose copies admit no one. The mirror's state rows of a
+page's tracker sources are read in one statement. The catalogue's team items take the same
+privacy and tags that reach their issues' copies.
 
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is
-prepared, which marks the request, only for a platform admin or a source the plan binds,
-in the private scope, each access list judged by `ReadPlan.admits`; the mirror's rows are
+prepared, which marks the request, only for a source the plan binds, in the private
+scope, each access list judged by `ReadPlan.admits`; the mirror's rows are
 read as the catalogue reads them (`catalog.read_mirrored`), and the answer's later
 statements keep its op's query tag. A listing past `knowledge_source_acl_stale_seconds`
 binds no source, so its copies admit nobody and the channel's `listing_state` reads
@@ -3903,32 +3896,31 @@ transport adds and removes nothing.
 
 ### The mirror
 
-A mirrored document is not stored in the source's namespace but in that namespace's
-mirror: a namespace named `acl-<24 random hex>`, made under the namespace's source lease
-with its first mirrored source and recorded in `loom.knowledge_mirrors` (org, namespace,
-mirror). The gate admits no token to a name of that form (`acl-[0-9a-f]{24}`):
-`check_authorized` and `CachedGate` refuse the name before any other rule, the auth-off
-return included, and `namespace.register` and `namespace.restore` refuse the form.
-`erasure.request` refuses an `acl-` name in its scope for every caller but a platform
-admin with auth on, and `erasure.export` for every caller; with auth off both refuse it
-for everyone. So no token searches, reads or exports a mirror, and the threat model's
-rows hold for every token. A platform admin's `audit.list` that names a namespace with
-`mirror_purges` also reaches the `knowledge.document.purged` rows of every mirror the
-namespace has had, a forgotten one included, each answered under the namespace with
-`mirror: true`, never under the mirror's name. A row names its document by the sha256 of its address, its cause and the
-pass that purged it (an erasure's id), so an operator can take the documents an erasure
-purged in a mirror out of backups and snapshots kept outside Loom. Every other caller,
-and every caller with auth off, is refused the field with the same 403 whatever the
-namespace. A mirror has no directory row and appears in no namespace
-listing or usage view; a deleted name keeps its mirror and counts as in use
-(`namespace_census.in_use`, with the same code as any other reason, whatever the mirror
-holds) until a namespace erasure, or the mirror-erase command, writes its
-`loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after the
-mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror
-it had, a new owner's erasure included, since the registry keeps them. The migration
-that enables the refusal first looks for namespaces of the reserved form, registered or
-holding rows, and refuses to run, naming them, if it finds any.
+A mirrored document is not stored in the source's namespace but in that namespace's mirror:
+a namespace named `acl-<24 random hex>`, made under the namespace's source lease with its
+first mirrored source and recorded in `loom.knowledge_mirrors` (org, namespace, mirror). The
+gate admits no token to a name of that form (`acl-[0-9a-f]{24}`): `check_authorized` and
+`CachedGate` refuse the name before any other rule, the auth-off return included, and
+`namespace.register` and `namespace.restore` refuse the form. `erasure.request` and
+`erasure.export` refuse an `acl-` name in their scope for every caller, a platform admin
+included, with auth on or off: a mirror goes with its namespace. So no token searches,
+reads, exports or erases a mirror by name, and the threat model's rows hold for every token.
+A platform admin's `audit.mirror_purges` that names a namespace reaches the
+`knowledge.document.purged` rows of every mirror the namespace has had, a forgotten one
+included, each answered under the namespace with `mirror: true`, never under the mirror's
+name. A row names its document by the sha256 of its address, its cause and the pass that
+purged it (an erasure's id), so an operator can take the documents an erasure purged in a
+mirror out of backups and snapshots kept outside Loom. Every other caller, and every caller
+with auth off, is refused the op with the same 403 whatever the namespace. A mirror has no
+directory row and appears in no namespace listing or usage view; a deleted name keeps its
+mirror and counts as in use (`namespace_census.in_use`, with the same code as any other
+reason, whatever the mirror holds) until a namespace erasure, or the mirror-erase command,
+writes its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after
+the mirror's rows (the row holds names only), so an erased name can be registered again and
+gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror it
+had, a new owner's erasure included, since the registry keeps them. The migration that
+enables the refusal first looks for namespaces of the reserved form, registered or holding
+rows, and refuses to run, naming them, if it finds any.
 
 A `recording` source whose audience is each meeting's attendees writes into the mirror
 too. Its turn runs there under the mirror's worker identity, its own state is kept under
@@ -4208,9 +4200,8 @@ the public fallback. No reranking provider receives the provisional pools.
   `sql_v1_` view (each replaced by a migration), the analytics export's statements and
   the org-wide reads of `erasure.export` (`Shown.clause` carries the form) and of a
   `user_id` erasure's steps and census leave it out too; a saga whose scope holds only
-  `acl-` names is not found for anyone but a platform admin; every scope a saga answers
-  to anyone else, and every audit row a saga writes, leaves `acl-` names out (a
-  mirror-only saga's audit rows show only that a platform admin erased something); so
+  `acl-` names is found by no caller; every scope a saga answers, and every audit row a
+  saga writes, leaves `acl-` names out; so
   `audit.list`, the insights, usage and cost reads, the SQL surface and a person's
   export name no mirror. `check_authorized` refuses the form before its auth-off return,
   so no id-addressed check (`row_reach`) or `audit.list` of a named namespace opens one.
@@ -5546,9 +5537,9 @@ that tenant in the source's own collection covers its items for every presenter,
 role read, since each presenter reads that collection. The pass decides the current
 addresses, a page at a time, before it holds any back (`observed_listing._uncovered`): a
 covered address is not stored, a copy stored before is retired with the absent ones, and
-the turn records the count under `covered` in its sync state. Inspect answers that count
-and the source's `overlaps` only to a platform admin, as it answers those of any source
-whose copies are read per item: both come from the presenters' own listings, while every
+the turn records the count under `covered` in its sync state. Inspect answers neither that
+count nor the source's `overlaps`, as for any source whose copies are read per item: both
+come from the presenters' own listings, while every
 reader of the collection is shown a shared source's other details. The other way, a
 connected source's cover counts an observed source of its tenant
 (`source_covering._presented`) while the owner's own presenter row there is presenting
@@ -5764,7 +5755,7 @@ declaration can clear a stamp, and N's next commit stores it again.
 | A person leaves the org and their connected sources keep syncing                  | SCIM deactivation and disconnect stop the sources and clear the credential, then revoke it at the store; each turn's owner check skips a source whose owner is revoked, deactivated or no longer a writer.                                                                                                                                                                                                                                                                                                                              | `server/auth/scim.py`; the sync's turn                                                 |
 | A crawl reads more than its registrant meant, or can write                        | An org-wide role to register, update, rotate, check, sync or remove; the probe requires the store to refuse a write scope; subjects and scopes in the audit row.                                                                                                                                                                                                                                                                                                                                                                        | the crawl probe; `loom.audit_log`                                                      |
 | An id-addressed read confirms a mirrored document exists                          | `get`, `outline`, `download` and the inspects answer `found=false` or leave out an address the reader may not see.                                                                                                                                                                                                                                                                                                                                                                                                                      | the mirror legs                                                                        |
-| A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts, and the purge rows `audit.list` answers under its namespace (`mirror_purges`), go to a platform admin only.                                                                                                                                                                                                                                                                                                                     | the source ops; the erasure handlers; `audit.list`                                     |
+| A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts go to no caller, and the purge rows `audit.mirror_purges` answers under its namespace to a platform admin only.                                                                                                                                                                                                                                                                                                                  | the source ops; the erasure handlers; `audit.mirror_purges`                            |
 | A new read path shows mirrored documents to everyone                              | Mirrored documents live in a namespace no grant opens and no listing names; a path that does not read the mirror shows none, and no org-wide scope names an `acl-` namespace.                                                                                                                                                                                                                                                                                                                                                           | `check_authorized` (`acl-[0-9a-f]{24}`); the scope helpers ([the mirror](#the-mirror)) |
 | An older build shows mirrored documents                                           | N-1 has no mirror leg, but its org-wide reads return `acl-` rows and so hand out a mirror's name, and its gate admits a wildcard admin token that names it. So no N-1 may serve while a mirror holds rows: the new modes wait for N everywhere, the rollback procedure erases the mirrors with every replica stopped first, and N reports an N-1 heartbeat while a mirror holds rows. An N-1 replica started without that procedure (a bare `helm rollback`) exposes mirror text to an org admin; that residual rests on the procedure. | the rollback procedure; `loom doctor`                                                  |
 | A mirrored document's text reaches every reader through a derived row             | Decision mining and dataset extraction skip mirrored documents; a request that touches a mirror writes nothing derived from it outside the mirror.                                                                                                                                                                                                                                                                                                                                                                                      | the sync; the mark                                                                     |
@@ -6114,7 +6105,7 @@ are cleared on every turn recorded while the source holds no propose item, as th
 keys are, and `follow_confirmed` and `follow_lookup_cursor`, which the lookups of the
 read offers a listing misses go on from, are kept while either item remains.
 
-An offer goes to an admin of the namespace or a platform admin alone: list and inspect
+An offer goes to an admin of the namespace alone: list and inspect
 project an offered or awaiting channel, and one waiting for its notice again,
 `name_only` to such a caller and hide it, and its count, from every other reader
 (`source_items_view`, asked with the admin grant alone). The namespace work list's
@@ -6947,8 +6938,8 @@ namespace only on a person's statement that its readers are the channels' audien
 - **Who sees a private source's channels.** `knowledge.source.list`, `inspect` and the
   channels and items an `update` answers show each channel per viewer
   ([A private container in listings](#a-private-container-in-listings)): a member its
-  channels counted over the copies that admit it, a platform admin every channel, a
-  namespace admin the others by name and state alone, and anyone else nothing, with the
+  channels counted over the copies that admit it, a namespace admin the others by name
+  and state alone, and anyone else nothing, with the
   follow item's counts but no pattern and no skipped or overlapping channel's name.
 - **The switch and the restriction.** With `knowledge_slack_private_channels_enabled`
   off, or once the source's namespace is no longer restricted (or its classification
@@ -8143,16 +8134,15 @@ A person's own source is read by its owner alone and is offered no path.
   `connection.list` and `connection.disconnect` are new (a connection starts in the
   dashboard, `POST /v1/connect/<kind>/start`); `list` and `inspect` show items, modes
   and, through the check, the documents each owns. A mirrored source shows its document
-  counts to nobody but a platform admin (exception 4), apart from what a checked leg
-  lists to an admitted reader. A connected source's items and sync state go only to its
-  verified owner; a namespace admin sees neither but can still check, sync and remove
-  it, and reads who connected it: `list` and `inspect` answer a connected source's
-  `owner_subject` to its owner and, on a deployment that requires sign-in, to an
-  administrator of its namespace. The name is a column of the registry row, derived
-  from no document, and is served on a marked request, so the request's stored
-  arguments stay masked. Any other viewer sees a mirrored source's kind and, for a
-  connected one, its owner as "a connected account", not its items, `config` or
-  `created_by`; its error text
+  counts to nobody, apart from what a checked leg lists to an admitted reader. A
+  connected source's items and sync state go only to its verified owner; a namespace
+  admin sees neither but can still check, sync and remove it, and reads who connected it:
+  `list` and `inspect` answer a connected source's `owner_subject` to its owner and, on a
+  deployment that requires sign-in, to an administrator of its namespace. The name is a
+  column of the registry row, derived from no document, and is served on a marked request,
+  so the request's stored arguments stay masked. Any other viewer sees a mirrored
+  source's kind and, for a connected one, its owner as "a connected account", not its
+  items, `config` or `created_by`; its error text
   carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
   the codes for who reads the source's copies. `inspect` answers the listing state in
   `permission_evidence` (exception 3): a connected source's to its owner, and that of a
@@ -8178,9 +8168,8 @@ A person's own source is read by its owner alone and is offered no path.
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
   previews it), `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
-  rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
-  of each mirrored source (for a platform admin; a connected owner reads the listing
-  state as a code with `loom call knowledge.source.inspect`).
+  rollback](#rolling-upgrades)), and `loom call knowledge.source.inspect`, which answers
+  a connected source's owner its listing state as a code.
 - **Dashboard.** The Documents page's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
@@ -8437,16 +8426,14 @@ statements and census keys against these, and its tests pin each one:
   even after a merge, while timestamps order marked writes.
 - Marked `erasure.request` replies carry codes only for every caller, since the
   idempotent answer can be replayed after a role change. `erasure.status` and
-  `erasure.list` carry codes only unless the current caller is a flat platform admin;
-  namespace and org admins receive zero counts, empty residue, no census and no
-  verification timestamp. These placeholders never prove verified absence. Masking
-  the whole receipt prevents a caller subtracting its namespace's counts to discover
-  a mirror's size. Ordinary receipts keep their counts. Marked completion and
-  abandonment audit rows persist no counts. Failed marked receipts and audit rows
-  answer `ERASURE_FAILED` for every cause and withhold step progress, so a residue
-  failure reveals no special code or failed stage. Full internal evidence remains
-  available for recovery and authorized
-  platform-admin status reads.
+  `erasure.list` carry codes only too: every caller receives zero counts, empty
+  residue, no census and no verification timestamp. These placeholders never prove
+  verified absence. Masking the whole receipt prevents a caller subtracting its
+  namespace's counts to discover a mirror's size. Ordinary receipts keep their counts.
+  Marked completion and abandonment audit rows persist no counts. Failed marked
+  receipts and audit rows answer `ERASURE_FAILED` for every cause and withhold step
+  progress, so a residue failure reveals no special code or failed stage. Full
+  internal evidence remains available for recovery.
 - An owner's deletion and a namespace erasure remove the upstream token a person
   authorized for a source worker account, which the worker's secret mount holds: the
   worker deletes it before the account row that names it goes, and the erasure fails as
@@ -8510,9 +8497,9 @@ statements and census keys against these, and its tests pin each one:
   permission list Drive reports, which drops them when Drive does. None of these admits
   them, since they cannot sign in. Removing the source leaves its group membership rows
   until the namespace's erasure deletes them; they admit nobody once its copies retire.
-- `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
-  auth on, and `erasure.export` refuses one for every caller (an export would read the
-  mirror's chunks with no permission check); with auth off both refuse it for everyone.
+- `erasure.request` and `erasure.export` refuse an `acl-` scope for every caller, with
+  auth on or off: a mirror goes with its namespace, and an export would read the
+  mirror's chunks with no permission check.
 - Audit rows: `add`, `update`, `rotate`, `remove`, `sync_now` as today, plus `update`'s
   item changes; `connect` and `disconnect` (subject, kind, scopes, never a credential);
   a crawl's subjects (as keyed hashes), granted scopes and member count; a SCIM-driven
@@ -8785,8 +8772,7 @@ The redirect URI to register with each store is
 ## Invariants
 
 - A mirrored document is read only through a leg that applies the permission check; no
-  token reads or exports a mirror, and `erasure.request` takes a mirror's name only from
-  a platform admin, with auth on.
+  token reads, exports or erases a mirror by name.
 - Every `crawl` and `connected` source is mirrored.
 - Every permission the sync cannot trust admits nobody, and so does an `unread` list
   ([who may read](#who-may-read)).
@@ -8931,13 +8917,11 @@ Each implementing pull request lists its own; these pin the model:
     reader's `get`, `search` and `ask`.
   - An erased namespace's name registered again with a new mirror.
   - N reporting a below-schema heartbeat while a mirror holds rows.
-  - `audit.list` with `mirror_purges` refusing a namespace admin, an org admin and a
-    viewer with one 403 for every namespace before any read, a platform admin with auth
-    off, and a call that names no namespace; answering a platform admin the purge rows
-    of a live and a forgotten mirror under the namespace with `mirror: true`, every
-    field as written and no mirror's name, without the mirror's other rows or another
-    namespace's mirror; keeping `mirror` under a `fields` projection; and answering a
-    namespace the gate refuses as one that holds nothing
+  - `audit.mirror_purges` refusing a namespace admin, an org admin and a viewer with one 403
+    for every namespace before any read, and a platform admin with auth off; answering a
+    platform admin the purge rows of a live and a forgotten mirror under the namespace with
+    `mirror: true`, every field as written and no mirror's name, without the mirror's other
+    rows or another namespace's mirror; and keeping `mirror` under a `fields` projection
     (`tests/unit/test_audit_mirror_purges.py`).
 - Unit: the list and who may read:
   - The access rule of each kind, mode and `access` under both switches, a worker row
@@ -9032,7 +9016,8 @@ Each implementing pull request lists its own; these pin the model:
   - A generation over a mirrored chunk capturing no text.
   - The sync's audit rows, status, pass notes and log lines naming no mirrored file id
     or address.
-  - No reader but a platform admin reading the work figures on a marked row.
+  - No reader but a platform admin reading the work figures on a marked row, and none
+    but an org admin of the org counting it among the unpriced ops.
   - A marked request's `Server-Timing` header carrying no `ch` and no `pg` part.
   - A viewer's cost or insights read showing no per-request token spend of another
     person's marked request.
@@ -9044,7 +9029,7 @@ Each implementing pull request lists its own; these pin the model:
     `sql_v1_usage_daily`, and the analytics export's `usage` rows, after another
     person's marked request, finding its spend and work only as the fold and the mask
     allow.
-  - A mirrored source's document counts shown to nobody but a platform admin.
+  - A mirrored source's document counts shown to nobody.
   - A connected source's listing state answered to its owner in standing and to no
     other reader, `unknown` and never `fresh` from a plan that was unread or failed,
     and read with no statement beyond the plan's.
@@ -9198,7 +9183,7 @@ Each implementing pull request lists its own; these pin the model:
   applied; a loss at the share is retired and one above it is held; a source of 19
   copies is not held; an engine that declares no total retires at most the share; an
   acceptance replaces a waiting request, asks for a full turn, is refused to anyone but
-  the subject that assigned the source and a platform admin, and holds for one turn,
+  the subject that assigned the source and an org admin of its org, and holds for one turn,
   whether that turn completes or fails; a listing that recovers clears the held count;
   the setting at 1 holds nothing.
 - Integration: `tests/integration/test_service_worker_turn.py`: a source of 100 pages
