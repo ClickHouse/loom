@@ -175,6 +175,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    counts `as_of`, and a build that reads links at depth 1 alone refuses with a 422 a
    cursor past hop 1 and a `cap` cut's `next` that keeps `links`. Each refusal names what
    to send instead, and the read started again is served by either build.
+   N seals at once the cursors of `audit.list` and `memory.auto_retirements` and the
+   `cursor` and `last_cursor` of an `erasure.export` continuation (`cursors.seal_bound`),
+   since the position one carries can be a row its caller is not served, and N-1's are
+   readable: a cursor written in N-1's form would tell that row's time and request id. Each
+   build refuses the other's with a 422 (N's is `CURSOR_INVALID` for a listing), and the
+   client starts the listing or the export again
+   ([reading the trail](../features/observability/audit.md#reading-the-trail)).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. N also cuts its dependents drain leg as `org/namespace:drain`: N-1's
@@ -24311,18 +24318,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      as stored, so a caller who does not read the source gets the digest from an N-1
      replica and none from an N one. For a `user_id` scope, N's export serves an audit row
      only when a part of its subject that the caller is answered as stored holds the user
-     id, and a page reads on past the rows it does not serve, in at most eight reads of
-     stored rows for one user id; N-1 serves every row whose stored subject holds the id,
-     with the names the caller does not read blank. A page of N can hold fewer rows than
+     id, and a page reads on past the rows it does not serve, within the scan bounds of
+     an audit page; N-1 serves every row whose stored subject holds the id, with the
+     names the caller does not read blank. A page of N can hold fewer rows than
      `section_limit`, or none, and still name its `next`, which a client or an SDK a
-     release behind follows as any other. The cursor is the same in both builds, a
-     position in the audit log's key. In a person's export a row that holds an earlier
-     user id of the person only in a name the caller is not answered, and a later one in
-     clear, is N-1's under the earlier id and N's under the later: a walk whose pages the
-     two builds share serves it twice when N-1 answers the earlier id's pages and N the
-     later one's, and leaves it out the other way round. It serves every other row at most
-     once. Both builds store the same audit rows, and a rollback leaves behind only the
-     ledger digests above
+     release behind follows as any other. In a person's export a row that holds an
+     earlier user id of the person only in a name the caller is not answered, and a later
+     one in clear, is N-1's under the earlier id and N's under the later. N seals the
+     cursor, and each build refuses the other's (rule 4), so a walk that moves to the
+     other build starts the export again: each walk is one build's, and serves every row
+     at most once. Both builds store the same audit rows, and a rollback leaves behind
+     only the ledger digests above
      ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
      `tests/unit/test_ledger_keyed_args.py`,
      `tests/unit/test_copy_rule_audit_projection.py` and

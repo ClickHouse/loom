@@ -68,6 +68,7 @@ from server.knowledge.app.worklist import (
     declarations_due,
     document_drafts_waiting,
     extractors_due,
+    masked_for_request,
     observed_waiting,
     open_reports,
     stale_sections,
@@ -942,8 +943,10 @@ async def waiting(
             entries.extend(answer[2])
             if isinstance(answer, _Reviews):
                 stewards = answer.stewards
-    # The shared answer's stale sections, with their documents' drafts for this caller.
+    # The shared answer's stale sections, with their documents' drafts for this caller,
+    # then the headings and notes they spell masked for this request.
     entries = await with_open_drafts(org, namespace, entries, caller)
+    entries = await masked_for_request(org, namespace, entries)
     order = {k.kind: n for n, k in enumerate(KINDS)}
     return Waiting(
         kinds=counted,
