@@ -27,11 +27,10 @@ from datetime import datetime
 from typing import Final, cast
 
 from server.auth.context import current_caller
-from server.core import cursor_envelope, cursors, request_work
+from server.core import cursor_envelope, cursors
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
-from server.core.diagnostics import codes_only
 from server.knowledge.app import entity_link_reads, item_links_read
 from server.knowledge.domain.addresses import key
 from server.memory.api.models_entity import (
@@ -52,6 +51,7 @@ from server.memory.domain.entity_suggest import PairRow
 from server.memory.domain.worklist import ENTITY_SUGGESTION, Caller, Entry
 from server.memory.store import entity_pairs
 from server.memory.store import entity_records as records_store
+from server.observability import degradations
 from server.settings import settings
 
 OP: Final = "entity.suggestions"
@@ -100,19 +100,19 @@ async def _examples(
     none of whose items that check admits reads on past them
     (`entity_link_reads.mention_examples`), so an item it refuses, a mirrored copy its
     access list leaves the caller out of among them, takes no place either. A mention no
-    readable item names is absent. The pages read follow the items refused, so a page
-    with a name-only end holds its request's store parts out of `Server-Timing`, refused
-    item or none. A labelled item is shown under its target to a reader of its label set,
-    and the row of each item shown is noted on the run's record of the caller's reads
-    (`item_links_read.note_served`)."""
+    readable item names is absent, as is one whose read was still going when its pages
+    would run past the time one read may run, noted `identity: mention_examples_unread`,
+    so the page still answers. A labelled item is shown under its target to a reader of
+    its label set, and the row of each item shown is noted on the run's record of the
+    caller's reads (`item_links_read.note_served`)."""
     if not mentions:
         return {}
-    if not codes_only():  # a private check changes no diagnostics of its outer request
-        request_work.withhold_store_parts()
     scope = await item_links_read.scope_for(org, namespace)
     keys = {key(org, a): a for a in mentions}
     check = item_links_read.OwnerCheck(org, scope)
-    found = await entity_link_reads.mention_examples(org, list(keys), check)
+    found, whole = await entity_link_reads.mention_examples(org, list(keys), check)
+    if not whole:
+        degradations.partial("identity", "mention_examples_unread")
     out: dict[str, tuple[str, str]] = {}
     rows: list[item_links_read.ServedRow] = []
     for k, e in found.items():

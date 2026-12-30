@@ -175,7 +175,9 @@ class PairEndView(BaseModel):
     state: RecordState | None = None
     # A mention end: the mention's text, the address of the first item the caller can read
     # that mentions it, and that item's namespace, which may be another namespace the
-    # caller reads; both null when no item the caller can read mentions it.
+    # caller reads; both null when no item the caller can read mentions it, or when the
+    # read of its mentions ran out of time (`degraded` names
+    # `identity: mention_examples_unread`).
     text: Annotated[str, CONTENT] = ""
     example_item: Annotated[str | None, CONTENT] = None
     example_namespace: str | None = None
@@ -328,10 +330,12 @@ class EntityDecideOutput(AudienceEcho):
     # With entity addresses: the decision, as `decision` is for names.
     address_decision: AddressDecisionView | None = None
     # With entity addresses: at most 50 mention links the caller can read that the
-    # decision resolves differently, each before and after it.
+    # decision resolves differently, each before and after it; null when the read of the
+    # mentions ran out of time (`degraded` names `identity: mention_preview_unread`).
     re_resolved: list[ReResolved] | None = None
     # With entity addresses: of the first 1,001 mention links the caller can read, those
-    # the decision resolves differently, so a lower bound when there are that many.
+    # the decision resolves differently, so a lower bound when there are that many; null
+    # with `re_resolved`.
     re_resolved_total: int | None = None
     # True when the caller can read 1,001 mention links or more: more may follow. A link
     # the caller cannot read moves neither it nor the total.

@@ -1027,7 +1027,12 @@ the admin can read that the decision resolves differently, each as it resolves n
 (`re_resolved`). `re_resolved_total` counts those among the first 1,001 links the admin can read, a lower bound when
 there are that many. `re_resolved_capped` is true when there are, so more may follow. A link the admin cannot read,
 such as a mirrored copy whose access list leaves them out, takes none of those 1,001 places: the read reads on past
-it, and the answer is the one the admin would get if the link did not exist.
+it, and the answer is the one the admin would get if the link did not exist. When the links the admin cannot read
+are so many that reading past them would take longer than one read may run (`ch_caller_shaped_max_execution_s`),
+`re_resolved` and `re_resolved_total` are null and `degraded` names `identity: mention_preview_unread`; a commit or
+revoke still writes and answers the same way. In `entity.suggestions` and the first page of `entity.history`, a
+name-only end whose example read runs that long has a null `example_item`, `degraded` names
+`identity: mention_examples_unread`, and the page answers the rest.
 A commit answers `applied: true` with the decision in `address_decision`, and a links read on any replica after the
 answer applies it. A repeat of a decision in force, and a revoke of a revoked one, write nothing and answer
 `applied: false`. An answer lists what the admin can read when it is asked, so a retry with the same idempotency key
@@ -1041,10 +1046,6 @@ What it refuses, each a 422 with its `reason` and `field` unless stated:
   `pair_invalid` (neither address names a record of the namespace, or both are one address) and `keep_invalid`
   (`keep` naming the mention of a mention and a record).
 - 409 `blocking_decisions` when another decision is in force on the pair: revoke it first.
-- `SCOPE_TOO_LARGE` with reason `mention_read_time` when the mention links the admin cannot read are so many that
-  reading past them would take longer than one read may run. A commit or revoke reads them too and writes nothing;
-  `entity.suggestions` and the first page of `entity.history` refuse the same way when a name-only end's example
-  read runs that long, so ask for a lower `limit`.
 - 503 `rollout_incomplete` until every Loom server runs this version.
 
 `allow_unknown` and `allow_identifier_mismatch` apply to names; sent with addresses they are listed in `warnings` as

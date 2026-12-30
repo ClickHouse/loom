@@ -50,8 +50,8 @@ Record that two names, or two entity addresses, are the same entity, that they a
 | `warnings` | `list[Literal['identifier_mismatch', 'unknown_name', 'type_conflict', 'identity_capped', 'allow_unknown_ignored', 'allow_identifier_mismatch_ignored']]` | What to read before committing: names that look like different identifiers, a name with no stored rows, two entity types, or clusters too large to read whole; with entity addresses, a name-only flag sent that addresses do not read. |
 | `did_you_mean` | `dict[str, list[str]]` | The nearest stored names of each unknown name, at most 5. |
 | `address_decision` | `AddressDecisionView \| None` | With entity addresses: the decision, as `decision` is for names. |
-| `re_resolved` | `list[ReResolved] \| None` | With entity addresses: at most 50 mention links the caller can read that the decision resolves differently, each before and after it. |
-| `re_resolved_total` | `int \| None` | With entity addresses: of the first 1,001 mention links the caller can read, those the decision resolves differently, so a lower bound when there are that many. |
+| `re_resolved` | `list[ReResolved] \| None` | With entity addresses: at most 50 mention links the caller can read that the decision resolves differently, each before and after it; null when the read of the mentions ran out of time (`degraded` names `identity: mention_preview_unread`). |
+| `re_resolved_total` | `int \| None` | With entity addresses: of the first 1,001 mention links the caller can read, those the decision resolves differently, so a lower bound when there are that many; null with `re_resolved`. |
 | `re_resolved_capped` | `bool` | True when the caller can read 1,001 mention links or more: more may follow. |
 
 ## `entity.history`

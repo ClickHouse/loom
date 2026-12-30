@@ -15,7 +15,6 @@ from typing import Final, Protocol
 from server.core import ch_params
 from server.core.ch import class_timeout_s
 from server.core.diagnostics import private_work
-from server.core.errors import ScopeTooLargeError
 from server.core.repo_base import _CHClient
 from server.knowledge.store import document_facets
 from server.knowledge.store import item_links as store
@@ -32,8 +31,6 @@ PAGE_ROWS_MIN: Final = 64
 PAGE_ROWS_MAX: Final = 16_384
 # not a setting: the rows of one key a page of `mention_examples` reads at most
 EXAMPLE_PAGE_MAX: Final = 1024
-# The `reason` of a mention read whose pages would run past their time.
-MENTION_READ_TIME: Final = "mention_read_time"
 
 
 class Admit(Protocol):
@@ -207,13 +204,15 @@ async def _check(
 
 async def mention_ends(
     org: str, keys: Sequence[int], admit: Admit, *, limit: int
-) -> tuple[list[MentionEnd], bool]:
+) -> tuple[list[MentionEnd], bool] | None:
     """The first `limit` items, in the link table's key order, whose live `mentions` links
     name one of `keys` and that `admit` admits, each item and key once, and whether there
-    were that many. Each page reads the links the request's label condition over
-    `admit.targets()` admits: the namespaces the reader reads, whose readable shadows the
-    condition adds (`LinkScope.label_targets`), so a mention of a namespace or a label set
-    it cannot read is never read. The first page reads `limit` rows; while the items
+    were that many; None when a page would start past the time one caller-shaped read may
+    run (`_deadline`), as no part of the rows would answer as the whole does. Each page
+    reads the links the request's label condition over `admit.targets()` admits: the
+    namespaces the reader reads, whose readable shadows the condition adds
+    (`LinkScope.label_targets`), so a mention of a namespace or a label set it cannot read
+    is never read. The first page reads `limit` rows; while the items
     admitted fall short and the rows go on, the next page reads on past the last row read:
     the items still wanting times the rows read per item admitted so far (every row read
     per item, with none admitted), between PAGE_ROWS_MIN and PAGE_ROWS_MAX rows. An item
@@ -221,15 +220,14 @@ async def mention_ends(
     no place: the list and the flag are those of a read where it does not exist. Each
     page's statement and check run as private work, so the pages an item refused costs
     count in no part of the request's work, its ledger row or its cost; only its time
-    grows. A page that would start past the time one caller-shaped read may run refuses
-    the read (`ScopeTooLargeError`, `reason` MENTION_READ_TIME), naming no count."""
+    grows."""
     out: dict[MentionEnd, None] = {}
     admitted: dict[tuple[str, str], bool] = {}
     page, after, read = limit, None, 0
     deadline = _deadline()
     while targets := admit.targets():
-        if after is not None:
-            _on_time(deadline)
+        if after is not None and not _in_time(deadline):
+            return None
         with private_work():
             rows = await store.mention_ends(org, keys, targets, limit=page, after=after)
             await _check(admit, rows, admitted)
@@ -263,13 +261,9 @@ def _deadline() -> float | None:
     return _clock() + ceiling_s if ceiling_s > 0 else None
 
 
-def _on_time(deadline: float | None) -> None:
-    """Refuse a page that would start past `deadline`, naming no count of the rows read."""
-    if deadline is not None and _clock() > deadline:
-        raise ScopeTooLargeError(
-            "the mentions of these addresses take longer to read than one read may run",
-            reason=MENTION_READ_TIME,
-        )
+def _in_time(deadline: float | None) -> bool:
+    """Whether a page may start before `deadline`."""
+    return deadline is None or _clock() <= deadline
 
 
 def _example_pages() -> Iterator[int]:
@@ -282,23 +276,27 @@ def _example_pages() -> Iterator[int]:
         size = min(2 * size, EXAMPLE_PAGE_MAX)
 
 
-async def mention_examples(org: str, keys: Sequence[int], admit: Admit) -> dict[int, MentionEnd]:
+async def mention_examples(
+    org: str, keys: Sequence[int], admit: Admit
+) -> tuple[dict[int, MentionEnd], bool]:
     """Each of `keys` -> the first item in key order that mentions it and that `admit`
-    admits, read as `mention_ends` reads; a key no such item mentions is absent. The first
+    admits, read as `mention_ends` reads, and whether every key's read ended; a key no
+    such item mentions is absent, as is one still reading when a page would start past
+    the time `mention_ends`' pages may run, which ends the read with False. The first
     page reads EXAMPLES_PER_KEY rows of each key, one arm per key so a key many items
     mention is read only to its bound; a key none of whose rows `admit` admits and whose
     rows go on reads on past its last row, PAGE_ROWS_MIN rows the first page past them and
     twice the page before each page after, up to EXAMPLE_PAGE_MAX, so an item `admit`
-    refuses takes no key's place. Its pages run as private work, within the time
-    `mention_ends`' do."""
+    refuses takes no key's place. Its pages run as private work, as `mention_ends`'
+    do."""
     out: dict[int, MentionEnd] = {}
     admitted: dict[tuple[str, str], bool] = {}
     after: dict[int, store.MentionRow] = {}
     pending, pages = sorted(set(keys)), _example_pages()
     deadline = _deadline()
     while pending and (targets := admit.targets()):
-        if after:
-            _on_time(deadline)
+        if after and not _in_time(deadline):
+            return out, False
         per_key = next(pages)
         with private_work():
             rows = await store.mention_examples(org, pending, targets, per_key=per_key, after=after)
@@ -317,7 +315,7 @@ async def mention_examples(org: str, keys: Sequence[int], admit: Admit) -> dict[
                 after[k] = held[-1]
                 going.append(k)
         pending = going
-    return out
+    return out, True
 
 
 async def context_facets(

@@ -33,10 +33,9 @@ from typing import Any, Final
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core import cursor_envelope, namespace_write_marks, request_work
+from server.core import cursor_envelope, namespace_write_marks
 from server.core.ch import sequential_reads, statement_timeout
 from server.core.datetimes import naive_utc_now_ms
-from server.core.diagnostics import codes_only
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_entity_kinds
@@ -492,7 +491,7 @@ def _wire(r: Resolution) -> EntityResolution:
 
 async def dry_run_mentions(
     org: str, namespace: str, change: AssumedDecision, affected: Sequence[str]
-) -> tuple[list[ReResolved], int, bool]:
+) -> tuple[list[ReResolved] | None, int | None, bool]:
     """The mention links of `affected` the caller may read that `change` resolves
     differently, each resolved now and with it (at most RE_RESOLVED_SHOWN), named as the
     links read names its item; how many of the first MENTIONS_READ links the caller may
@@ -502,21 +501,22 @@ async def dry_run_mentions(
     links read's visibility check admits, reading on past those it refuses
     (`entity_link_reads.mention_ends`): a link the caller cannot read, a mirrored copy its
     access list leaves the caller out of among them, moves neither the list, the count
-    nor the flag. The pages read follow the links refused, so every dry run that reads
-    holds its request's store parts out of `Server-Timing`, refused link or none. A
-    labelled item is shown under its target to a reader of its label set, and the row of
-    each mentioning item it read that the caller may read is noted on the run's record of
-    the caller's reads (`item_links_read.note_served`)."""
+    nor the flag. A read whose pages would run past the time one read may run leaves the
+    preview unread, (None, None, False), noted `identity: mention_preview_unread`: a
+    commit or revoke writes without it, as none of it decides the write. A labelled item
+    is shown under its target to a reader of its label set, and the row of each
+    mentioning item it read that the caller may read is noted on the run's record of the
+    caller's reads (`item_links_read.note_served`)."""
     if not affected:
         return [], 0, False
-    if not codes_only():  # a private check changes no diagnostics of its outer request
-        request_work.withhold_store_parts()
     scope = await item_links_read.scope_for(org, namespace)
     keys = {key(org, a): a for a in affected}
     check = item_links_read.OwnerCheck(org, scope)
-    shown, capped = await entity_link_reads.mention_ends(
-        org, list(keys), check, limit=MENTIONS_READ
-    )
+    read = await entity_link_reads.mention_ends(org, list(keys), check, limit=MENTIONS_READ)
+    if read is None:
+        degradations.partial("identity", "mention_preview_unread")
+        return None, None, False
+    shown, capped = read
     heads = check.heads
     links = [MentionRef(keys[e.end_key], e.namespace, e.owner_uri) for e in shown]
     moved = [

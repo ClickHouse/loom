@@ -807,11 +807,7 @@ class ScopeTooLargeError(ValidationError):
     `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
     read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
     `datasets`) over a namespace whose live sources are more than one read takes, which
-    its `sources` and `kinds` do not narrow. An `entity.decide` on entity addresses, or an
-    `entity.suggestions` or `entity.history` page with a name-only end, whose mention
-    reads would run past the time one caller-shaped read may run, reading on past links
-    the caller may not read (`reason` `mention_read_time`): a page with a lower `limit`;
-    a decision answers alike when sent again."""
+    its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

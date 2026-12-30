@@ -30,13 +30,12 @@ import pytest
 from server.auth.fail_closed import answered_unverified
 from server.core import namespace_write_marks, request_work
 from server.core.datetimes import as_aware_utc
-from server.core.diagnostics import private_work
+from server.core.diagnostics import codes_only
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
-    ScopeTooLargeError,
     ValidationError,
 )
 from server.knowledge.app import entity_link_reads, item_links_read, item_links_write
@@ -560,57 +559,149 @@ async def test_the_pages_past_a_failed_plan_read_no_mirror(
     assert desk.mention_reads == [(sorted(["docs", NS, "mirror"]), 3), (["docs", NS], 64)]
 
 
-async def test_every_dry_run_that_reads_mentions_holds_its_store_parts_out(
-    desk: Desk,
-) -> None:
-    """Fails when whether a dry run's `Server-Timing` counts its statements follows the
-    links it refused, which decide how many pages it reads: every dry run that reads
-    mentions holds them out, refused link or none."""
-    desk.mention(PAY, "kb://docs/a.md", "kb://docs/secret.md")
-    for hidden in (set(), {"kb://docs/secret.md"}):
-        desk.hidden = hidden
-        with request_work.bind(request_work.RequestWork()):
-            await entity_decide.handle_entity_decide(_input())
-            assert request_work.store_parts_withheld()
-
-
-async def test_a_dry_run_whose_pages_run_past_one_read_s_time_refuses_naming_no_count(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the pages a dry run reads past links the caller may not read have no
-    bound: a page that would start past the time one caller-shaped read may run refuses
-    the call, and the refusal names no count of what it read past."""
-    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 5)
+def _slow_pages(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Each page of the store read `name` takes longer than one read may run: the
+    caller-shaped ceiling is a second, and each page moves the reads' clock two."""
     monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 1.0)
     now = [0.0]
     monkeypatch.setattr(entity_link_reads, "_clock", lambda: now[0])
-    read = link_store.mention_ends
+    read = getattr(link_store, name)
 
-    async def slow(*args: Any, **kw: Any) -> list[link_store.MentionRow]:
-        now[0] += 2.0  # each page takes longer than one read may run
+    async def slow(*args: Any, **kw: Any) -> Any:
+        now[0] += 2.0
         return await read(*args, **kw)
 
-    monkeypatch.setattr(link_store, "mention_ends", slow)
-    desk.mention(PAY, *(f"kb://docs/{i}.md" for i in range(7)))
-    # One page holds the links: no later page starts, so none refuses.
-    assert (await entity_decide.handle_entity_decide(_input())).re_resolved_capped
-    desk.hidden.add("kb://docs/0.md")
-    with pytest.raises(ScopeTooLargeError) as refused:
-        await entity_decide.handle_entity_decide(_input())
-    assert refused.value.extra["reason"] == entity_link_reads.MENTION_READ_TIME
-    assert not any(c.isdigit() for c in refused.value.message)
+    monkeypatch.setattr(link_store, name, slow)
 
 
-async def test_a_dry_run_under_private_work_leaves_its_outer_request_s_store_parts(
-    desk: Desk,
+async def test_a_dry_run_whose_pages_run_past_one_read_s_time_answers_its_preview_unread(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a dry run run as private work, such as a check inside another call,
-    holds back the store parts of the request around it."""
-    desk.mention(PAY, "kb://docs/a.md")
-    with request_work.bind(request_work.RequestWork()):
-        with private_work():
-            await entity_decide.handle_entity_decide(_input())
-        assert not request_work.store_parts_withheld()
+    """Fails when the pages a dry run reads past links the caller may not read have no
+    bound, or when past it the call is refused: a page that would start past the time one
+    caller-shaped read may run leaves the preview unread, and `degraded` says so."""
+    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 5)
+    _slow_pages(monkeypatch, "mention_ends")
+    desk.mention(PAY, *(f"kb://docs/{i}.md" for i in range(7)))
+    with degradations.scoped():
+        # One page holds the links: no later page starts.
+        got = await entity_decide.handle_entity_decide(_input())
+        assert (got.re_resolved_total, got.re_resolved_capped) == (4, True)
+        assert degradations.current() == []
+        desk.hidden.add("kb://docs/0.md")
+        got = await entity_decide.handle_entity_decide(_input())
+        assert (got.re_resolved, got.re_resolved_total, got.re_resolved_capped) == (
+            None,
+            None,
+            False,
+        )
+        assert degradations.current() == ["identity: mention_preview_unread"]
+
+
+async def test_a_commit_and_a_revoke_past_the_preview_s_time_write_and_answer_it_unread(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin cannot commit or revoke a decision on an address many items
+    the admin may not read mention, or when the answer reads as whole: the preview's read
+    runs out of time, the write it does not decide lands, and `degraded` names the
+    preview unread."""
+    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 5)
+    desk.suggest(PAY, BILLING)
+    desk.mention(PAY, *(f"kb://docs/{i}.md" for i in range(7)))
+    desk.hidden.add("kb://docs/0.md")
+    _slow_pages(monkeypatch, "mention_ends")
+    with degradations.scoped():
+        made = await entity_decide.handle_entity_decide(_commit())
+        assert desk.steps == STEPS
+        assert (made.applied, made.re_resolved, made.re_resolved_total) == (True, None, None)
+        assert degradations.current() == ["identity: mention_preview_unread"]
+    desk.steps = []
+    with degradations.scoped():
+        revoked = await entity_decide.handle_entity_decide(_commit("revoke"))
+        assert desk.steps == ["audit", "mark", "pair:same", "alias", "pair:open"]
+        assert (revoked.applied, revoked.re_resolved) == (True, None)
+        assert degradations.current() == ["identity: mention_preview_unread"]
+
+
+class _Check:
+    """A stand-in for `OwnerCheck`: it admits the items of `admitted`, reads its pages in
+    the `docs` namespace, and records whether each call ran as private work."""
+
+    def __init__(self, *admitted: tuple[str, str]) -> None:
+        self.admitted = set(admitted)
+        self.private: list[bool] = []
+
+    async def __call__(self, owners: Any) -> set[tuple[str, str]]:
+        self.private.append(codes_only())
+        return {a for a in owners if a in self.admitted}
+
+    def targets(self) -> list[str]:
+        return ["docs"]
+
+
+def _rows(k: int, n: int) -> list[link_store.MentionRow]:
+    """`n` mentions of the key `k` in key order, each by its own item."""
+    return [
+        link_store.MentionRow("docs", f"kb://docs/{k}-{i}.md", k, i, "stated:text")
+        for i in range(n)
+    ]
+
+
+def _past(rows: list[link_store.MentionRow], after: Any) -> list[link_store.MentionRow]:
+    return rows if after is None else rows[after.other_key + 1 :]
+
+
+async def test_the_mention_reads_run_their_statements_and_checks_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page's statement, or the check of the items it read, counts in the
+    request's work: in either read, both run as private work."""
+    rows = _rows(7, 200)
+    private: list[bool] = []
+
+    async def mention_ends(*_: Any, limit: int, after: Any = None) -> Any:
+        private.append(codes_only())
+        return _past(rows, after)[:limit]
+
+    async def mention_examples(*_: Any, per_key: int, after: Any = None) -> Any:
+        private.append(codes_only())
+        return _past(rows, (after or {}).get(7))[:per_key]
+
+    monkeypatch.setattr(link_store, "mention_ends", mention_ends)
+    monkeypatch.setattr(link_store, "mention_examples", mention_examples)
+    found = entity_link_reads.MentionEnd("docs", "kb://docs/7-150.md", 7)
+    check = _Check(("docs", found.owner_uri))
+    assert await entity_link_reads.mention_ends(ORG, [7], check, limit=1) == ([found], True)
+    assert await entity_link_reads.mention_examples(ORG, [7], check) == ({7: found}, True)
+    # Each read paged past refused items, and every page and check ran privately.
+    assert len(private) > 2 and all(private)
+    assert len(check.private) > 2 and all(check.private)
+
+
+async def test_an_example_read_past_its_time_answers_the_keys_it_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an example read's pages past items the caller may not read have no
+    bound: a key still reading when a page would start past the time one read may run
+    is left out, and the read says it did not end."""
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 1.0)
+    now = [0.0]
+    sent: list[list[int]] = []
+    monkeypatch.setattr(entity_link_reads, "_clock", lambda: now[0])
+    rows = {7: _rows(7, 500), 8: _rows(8, 2)}
+
+    async def mention_examples(
+        org: str, keys: list[int], targets: list[str], *, per_key: int, after: Any = None
+    ) -> list[link_store.MentionRow]:
+        now[0] += 2.0  # each page takes longer than one read may run
+        sent.append(sorted(keys))
+        return [r for k in keys for r in _past(rows[k], (after or {}).get(k))[:per_key]]
+
+    monkeypatch.setattr(link_store, "mention_examples", mention_examples)
+    check = _Check(("docs", "kb://docs/8-1.md"))
+    got = await entity_link_reads.mention_examples(ORG, [7, 8], check)
+    assert got == ({8: entity_link_reads.MentionEnd("docs", "kb://docs/8-1.md", 8)}, False)
+    assert sent == [[7, 8]]
 
 
 async def test_a_commit_writes_audit_key_decision_alias_and_suggestion_in_order(

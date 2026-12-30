@@ -61,7 +61,9 @@ from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import PairEvidence, PairRow
 from server.memory.domain.worklist import ENTITY_SUGGESTION, Caller
 from server.memory.store import entity_pairs
+from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import gates
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -709,18 +711,36 @@ async def test_an_example_read_doubles_its_page_until_an_item_the_caller_may_rea
     assert sizes == [entity_link_reads.EXAMPLES_PER_KEY, 2, 4, 4, 4]
 
 
-async def test_a_page_with_a_name_only_end_holds_its_store_parts_out(shelf: Shelf) -> None:
-    """Fails when whether a page's `Server-Timing` counts its statements follows the
-    items its example read refused, which decide how many pages it reads: a page with a
-    name-only end holds them out, refused item or none."""
-    await shelf.suggest(PAY, BILLING)
-    shelf.desk.mention(PAY, "kb://docs/a.md", "kb://docs/secret.md")
-    for hidden in (set(), {"kb://docs/a.md"}):
-        shelf.desk.hidden = hidden
-        with request_work.bind(request_work.RequestWork()):
-            [pair] = (await shelf.page()).pairs
-            assert pair.right_view.example_item is not None
-            assert request_work.store_parts_withheld()
+async def test_a_page_whose_example_read_runs_past_its_time_answers_the_rest(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a name-only end whose example read runs out of time refuses the page,
+    which no `limit` then gets past: the end shows no example, `degraded` says so, and
+    the page answers its pair and the cursor past it."""
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 1.0)
+    now = [0.0]
+    monkeypatch.setattr(entity_link_reads, "_clock", lambda: now[0])
+    read = link_store.mention_examples
+
+    async def slow(*args: Any, **kw: Any) -> Any:
+        now[0] += 2.0  # each page takes longer than one read may run
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(link_store, "mention_examples", slow)
+    mentions = [f"entity:service/m{i}" for i in range(2)]
+    for m in mentions:
+        await shelf.suggest(m, BILLING)
+    uris = [f"kb://docs/{i}.md" for i in range(5)]
+    shelf.desk.mention(mentions[0], *uris)
+    shelf.desk.hidden.update(uris[:3])
+    with degradations.scoped():
+        first = await shelf.page(limit=1)
+        assert degradations.current() == ["identity: mention_examples_unread"]
+    [pair] = first.pairs
+    view = pair.right_view
+    assert (pair.right, view.example_item, view.example_namespace) == (mentions[0], None, None)
+    rest = await shelf.page(limit=1, cursor=first.next_cursor)
+    assert [p.right for p in rest.pairs] == mentions[1:]
 
 
 async def test_a_decision_finds_its_pair_however_many_pairs_name_its_record(
