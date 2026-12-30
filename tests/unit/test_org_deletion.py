@@ -1280,7 +1280,6 @@ async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_o
     """Fails when an org at the content key step takes the whole pass while another org is
     at its count, which then waits with no round and no gauge until the key step ends, or
     when the orgs the pass ends before are left out of the waiting count and the log."""
-    monkeypatch.setattr(org_delete.org_admins, "local", lambda: False)
     steps = {"a": "content_keys", "b": "content_keys", "c": "content_keys", "d": "count"}
     records = [Deletion(org=o, stop_from=NOW, d_s=0.0, step=s) for o, s in steps.items()]
     work = org_delete._Pass(records, 600, NOW)
@@ -1295,7 +1294,7 @@ async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_o
     with caplog.at_level("INFO", logger=org_delete.log.name):
         assert await org_delete._content_keys(work) == 3
     assert shares == pytest.approx({"a": 150}, abs=5)  # 600 s over a, b, c and d's count
-    assert "the content key step of 2 orgs waits for the next pass" in caplog.text
+    assert "the content key step of 2 org(s) waits for the next pass" in caplog.text
 
 
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:

@@ -206,7 +206,7 @@ async def _content_keys(work: _Pass) -> int:
     for i, record in enumerate(due):
         if work.left_s() <= 0:
             log.info(
-                "org_delete: the content key step of %d orgs waits for the next pass: "
+                "org_delete: the content key step of %d org(s) waits for the next pass: "
                 "the pass's time ran out",
                 len(due) - i,
             )
