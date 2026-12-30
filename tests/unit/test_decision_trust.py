@@ -1857,9 +1857,24 @@ async def test_a_read_that_serves_a_high_decisions_value_serves_its_people_and_c
 
     row = _minuted(reads, records, "high")
     out = MemoryEvidenceOutput(found=True, value="Ship the beta on the 18th")
-    await apply_page_trust(ORG, [(out, row)])
+    await apply_page_trust(ORG, [(out, row)], serves_value=True)
     assert _words(out) == _WORDS
     assert out.source_class == "external"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_holds_a_text_takes_no_people_of_a_high_decision_from_a_page(
+    reads, records
+):
+    """The read says whether it serves the value and audits a `high` row (`serves_value`);
+    the served model's fields do not. Fails when a model that holds a text in `value` for
+    a `high` row takes the decision's people or a check flag from a page's trust read."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceOutput
+
+    row = _minuted(reads, records, "high")
+    out = MemoryEvidenceOutput(found=True, value="Ship the beta on the 18th")
+    await apply_page_trust(ORG, [(out, row)])
+    assert _words(out) == _NO_WORDS
 
 
 @pytest.mark.asyncio

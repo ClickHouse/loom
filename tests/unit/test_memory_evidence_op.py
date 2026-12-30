@@ -402,6 +402,9 @@ async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where
 
 @pytest.mark.asyncio
 async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the read of a `high` row writes no audit row, or does not tell the trust
+    read that it serves the value (`serves_value`), so the row's people are left out as a
+    listing leaves them out."""
     from server.observability import audit
 
     class _HighRow(_Row):
@@ -415,13 +418,20 @@ async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPa
     async def fake_emit(event: str, **kw: Any) -> None:
         audits.append(f"{event}:{kw['subject']['memory_key']}")
 
+    told: list[dict[str, Any]] = []
+
+    async def apply_page_trust(org: str, pairs: Any, **kw: Any) -> None:
+        told.append(kw)
+
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(links=[], evidence=[]))
     monkeypatch.setattr(audit, "emit", fake_emit)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
     out = await handle_memory_evidence(
         MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="vault")
     )
     assert out.found and audits == ["memory.sensitive_read:vault"]
+    assert told == [{"serves_value": True}]
 
 
 @pytest.mark.asyncio

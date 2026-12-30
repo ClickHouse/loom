@@ -27958,10 +27958,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read that serves them on both builds. A `cut.next` of such a reply names the digest
       of its rows (`reply_set`), which holds those fields, so a continuation of a page one
       build cut is served by the other with `set_changed: true` where a `high` decision
-      that holds people or check flags is among its rows, though no row changed. A
-      rollback needs no step, and the upgrade needs no operator step.
-      `tests/unit/test_decision_trust.py`, `tests/unit/test_conflicts_list.py`,
-      `tests/unit/test_namespace_worklist.py`, `tests/unit/test_memory_inspect.py` and
+      that holds people, check flags or a record of another copied class is among its
+      rows, though no row changed. A rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_decision_trust.py`,
+      `tests/unit/test_conflicts_list.py`, `tests/unit/test_namespace_worklist.py`,
+      `tests/unit/test_memory_inspect.py` and
       `tests/unit/test_memory_get_by_id_revision.py` check N's side; the mixed-version
       gate does not check this rule.
 
