@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 
 from server.auth.fanout import Split
-from server.core import naming
+from server.core import naming, per_item_scope, request_work
 from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -385,6 +385,10 @@ class LinkWorld:
             self.confirmed += [stored(item) for item in items]
             return items
 
+        if self.mirror_sources and not per_item_scope.current().checks_rows:
+            # As `source_access.prepare` does, a plan that binds a mirror for a read that
+            # serves it marks the request before any of its reads runs.
+            request_work.mark_mirrored()
         return SimpleNamespace(
             sources=dict(self.mirror_sources),
             check=check,

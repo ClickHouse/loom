@@ -197,7 +197,7 @@ def _private_comment() -> str:
 
 
 @contextmanager
-def uncounted_in_request(when: bool = True, *, memos_apart: bool = False) -> Iterator[None]:
+def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -> Iterator[None]:
     """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
     work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
     `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
@@ -213,13 +213,14 @@ def uncounted_in_request(when: bool = True, *, memos_apart: bool = False) -> Ite
     does, so its statements send the `log_comment` the enclosing work chose. Outside a
     request (a worker pass, a CLI) the read is for no caller and the block runs as
     written, counted where its pass counts work. With `memos_apart`, a block that runs
-    private also reads and fills memos of its own (`request_work.memos_apart`): a fact it
-    learns, which rows the caller may not read can decide, makes no later read of the
-    request skip a statement."""
+    private also reads and fills copies of the request's memos, those every block of the
+    request under that name shares (`request_work.memos_apart`): a fact it learns, which
+    rows the caller may not read can decide, makes no later read of the request skip a
+    statement."""
     if not (when and request_work.in_request()) or diagnostics.codes_only():
         yield
         return
-    apart = request_work.memos_apart() if memos_apart else nullcontext()
+    apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
     with diagnostics.private_work(logs_after=True), op_named(), apart:
         yield
 

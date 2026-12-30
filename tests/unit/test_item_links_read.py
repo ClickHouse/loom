@@ -721,7 +721,8 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
     removal entry, so the decision read takes that namespace's scope, whose build reads the
     incarnations of the entry's names. A later read of the request that takes the same
     scope would find it built and send no such statement, where it sends one after a read
-    with no such row."""
+    with no such row. Fails too when a second links read of the request builds the scope
+    again: the links reads of a request share the memos they keep apart."""
     from server.auth import context, namespace_labels
     from server.auth.jwt import AuthInfo
     from server.core.label_scope import Removal
@@ -777,6 +778,7 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
         context.set_current_auth(reader)
         try:
             got = await links_of(scope, seed_ref(), 1)
+            assert (await links_of(scope, seed_ref(), 1)).links == got.links
             await label_scope.scope(ORG, ["decisions"])
         finally:
             context.set_current_auth(None)
@@ -789,62 +791,6 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
     assert readable[2]["out_ch_statements"] == "2"
     assert refused[1:] == readable[1:]
     assert builds == [("decisions",)] * 3
-
-
-async def test_a_per_item_decision_only_a_dropped_row_names_marks_no_mirror_read(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the check that admits a per-item decision at the other end of a row the
-    owner check drops marks the request as one that read a mirror: its `Server-Timing`
-    would lose its store parts and its reply say it read a mirror, where a read without
-    that row does neither. A link the reader keeps toward the decision still marks it."""
-    from server.memory.app.decision_ends import DecisionEnd
-
-    world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
-    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
-    shown = decision_address("pub", "db-choice")
-    end = DecisionEnd(
-        _PER_ITEM_MIRROR,
-        "Use the column store",
-        "derived",
-        shown="pub",
-        shown_address=shown,
-        access="per_item",
-    )
-
-    async def resolve(
-        org: str, namespaces: Any, addresses: Any, *, mirrors: Any = None
-    ) -> dict[str, DecisionEnd | None]:
-        # As `decision_mirror.admit` does, the check admits the decision once it marks.
-        admitted = (mirrors or {}).get(_PER_ITEM_MIRROR) in namespaces
-        return {
-            a: end if a == stored and admitted and request_work.mark_mirrored() else None
-            for a in addresses
-            if parse_decision_address(a) is not None
-        }
-
-    monkeypatch.setattr(item_links_read.decision_ends, "resolve", resolve)
-    world.doc("docs/a.md")
-    world.link(SEED, SEED, "docs/a.md")
-    world.doc("docs/hidden.md")
-    world.withheld.add(("pub", "docs/hidden.md"))
-    scope = await item_links_read.scope_for(ORG, "pub")
-
-    async def answered() -> tuple[int, str, bool]:
-        with request_work.http_owner({}):
-            bag = request_work.begin()
-            request_work.note_ch_summary(dict(_OWN))
-            got = await links_of(scope, seed_ref(), 5)
-            header = server_timing_header(9, 8, narrowed=False)
-        return len(got.links), header, bag.mirror_marked
-
-    readable = await answered()
-    world.link("docs/hidden.md", SEED, stored)
-    dropped = await answered()
-    world.link(SEED, SEED, stored)
-    kept = await answered()
-    assert readable == dropped == (1, _OWN_TIMING, False)
-    assert kept == (2, "app;dur=9, handler;dur=8", True)
 
 
 async def test_a_links_read_that_raises_keeps_the_mark_of_a_check_it_could_not_verify(

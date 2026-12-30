@@ -21,7 +21,7 @@ from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.auth.reader_identity import live_accounts_subject, reader_subject
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
@@ -192,7 +192,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
 
 
 @contextmanager
-def request_memos_apart() -> Iterator[None]:
+def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     """Inside the block, each memo `set_current_auth` binds for the request is one of the
     block's own, and the request's are bound again at its end. A read inside starts from a
     copy of the fan-outs, the creator grants, the repository answers, the caller's reach
@@ -200,11 +200,34 @@ def request_memos_apart() -> Iterator[None]:
     scopes, gate checks and item loads, which hold running reads and locks; the item loads
     share the request's `ApartLoads`. For work whose reads the rows a caller may not read
     decide (a write's citation, `namespace_labels.citing`): no later read of the request
-    takes an answer read inside, so none runs fewer statements for it."""
+    takes an answer read inside, so none runs fewer statements for it. With `shared`, the
+    memos are those of every block of the request under that name while it reads as one
+    principal (`request_work.kept_apart`): the first takes the copies, and the others, a
+    block inside one too, read and fill them."""
+    held = None if shared is None else request_work.kept_apart(shared)
+    bound = namespace_labels.items_memo.get()
+    # The request's item memo, or a block's own inside it, names the principal the memos
+    # are for: `set_current_auth` binds a new one, and so does `renew_items_memo`.
+    kept = None if held is None or bound is None else held.get("principal")
+    if kept is not None and (bound is kept[0] or bound is kept[1]):
+        apart = kept[2]
+    else:
+        apart = _memos_apart(bound)
+        if held is not None and bound is not None:
+            held["principal"] = (bound, apart[-1][1], apart)
+    tokens = [(memo, memo.set(value)) for memo, value in apart]
+    try:
+        yield
+    finally:
+        for memo, token in reversed(tokens):
+            memo.reset(token)
+
+
+def _memos_apart(items: tuple[object, Any] | None) -> list[tuple[ContextVar[Any], Any]]:
+    """The values `request_memos_apart` binds, `items` the request's item memo."""
     labels = namespace_labels
     reads, scopes = labels.reads_memo.get(), labels.scope_memo.get()
-    items = labels.items_memo.get()
-    apart: list[tuple[ContextVar[Any], Any]] = [
+    return [
         (fanout_memo, _copied(fanout_memo.get())),
         (creator_grant_memo, _copied(creator_grant_memo.get())),
         (working.repository_memo, _copied(working.repository_memo.get())),
@@ -217,12 +240,6 @@ def request_memos_apart() -> Iterator[None]:
             None if items is None else (items[0], labels.ItemMemo(apart=items[1].apart)),
         ),
     ]
-    tokens = [(memo, memo.set(value)) for memo, value in apart]
-    try:
-        yield
-    finally:
-        for memo, token in reversed(tokens):
-            memo.reset(token)
 
 
 def _copied[K, V](memo: Mapping[K, V] | None) -> dict[K, V] | None:

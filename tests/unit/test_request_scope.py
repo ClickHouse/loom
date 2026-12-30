@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextvars
+import dataclasses
 import inspect
 import logging
 from collections.abc import Iterator
@@ -16,7 +18,7 @@ import pytest
 from server.auth import authz, context, namespace_labels, reach
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, label_scope
+from server.core import grant_cache, label_scope, request_work
 from server.core.label_scope import LabelScope, Primitives, Removal, SummaryEntry
 from server.memory.app import run_reads
 from server.operations.base import Role
@@ -401,6 +403,43 @@ def test_a_block_apart_reads_its_own_copy_of_every_memo_a_request_binds() -> Non
     with pytest.raises(RuntimeError), context.request_memos_apart():
         raise RuntimeError("a read inside failed")
     assert all(memo.get() is request[memo] for memo in memos)
+
+
+def test_blocks_apart_under_one_name_share_their_copies_for_one_principal() -> None:
+    """Fails when two blocks of a request kept apart under one name read different copies
+    of its memos, so each reads again what the other read, a block inside another
+    included, or when a block after the request binds another principal reads the copies
+    made for the first; or when a block under another name, or the request, reads them."""
+
+    def held(value: Any) -> Any:
+        return value[1] if isinstance(value, tuple) else value
+
+    def request() -> None:
+        auth = AuthInfo(
+            subject="w", org=ORG, namespaces=("t",), roles=(), is_service_account=True, creator="c"
+        )
+        set_current_auth(auth)
+        context.fanout_memo.set({})
+        memos = _bound_memos()
+        request_work.begin()
+        with request_work.memos_apart("links"), context.request_memos_apart("links"):
+            request_work.memo("m")["k"] = 1
+            first = {memo: memo.get() for memo in memos}
+            with context.request_memos_apart("links"):
+                assert [m.name for m in memos if m.get() is not first[m]] == []
+        assert request_work.memo("m") == {}
+        with request_work.memos_apart("links"), context.request_memos_apart("links"):
+            assert request_work.memo("m") == {"k": 1}
+            assert [m.name for m in memos if m.get() is not first[m]] == []
+        with request_work.memos_apart("other"), context.request_memos_apart("other"):
+            assert request_work.memo("m") == {}
+            assert [m.name for m in memos if held(m.get()) is held(first[m])] == []
+        set_current_auth(dataclasses.replace(auth, subject="v"))
+        context.fanout_memo.set({})
+        with context.request_memos_apart("links"):
+            assert [m.name for m in memos if held(m.get()) is held(first[m])] == []
+
+    contextvars.copy_context().run(request)
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(

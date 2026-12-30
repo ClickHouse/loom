@@ -28625,20 +28625,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the reader's checks drop. Those statements count in no `ch` or `pg` part of
       `Server-Timing` and in none of the ledger row's statement figures, and carry no
       request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves
-      them out; each such read keeps its own copies of the request's memos and of those
-      bound to its principal (`request_work.memos_apart`, `context.request_memos_apart`).
-      A check inside that admits a per-item decision marks nothing, and the end read marks
-      the request as one that read a mirror once a link it keeps serves one, where N-1
-      also marks it for a row its checks drop, which drops the store parts of its
-      `Server-Timing`. The rest of each request stays counted. Every read of links takes
-      this: `knowledge.get` with `links`, a search's link expansion and link filters, the
-      decision chain, a tracker's edges and item graph over Loom's store,
-      `code.bisect_candidates`, and the closing read behind `code.search`'s history route,
-      `code.history`, `code.symbol_history`, `code.blame_range`, `code.pr_check` and
-      `memory.ask`'s change grounding. N-1 counts those statements in the request. While
-      both serve, a request's figures and its compute CPU include its links reads or not
-      by the build that served it, and so does a mark of a read of a mirror for a dropped
-      row; the items its answer serves are the same on both. A rollback needs no step.
+      them out; the links reads of a request share one set of copies of its memos and of
+      those bound to its principal (`request_work.memos_apart`,
+      `context.request_memos_apart`). A scope whose plan binds a mirror marks the request
+      as one that read a mirror when it is prepared (`source_access.prepare`), on both
+      builds, so no row its checks drop changes the mark. The rest of each request stays
+      counted. Every read of links takes this: `knowledge.get` with `links`, a search's
+      link expansion and link filters, the decision chain, a tracker's edges and item
+      graph over Loom's store, `code.bisect_candidates`, and the closing read behind
+      `code.search`'s history route, `code.history`, `code.symbol_history`,
+      `code.blame_range`, `code.pr_check` and `memory.ask`'s change grounding. N-1 counts
+      those statements in the request. While both serve, a request's figures and its
+      compute CPU include its links reads or not by the build that served it; the items
+      its answer serves are the same on both. A rollback needs no step.
       `tests/unit/test_item_links_read.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
