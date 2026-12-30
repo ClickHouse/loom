@@ -71,7 +71,7 @@ from server.memory.app.event_ref_reads import marked_memories
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import normalise_repo, resolve_namespaces
 from server.memory.app.labels import SUPERSEDED_TRACE
-from server.memory.app.reinforcement import fetch_reinforcement
+from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
@@ -709,11 +709,12 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
-        row folded for another memory of the key, in another session, is not its own. A
-        memory of a derived shadow takes no folded score and ranks by its write's count:
-        the fold keeps one row an identity, with no session and no label column, so its
-        rank would move with a copy the caller is not served (`reinforcement.takes_fold`)."""
+        """Each memory's score as last folded, as the fact leg takes it
+        (`reinforcement.takes_fold`): a row folded for another memory of the key, in another
+        session, or for none, is not its own. A memory of a derived shadow takes no folded
+        score and ranks by its write's count, so the shadow's folded rows are not read: the
+        fold keeps one row an identity, with no session and no label column, so its rank
+        would move with a copy the caller is not served."""
         helped = {m.key: m.reinforcement for m in memories}
         by_ns: dict[str, list[_Memory]] = defaultdict(list)
         for m in memories:
@@ -731,7 +732,7 @@ class _Planner:
         for folded, of in zip(found, by_ns.values(), strict=True):
             for m in of:
                 hit = folded.get((m.agent, m.user_id, m.memory_key))
-                if hit is not None and hit.memory_id == m.memory_id:
+                if hit is not None and takes_fold(m.namespace, hit, (m.memory_id,)):
                     helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 

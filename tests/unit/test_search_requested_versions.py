@@ -164,7 +164,7 @@ def _admits(head: Head, args: tuple[Any, ...]) -> bool:
 def heads_read(monkeypatch: pytest.MonkeyPatch, *heads: Head) -> None:
     """Under the Postgres authority, `pg.fetch` answers the usage read
     (`pg_memory.usage_rows`) from `heads`: one row per (namespace, key) of the heads the
-    bound label term admits, each head written by agent `bot` for no user."""
+    bound label term admits."""
 
     async def fetch(_sql: str, *args: Any) -> list[dict[str, Any]]:
         groups: dict[tuple[str, str], list[Head]] = {}
@@ -176,8 +176,6 @@ def heads_read(monkeypatch: pytest.MonkeyPatch, *heads: Head) -> None:
                 "namespace": ns,
                 "memory_key": key,
                 "mids": [h.memory_id for h in rows],
-                "agents": ["bot" for _h in rows],
-                "users": ["-" for _h in rows],
                 "pinned": max(h.pinned for h in rows),
                 "evidence_count": max(h.evidence for h in rows),
                 "reinforcement_base": 1,

@@ -175,18 +175,18 @@ def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> boo
 
     The fold writes one row per identity with no session and no label column, the values
     of the memory it folded last, so a row of the derived shadow takes none: whether a copy
-    the reader is not served was folded since would move it. It keeps its write-time base
-    until the fold keeps a row per memory. The fold's rows read for the namespace are its
-    own, which a kept version in the shadow, keeping the shared row's id, never takes either.
+    the reader is not served was folded since would move it, and it ranks by its write-time
+    base. The fold's rows read for the namespace are its own, which a kept version in the
+    shadow, keeping the shared row's id, never takes either.
 
     A row of the namespace itself takes the folded row written for a memory it holds, so a
-    copy in another session never lends it its count, and one that names none of them (a
-    hold that was not read) takes none. A folded row that names no memory, as a build before
-    the fold stamped the id writes it, counts by its identity, as that build ranks it, until
-    a refold names its memory."""
-    if is_shadow(namespace):
+    copy in another session never lends it its count, and with no hold read it takes none.
+    A folded row that names no memory, as a build before the fold stamped the id wrote it,
+    is taken by no row: it may be any copy's, a hidden one's too. `usage_counters.folded_join`
+    joins it to none either."""
+    if is_shadow(namespace) or not uuid_or_none(fold.memory_id):
         return False
-    return not uuid_or_none(fold.memory_id) or fold.memory_id in memory_ids
+    return fold.memory_id in memory_ids
 
 
 def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:

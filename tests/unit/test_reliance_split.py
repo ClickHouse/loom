@@ -200,7 +200,6 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
                 "namespace": "n",
                 "memory_key": "k1",
                 "mids": ["a", "b"],
-                "writers": [("bot", "-")],
                 "pinned": 1,
                 "evidence_count": 3,
                 "reinforcement_base": 1,
@@ -231,6 +230,7 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "k1",
+                "mid": "a",
                 "reinforcement_count": 17,
                 "last_reinforced_at": datetime(2026, 9, 15, tzinfo=UTC).replace(tzinfo=None),
             }
@@ -299,14 +299,14 @@ async def test_an_unfolded_rows_evidence_is_its_write_credit_plus_the_ledger(mon
 @pytest.mark.asyncio
 async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> None:
     """The counters of an own_user read come from that user's rows of the key, and the
-    folded reinforcement from that user's credit, not the busiest user's."""
+    folded reinforcement from the row folded for that user's copy, not the busiest
+    user's."""
     from server.memory.app.search import payload as mod
 
     row = {
         "namespace": "n",
         "memory_key": "k1",
         "mids": ["a"],
-        "writers": [("bot", "u1")],
         "pinned": 0,
         "evidence_count": 0,
         "reinforcement_base": 1,
@@ -316,6 +316,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
             "agent": "bot",
             "user_id": "u2",
             "memory_key": "k1",
+            "mid": "z",
             "reinforcement_count": 50,
             "last_reinforced_at": datetime(2026, 9, 1),
         },
@@ -323,6 +324,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
             "agent": "bot",
             "user_id": "u1",
             "memory_key": "k1",
+            "mid": "a",
             "reinforcement_count": 4,
             "last_reinforced_at": datetime(2026, 9, 1),
         },

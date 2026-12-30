@@ -567,7 +567,7 @@ def _store(
         org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
         assert statuses == ("active", "conflicted")
-        return [{"id": _id(n), "version": 1} for n, _ in pins][:limit]
+        return [{"id": _id(n), "version": 1, "namespace": NS} for n, _ in pins][:limit]
 
     async def shown_chars(org: str, ns: str, rows: list[dict[str, Any]], **_: Any) -> dict:
         # No value is measured for a list over the scan cap.
@@ -586,10 +586,25 @@ def _store(
         }
 
     async def served_days(
-        org: str, ns: str, *, window_days: int, min_days: int, limit: int, **_: Any
+        org: str,
+        ns: str,
+        *,
+        window_days: int,
+        min_days: int,
+        statuses: tuple[str, ...],
+        limit: int,
+        **_: Any,
     ) -> list[dict[str, Any]]:
+        # As the statement answers: the candidates alone, live, unpinned and served.
         assert (window_days, min_days) == (7, 3)
-        return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+        candidates = await unpinned_ids(
+            org, ns, [_id(n) for n, _ in served or []], statuses=statuses
+        )
+        return [
+            {"id": _id(n), "days": d}
+            for n, d in (served or [])
+            if d >= min_days and _id(n) in candidates
+        ][:limit]
 
     async def served_days_of(
         org: str, ns: str, ids: list[str], *, window_days: int, **_: Any
@@ -613,8 +628,9 @@ def _store(
     async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
         return labelled
 
-    async def used_since(org: str, ns: str, ids: list[str], *, days: int, **_: Any) -> dict:
-        assert days == 30
+    async def used_since(org: str, pins: list[tuple[str, str]], *, days: int, **_: Any) -> dict:
+        assert days == 30 and {ns for ns, _ in pins} == {NS}
+        ids = {i for _, i in pins}
         return {_id(n): uses for n, uses in (used or {}).items() if _id(n) in ids and uses > 0}
 
     async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
@@ -2284,29 +2300,26 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     probe reads the totals, one row a memory, and the read of the events is bounded to
     the pins and the window."""
     ch = _Statements()
+    pin = (f"{NS}~derived", _id(1))
     assert await store.usage_labelled(ORG, NS, ch=ch) is False  # type: ignore[arg-type]
-    assert await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    assert await store.used_since(ORG, [pin], days=30, ch=ch) == {}  # type: ignore[arg-type]
     (probe, probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    # Both count only for the live rows the request reads, under its label condition.
-    assert "FROM loom.memory FINAL" in probe and "FROM loom.memory FINAL" in window
+    # The probe counts only for the live rows the request reads, under its label condition.
+    assert "FROM loom.memory FINAL" in probe
     assert {k: probe_params[k] for k in ("org", "nss")} == {
         "org": ORG,
         "nss": [NS, f"{NS}~derived"],
     }
+    # The pins are rows the request read: their labels are read by their stored names.
+    assert "FROM loom.memory FINAL" not in window
     assert "FROM loom.memory_usage_events" in window
     assert "ts >= now() - toIntervalDay({days:UInt32})" in window
-    assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert {k: window_params[k] for k in ("org", "nss", "ids", "days", "lim")} == {
-        "org": ORG,
-        "nss": [NS, f"{NS}~derived"],
-        "ids": [_id(1)],
-        "days": 30,
-        "lim": 1,
-    }
+    assert "{pins:Array(Tuple(String, UUID))}" in window and "LIMIT" in window
+    assert window_params == {"org": ORG, "pins": [pin], "days": 30, "lim": 1}
     # No pin: no statement at all.
-    assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    assert await store.used_since(ORG, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
     assert len(ch.sent) == 2
 
 
@@ -3525,11 +3538,11 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(store, "SCAN_CAP", 2)
-    live = [_row(n, key) for n, key in enumerate("abcd", start=1)]
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
     _store(
         monkeypatch,
         rows=live,
-        served=[(1, 5), (2, 4), (3, 3)],
+        served=[(1, 5), (5, 4), (6, 3)],
         pinned=[(2, 40), (3, 40), (4, 40)],
         used={2: 1},
         guide=NamespaceGuideGetOutput(
@@ -3538,7 +3551,7 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     )
     out = await _status(sections=["primer", "pin", "unpin"])
     assert out.primer is not None and out.pin is not None and out.unpin is not None
-    # Three served rows and three pins against a cap of two: a part of either list
+    # Three served candidates and three pins against a cap of two: a part of either list
     # would read as the whole, and the tokens of a part are not the primer's.
     assert (out.pin.unavailable, out.pin.items, out.pin.partial) == ("too_large", [], None)
     assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
@@ -3888,7 +3901,9 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
     )
 
     async def served(limit: int) -> list[tuple[str, int]]:
-        rows = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=limit, ch=ch)
+        rows = await store.served_days(
+            ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=limit, ch=ch
+        )
         return [(r["id"], int(r["days"])) for r in rows]
 
     assert await served(10) == [(_id(4), 4), (_id(1), 3)]
@@ -4009,7 +4024,7 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
         (_id(11), 1),
         (_id(12), 1),
     ]
-    assert all(set(r) == {"id", "version"} for r in pins)
+    assert all(set(r) == {"id", "version", "namespace"} and r["namespace"] == NS for r in pins)
     assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
     # The characters of the text the startup context prints: a JSON string decoded, a
     # character outside the basic plane as one, an object and raw text as stored.
@@ -4051,9 +4066,11 @@ async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() 
         _event(4, "used", -1, 1),
         _event(5, "used", 3, 1, ns="other"),
     )
-    ids = [_id(n) for n in range(1, 6)]
-    assert await store.used_since(ORG, NS, ids, days=30, ch=ch) == {_id(1): 3}
-    assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
+    # A pin's labels are read under the name it is stored in: id 5's, recorded under
+    # another namespace, count for no pin of this one.
+    pins = [(NS, _id(n)) for n in range(1, 6)]
+    assert await store.used_since(ORG, pins, days=30, ch=ch) == {_id(1): 3}
+    assert await store.used_since(ORG, pins[1:], days=30, ch=ch) == {}
     # Row 2's old label still says that somebody labels usage here.
     assert await store.usage_labelled(ORG, NS, ch=ch) is True
     quiet = LocalCH(

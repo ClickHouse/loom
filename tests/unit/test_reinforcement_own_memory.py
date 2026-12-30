@@ -5,8 +5,8 @@ no session and no label column, the values of the memory the fold wrote last. Tw
 share that row: a key the writer holds in two sessions, which a reader whose labels admit
 one copy and not the other can be served apart, and copies under two label sets in the
 derived shadow. A row of the namespace takes the folded row written for the memory it holds,
-which the holds read names, or one that names no memory by its identity; a row of the
-shadow takes none, so its rank never moves with a copy its reader is not served."""
+which the holds read names, and no row that names no memory; a row of the shadow takes
+none, so its rank never moves with a copy its reader is not served."""
 
 from __future__ import annotations
 
@@ -15,10 +15,13 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.app import reinforcement as R
 from server.memory.app.retrieval import vector_search
 from server.memory.store.reads import Hold, hold_key
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FACT_READ, RecordedCH
+from tests.unit.test_fact_leg_dedup import _q as _fact_q
 from tests.unit.test_memory_search_service import StubCH, _q
 
 NOW = datetime(2026, 9, 16)
@@ -91,16 +94,18 @@ def test_a_shadow_rows_rank_does_not_move_with_a_hidden_copys_fold() -> None:
     assert _counts([seen], {}, holds) == [1]
 
 
-def test_a_fold_row_that_names_no_memory_counts_for_a_row_of_the_namespace_alone() -> None:
-    """A build before the fold stamped the memory id writes the zero id, which a refold
-    replaces. A row of the namespace takes such a row by its identity, as that build ranks
-    it, whether or not its hold was read; a row of the shadow takes none. Fails when the
-    namespace's row ignores it (`[1]`) or the shadow's takes it (`[50]`)."""
-    row = _row("k", "-")
+def test_a_fold_row_that_names_no_memory_counts_for_no_row() -> None:
+    """A build before the fold stamped the memory id wrote the zero id. Such a row may hold
+    any copy's use: the key in `s1` and `s2`, the copy in `s2` under a removal the reader
+    does not hold, folded into one row of 50. Fails when the reader's copy in `s1` ranks by
+    it (`[50]`), with its hold read or not, or a row of the shadow does."""
+    seen, hidden = _row("k", "s1"), _row("k", "s2")
     shadow = _row("k", "-", namespace="n~derived")
     folded = {("a", "-", "k"): R.Folded(50, NOW, NO_MEMORY)}
-    assert _counts([row], folded, {hold_key(row): _hold(SEEN)}) == [50]
-    assert _counts([row], folded, {}) == [50]
+    assert _counts([seen], folded, {hold_key(seen): _hold(SEEN)}) == [1]
+    assert _counts([seen], folded, {}) == [1]
+    holds = {hold_key(seen): _hold(SEEN), hold_key(hidden): _hold(HIDDEN)}
+    assert _counts([seen, hidden], folded, holds) == [1, 1]
     assert _counts([shadow], folded, {hold_key(shadow): _hold(SEEN)}) == [1]
 
 
@@ -183,8 +188,6 @@ async def test_the_fact_leg_boosts_a_row_by_the_fold_of_the_memory_its_hold_name
         ),
         ch=ch,
     )
-    holds_sql, _ = ch.query_all_calls[2]
-    assert "AS mid" in holds_sql
     boost = {
         (h.memory_key, h.session_id): h.score_components["reinforcement"]
         for h in out
@@ -193,3 +196,35 @@ async def test_the_fact_leg_boosts_a_row_by_the_fold_of_the_memory_its_hold_name
     assert boost[("b", "s2")] > 0.0
     assert boost[("b", "s1")] == pytest.approx(boost[("a", "-")])
     assert boost[("a", "-")] < 0.0
+
+
+def _stored(namespace: str, session: str, label_set: int = 0) -> str:
+    """One row of agent `a` and user `u1` under `namespace` and `session`, its vector the
+    query's."""
+    return (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at, last_reinforced_at,"
+        " label_set_id)"
+        f" SELECT 'o', '{namespace}', 'a', 'u1', '{session}', 'k', 'semantic', 'private',"
+        " 'text', arrayWithConstant(3072, toFloat32(0.1)),"
+        " arrayWithConstant(3072, toFloat32(0.1)), 'fake', 3072, 1, toDateTime(0),"
+        f" toDateTime(0), toDateTime(0), {label_set}"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_fact_reads_rows_name_the_identity_their_hold_and_fold_are_read_by() -> None:
+    """The holds read and the fold match a ranked row by `hold_key`: the namespace it is
+    stored in, its agent, user, session and key. Fails when the fact read's rows, as the
+    statement answers them, leave one of those out or name the namespace the search was
+    sent to in place of the stored one."""
+    ch = RecordedCH(*EMBEDDINGS, _stored("n", "s1"), _stored("n~derived", "s2", label_set=12))
+    label = LabelScope(targets=("n",), org="o", shadows={"n~derived": (12,)})
+    await vector_search(_fact_q(query_vec=[0.1] * 3072, label=label), ch=ch)
+    read = next(rows for sql, _, rows in ch.answers if FACT_READ in sql)
+    assert sorted(hold_key(r) for r in read) == [
+        ("n", "a", "u1", "s1", "k"),
+        ("n~derived", "a", "u1", "s2", "k"),
+    ]

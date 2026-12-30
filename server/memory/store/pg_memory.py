@@ -4982,10 +4982,9 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`), each head's (agent, user_id) (`writers`) and the greatest
-    `pinned`, `evidence_count` (a head's counter row's when greater) and
-    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`
-    and `session_id` count when given, inside the request's label scope
+    memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
+    when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
+    heads of `user_id` and `session_id` count when given, inside the request's label scope
     with no version an open publication request lets in, which no search serves
     (`label_scope.without_requested`): the copies the reader may see. None of those fields
     is sealed, so the rows are not opened."""
@@ -5010,7 +5009,6 @@ async def usage_rows(
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
-       array_agg(c.agent) AS agents, array_agg(c.user_id) AS users,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,
@@ -5018,11 +5016,7 @@ SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
 FROM loom.memory_current c {_COUNTERS}
 WHERE {where}
 GROUP BY c.namespace, c.memory_key"""
-    # `agents` and `users` are aggregated over the same input rows, so their positions pair.
-    return [
-        {**dict(r), "writers": list(zip(r["agents"], r["users"], strict=True))}
-        for r in await pg.fetch(sql, *args)
-    ]
+    return [dict(r) for r in await pg.fetch(sql, *args)]
 
 
 async def live_versions(
