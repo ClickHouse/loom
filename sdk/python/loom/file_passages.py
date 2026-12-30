@@ -260,7 +260,14 @@ _INPUT_CHANGED = re.compile(
     r"(?:code|flag|input|field|value|option|parameter|argument) \w+ed$",
     re.I,
 )
-_CONTINUATION = re.compile(r"^(?:and|but|or|yet|then|so|though|while|whereas|however)\b", re.I)
+_JOIN = r"(?:and|but|or|yet|then|so|though|while|whereas|however)"
+_CONTINUATION = re.compile(rf"^{_JOIN}\b", re.I)
+_CLAUSES = re.compile(rf"(?:,\s*(?:{_JOIN} )?| {_JOIN} )", re.I)
+_OBSERVATION = re.compile(
+    r"^(?:an?|the|our|my|its|their|i|we|it|they|this|that|some|nothing|everything|"
+    r"after|before|once|when|if|on|in|above|below|not when|[\w-]+(?:ing|ed|(?<!s)s))\b",
+    re.I,
+)
 _PROGRESSIVE_SKIP = re.compile(
     rf"\b(?:why|where|how) (?:is|are) (?:the|my|our) (?!(?:{_NOT_A_SYMPTOM})\b)[\w-]+ skipping\b",
     re.I,
@@ -276,10 +283,31 @@ def _limited_questions(query: str) -> bool:
     return _omits_scope(query) or bool(_QUESTION_LIMITS.search(_PROGRESSIVE_SKIP.sub("", query)))
 
 
+def _continued_observation(context: str) -> bool:
+    # A conjunction can introduce an instruction. Require a subject or
+    # a reported action. "When I edit and retry" shares one subject.
+    for join in _CLAUSES.finditer(context):
+        rest = context[join.end() :]
+        if _OBSERVATION.match(rest):
+            continue
+        if (
+            join[0].lower() != " and "
+            or _SOURCE_LOCATION.search(rest)
+            or _QUALIFIED_SOURCE.search(rest)
+            or not re.search(
+                r"\b(?:after|before|when|whenever|while|once|if) (?:i|we) [^,;.!?]+$",
+                context[: join.start()],
+                re.I,
+            )
+        ):
+            return False
+    return True
+
+
 def _qualifies_location(query: str, context: str) -> bool:
     # Ambiguous qualifications rule out introducing a new candidate.
     # They do not cancel an independently established declaration match.
-    if _REPORT_TARGET.search(query):
+    if _REPORT_TARGET.search(query) or not _continued_observation(context):
         return True
     # A passive qualification can restrict either question using just a
     # filename stem. Keep runtime symptoms such as missing search results.

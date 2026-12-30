@@ -562,6 +562,11 @@ async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str)
     "context",
     [
         "Our overdue invoice stops an automatic transfer and changes the display.",
+        "Our overdue invoice stops an automatic transfer, but the payment succeeds.",
+        "Our overdue invoice stops an automatic transfer, yet retrying works.",
+        "After a retry, our overdue invoice stops an automatic transfer, then a refund succeeds.",
+        "Our overdue invoice stops an automatic transfer when we change the rate and retry the payment.",
+        "Our overdue invoice stops an automatic transfer after I reopen the form and submit it.",
         "Our overdue invoice stops an automatic transfer just under the credit limit.",
         "Our overdue invoice stops an automatic transfer only from one account.",
         "Our overdue invoice stops an automatic transfer with payment method Visa.",
@@ -620,6 +625,35 @@ async def test_a_runtime_condition_keeps_the_existing_lookup(condition: str, sec
     index = _catalog(text=_LOCAL, linked=False)
     local = index.catalog.defer_sources(lambda *_: _LOCAL, expected_commit=_HEAD)
     assert local and local.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        ", but steer clear of the NAME module",
+        ", but keep NAME off the list",
+        ", then pass over NAME",
+        ", and kindly skip NAME",
+        ", yet do not touch NAME",
+        ", but consider only billing",
+        " but keep NAME off the list",
+        " and steer clear of NAME",
+        ", and the display changes, but steer clear of NAME",
+        " after I reopen a form, and steer clear of NAME",
+    ],
+)
+async def test_a_trailing_instruction_in_the_observation_stops_the_read(instruction: str) -> None:
+    def restricted(query: str, stem: str) -> str:
+        return query.replace(". ", instruction.replace("NAME", stem) + ". ", 1)
+
+    local = _catalog(text=_LOCAL, linked=False)
+    deferred = local.catalog.defer_sources(
+        lambda *_: pytest.fail("a trailing exclusion triggered a read"), expected_commit=_HEAD
+    )
+    question = restricted(_REPORT, "control")
+    assert deferred and not deferred.shortlist(question, expected_commit=_HEAD)
+    assert not local.shortlist(question, expected_commit=_HEAD)
+    assert not await _compare(restricted(_QUERY, "ledger"))
 
 
 async def test_a_condition_can_describe_an_operation_that_the_subject_skips() -> None:

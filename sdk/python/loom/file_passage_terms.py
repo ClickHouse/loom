@@ -286,8 +286,6 @@ def _accesses(
         if mask[hit.start()] != 1 or (header and header[hit.start()]):
             continue
         names.add(hit[0].lower().replace("::", "."))
-        if len(names) > _MAX_FEATURES:
-            return frozenset()
     return frozenset(digest(name) for name in names)
 
 
