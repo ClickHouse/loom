@@ -326,7 +326,8 @@ async def _grouped(
     shared: dict[Node, int] = {}
     for body in same:
         nodes = [(uri, key) for uri, key, _ in body["places"]]
-        for (uri, key, stored_in), n in zip(body["places"], nodes, strict=True):
+        for uri, key, stored_in in body["places"]:
+            n = (uri, key)
             shared[n] = max(shared.get(n, 0), body["documents"])
             if n not in addresses:
                 record = records.get((stored_in, uri), _NO_RECORD)
