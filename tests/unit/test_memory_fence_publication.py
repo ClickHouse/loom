@@ -16,6 +16,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, set_commit, update
 from server.memory.store.rows import identity_key
 from server.memory.store.write_fence import lease_name
+from tests.unit.memory_store import stub_key_heads
 from tests.unit.test_memory_verify import _row
 
 
@@ -465,6 +466,7 @@ async def test_unacknowledged_restore_leaves_its_mirror_for_retry(monkeypatch):
     monkeypatch.setattr(restore, "_read_restorable", AsyncMock(return_value=_hydrate(restored)))
     monkeypatch.setattr(restore, "_restore_embedding_mirror", mirror)
     monkeypatch.setattr(restore.blacklist_guard, "enforce_rows", AsyncMock(return_value={}))
+    heads_read = stub_key_heads(monkeypatch)
     request = MemoryRestoreInput(
         org=source.org,
         namespace=source.namespace,
@@ -493,6 +495,8 @@ async def test_unacknowledged_restore_leaves_its_mirror_for_retry(monkeypatch):
     assert retry.restored and retry.from_status == "tombstoned"
     assert mirror_calls == [True]
     assert not (await restore._restore_live(request, head, ch=ch)).restored
+    # Each retry supersedes what the key holds under its other name, as the restore would.
+    assert heads_read == [(source.namespace, source.memory_key)] * 2
 
 
 @pytest.mark.asyncio

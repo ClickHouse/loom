@@ -20,12 +20,15 @@ from server.auth import authz
 from server.core import label_scope, request_work
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
+from server.identity.app.policy_gate import PolicyForbiddenError
+from server.identity.domain.policy_rules import PolicyDecision
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
 from server.memory.app import curation
 from server.memory.store import history
 from server.memory.store.history import HistoryTarget
+from server.observability import degradations
 from server.operations.base import Role
 
 ORG, TARGET, SHADOW = "acme", "c", "c~derived"
@@ -297,7 +300,7 @@ async def test_a_version_the_callers_labels_hide_is_scrubbed_and_answered_as_mis
 
 
 @pytest.mark.parametrize(("label", "admitted"), [(READ_SET, True), (OTHER_SET, False)])
-@pytest.mark.parametrize("refusal", ["live_head", "lock", "failure"])
+@pytest.mark.parametrize("refusal", ["policy", "live_head", "lock", "failure"])
 async def test_a_refusal_over_a_hidden_version_is_answered_as_for_a_missing_one(
     bag: request_work.RequestWork,
     monkeypatch: pytest.MonkeyPatch,
@@ -305,11 +308,19 @@ async def test_a_refusal_over_a_hidden_version_is_answered_as_for_a_missing_one(
     admitted: bool,
     refusal: str,
 ) -> None:
-    """The version is the key's live head, a lock on the key's head under the target
-    refuses, or the head read fails. Fails when that reaches a caller whose scope does not
-    admit the version: `refused_head`, a 423 or a 503 tells it the version exists. A
-    caller the version is served hears each."""
+    """A policy denies `memory.redact` on the target, the version is the key's live head,
+    a lock on the key's head under the target refuses, or the head read fails. Fails when
+    that reaches a caller whose scope does not admit the version: a 403, `refused_head`, a
+    423 or a 503 tells it the version exists, which a missing id answers `redacted=false`.
+    A caller the version is served hears each."""
     _redacting(monkeypatch, label)
+    if refusal == "policy":
+
+        async def denies(op: str) -> None:
+            denied = PolicyDecision("deny", ["r"], [], [], enforcing_rules=["r"])
+            raise PolicyForbiddenError("denied", denied)
+
+        monkeypatch.setattr(curation, "gate_row", denies)
 
     async def heads(*_: Any, **__: Any) -> list[memory_repo.MemoryRow]:
         if refusal == "failure":
@@ -322,6 +333,9 @@ async def test_a_refusal_over_a_hidden_version_is_answered_as_for_a_missing_one(
     call = curation.handle_memory_redact(MemoryRedactInput(org=ORG, memory_id=MEMORY_ID, version=2))
     if not admitted:
         assert await call == MemoryRedactOutput(redacted=False)
+    elif refusal == "policy":
+        with pytest.raises(PolicyForbiddenError):
+            await call
     elif refusal == "live_head":
         assert await call == MemoryRedactOutput(redacted=False, refused_head=True)
     elif refusal == "lock":
@@ -331,3 +345,29 @@ async def test_a_refusal_over_a_hidden_version_is_answered_as_for_a_missing_one(
     else:
         with pytest.raises(BackendUnavailableError):
             await call
+
+
+@pytest.mark.parametrize(("label", "admitted"), [(READ_SET, True), (OTHER_SET, False)])
+async def test_a_hidden_versions_scrub_adds_no_note_to_the_answer(
+    bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, label: int, admitted: bool
+) -> None:
+    """A step of the scrub notes a degradation, as an announcement that failed does. Fails
+    when the note reaches a caller whose scope does not admit the version: the answer's
+    `degradations` then tell it the version exists. A caller the version is served reads
+    the note, and the redaction is told not to announce a hidden version."""
+    _redacting(monkeypatch, label)
+    announced: list[bool] = []
+
+    async def redact(org: str, target: HistoryTarget, version: int, **kw: Any) -> Any:
+        announced.append(kw["announce"])
+        degradations.partial("memory.webhook", "not_announced", "down")
+        return MemoryRedactOutput(redacted=True)
+
+    monkeypatch.setattr(curation, "redact_version", redact)
+    degradations.begin()
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org=ORG, memory_id=MEMORY_ID, version=2)
+    )
+    assert out.redacted is admitted
+    assert announced == [admitted]
+    assert degradations.current() == (["memory.webhook: not_announced (down)"] if admitted else [])

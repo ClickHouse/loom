@@ -280,3 +280,54 @@ async def test_a_shadow_versions_rows_are_scrubbed_under_the_shadow_and_recorded
     assert [(event, change["namespace"], change["version"]) for event, change in announced] == [
         ("memory.redacted", SHADOW, 100)
     ]
+
+
+REMOVED = "gone#0"
+
+
+@pytest.mark.usefixtures("bag")
+async def test_a_target_version_a_removal_hides_is_scrubbed_with_no_announcement(
+    redacting: tuple[KeptCH, list[dict[str, Any]], list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 50 of the target carries a removal the caller does not hold; version 60 is
+    the key's live head. Fails when the scrub announces the version to the target's
+    webhooks, as `memory.delete` announces no version it does not serve: a receiver then
+    learns of a version the caller may not read. The version is scrubbed, its record names
+    it under the target, and the answer is a missing version's."""
+    ch, records, announced = redacting
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={TARGET: (REMOVED,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await ch.insert(
+        "loom.memory",
+        [_row(PLAIN_ID, TARGET, 50, SECRET, reach_removed=[REMOVED])],
+    )
+    await ch.insert("loom.memory", [_row(PLAIN_ID, TARGET, 60, CURRENT)])
+    await ch.insert("loom.memory_embeddings", [_search_row(TARGET, 60, CURRENT)])
+    versions_before = await _rows(ch, "loom.memory_versions")
+    search_before = await _rows(ch, "loom.memory_embeddings")
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org=ORG, memory_id=PLAIN_ID, version=50, reason="pii")
+    )
+
+    assert out == MemoryRedactOutput(redacted=False)
+    assert announced == []
+    assert records == [
+        {
+            "op": "memory.redact",
+            "org": ORG,
+            "namespace": TARGET,
+            "body": {"ids": [PLAIN_ID], "version": 50},
+            "actor": "",
+            **WHO,
+        }
+    ]
+    after = await _rows(ch, "loom.memory_versions")
+    assert [int(r["version"]) for r in after] == [50, 60]
+    assert after[1] == versions_before[1]
+    assert _changed(versions_before[0], after[0]) == _SCRUBBED
+    assert (after[0]["value"], after[0]["redaction_reason"]) == ('"[REDACTED]"', "pii|")
+    assert await _rows(ch, "loom.memory_embeddings") == search_before

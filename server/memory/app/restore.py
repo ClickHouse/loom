@@ -31,7 +31,9 @@ from server.memory.api.models_crud import (
 from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
+from server.memory.domain import review_policy
 from server.memory.domain.excerpt import build_excerpt, readable_excerpt
+from server.memory.domain.temporal_sql import PROPOSED_STATUS
 from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.rows import (
     Identity,
@@ -218,6 +220,7 @@ async def _restore_superseded(input: MemoryRestoreInput, ch: Any) -> MemoryResto
                     input.memory_key,
                     functools.partial(_unsupersede, input, existing.namespace, status, ch=ch),
                 )
+            await _supersede_other_name(input, existing, version, status)
         elif (
             existing.tombstoned_at is not None
             or str(existing.status) != "superseded"
@@ -287,8 +290,11 @@ async def _restore_live(
     answer and re-read were both lost left its search row deleted, which comes back now
     as the undelete would have brought it (the mirror is idempotent). Under Postgres the
     commit of an embedded row's undelete owes its search document, so the delivery worker
-    brings it back instead."""
+    brings it back instead. Either way the key's older versions under the other name are
+    superseded, as the restore whose answer was lost would have done: a retry cannot tell
+    that restore's row from any other live head."""
     memory_id, version = str(row.memory_id), int(row.version)
+    await _supersede_other_name(input, row, version, str(row.status or "active"))
     if not pg.enabled() and await _undelete_left_unmirrored(input, row.namespace, ch=ch):
         existing = await _read_restorable(input)
         # A high or redacted row has no search row to bring back.
@@ -399,20 +405,26 @@ async def _write_restore(
     await _insert_restore(
         input, restore_row, existing, ch=ch, what="the Undo", mirror=mirror, policy=policy
     )
-    await _supersede_other_name(input, existing)
+    await _supersede_other_name(input, existing, new_version, status)
     return new_version, status
 
 
-async def _supersede_other_name(input: MemoryRestoreInput, restored: MemoryRow) -> None:
-    """Once the restore's row is in, under the name `restored` is stored under: the key's
-    live versions under the other name, tombstoned with their vectors and chunks as a
-    keyed write's are (`labels.supersede_other_name`), so the key has one current version
-    across both names, the restored one. They are read under the key's lock whatever the
-    caller may read, as a keyed write reads them. A kept version stays, as does a version
-    only a person may change when the call is not a person's (`protection_gate.left_to`),
-    which a delete leaves too; a kept restored row supersedes none, as it sits beside the
-    shared one. A failure is logged and leaves the restored row: reads resolve the two
-    names by the served version."""
+async def _supersede_other_name(
+    input: MemoryRestoreInput, restored: MemoryRow, version: int, status: str
+) -> None:
+    """Once the restore's row is in at `version` with `status`, under the name `restored` is
+    stored under: the key's live versions under the other name below `version`, tombstoned
+    with their vectors and chunks as a keyed write's are (`labels.supersede_other_name`), so
+    the key has one current version across both names, the restored one. They are read
+    whatever the caller may read, as a keyed write reads them. A plain `memory.set` takes
+    no key lock, so one under the other name may land after the restore's row: a version
+    above `version` is newer than the restore and stays. A kept version stays, as does a
+    version only a person may change when the call is not a person's
+    (`protection_gate.left_to`), which a delete leaves too; a kept restored row supersedes
+    none, as it sits beside the shared one, and a restored proposal retires no accepted
+    fact, as a proposal's write retires none. A failure is logged and leaves the restored
+    row: reads resolve the two names by the served version. Idempotent: a retry finds
+    nothing left to supersede."""
     import server.memory.store as memory_repo
     from server.memory.app import labels
 
@@ -423,7 +435,12 @@ async def _supersede_other_name(input: MemoryRestoreInput, restored: MemoryRow) 
             _identity(input), input.memory_key, scope=WHOLE_NAMESPACE, strong=True
         )
         others = [
-            h for h in heads if h.namespace != restored.namespace and not label_rules.holds_kept(h)
+            h
+            for h in heads
+            if h.namespace != restored.namespace
+            and h.version < version
+            and not label_rules.holds_kept(h)
+            and not (status == PROPOSED_STATUS and review_policy.holds_fact(h))
         ]
         others = await protection_gate.left_to(others, "delete") if others else []
     except Exception as e:  # noqa: BLE001 — the restored row stands; reads resolve the pair
@@ -847,7 +864,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
             finally:
                 if fence and not pg.enabled() and answer.committed:
                     await fence_high(fence, ch=ch)
-        await _supersede_other_name(input, existing)
+        await _supersede_other_name(input, existing, new_version, status)
 
     # A fact the row states may have closed while it was deleted.
     await _reopen_facts(input, existing, new_version, ch=ch)

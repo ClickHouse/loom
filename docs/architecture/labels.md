@@ -3602,11 +3602,16 @@ tombstoned one included.
   serves it under either name (`get_by_key`): a deleted or retired version stored in the
   shadow comes back there, its search row with it, and a head the caller is not served
   answers as a key with no version. Once the restored row is in, each live version of the
-  key under the other name, read whatever the caller may read, is tombstoned as a keyed
-  write supersedes it (**Supersede**). A kept version stays, a kept restored row
-  supersedes none, and a version only a person may change stays when the call is not a
-  person's, as a delete leaves it; a failure to tombstone is logged and leaves the
-  restored row. A restored duplicate or conflicted row keeps that status only while an
+  key under the other name below the restored row's version, read whatever the caller may
+  read, is tombstoned as a keyed write supersedes it (**Supersede**). A plain `memory.set`
+  takes no key lock, so a version it stores under the other name after the restore's row
+  outranks that row and stays. A kept version stays, a kept restored row supersedes none,
+  a restored proposal retires no accepted fact, and a version only a person may change
+  stays when the call is not a person's, as a delete leaves it; a failure to tombstone is
+  logged and leaves the restored row. A restore that finds the key live supersedes the
+  same way below the live head's version, and so does the retry of an Undo whose restore
+  landed: a retry after an answer that was lost cannot tell that restore's row from any
+  other live head. A restored duplicate or conflicted row keeps that status only while an
   original or a peer the request reads, under the target or its shadow, still stands
   behind it; one the caller is not served decides nothing.
 - **Redact.** `memory.redact` of a version stored in the shadow checks its caller at
@@ -3615,11 +3620,16 @@ tombstoned one included.
   names the lock's details only when the caller's scope of the target admits the locked
   head; only the head under the version's own name is refused as the version itself. The
   version is scrubbed whether or not that scope admits it, as `memory.delete` removes a
-  version it does not serve, and one the scope does not admit is answered as a missing
-  version, `redacted=false`, whatever refuses or fails on the way. A kind's records are
-  filed under the target whichever name holds the row, so the scrub purges them there,
-  matched to the key's versions under both names; the record of the key's live head, under
-  either name, stays.
+  version it does not serve. One the scope does not admit is answered as a missing
+  version, `redacted=false`, whatever refuses or fails on the way, a policy that denies
+  `memory.redact` included, with no degradation note and no `memory.redacted` webhook, as
+  a delete announces no version it does not serve; a failure is logged with the version's
+  org, id and number for an operator to scrub it again. A kind's records are filed under
+  the target whichever name holds the row, so the scrub purges them there, matched to the
+  key's versions under both names; the record of the key's live head, under either name,
+  stays. A request to change the memory is filed under the name of the head it was refused
+  on or under the target a caller names, so the key's requests are purged under both
+  names; a definition's drafts and plans are filed under the target and scrubbed there.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

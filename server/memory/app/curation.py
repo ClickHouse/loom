@@ -1138,7 +1138,7 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     audit-time op can't silently lose live data. A lock on the memory's key, under
     either of its names, or on a profile key built from it, refuses the whole redact.
     A version the caller's label scope of its target does not admit is scrubbed all
-    the same and answered as a missing one.
+    the same and answered as a missing one, with no announcement.
     """
     import server.memory.store as memory_repo
 
@@ -1159,26 +1159,37 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     # The scrub writes no version row, so the call's audit rows name the version only to
     # its label's readers through this note; the read leaves none out.
     await audit_label.note_admitted(input.org, home, target)
-    await gate_row("memory.redact")
-    redaction = redact_version(
-        input.org,
-        target,
-        version,
-        memory_id=input.memory_id,
-        reason=input.reason or "",
-        redacted_by=input.redacted_by or "",
-    )
-    if admitted:
-        return await redaction
-    # A version the caller's labels hide is scrubbed all the same, and answered as a
-    # missing one, as memory.delete removes a version it does not serve: a refusal or a
-    # failure would tell the caller that the version exists.
-    try:
-        await redaction
-    except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden version
-        log.warning(
-            "memory.redact of a version the caller is not served failed: %s", error_summary(e)
+
+    async def redaction() -> MemoryRedactOutput:
+        await gate_row("memory.redact")
+        return await redact_version(
+            input.org,
+            target,
+            version,
+            memory_id=input.memory_id,
+            reason=input.reason or "",
+            redacted_by=input.redacted_by or "",
+            announce=admitted,
         )
+
+    if admitted:
+        return await redaction()
+    # A version the caller's labels hide is scrubbed all the same, and answered as a
+    # missing one, as memory.delete removes a version it does not serve: a policy's denial,
+    # a refusal, a failure or a degradation note would tell the caller that the version
+    # exists. The log names the version for an operator to scrub it again.
+    with degradations.scoped():
+        try:
+            await redaction()
+        except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden version
+            log.warning(
+                "memory.redact of version %s of memory %s in org %s, which the caller is "
+                "not served, failed: %s",
+                version,
+                input.memory_id,
+                input.org,
+                error_summary(e),
+            )
     return MemoryRedactOutput(redacted=False)
 
 
@@ -1253,13 +1264,16 @@ async def redact_version(
     redacted_by: str,
     gated: bool = True,
     stated_only: bool = False,
+    announce: bool = True,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, the link and kind suggestions bound to its text, what agents asked to change on
     the memory, and the caches and precedents quoting them. With `gated` False (`loom
     reconcile` running a recorded redaction again, a person erasure) no lock refuses it:
-    the redaction was allowed when it was made. With `stated_only` (a person erasure's
+    the redaction was allowed when it was made. With `announce` False (a version the
+    caller is not served) no webhook hears of it, as `memory.delete` announces no version
+    it does not serve. With `stated_only` (a person erasure's
     scrub of a version of a decision it keeps, and its replay) only a typed record that
     states a redacted version's text is purged: the erasure judged each record of the
     decision by its own texts, emptied those it scrubbed and keeps the others as written,
@@ -1310,6 +1324,7 @@ async def redact_version(
                 reason=reason,
                 redacted_by=redacted_by,
                 stated_only=stated_only,
+                announce=announce,
             )
 
 
@@ -1327,6 +1342,7 @@ async def _scrub_version(
     reason: str,
     redacted_by: str,
     stated_only: bool = False,
+    announce: bool = True,
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it; `head` and `other_head` are the
     key's live heads it read (`live_heads`)."""
@@ -1406,7 +1422,9 @@ async def _scrub_version(
         (target.agent, target.user_id, target.session_id, target.memory_key),
         *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
     ]
-    await change_requests.purge_keys(org, target.namespace, asked_about)
+    # A request is filed under the name of the head it was refused on, or the target a
+    # caller names, so the key's requests are purged under both of its names.
+    await change_requests.purge_keys(org, naming.key_names(target.namespace), asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer, and every row that lists the key is deleted
     # here. A cached answer lists a hit under the key of the memory it quotes where the hit
@@ -1425,10 +1443,11 @@ async def _scrub_version(
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
-    await webhooks.announce(
-        [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
-        + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
-    )
+    if announce:
+        await webhooks.announce(
+            [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
+            + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
+        )
     # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
     # to be copied again, redacted, by the next pass. The profiles and the shared copies
     # share the namespace. After the announcement, as it alone needs the copy's Postgres:

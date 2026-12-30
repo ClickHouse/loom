@@ -536,9 +536,10 @@ async def test_a_redact_notes_the_version_it_scrubs_when_its_scope_admits_it(
     read with no label condition (`find_history_target`) unnoted: its audit rows, filed
     under the row's namespace, then name the memory id to every reader there. The version
     is noted once the caller may redact it, when the scope admits it, and noted for none
-    when the scope leaves it out."""
+    when the scope leaves it out, whose call answers as for a missing version whatever
+    stops it at its gate."""
     from server.auth import authz
-    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
     from server.memory.app import curation
     from server.memory.store import history
 
@@ -556,8 +557,11 @@ async def test_a_redact_notes_the_version_it_scrubs_when_its_scope_admits_it(
     if not admitted:
         _scope(monkeypatch, HIDES_REMOVAL)
     body = MemoryRedactInput(org=ORG, memory_id=MEMORY_ID, version=2)
-    with pytest.raises(_Stop):
-        await curation.handle_memory_redact(body)
+    if admitted:
+        with pytest.raises(_Stop):
+            await curation.handle_memory_redact(body)
+    else:
+        assert await curation.handle_memory_redact(body) == MemoryRedactOutput(redacted=False)
     assert "label_set_id" in client.sql and "reach_removed" in client.sql
     noted = {
         (ORG, TARGET, "plan"): [REMOVED],

@@ -170,8 +170,8 @@ async def test_redact_scrubs_every_profile_version_built_from_the_memory(monkeyp
     keys = await memory_repo.profile_keys_built_from("o", "n", "u1", _SECRET)
     assert [(r["memory_key"], int(r["newest"])) for r in keys] == [("structured_profile", 3)]
     # A request on the memory's key or its profile key may quote the text: it goes with
-    # the decisions on it, by key whatever its memory id; another key and another
-    # namespace stay.
+    # the decisions on it, by key whatever its memory id, under the namespace and its
+    # derived shadow; another key and another namespace stay.
     requests = await ch.query_all(
         "SELECT namespace, memory_key FROM loom.memory_change_requests "
         "ORDER BY namespace, memory_key"
@@ -179,6 +179,7 @@ async def test_redact_scrubs_every_profile_version_built_from_the_memory(monkeyp
     assert [(r["namespace"], r["memory_key"]) for r in requests] == [
         ("n", "user_name"),
         ("other", "user_timezone"),
+        ("other~derived", "user_timezone"),
     ]
 
 
@@ -265,14 +266,19 @@ _SECRET_VERSION = (
 
 
 # The requests agents made to change the secret memory's key: under its id, under an
-# earlier id of the key and in another namespace; a request on its profile key; and a
-# request on another key.
+# earlier id of the key, under the namespace's derived shadow, which holds the key's
+# labelled versions, and in another namespace and its shadow; a request on its profile
+# key; and a request on another key.
 _CHANGE_REQUESTS = (
     "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
     "requester, memory_key, agent, user_id, session_id, action, suggested_value, asked_at, "
     "version) VALUES "
     f"('o', 'n', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
     "'\"secret place\"', now64(3), 1), "
+    f"('o', 'n~derived', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "
+    "'text', '\"secret place\"', now64(3), 1), "
+    f"('o', 'other~derived', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', "
+    "'-', 'text', '\"secret place\"', now64(3), 1), "
     f"('o', 'n', '{_OTHER}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
     "'\"secret place\"', now64(3), 1), "
     f"('o', 'other', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "

@@ -1251,7 +1251,8 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   refusal answers `redacted=false`, not 403.
 - A version whose label the caller does not read is scrubbed all the same, and answered
   `redacted=false`, as for a version that does not exist, whatever refuses or fails on
-  the way.
+  the way, a policy that denies `memory.redact` included. Its answer carries no
+  degradation note, and no `memory.redacted` webhook announces it.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.
 - It runs a synchronous `ALTER TABLE … UPDATE` on the two memory tables (and on
