@@ -32,6 +32,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.core import audit_label, label_scope, org_registry, request_work, turn_labels
+from server.core.background import bounded_gather
 from server.core.ch import (
     get_client,
     op_named,
@@ -201,6 +202,12 @@ _STORED_KEYS_WAIT_MIN_S: Final = 0.05  # not a setting: one delivery attempt
 # key's verdict) and runs between awaits, where no deadline cuts it: a page judges at most
 # what one page of a run's trace hits does (`key_holders.TRACE_KEYS_PAGE`).
 STORED_KEYS_JUDGED_MAX: Final = 10_000  # not a setting: a scale bound
+# How many namespaces of a run.reliance answer have their keys judged at once. Each
+# judgment is a few round trips (the key read, the shadow's live label sets, its rows of
+# other sets) and about 30 ms of a small namespace's work, so eight namespaces judged one
+# after another took about 230 ms, past what the budget leaves, and side by side about
+# 80 ms. The cost: up to this many of one request's statements in flight on the pool.
+_JUDGED_AT_ONCE: Final = 8  # not a setting: a bound on one request's share of the pool
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
 # not a setting: only a store that is down takes longer
@@ -606,10 +613,11 @@ async def _keys_served(
     (`_judged_left`); None when they answer unread, and `degraded` names
     `stored_keys_unread`: for more than `STORED_KEYS_JUDGED_MAX` keys in all, which are
     not judged, when the judgment runs past the deadline, and when a key read answers
-    more rows than its keys' ceiling (`search_types.KeyRowsPastCeiling`). A key is never
-    served unjudged. A failure of any read fails the op. A caller of a namespace where its
-    labels may hide a row is handed none of its keys (`_keys_judged_in`), so neither the
-    bound nor the ceiling applies to them."""
+    more rows than its keys' ceiling (`search_types.KeyRowsPastCeiling`). The namespaces
+    are judged side by side, `_JUDGED_AT_ONCE` at a time, under the one deadline. A key is
+    never served unjudged. A failure of any read fails the op. A caller of a namespace
+    where its labels may hide a row is handed none of its keys (`_keys_judged_in`), so
+    neither the bound nor the ceiling applies to them."""
     if sum(len(named) for named in keys.values()) > STORED_KEYS_JUDGED_MAX:
         degradations.partial(op, "stored_keys_unread", "past the bound of keys")
         return None
@@ -617,7 +625,11 @@ async def _keys_served(
     try:
         async with asyncio.timeout(left):
             with statement_timeout(left), stops_when_cut():
-                return {n: await _served_recalled(org, n, named) for n, named in keys.items()}
+                judged = await bounded_gather(
+                    _JUDGED_AT_ONCE,
+                    [_served_recalled(org, n, named) for n, named in keys.items()],
+                )
+                return dict(zip(keys, judged, strict=True))
     except (TimeoutError, KeyRowsPastCeiling) as e:
         degradations.partial(op, "stored_keys_unread", e)
         return None
@@ -2666,10 +2678,11 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     (`memories_used` with their versions, `misled`, `likely_used`) are listed only while
     the caller is served the key by run.get's rule, in the item's namespace
     (`_served_receipts`): a key left out answers as one the receipts and the report never
-    named, in the items, their cut, `truncated` and `found`. After one wait for Postgres
-    (`_stored_keys_published`), every run found and every request id; when it fails, or
-    the keys answer unread, no memory item and no reported key is listed, and `degraded`
-    names `stored_keys_unread`."""
+    named, in the items, their cut, `truncated` and `found`. With `keys`, only the report's
+    entries and flags of those keys are judged, as only their items are listed. After one
+    wait for Postgres (`_stored_keys_published`), every run found and every request id;
+    when it fails, or the keys answer unread, no memory item and no reported key is
+    listed, and `degraded` and the coverage's gaps name `stored_keys_unread`."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -2706,36 +2719,38 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         kept = await runs_store.receipts_kept_by(
             ch, input.org, input.namespace, existing["started_at"]
         )
-    # Every key the row stores is judged, whatever `keys` keeps of the report.
     stored_keys = {k.strip() for k in (*(e.key for e in reported), *misled, *likely_used)}
     if input.keys:
+        # Only the items of the keys named are listed, so only their report entries and
+        # flags are judged.
         wanted = set(input.keys)
         reported = [entry for entry in reported if entry.key in wanted]
+        stored_keys &= {k.strip() for k in wanted}
     # The scopes first, on the request; then the one wait, held until the keys are judged.
     judged = await _keys_judged_in(input.org, namespaces)
     async with AsyncExitStack() as held:
-        if not await _stored_keys_published("run.reliance", input.org, namespaces, held):
+        published = await _stored_keys_published("run.reliance", input.org, namespaces, held)
+        if not published:
             judged = []
-        served, truncated, served_keys = await _served_receipts(
+        served, truncated, served_keys, unread = await _served_receipts(
             input, namespaces, label, reported, stored_keys, judged=judged, keys=input.keys
         )
+        unread = unread or not published
         if input.request_id and not served:
             # A request id of another namespace, one that never was, one whose receipts
             # are not the caller's to list, and one whose every receipt is of a key the
             # caller is not served hold no receipt here. A request whose items the named
             # keys leave out is still found: the label holds who may list it.
-            found = (
-                input.keys
-                and (
-                    await _served_receipts(
-                        input, namespaces, label, [], frozenset(), judged=judged, keys=()
-                    )
-                )[0]
-            )
+            found = False
+            if input.keys:
+                every, _, _, every_unread = await _served_receipts(
+                    input, namespaces, label, [], frozenset(), judged=judged, keys=()
+                )
+                found, unread = bool(every), unread or every_unread
             if not found:
                 if unverified:
                     note_answered_unverified()  # an outage of the grants is no missing request
-                return _no_reliance(input.namespace)
+                return _no_reliance(input.namespace, unread=unread)
     reported = [entry for entry in reported if entry.key.strip() in served_keys]
     misled = {k for k in misled if k.strip() in served_keys}
     likely_used = {k for k in likely_used if k.strip() in served_keys}
@@ -2760,7 +2775,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         items=answered,
         truncated=truncated,
         coverage=run_as_served.reliance_coverage(
-            input.namespace, items, kept=kept, truncated=truncated, content=content
+            input.namespace, items, kept=kept, truncated=truncated, content=content, unread=unread
         ),
     )
 
@@ -2774,20 +2789,22 @@ async def _served_receipts(
     *,
     judged: Sequence[str],
     keys: Sequence[str],
-) -> tuple[list[Served], bool, set[str]]:
+) -> tuple[list[Served], bool, set[str], bool]:
     """The items the receipts under `label` name in `namespaces` the caller is served
     (`runs_store.receipted_items`, which sorts the items of `reported` first), cut as an
-    answer keeps them (`cut_receipts`), whether that cut any, and of `stored`, the keys
-    the run's row stores, those the caller is served in the run's namespace.
+    answer keeps them (`cut_receipts`), whether that cut any, of `stored`, the keys the
+    run's row stores, those the caller is served in the run's namespace, and whether the
+    memory items and `stored` answer unread.
 
     A receipt and a report name a key and no row the caller can be shown to read, so a
     memory item and a stored key take run.get's rule (`_keys_served`), judged in one read
     of each namespace: in a namespace of `judged` (`_keys_judged_in`, none once the
     request's wait for Postgres failed), a key while every row stored at it is one the
-    caller reads; in any other none, and the read takes no memory item of it. The read
-    takes up to `STORED_KEYS_JUDGED_MAX` items and the cut follows the judgment, so an
-    item left out holds no place in it. A read past that bound, and a judgment that
-    answers unread, serve no memory item and no stored key (`degraded` names
+    caller reads; in any other none, and the read takes no memory item of it. With a
+    namespace to judge, the read takes up to `STORED_KEYS_JUDGED_MAX` items and the cut
+    follows the judgment, so an item left out holds no place in it; with none, the items
+    the cut keeps. A read past that bound, and a judgment that answers unread, serve no
+    memory item and no stored key and answer unread (`degraded` names
     `stored_keys_unread`); past the bound the items are read again without memory items,
     so the other items listed and `truncated` follow none of them. The reads are private
     work: the bytes they read include those of the items left out."""
@@ -2802,11 +2819,13 @@ async def _served_receipts(
         others=namespaces[1:],
         keys=keys,
     )
+    limit = STORED_KEYS_JUDGED_MAX if judged else runs_store.DERIVED_LIMIT
     with private_work(logs_after=True), op_named():
-        items = await read(memory_in=judged, limit=STORED_KEYS_JUDGED_MAX)
-    served: dict[str, set[str]] | None = None
+        items = await read(memory_in=judged, limit=limit)
+    served: dict[str, set[str]] | None = {}
     if judged and len(items) > STORED_KEYS_JUDGED_MAX:
         degradations.partial("run.reliance", "stored_keys_unread", "past the bound of items")
+        served = None
         with private_work(logs_after=True), op_named():
             items = await read(memory_in=[], limit=runs_store.DERIVED_LIMIT)
     elif judged:
@@ -2819,10 +2838,10 @@ async def _served_receipts(
         served = await _keys_served(
             "run.reliance", input.org, {n: k - {""} for n, k in asked.items()}
         )
-    served = served or {}
-    listed = [i for i in items if i.kind != MEMORY or i.key.strip() in served.get(i.namespace, ())]
+    kept = served or {}
+    listed = [i for i in items if i.kind != MEMORY or i.key.strip() in kept.get(i.namespace, ())]
     cut, truncated = runs_store.cut_receipts(listed)
-    return cut, truncated, served.get(ns, set()) & set(stored)
+    return cut, truncated, kept.get(ns, set()) & stored, served is None
 
 
 async def _request_label(
@@ -2844,14 +2863,15 @@ async def _request_label(
     return label, reach.unverified
 
 
-def _no_reliance(namespace: str) -> RunRelianceOutput:
+def _no_reliance(namespace: str, *, unread: bool = False) -> RunRelianceOutput:
     """The answer for a run id or a request id the namespace does not hold: the same for
     an id of another namespace, one that never existed and a request whose receipts are
-    not the caller's to list, and never complete."""
+    not the caller's to list, and never complete; `unread` when the memory items were not
+    judged (`reliance_coverage`)."""
     return RunRelianceOutput(
         found=False,
         coverage=run_as_served.reliance_coverage(
-            namespace, [], kept=True, truncated=False, content=None
+            namespace, [], kept=True, truncated=False, content=None, unread=unread
         ),
     )
 

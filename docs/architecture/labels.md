@@ -2804,28 +2804,36 @@ its row stores (`memories_used` with the version beside each, `misled`, `likely_
 the same rule. A receipt records the key and the revision an answer carried, whoever read
 it, and names no row the reader can be shown to read, so each key is judged as a hit that
 names none, in its item's namespace: the run's own and each other namespace the call names,
-each under its own scope, in one read of each. A key not served answers as one the receipts
-and the report never named: its item, its report entry with the version beside it, its
-`misled` and `likely_used` marks and its `not_recorded` item are left out, and a request id
-whose every receipt under the call's `keys` and without them is of such a key answers
-`found: false`, as one that holds no receipt. The request takes each namespace's label scope
-first, on the request, then waits for Postgres once for every namespace and its shadow, as
-`run.list` does, within what is left of `run.reliance`'s judged latency budget, for every
-run it finds and every request id. The receipt read takes a memory item only in a namespace
-whose scope hides no row, and none once the wait failed (`receipted_items`' `memory_in`), so
-a memory item of any other namespace holds no place in the read's bound or the answer's cut.
-It takes up to 10,000 items (`STORED_KEYS_JUDGED_MAX`), and the answer's cut of 500 items
-follows the judgment, so the items listed and `truncated` follow the keys the caller is
-served alone. The receipt reads and the judgment are private work, since the bytes they read
-include those of the items left out, and the judgment runs within what is left of the
-budget, at least 100 ms. When the wait fails, the judgment runs past its time, its key read
-answers more rows than its keys' ceiling, or the receipts and the report name more than
-10,000 keys, no memory item and no report key is listed and `degraded` names
-`stored_keys_unread`; the other items are still listed. A receipt read that answers more
-than 10,000 items is read again without memory items, so the other items listed and
-`truncated` do not follow how many memory items there were. Whether the memory items answer
-unread follows the wait, the number of items and keys and the namespace's rows, never which
-keys are hidden, and a caller whose scope may hide a row reads no memory item and gets no
+each under its own scope. A key not served answers as one the receipts and the report never
+named: its item, its report entry with the version beside it, its `misled` and `likely_used`
+marks and its `not_recorded` item are left out, and a request id whose every receipt under
+the call's `keys` and without them is of such a key answers `found: false`, as one that
+holds no receipt. With `keys`, only the report's entries of those keys are judged, as only
+their items are listed. The request takes each namespace's label scope first, on the
+request, then waits for Postgres once for every namespace and its shadow, as `run.list`
+does, within what is left of `run.reliance`'s judged latency budget, for every run it finds
+and every request id. The receipt read takes a memory item only in a namespace whose scope
+hides no row, and none once the wait failed (`receipted_items`' `memory_in`), so a memory
+item of any other namespace holds no place in the read's bound or the answer's cut. With
+such a namespace it takes up to 10,000 items (`STORED_KEYS_JUDGED_MAX`), and with none the
+501 the answer's cut needs; the cut of 500 items follows the judgment, so the items listed
+and `truncated` follow the keys the caller is served alone. The judgment makes one read of
+each namespace with keys, the namespaces side by side, eight at a time, within what is left
+of the budget, at least 100 ms. The receipt reads and the judgment are private work, since
+the bytes they read include those of the items left out. When the wait fails, the judgment
+runs past its time, its key read answers more rows than its keys' ceiling, or the receipts
+and the report name more than 10,000 keys, no memory item and no report key is listed,
+`degraded` names `stored_keys_unread` and the answer's coverage names the gap
+`stored_keys_unread` of kind memory, so it is never complete; the other items are still
+listed. A receipt read that answers more than 10,000 items is read again without memory
+items, so the other items listed and `truncated` do not follow how many memory items there
+were. Whether the memory items answer unread follows the wait, the count of items and keys,
+the rows stored at those keys and the namespace's rows, never which of them are hidden. The
+bounds count the items and keys of every namespace whose scope hides no row, those the
+judgment leaves out among them: a key whose rows are no longer stored, and a per-item
+decision's key whose live row is in the mirror. By varying `namespaces` and `keys` near
+10,000 items or keys, such a caller can roughly count a run's items of those two kinds. A
+caller whose scope may hide a row is handed no memory item there, and the bound gives it no
 such note. The receipt read stays under the caller-shaped ceilings, which count every
 receipt of the run, those of hidden keys included, so whether it is refused with 422 follows
 the run's receipts as a whole. With `include_content` each listed revision's text is read
