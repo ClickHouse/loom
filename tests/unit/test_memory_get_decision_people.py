@@ -14,11 +14,12 @@ from typing import Any
 
 import pytest
 
-from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput
+from server.memory.api.models_crud import DecisionReviewText, MemoryGetByIdInput, MemoryGetInput
 from server.memory.app import decision_trust
 from server.memory.app import handlers as mem
 from server.memory.app.decision_trust import RowTrust, TrustFields
 from server.memory.domain.decision_people import People, PersonRef
+from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.prompt_fence import fence_data, fence_untrusted
 from server.memory.store.records import DecisionRecord
 from tests.unit.memory_store import one_holder
@@ -79,6 +80,28 @@ async def test_a_row_that_is_no_decision_serves_no_people_field(trust: SimpleNam
         assert name not in served
 
 
+def test_a_record_must_still_describe_the_same_item_and_statement() -> None:
+    fields = {"outcome": "Keep one cache", "reasoning": "It fits", "alternatives": "Both\nNeither"}
+    row = _row().model_copy(update={"memory_type": "decision", "value": memory_value(fields)})
+    rec = decision_trust.ActiveRecord("r", fields, PEOPLE, "a", 1, "derived")
+    text = decision_trust._review_text(row, rec, "")
+    assert text and text.alternatives == ["Both", "Neither"]
+    assert decision_trust._review_text(row, None, "") is None
+    assert decision_trust._review_text(row, rec, "item-a") is None
+    assert (
+        decision_trust._review_text(row, rec._replace(record={**fields, "outcome": "Replaced"}), "")
+        is None
+    )
+    scoped = rec._replace(record={**fields, "scope": "scope", "origin_item": "item-a"})
+    assert decision_trust._review_text(row, scoped, "item-a") == text
+    assert decision_trust._review_text(row, scoped, "item-b") is None
+    assert decision_trust._review_text(row, scoped, "") is None
+    assert (
+        decision_trust._review_text(row, scoped._replace(record={**fields, "scope": "scope"}), "")
+        is None
+    )
+
+
 # ------------------------------------------------- the class the people are read by
 
 NONCE = "0a1b2c3d"
@@ -103,10 +126,15 @@ def recorded(
     memory.get and by memory.get_by_id."""
     import server.memory.store as memory_repo
 
-    w = SimpleNamespace(row_class="derived", record_class="external")
+    w = SimpleNamespace(row_class="derived", record_class="external", sensitivity="", text=None)
 
     def row() -> Any:
-        return _row().model_copy(update={"memory_type": "decision", "source_class": w.row_class})
+        current = _row(sensitivity=w.sensitivity).model_copy(
+            update={"memory_type": "decision", "source_class": w.row_class}
+        )
+        if w.text:
+            return current.model_copy(update={"value": memory_value(w.text)})
+        return current
 
     async def by_key(identity: Any, key: str, **_kw: Any) -> Any:
         return row()
@@ -119,7 +147,13 @@ def recorded(
         writer = ("a", "-", "-")
         return [
             DecisionRecord(
-                k, json.dumps(STORED), made, False, f"r-{k}", writer, source_class=w.record_class
+                k,
+                json.dumps(STORED | (w.text or {})),
+                made,
+                False,
+                f"r-{k}",
+                writer,
+                source_class=w.record_class,
             )
             for k in keys
         ]
@@ -129,7 +163,7 @@ def recorded(
 
     def row_trust(org: str, row: Any, fields: Any = None, **_kw: Any) -> Any:
         # The trust read of the row alone, without the guidance reads beside it.
-        return decision_trust.row_trust(org, row, fields)
+        return decision_trust.row_trust(org, row, fields, review_item=_kw.get("review_item"))
 
     monkeypatch.setattr(memory_repo, "get_by_key", by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", by_id)
@@ -147,8 +181,39 @@ async def _served(read: str, **kw: Any) -> dict[str, Any]:
         out: Any = await mem.handle_memory_get(_input(**kw))
     else:
         mid = "11111111-1111-1111-1111-111111111111"
-        out = await mem.handle_memory_get_by_id(MemoryGetByIdInput(org="acme", memory_id=mid))
+        out = await mem.handle_memory_get_by_id(MemoryGetByIdInput(org="acme", memory_id=mid, **kw))
     return out.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_an_edit_uses_the_reviewers_record_and_never_a_withheld_value(
+    recorded: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = DecisionReviewText(outcome="Keep one cache", reasoning="It fits", alternatives=["Both"])
+    recorded.text = text.model_dump()
+
+    # Use the regular record read and supply the actions of the reviewer.
+    actions = ["confirm"]
+
+    async def offer(*args: Any, **kwargs: Any) -> None:
+        for fields in args[1].values():
+            fields.review_actions = actions
+
+    monkeypatch.setattr(decision_trust, "_apply_reviews", offer)
+    assert "review_text" not in await _served("memory.get_by_id", include_review_text=True)
+    actions.append("correct")
+    assert "review_text" not in await _served("memory.get_by_id")
+    served = await _served("memory.get_by_id", include_review_text=True)
+    assert served["review_text"] == recorded.text
+    assert served["source_class"] == "external"
+    fenced, _ = fence_untrusted(served, NONCE)
+    assert fenced["review_text"]["outcome"] == fence_data("outcome", text.outcome, NONCE)
+    assert fenced["review_text"]["reasoning"] == fence_data("reasoning", text.reasoning, NONCE)
+    assert fenced["review_text"]["alternatives"] == [fence_data("alternatives", "Both", NONCE)]
+    recorded.sensitivity = "high"
+    omitted = await _served("memory.get_by_id", include_review_text=True, omit_high_value=True)
+    assert omitted["found"] and "review_text" not in omitted and not omitted["content_sha256"]
 
 
 @pytest.mark.asyncio

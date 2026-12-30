@@ -522,9 +522,9 @@ promotion and a report's resolution) says `single_user: true`
    `found`.
 6. **The writes**, one item at a time in plan order, each stored with its outcome
    before the next begins.
-7. **The reports** the plan resolves, each resolved on what its item published or held
-   open with a reason, and their lines stored in one row version
-   ([reports](#reports)).
+7. **The reports** the plan resolves, each resolved on the revision readers are served
+   of what its item published or held open with a reason, and their lines stored in one
+   row version ([reports](#reports)).
 
 | The recheck finds                                                                              | The call                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -692,14 +692,16 @@ is the one readers are served. For each report, in this order:
    the served one.
 6. A report with no target is resolved with a reference to the added row
    (`resolution_kind: "memory"`, the row's key and agent); the report record reads the
-   revision itself. The head at the added row's key is read first, by the row's own
-   read, which serves nothing: when it is not the plan's own write, the line is `open`
-   with `not_served_revision` and no call is made.
+   revision itself, and the line holds the revision the record stored. The head at the
+   added row's key is read first, by the row's own read, which serves nothing: when it
+   is not the plan's own write, the line is `open` with `not_served_revision` and no
+   call is made.
 7. One `knowledge.reports.update` with `action: "resolve"` and `expected_version` the
-   version read: for a report about a target, `resolution_revision` is, as decimal
-   text, the `version` of the head at the item's key while that head is the plan's own
-   write, read the same way, and the published `version` over any other head, which the
-   report record refuses.
+   version read. For a report on a procedure, `resolution_revision` is, as decimal text,
+   the version of the procedure's row read in step 5. For a report about any other
+   memory row it is the `version` of the head at the item's key while that head is the
+   plan's own write, read the same way, and the published `version` over any other head,
+   which the report record refuses.
 
 The plan's own write is a head under the item's identity that carries the item's trace
 and the hash of the item's value, as [the resume read](#the-order-of-an-accept) finds
@@ -727,11 +729,16 @@ A line is `{report_id, state, resolution_revision, reason, item}`:
 | `revision_replaced`      | the procedure serves another graph than the item's                                                                                                                                                    |
 | `not_served_revision`    | another writer's row, or no row for an added one, is at the key in place of the plan's own write, or a procedure write refuses the procedure's row                                                    |
 | a code of the report     | the report record refused the resolution: `target_gone`, `not_newer`, `not_accepted`, `awaits_promotion`, `reference_gone` and [its other codes](knowledge-reports.md#maintainers-actions), unchanged |
-| `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error, a refusal with no code; it is logged                                                                            |
+| `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error in the report's update, a refusal with no code; it is logged                                                     |
 
 A line holds ids, a revision number and a code, never a refusal's words; a client words
 the codes it knows and prints any other as it is. No failure of a resolve fails the
-call or undoes a publication: the accept answers 200 with its lines.
+call or undoes a publication: the accept answers 200 with its lines. A read of the
+report phase is no resolve: when the read of the reports, of a procedure's row or of the
+head at an item's key fails, the call fails with the store's error and stores no line. A
+store that does not answer is no reason a report stays open, so no line records it. The
+publications stand, each with its outcome stored, and a repeat of the accept settles the
+lines.
 
 While a line is open the plan is `partly_applied` and `apply` stays in `actions`. The
 same call, with the same hash, publishes nothing for an applied item and settles the
@@ -1144,7 +1151,9 @@ code, one line a report (`report <id>: resolved on revision <n>`, `report <id>:
 dismissed` or `report <id>: open (<reason>)`, with `, item <name>` after the reason
 that names one),
 then the plan's state, and exits 0 only when the plan reads `applied`. `show` prints the
-same report lines after the items. A plan is
+same report lines after the items. The revision of a `resolved` line is the one readers
+are served of what the item published, which can be later than the item's `v<version>`
+([reports](#reports)). A plan is
 submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
 the caller can read has the id.

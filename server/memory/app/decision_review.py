@@ -115,7 +115,7 @@ from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor, hold_mark
 from server.memory.app.read_receipts import row_label
 from server.memory.app.records import RecordChange, restamp_records
-from server.memory.domain import protection, trust
+from server.memory.domain import decision_statement, protection, trust
 from server.memory.domain.decision_people import (
     NAME_CHARS,
     Basis,
@@ -1354,7 +1354,7 @@ def corrected_fields(
             changed[name] = value
     if given.alternatives is not None:
         alternatives = svc.clean_alternatives(given.alternatives)
-        if alternatives != svc.clean_alternatives(current.get("alternatives") or []):
+        if alternatives != svc.clean_alternatives(decision_statement.alternatives(current)):
             changed["alternatives"] = alternatives
     people = read_people(current, writer_agent=writer_agent)
     for name in _PERSONS:
@@ -1436,7 +1436,7 @@ async def _correct(
         refs = await decision_people_resolve.identify_sent(head.org, sent)
         held = read_people(current, writer_agent=writer.agent)
         payload |= to_record(reviewed_people(held, changed, refs))
-    payload["alternatives"] = svc.clean_alternatives(payload.get("alternatives") or [])
+    payload["alternatives"] = svc.clean_alternatives(decision_statement.alternatives(payload))
     payload["made_at"] = writer.created_at.isoformat()
     fields = tuple(f for f in CORRECTABLE_FIELDS if f in changed)
     return await _write_reviewed(
