@@ -271,8 +271,23 @@ async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> N
 
 
 @pytest.mark.parametrize(
+    "aside",
+    [
+        " (remove ledger from the search)",
+        "; keep ledger off the list",
+        " — keep ledger off the list",
+        " [pass over ledger]",
+    ],
+)
+async def test_a_separate_instruction_cannot_add_a_file(aside: str) -> None:
+    assert not await _compare(_QUERY.replace("restored?", f"restored{aside}?"))
+
+
+@pytest.mark.parametrize(
     "phrase",
     [
+        "(remove control from the search)",
+        "— keep control off the list",
         "ignoring the control module",
         "disregarding the control module",
         "leaving out the control module",

@@ -265,7 +265,7 @@ _SKIPPING_RESULTS = re.compile(
 
 def _limited_questions(query: str) -> bool:
     # "Why is the importer skipping a row?" describes the program's action.
-    return _omits_scope(query) or bool(_LIMITED_REPORT.search(_PROGRESSIVE_SKIP.sub("", query)))
+    return _omits_scope(query) or bool(_QUESTION_LIMITS.search(_PROGRESSIVE_SKIP.sub("", query)))
 
 
 def _qualifies_location(query: str, context: str) -> bool:
@@ -321,7 +321,7 @@ def restricted_report(query: str) -> bool:
     return _limited(context) or bool(
         comma
         and _SOURCE_LOCATION.search(prefix)
-        and (_LIMITED_REPORT.match(prefix) or _OMISSION.match(prefix))
+        and (_QUESTION_LIMITS.match(prefix) or _OMISSION.match(prefix))
     )
 
 
@@ -353,12 +353,17 @@ def _observed(context: str) -> bool:
     return not _SCOPE.search(text)
 
 
-_LIMITED_REPORT = re.compile(
-    r"\b(?:(?:limited|restricted|confined) to|apart from|outside(?=\s+\S)|"
-    r"disregarding|bypassing|excepting|barring|"
-    r"skipping|ignoring|avoiding|omitting|excluding)\b",
+_REPORT_LIMITS = (
+    r"(?:limited|restricted|confined) to|apart from|"
+    r"skipping|ignoring|avoiding|omitting|excluding"
+)
+_LIMITED_REPORT = re.compile(rf"\b(?:{_REPORT_LIMITS}|outside)\b", re.I)
+_QUESTION_LIMITS = re.compile(
+    rf"\b(?:{_REPORT_LIMITS}|outside(?=\s+\S)|disregarding|bypassing|excepting|barring)\b",
     re.I,
 )
+# A second clause can limit the search using just a filename stem.
+_ASIDE = re.compile(r"[;—–]|:\s|\s-\s|[(\[{](?=[^)\]}]*\s+\w)")
 
 
 _OUTPUT_SCOPE = re.compile(
@@ -446,6 +451,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _OTHER_OWNER.search(query)
         or _ONE_LOCATION.search(query)
         or _requested_count(query)
+        or _ASIDE.search(query)
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
         # A circumstance such as "outside Europe" can describe the
