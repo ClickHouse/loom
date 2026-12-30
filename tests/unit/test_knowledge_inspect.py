@@ -401,6 +401,11 @@ HIDDEN_BY_REASON = [
 ]
 
 
+def _stored(namespace: str, uri: str, *, live: bool = True, label: int = 0) -> dict[str, Any]:
+    """A `stored_names` row: the name holds a document at `uri`, live or deleted."""
+    return {"namespace": namespace, "source_uri": uri, "live": int(live), "label_set_id": label}
+
+
 class Stubs:
     """Every read the handler makes, each replaceable, with the calls recorded."""
 
@@ -419,8 +424,8 @@ class Stubs:
             "newest_documents": NEWEST,
             "document_chunks": CHUNKS,
             "document_retired_versions": {("ns", "docs/b.md"): 2},
-            # Each listed document is the one live document at its address.
-            "live_names": {"docs/b.md": frozenset({"ns"}), "docs/b.md#v2": frozenset({"ns"})},
+            # Each listed document is the one document at its address.
+            "stored_names": [_stored("ns", "docs/b.md"), _stored("ns", "docs/b.md#v2")],
             # docs/b.md#v3 extends a listed document and is not listed itself.
             "longer_document_uris": ["docs/b.md#v2", "docs/b.md#v3"],
             "ingestion_health": INGEST_HEALTH,
@@ -444,7 +449,7 @@ class Stubs:
         }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
-        self.answers["head_notes"] = {("docs/b.md", 3): ("Says the new limit", "human:dana")}
+        self.answers["head_notes"] = {("ns", "docs/b.md", 3): ("Says the new limit", "human:dana")}
         monkeypatch.setattr(store, "head_notes", self._stub("head_notes"))
         self.answers["published_notes"] = {("docs/b.md", 0): ("never numbered", "human:bo")}
         monkeypatch.setattr(ki.document_drafts, "published_notes", self._stub("published_notes"))
@@ -629,7 +634,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
     # declares and the pages built from it; and the document check over it
     assert set(stubs.calls) == {
         "one_document",
-        "live_names",
+        "stored_names",
         "document_ingestions",
         "retirements",
         "marks_for",
@@ -1155,7 +1160,7 @@ async def test_a_narrowed_scope_runs_no_audit(stubs: Stubs) -> None:
         ("newest_documents", "listed"),
         ("document_chunks", "listed.chunks"),
         ("document_retired_versions", "listed.retired_versions"),
-        ("live_names", "listed.live_names"),
+        ("stored_names", "listed.names"),
         ("longer_document_uris", "decisions.longer_documents"),
         ("ingestion_health", "ingestions"),
         ("sources_without_document", "ingestions.without_document"),
@@ -1186,7 +1191,7 @@ async def test_a_failed_store_read_is_skipped_and_its_fields_are_null(
         assert out.decisions.all_documents is None and "decisions" not in stubs.calls
     elif read == "document_chunks":
         assert all(d.chunks is None for d in out.listed)
-    elif read == "live_names":
+    elif read == "stored_names":
         # Without the names, nothing says whose history a retirement is.
         assert all(d.retired_versions is None and d.revisions is None for d in out.listed)
     elif read == "ingestion_health":
@@ -2020,7 +2025,7 @@ async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apar
         {**CHUNKS[0], "source_uri": uri, "live": 3},
     ]
     stubs.answers["document_retired_versions"] = {(shadow, uri): 2, ("ns", uri): 1}
-    stubs.answers["live_names"] = {uri: frozenset({"ns", shadow})}
+    stubs.answers["stored_names"] = [_stored("ns", uri), _stored(shadow, uri, label=7)]
     # Newest first across both names, as the read orders them.
     stubs.answers["document_ingestions"] = [
         {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
@@ -2043,8 +2048,78 @@ async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apar
     assert await listed() == [(6, 5, 2, [6, 5, 2]), (4, 3, 1, [4, 3])]
 
     stubs.answers["newest_documents"] = [kept]
-    stubs.answers["live_names"] = {uri: frozenset({shadow})}
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=7)]
     assert await listed() == [(6, 5, 3, [6, 5, 4, 3, 2])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("label", "folded"), [(7, False), (8, True)], ids=["kept", "moved"])
+async def test_a_deleted_kept_document_lends_the_shared_one_no_history(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, label: int, folded: bool
+) -> None:
+    """The shared document in the target is live, and the derived shadow holds a deleted
+    document at its address. A person's kept one (set 7, which the scope keeps) never
+    moved, so its ingestions and retired versions are not the shared document's: fails
+    when a name with no live document lends its history whatever it held. A labelled
+    document an unlabelled write moved back to the target (set 8) left its history
+    there, which the shared document keeps."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7, 8)}, kept={shadow: frozenset({7})})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_uri": uri, "version": 4}]
+    stubs.answers["document_retired_versions"] = {(shadow, uri): 2, ("ns", uri): 1}
+    stubs.answers["stored_names"] = [
+        _stored("ns", uri),
+        _stored(shadow, uri, live=False, label=label),
+    ]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
+        for ns, v in ((shadow, 6), (shadow, 5), ("ns", 4), ("ns", 3))
+    ]
+    stubs.answers["retirements"] = {}
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    history = (3, [6, 5, 4, 3]) if folded else (1, [4, 3])
+    assert (doc.retired_versions, [r.doc_version for r in doc.revisions or []]) == history
+
+
+@pytest.mark.asyncio
+async def test_each_document_of_a_kept_pair_keeps_its_own_change_notes(stubs: Stubs) -> None:
+    """A person's kept document and the shared one at one address, both at revision 3,
+    and the target's draft published as revision 2: each live revision carries the note of
+    its own document's row, and the shadow's revision 2 takes no note of the target's
+    draft. Fails when the notes are keyed by address and revision alone."""
+    from server.core import naming
+
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "revision": 3},
+        {**NEWEST[0], "source_uri": uri, "version": 4, "revision": 3},
+    ]
+    stubs.answers["stored_names"] = [_stored("ns", uri), _stored(shadow, uri, label=7)]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v, "revision": rev}
+        for ns, v, rev in ((shadow, 6, 3), (shadow, 5, 2), ("ns", 4, 3), ("ns", 3, 2))
+    ]
+    stubs.answers["retirements"] = {}
+    stubs.answers["head_notes"] = {
+        (shadow, uri, 3): ("The kept wording", "human:kim"),
+        ("ns", uri, 3): ("The shared wording", "human:dana"),
+    }
+    stubs.answers["published_notes"] = {(uri, 2): ("The shared draft", "human:bo")}
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [
+        [(r.doc_version, r.change_note, r.published_by) for r in d.revisions or []]
+        for d in out.listed
+    ] == [
+        [(6, "The kept wording", "human:kim"), (5, "", "")],
+        [(4, "The shared wording", "human:dana"), (3, "The shared draft", "human:bo")],
+    ]
 
 
 @pytest.mark.asyncio

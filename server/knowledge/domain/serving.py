@@ -11,7 +11,7 @@ docs/architecture/storage-authority.md, "Knowledge search".
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Set
+from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
 
@@ -70,20 +70,24 @@ def behind_newest(versions: Iterable[tuple[str, str, int]]) -> list[bool]:
     return [v < newest[(namespace, source_uri)] for namespace, source_uri, v in listed]
 
 
-def served_name(chunks: Iterable[tuple[str, int]]) -> str | None:
-    """Of the `(namespace, doc_version)` of the served chunks at one address, the name
-    whose document a read of the address serves: the one holding the highest version.
-    The target and its derived shadow each hold a document there when a person's kept
-    document stands beside the shared one, and a read serves the newest the request
-    admits (`source_claims.served_document`). None for no chunk."""
-    return max(chunks, key=lambda c: c[1], default=(None, 0))[0]
+class StoredName(NamedTuple):
+    """What one name, the target or its derived shadow, holds at an address: whether its
+    document there is live, and whether that document is a person's kept one."""
+
+    live: bool
+    kept: bool
 
 
-def in_history_of(name: str, stored_in: str, live: Set[str]) -> bool:
+def in_history_of(name: str, stored_in: str, names: Mapping[str, StoredName]) -> bool:
     """Whether an ingestion stored under `stored_in` at an address is in the history of
-    the document stored under `name` there, given the names that hold a live document at
-    the address (`live`): one of its own name, or of a name that holds none, where a
-    document that moved between the target and its derived shadow (a labelled write over
-    an unlabelled one) left its earlier ingestions. A person's kept document and the
-    shared one beside it each hold a live document, so each keeps its own."""
-    return stored_in == name or stored_in not in live
+    the document stored under `name` there, given what each name holds at the address
+    (`names`): one of its own name, or of the name it moved from, which holds its deleted
+    document. A labelled write over an unlabelled document moves it to the derived shadow,
+    and an unlabelled write over a labelled one moves it back, but no write moves a
+    person's kept document (`labels.on_kept_side`): a deleted kept document lends the
+    shared one none of its ingestions, and a name that holds no document at the address
+    lends none."""
+    if stored_in == name:
+        return True
+    other = names.get(stored_in)
+    return other is not None and not other.live and not other.kept

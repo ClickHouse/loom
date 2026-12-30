@@ -123,9 +123,11 @@ async def _retired_chunks(
 ) -> str:
     """The FROM and WHERE of a read of the chunks of the namespace's retired ingestions that
     the label condition admits, its terms bound in `params`. A retirement row carries no
-    label column, so it is counted by the chunks of its ingestion, which it was written
-    from: one of a version whose chunks the request does not read, a labelled document's
-    under a set it does not hold among them, counts nowhere. The retirements are read in
+    label column (`chunks.retire_versions` writes it from the versions a write retires),
+    so it is counted through the chunks of the ingestion it retires, which carry their
+    document's label: a retirement of a version whose chunks the request does not read, a
+    labelled document's under a set it does not hold among them, or one no chunk backs,
+    counts nowhere. The retirements are read in
     every namespace the condition reads, the readable shadow included
     (`label_scope.read_names`), bound as `nss`; `narrowed` is a further term both sides
     take. The chunks are matched on the retirement's whole key, whose first three columns
@@ -394,23 +396,29 @@ async def one_document(
 
 async def head_notes(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
-) -> dict[tuple[str, int], tuple[str, str]]:
-    """(source_uri, revision) -> the live revision's change note and the person who
-    published it from a draft, for each of `source_uris` with a live document."""
+) -> dict[tuple[str, str, int], tuple[str, str]]:
+    """(namespace, source_uri, revision) -> the live revision's change note and the person
+    who published it from a draft, for each of `source_uris` with a live document, by the
+    namespace that stores it: a person's kept document and the shared one at an address
+    each keep their own."""
     if not source_uris:
         return {}
-    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": len(source_uris)}
+    # The target and its derived shadow each hold at most one live document an address.
+    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": 2 * len(source_uris)}
     docs = await _docs(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, revision, change_note, published_by
+        SELECT namespace, source_uri, revision, change_note, published_by
         {docs} AND source_uri IN {{uris:Array(String)}} AND superseded_at IS NULL
         LIMIT {{n:UInt32}}
         """,
         params=params,
     )
     return {
-        (str(r["source_uri"]), int(r["revision"])): (str(r["change_note"]), str(r["published_by"]))
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"])): (
+            str(r["change_note"]),
+            str(r["published_by"]),
+        )
         for r in rows
     }
 
@@ -453,8 +461,8 @@ async def document_retired_versions(
 ) -> dict[tuple[str, str], int]:
     """(namespace, source_uri) -> distinct versions whose chunks were retired, for the
     listed addresses, of the chunks the request reads (`_retired_chunks`), by the
-    namespace that stores them: a caller adds them to a document's
-    (`serving.in_history_of`)."""
+    namespace that stores them: a caller adds those of a name a document moved from to
+    its own (`serving.in_history_of`)."""
     if not source_uris:
         return {}
     params: dict[str, Any] = {"org": org, "uris": source_uris}
@@ -469,26 +477,23 @@ async def document_retired_versions(
     return {(str(r["namespace"]), str(r["source_uri"])): int(r["n"]) for r in rows}
 
 
-async def live_names(
+async def stored_names(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
-) -> dict[str, frozenset[str]]:
-    """source_uri -> the names that hold a live document there, of those the label
-    condition reads: one for a document, the target and its derived shadow when a
-    person's kept document stands beside the shared one. An address with none is
-    absent."""
+) -> list[dict[str, Any]]:
+    """Each name of those the label condition reads that holds a document at one of
+    `source_uris`, live or deleted: its `namespace`, `source_uri`, whether the document
+    is `live` and its `label_set_id`, which says whether it is a person's kept one. The
+    target and its derived shadow both hold one when a person's kept document stands
+    beside the shared one, or when a write moved the document between them."""
     if not source_uris:
-        return {}
+        return []
     params: dict[str, Any] = {"org": org, "uris": source_uris}
     docs = await _docs(params, org, namespace)
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT namespace, source_uri {docs}"
-        " AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL",
+    return await (ch or _default_client()).query_all(
+        f"SELECT namespace, source_uri, superseded_at IS NULL AS live, label_set_id {docs}"
+        " AND source_uri IN {uris:Array(String)}",
         params=params,
     )
-    names: dict[str, set[str]] = {}
-    for r in rows:
-        names.setdefault(str(r["source_uri"]), set()).add(str(r["namespace"]))
-    return {uri: frozenset(held) for uri, held in names.items()}
 
 
 # The most longer URIs `longer_document_uris` returns.

@@ -233,7 +233,10 @@ async def _per_document(ch: LocalCH) -> dict[str, Any]:
         ),
         "retired": await inspect_repo.document_retired_versions("o", "ns", uris, ch=ch),
         "ingestions": [(r["namespace"], int(r["doc_version"])) for r in ingestions],
-        "live": await inspect_repo.live_names("o", "ns", uris, ch=ch),
+        "names": sorted(
+            (r["namespace"], int(r["live"]), int(r["label_set_id"]))
+            for r in await inspect_repo.stored_names("o", "ns", uris, ch=ch)
+        ),
     }
 
 
@@ -252,7 +255,7 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
         "chunks": [("ns", 1, 1, 16), (SHADOW, 1, 1, 14)],
         "retired": {("ns", "docs/k.md"): 1, (SHADOW, "docs/k.md"): 1},
         "ingestions": [(SHADOW, 6), (SHADOW, 5), ("ns", 4), ("ns", 3)],
-        "live": {"docs/k.md": frozenset({"ns", SHADOW})},
+        "names": [("ns", 1, 0), (SHADOW, 1, READ_SET)],
     }
 
     _reader(monkeypatch, reads_shadow=False)
@@ -262,5 +265,5 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
         "chunks": [("ns", 1, 1, 16)],
         "retired": {("ns", "docs/k.md"): 1},
         "ingestions": [("ns", 4), ("ns", 3)],
-        "live": {"docs/k.md": frozenset({"ns"})},
+        "names": [("ns", 1, 0)],
     }

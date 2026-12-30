@@ -558,10 +558,14 @@ async def test_a_kept_document_beside_the_shared_one_is_read_apart(
 ) -> None:
     """A person's kept document in the derived shadow beside the shared one in the target,
     at one address: the address's chunks are those of both. The outline of the shared
-    document holds its own chunks, and the chunks a synthesis reads are the kept one's,
-    the newest, as a read of the address serves it. Fails when either interleaves the two
-    documents' chunks by position."""
-    from server.core import naming
+    document holds its own chunks. The chunks a synthesis reads are those of the document
+    `knowledge.get` serves, the one whose row holds the higher version: the shared one,
+    whose metadata edit raised its row to version 50 over its chunks' 30, beside the kept
+    one at 40; and none when the kept one, rewritten under another model at 60, holds no
+    chunk under the server's. Fails when the chunks' own versions choose the document, or
+    when the two documents' chunks are interleaved."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
     from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
     from server.knowledge.app import document_reads
     from server.knowledge.store import chunks as knowledge_repo
@@ -582,29 +586,29 @@ async def test_a_kept_document_beside_the_shared_one_is_read_apart(
             embedding_model="m",
             created_at=datetime(2026, 1, 1),
             doc_version=version,
+            label_set_id=0 if namespace == "n" else 7,
         )
 
+    shared = [row("n", 0, "shared", 3, 30), row("n", 1, "shared tail", 3, 30)]
+    kept = [row(shadow, 0, "kept", 2, 40), row(shadow, 1, "kept tail", 2, 40)]
     # In position order, as the read lists them.
-    rows = [
-        row("n", 0, "shared", 3, 30),
-        row(shadow, 0, "kept", 2, 40),
-        row("n", 1, "shared tail", 3, 30),
-        row(shadow, 1, "kept tail", 2, 40),
-    ]
+    rows = [shared[0], kept[0], shared[1], kept[1]]
+    versions = {"n": 50, shadow: 40}
 
     async def listed(*a: Any, **kw: Any) -> list[ChunkRow]:
         return rows
 
-    async def doc(*a: Any, **kw: Any) -> Any:
+    async def doc(org: str, namespace: str, uri: str, **kw: Any) -> Any:
         return documents_repo.DocumentRow(
             org="o",
-            namespace="n",
+            namespace=namespace,
             source_uri="a.md",
             doc_id="d",
-            content="shared",
-            version=30,
-            revision=3,
+            content="text",
+            version=versions[namespace],
+            revision=3 if namespace == "n" else 2,
             ingested_at=datetime(2026, 1, 1),
+            label_set_id=0 if namespace == "n" else 7,
         )
 
     async def heads(org: str, sources: Any) -> dict[Any, Serving]:
@@ -616,9 +620,13 @@ async def test_a_kept_document_beside_the_shared_one_is_read_apart(
     async def not_hidden(*a: Any, **kw: Any) -> bool:
         return False
 
+    async def reads_kept(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
     class _Embedder:
         model_name = "m"
 
+    monkeypatch.setattr(label_scope, "_loader", reads_kept)
     monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
     monkeypatch.setattr(document_reads.copy_freshness, "hidden", not_hidden)
     monkeypatch.setattr(knowledge_repo, "list_for_doc", listed)
@@ -630,7 +638,11 @@ async def test_a_kept_document_beside_the_shared_one_is_read_apart(
     )
     assert out.chunk_count == 2 and "kept" not in out.section_content
     chunks = await document_reads.document_chunks("o", "n", "a.md")
-    assert [c.text for c in chunks] == ["kept", "kept tail"]
+    assert [c.text for c in chunks] == ["shared", "shared tail"]
+
+    versions[shadow] = 60
+    rows = shared
+    assert await document_reads.document_chunks("o", "n", "a.md") == []
 
 
 @pytest.mark.asyncio
@@ -774,6 +786,7 @@ async def test_the_chunks_synthesize_reads_fail_closed(monkeypatch: pytest.Monke
     raises the heads read's 503 rather than return chunks it could not check."""
     from server.knowledge.app import document_reads
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
     from server.knowledge.store.chunks import ChunkRow
 
     class _Embedder:
@@ -797,8 +810,22 @@ async def test_the_chunks_synthesize_reads_fail_closed(monkeypatch: pytest.Monke
     async def down(org: str, sources: Any) -> dict[Any, Serving]:
         raise pg.PostgresUnavailableError("connection refused")
 
+    async def doc(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        # The document served at the address, whose chunks the heads then check.
+        return documents_repo.DocumentRow(
+            org="o",
+            namespace=namespace,
+            source_uri=uri,
+            doc_id="d",
+            content="text",
+            version=30,
+            revision=3,
+            ingested_at=datetime(2026, 1, 1),
+        )
+
     monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
     monkeypatch.setattr(knowledge_repo, "list_for_doc", listed)
+    monkeypatch.setattr(documents_repo, "get_one", doc)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "serving", down)
     with pytest.raises(pg.PostgresUnavailableError):

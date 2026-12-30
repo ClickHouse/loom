@@ -1354,6 +1354,7 @@ async def test_an_inspect_report_dates_a_shadow_ingestions_retirement(
     listed none of the shadow's ingestions."""
     from server.knowledge.api.models_inspect import InspectDocument, KnowledgeInspectInput
     from server.knowledge.app import inspect as ki
+    from server.knowledge.domain.serving import StoredName
 
     k = record_bound_ns(utc_now() - timedelta(days=1))
     at = (utc_now() - timedelta(hours=1)).replace(microsecond=0, tzinfo=None)
@@ -1363,23 +1364,27 @@ async def test_an_inspect_report_dates_a_shadow_ingestions_retirement(
     monkeypatch.setattr(ki.store, "head_notes", AsyncMock(return_value={}))
     retired = at.replace(tzinfo=UTC)
 
-    async def revisions(stored_in: str, live: frozenset[str]) -> list[tuple[int, datetime | None]]:
+    async def revisions(
+        stored_in: str, names: dict[str, StoredName]
+    ) -> list[tuple[int, datetime | None]]:
         report = ki._Inspect(KnowledgeInspectInput(org=ORG, namespace=NS))
         doc = InspectDocument.model_construct(source_uri=URI)
-        await report.revisions([doc], [stored_in], {URI: live})
+        await report.revisions([doc], [stored_in], {URI: names})
         assert not report.skipped and doc.revisions is not None
         return [(r.doc_version, r.retired_at) for r in doc.revisions]
 
-    # The shadow's document is the one live at the address.
+    # The document moved to the shadow, which holds it live; the namespace holds its
+    # deleted row.
+    moved = StoredName(live=False, kept=False)
     _reads_shadow(True)
-    assert await revisions(_SHADOW, frozenset({_SHADOW})) == [
+    assert await revisions(_SHADOW, {NS: moved, _SHADOW: StoredName(True, False)}) == [
         (k - 10, None),
         (k - 20, retired),
         (k - 30, retired),
     ]
-    # A reader of no set of the shadow reads no live document there.
+    # A reader of no set of the shadow reads the namespace's deleted row alone.
     _reads_shadow(False)
-    assert await revisions(NS, frozenset()) == [(k - 30, retired)]
+    assert await revisions(NS, {NS: moved}) == [(k - 30, retired)]
 
 
 @needs_clickhouse
