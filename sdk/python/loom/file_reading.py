@@ -32,6 +32,15 @@ if TYPE_CHECKING:
 _LINES = 96
 _BYTES = 4800
 _SHORT = 32
+_IDENTIFIERS = ("identifier", "property_identifier", "field_identifier", "type_identifier")
+_DECLARATIONS = {
+    "function_definition",
+    "function_declaration",
+    "generator_function_declaration",
+    "method_definition",
+    "method_declaration",
+    "constructor_declaration",
+}
 _Links = dict[tuple[str, int], set[tuple[str, int]]]
 _CALL = re.compile(r"([\w$.:]+)\s*\(")
 _QUOTED = re.compile(r"""([`'"])([^\s`'"]+)\1""")
@@ -137,14 +146,7 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
     for path, root in roots.items():
         if root is None:
             continue
-        for node in _nodes(
-            root,
-            *_ROUTINES,
-            "identifier",
-            "property_identifier",
-            "field_identifier",
-            "type_identifier",
-        ):
+        for node in _nodes(root, *_ROUTINES, *_IDENTIFIERS):
             if node.type in _ROUTINES:
                 name = _text(node.child_by_field_name("name"))
                 if name:
@@ -627,7 +629,6 @@ def _drops_routine(
     names: set[str],
     dropped: set[int],
     original: set[int],
-    linked: set[int],
 ) -> bool:
     """Check nested definitions as well as the outer sections used for ranking."""
     if not root or not dropped:
@@ -638,15 +639,18 @@ def _drops_routine(
         i = bisect_left(lost, start)
         if i == len(lost) or lost[i] > end:
             continue
-        # A property or assignment can expose a routine under another name.
-        parent = node.parent
-        if parent and any(parent.child_by_field_name(f) == node for f in ("value", "right")):
+        # Only a plain declaration has a single name we can check here.
+        # An anonymous inline callback belongs to its enclosing expression.
+        name = node.child_by_field_name("name")
+        if name is None:
+            if node.parent and node.parent.type in {
+                "arguments",
+                "argument_list",
+                "literal_element",
+            }:
+                continue
             return True
-        name = _routine_name(node)
-        # An inline callback belongs to the surrounding expression.
-        if not name:
-            continue
-        if name in names or start in linked:
+        if node.type not in _DECLARATIONS or name.type not in _IDENTIFIERS or _text(name) in names:
             return True
         if end - start < len(original) and original.issuperset(range(start, end + 1)):
             return True
@@ -741,11 +745,11 @@ def _compact(
                 chosen[p].update(rows & picked[p])
     if sum(map(len, chosen.values())) > _LINES:
         return original
-    linked: dict[str, set[int]] = defaultdict(set)
-    for p, selected in chosen.items():
-        for i in selected:
-            for other, site in links.get((p, i), ()):
-                linked[other].add(site)
+    # Preserve possible callees even for ambiguous names and frequent calls
+    # excluded from ranking. A mention can prevent shortening, never prove a call.
+    visible = names | {
+        s for p, rows in chosen.items() for i in rows for s in _spellings(lines[p][i])
+    }
     explicit = _references(question)
     for p, rows in chosen.items():
         if not bodies[p].protected <= rows or not any(
@@ -756,7 +760,7 @@ def _compact(
         # A comment, string or different use cannot replace an explicit reference.
         if explicit and any(explicit & _spellings(lines[p][i]) for i in dropped):
             return original
-        if _drops_routine(roots[p], names, dropped, original[p], linked[p]):
+        if _drops_routine(roots[p], visible, dropped, original[p]):
             return original
 
     def cost(plan: dict[str, set[int]]) -> int:

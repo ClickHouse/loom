@@ -937,36 +937,40 @@ def test_a_call_cannot_replace_a_nested_function(padding: int, name: str) -> Non
 @pytest.mark.parametrize(
     ("start", "end"),
     [
-        ("const helpers = {\n  submit: ", "  }\n};"),
-        ("const helpers = {\n  'submit': ", "  }\n};"),
-        ("const helpers = {};\nhelpers.submit = ", "};"),
-        ("const helpers = {};\nhelpers['submit'] = ", "};"),
+        ("const helpers = {\n  submit: job => {", "  }\n};"),
+        ("const helpers = {\n  'submit': job => {", "  }\n};"),
+        ("const helpers = {};\nhelpers.submit = job => {", "};"),
+        ("const helpers = {};\nhelpers['submit'] = job => {", "};"),
+        ("const helpers = {\n  'submit'(job) {", "  }\n};"),
+        ("const helpers = {\n  ['submit'](job) {", "  }\n};"),
+        ("const helpers = {};\nhelpers.submit = (function other(job) {", "});"),
     ],
 )
-@pytest.mark.parametrize("name", ["helpers.submit()", "submit"])
-def test_a_call_cannot_replace_a_property_initializer(start: str, end: str, name: str) -> None:
+@pytest.mark.parametrize("name", ["helpers.submit()", "submit", "retry()"])
+def test_indirect_names_cannot_hide_a_selected_method(start: str, end: str, name: str) -> None:
     files = {
         "jobs.ts": (
-            "import { enqueue } from './queue'\n\n" + start + "job => {\n"
-            "    if (job.pending) enqueue(job)\n    else archive(job)\n"
-            + "    tick()\n"
-            * 42
+            "import { enqueue } from './queue'\n\n"
+            + start
+            + "\n    if (job.pending) enqueue(job)\n    else archive(job)\n"
+            + "    tick()\n" * 42
             + f"    return job\n{end}\n\n"
             "function retry(job) {\n"
             "    if (job.failed) return helpers.submit(job)\n"
             "    return enqueue(job)\n}\n"
         ),
-        "queue.ts": (
-            "export function enqueue(job) {\n    return queue.put(job, {pending: false})\n}\n"
-        ),
+        "queue.ts": "export function enqueue(job) {\n    return queue.put(job, {pending: false})\n}\n",
     }
     found = _selected(files, f"When does {name} enqueue a pending job?")
     assert {4, 5, 6} <= found["jobs.ts"]
 
 
 @pytest.mark.parametrize("padding", [42, 112])
+@pytest.mark.parametrize("others", [0, 7, 8])
 @pytest.mark.parametrize("name", ["submit()", "retry()"])
-def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(padding: int, name: str) -> None:
+def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(
+    padding: int, others: int, name: str
+) -> None:
     files = {
         "jobs.py": (
             "from queue import enqueue\n\n"
@@ -982,6 +986,9 @@ def test_a_call_cannot_replace_the_branch_in_a_named_long_routine(padding: int, 
         ),
         "queue.py": "def enqueue(job):\n    return queue.put(job, pending=False)\n",
     }
+    files["jobs.py"] += "".join(
+        f"\ndef other{i}(record):\n    return submit(record)\n" for i in range(others)
+    )
     found = _selected(files, f"When does {name} enqueue a pending job?")
     assert {3, 4, 5} <= found["jobs.py"]
 
