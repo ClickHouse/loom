@@ -1,8 +1,11 @@
 """`erasure.export` and field classes: in every scope, a page of the `knowledge` section
 is refused where a field class is hidden from the request in a namespace that stores a
 chunk of the page, and is served whole to a request that reads every class there. The
-section reads are stand-ins; the gate and `field_access.held` are the real ones wherever
-a case does not say otherwise."""
+section reads are stand-ins. `field_access.held` is the real one in every case but the
+503 case. The gate is the real one in the user, list, person and personal-collection
+cases and for the three callers of the serving case that have no other party;
+`parties_world` stands in for it elsewhere, except in the 503 case, whose calls have no
+auth."""
 
 from __future__ import annotations
 
@@ -210,11 +213,12 @@ def _refused_for(refused: AuthInsufficientError, namespace: str) -> None:
 
 
 async def _served(sections: Sections, auth: AuthInfo | None, export: ErasureExportInput) -> None:
-    """The export answers the chunks field for field, and names the section's next page
-    by the key the read gave."""
+    """The export answers the chunks field for field, counts its sections in the answer's
+    order, and names the section's next page by the key the read gave."""
     out = await h.handle_erasure_export(export)
     assert out.knowledge is not None and out.knowledge.rows == sections.chunks
     assert out.counts["knowledge"] == len(sections.chunks)
+    assert list(out.counts) == list(export_pages.sections_of(export.scope_type, per_user=False))
     assert out.knowledge.next is not None
     scope = export_pages.cursor_scope(
         subject_in(auth, ORG) if auth is not None else "",
@@ -262,7 +266,9 @@ async def test_a_user_export_refuses_a_page_of_chunks_stored_where_a_class_is_hi
     """A user's export answers the 403 for a page that holds a chunk the user wrote in
     `a`, where a class is hidden from the request, beside one in `b`: to an org admin
     whose own grant on `a`, a restricted namespace, is a viewer grant that lists no
-    class, and to an org admin token of an agent of a bot whose grants list none."""
+    class, and to an org admin token of an agent of a bot whose grants list none. The
+    org admin is served the page once its own grant on `a` lists the class, and once
+    that grant is an admin grant, which lists none."""
     _declare(monkeypatch, IN_A)
     sections.chunks = [_chunk("a"), _chunk("b", TWO)]
     viewer = _viewer_of(monkeypatch, sections, "a")
@@ -273,6 +279,19 @@ async def test_a_user_export_refuses_a_page_of_chunks_stored_where_a_class_is_hi
         with pytest.raises(AuthInsufficientError) as refused:
             await h.handle_erasure_export(_export("user_id", "u1"))
     _refused_for(refused.value, "a")
+    assert sections.audited == []
+
+    with _as(viewer):
+        _grant_maps(monkeypatch, {"a": 1}, LISTED)
+        assert not (await field_access.held(ORG, "a")).every
+        out = await h.handle_erasure_export(_export("user_id", "u1"))
+        assert out.knowledge is not None and out.knowledge.rows == sections.chunks
+        _grant_maps(monkeypatch, {"a": 3})
+        sections.grants[(ORG, "a", "ci")] = Role.ADMIN
+        assert await authz.row_reach(ORG, "a", Role.ADMIN) is True
+        out = await h.handle_erasure_export(_export("user_id", "u1"))
+        assert out.knowledge is not None and out.knowledge.rows == sections.chunks
+    sections.audited.clear()
 
     nc._cache[ORG] = (1e12, frozenset())
     agent = _agent_of_a_bot(monkeypatch)
