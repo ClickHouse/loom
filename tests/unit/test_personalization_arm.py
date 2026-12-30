@@ -201,9 +201,10 @@ def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degrad
 
     async def folded(_ch: Any, **_: Any) -> dict[Any, reinforcement.Folded]:
         now = naive_utc_now()
+        mids = ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
         return {
-            ("a", "-", "k1"): reinforcement.Folded(50, now, "00000000-0000-0000-0000-000000000001"),
-            ("a", "-", "k2"): reinforcement.Folded(3, now, "00000000-0000-0000-0000-000000000002"),
+            ("a", "-", "k1", mids[0]): reinforcement.Folded(50, now, mids[0]),
+            ("a", "-", "k2", mids[1]): reinforcement.Folded(3, now, mids[1]),
         }
 
     asked: list[str] = []

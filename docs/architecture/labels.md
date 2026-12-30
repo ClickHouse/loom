@@ -944,26 +944,25 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). `loom.memory_reinforcement` holds one row an agent, user and
-key of a namespace, with no session and no label column, the values of the memory the fold
-wrote last. So a row of the derived shadow takes no folded count: not in the fact leg's rank
-(`reinforcement.takes_fold`), the score order of `memory.list` and of the stack's recent
-section (`usage_counters.folded_join`), the instructions plan's order of a namespace's rules
-(`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
-It ranks and is served by its write-time base, the same whether or not a copy its reader is
-not served was folded since. A kept version, which keeps the shared row's id, takes none of
-the shared row's either. In the fact leg a row of the namespace takes the folded row written
-for the memory it holds, which the holds read names beside its hold, so a copy in another
-session lends it no count. A hit's `reinforcement_count` under `include_usage` is its key's:
-the largest folded count written for any copy of the key the read serves, so two hits of one
-key in two sessions show the same count. A folded row that names no memory, as a build
-before the fold stamped the id wrote it, may hold any copy's use, a hidden one's too, so it
-counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), rule
-1099). A known gap: the table is keyed by identity and not by memory, so a fold of another
-copy of a served row's identity, a hidden copy included, replaces the row's own, and the row
-then ranks by its write-time base. A served row's rank thus depends on whether a hidden copy
-of its identity was folded after it, and no read of the table can tell; closing that takes a
-change of the table's key. A procedure's key vector comes from the newest
+(`output._fill_entity_via`). `loom.memory_reinforcement` keeps a row for each memory the
+fold wrote, keyed by the namespace it is stored in, its agent, user and key, and its id,
+with no session and no label column. A row of the derived shadow takes no folded count: not
+in the fact leg's rank (`reinforcement.takes_fold`), the score order of `memory.list` and of
+the stack's recent section (`usage_counters.folded_join`), the instructions plan's order of
+a namespace's rules (`instructions_plan._read_helped`), nor a hit's `reinforcement_count`
+under `include_usage`. It ranks and is served by its write-time base, the same whether or
+not a copy its reader is not served was folded since. A kept version, which keeps the shared
+row's id, takes none of the shared row's either. A row of the namespace takes the folded row
+written for the memory it holds, which in the fact leg the holds read names beside its hold.
+A copy of the key in another session has a row of its own, so it lends the row no count,
+and a fold of it, a hidden copy's included, replaces nothing of the row's: a served row's
+rank and count depend only on the folds of the memory it holds. A hit's
+`reinforcement_count` under `include_usage` is its key's: the largest folded count written
+for any copy of the key the read serves, so two hits of one key in two sessions show the
+same count. A folded row that names no memory, as a build before the fold stamped the id
+wrote it, may hold any copy's use, a hidden one's too, so it counts for no row in any of
+these reads ([rolling upgrades](rolling-upgrades.md), rules 1099 and 1100). A procedure's
+key vector comes from the newest
 row of its key that holds one and that the whole condition admits within the request's read
 scope, named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
 the chunk leg reads a chunk's parent head in the namespace the chunk is stored in

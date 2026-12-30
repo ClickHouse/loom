@@ -169,11 +169,10 @@ async def test_the_folded_join_takes_the_writers_rows_of_its_own_memories(
 
 async def test_the_folded_join_gives_a_row_of_the_shadow_no_folded_score(kept: KeptCH) -> None:
     """A person's kept version keeps the shared row's identity and id in the namespace's
-    derived shadow, beside a labelled row there. The fold keeps one row an identity of a
-    name, with the values of whichever copy it folded last, so a row of the shadow is
-    ordered by its own row's count, the same whether or not a copy its reader is not served
-    was folded. Fails when the kept version takes the shared row's score (9) or a row of the
-    shadow takes a folded row of the shadow (4, 6)."""
+    derived shadow, beside a labelled row there. The fold's table has no label column, so a
+    row of the shadow is ordered by its own row's count, the same whether or not a copy its
+    reader is not served was folded. Fails when the kept version takes the shared row's
+    score (9) or a row of the shadow takes a folded row of the shadow (4, 6)."""
     from server.core.naming import shadow_of
     from server.memory.app.reinforcement import build_reinforcement_row
 
@@ -297,12 +296,14 @@ async def test_the_stacks_recent_section_leaves_out_what_no_plain_search_returns
     assert [e.memory_key for e in fill.entries] == ["fact"]
 
 
-async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
+async def test_a_key_in_two_sessions_orders_each_copy_by_its_own_fold(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fold's table holds one row per (agent, user_id, memory_key), so of `k` in s1
-    and s2, both used, only s2's memory, folded last, takes its score: in s1, `k` ranks at
-    its write's count, below `j`."""
+    """The fold's table keeps a row for each memory, so of `k` in s1 and s2, both used,
+    each copy takes its own score, whichever the fold wrote last: in s1, `k` ranks by its
+    own 3, above `j`. Fails when s2's memory, folded last, replaces s1's row: in s1, `k`
+    would rank at its write's count, below `j`, as a reader of s1 alone is not served s2's
+    copy."""
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import query, stack
@@ -363,7 +364,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
             kept, MemoryStackInput(org=ORG, namespace=NS, agent="z", session_id=sid), fill
         )
         recent[sid] = [(e.memory_key, e.recall_count) for e in fill.entries]
-    assert recent == {"s1": [("j", 1), ("k", 2)], "s2": [("k", 3)]}
+    assert recent == {"s1": [("k", 2), ("j", 1)], "s2": [("k", 3)]}
 
     monkeypatch.setattr(query, "get_client", lambda: kept)
     out = await query._list_by_score(
@@ -373,7 +374,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         {"ref_states": None, "id_prefix": ""},
         None,
     )
-    assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
+    assert [(e.memory_key, e.recall_count) for e in out.entries] == [("k", 2), ("j", 1)]
 
 
 def _under_postgres(

@@ -28165,6 +28165,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instructions_plan.py` and `tests/unit/test_curator_usage_rows.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1100. **The usage fold keeps a row for each memory** (migration
+      `533_reinforcement_per_memory.sql`): the sort key of `loom.memory_reinforcement`
+      gains `memory_id`, a column every build already writes, so nothing is gated. A sort
+      key is CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table,
+      and on a table with rows it stops with `RebuildBlocked` until the operator has run
+      `python -P -m scripts.ops.table_rebuild --table memory_reinforcement --dry-run`, then
+      again with `--yes` in place of `--dry-run`. N-1 serves through that rebuild, the
+      columns being unchanged; `loom migrate --dry-run --strict` fails until then. Loom
+      Lite copies the rows at boot. The copy holds the rows the old key kept, one for each
+      agent, user and key of a namespace, under the memory each names; a memory whose row a
+      later fold of another memory of its identity replaced has none, and ranks by its
+      write-time base until its next fold, as it does on N-1. The statements that change:
+      the fact leg's lookup (`reinforcement.reinforcement_lookup_sql`) and
+      `usage_counters.folded_join` group by the memory too, and the fold's reset read
+      (`usage_fold.FOLDED_FOR_STATEMENT`) lists every memory of an identity that holds a
+      row. Their statement counts do not change; the lookup and the join read a row for
+      each folded memory of the identities they read, where the old key kept one. N-1's
+      reads take each identity's newest row, the one the old key kept, so N-1 ranks and
+      serves as before. N takes a row only of the memory the reading row holds, so a
+      served row's rank, its score order and its `reinforcement_count` no longer move
+      with a fold of a copy its reader is not served. Both builds write a row for each
+      memory they fold. N-1 drops the reset of a memory whose identity's newest row names
+      another memory, or whose batch folds another memory of its identity: while N-1 leads
+      the fold, such a memory keeps its last folded count on N until its next fold, where
+      N writes its base. N writes a memory's reset over its own row whatever another
+      memory of its identity holds, and writes none beside a row with the zero id; on
+      N-1 the reset, then the identity's newest row, is the one it takes for the memory it
+      names. **Rollback**: N-1 runs on the rebuilt table as above, or the tool's
+      `--rollback` puts the old key back while `loom.memory_reinforcement_pre_rebuild`
+      exists, with the rows written since
+      ([upgrades](../operations/upgrades.md#after-a-table-rebuild-stops)); that key merges
+      an identity's rows into its newest, as N-1 reads them. The erasure step
+      `memory_reinforcement.delete` deletes by org and namespace, or by user, and does not
+      reach the rollback copy, which holds memory keys: drop it with `--drop-pre-rebuild`
+      once the result is checked, before an erasure runs.
+      `tests/unit/test_migrations_additive.py` checks the target, and
+      `tests/unit/test_reinforcement_fold_per_memory.py`,
+      `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_search_usage_copies.py`,
+      `tests/unit/test_usage_window.py` and `tests/unit/test_usage_fold_worker.py` N's
+      reads and resets; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

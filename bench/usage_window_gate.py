@@ -227,15 +227,15 @@ def read_dump(local: Local) -> Dump:
 
 
 def fold(
-    local: Local, dump: Dump, days: int, holders: dict[FoldKey, str] | None = None
-) -> tuple[dict[FoldKey, Folded], dict[FoldKey, str]]:
-    """Each identity's folded (reinforcement, clock) under a retention of `days`, keyed by
-    (agent, user_id, memory_key), and the memory that folded it last; an identity with no
-    reinforcing activity is absent. A memory's write-time base replaces only a row it
-    folded itself (`usage_fold._keep_own_resets`): `holders`, the N = 0 replay's end state,
-    stands in for the rows before the replay. The dump holds only each memory's last
-    refold, so for an identity with several memories this is an approximation: a reset
-    whose memory took the row at an earlier refold the dump lacks reads as dropped."""
+    local: Local, dump: Dump, days: int, holders: frozenset[FoldKey] = frozenset()
+) -> tuple[dict[FoldKey, Folded], frozenset[FoldKey]]:
+    """Each memory's folded (reinforcement, clock) under a retention of `days`, keyed by
+    (agent, user_id, memory_key, memory_id), and the memories that hold a row; a memory
+    with no reinforcing activity is absent. A memory's write-time base is written only over
+    a row folded for it (`usage_fold._keep_own_resets`): `holders`, the N = 0 replay's end
+    state, stands in for the rows before the replay. The dump holds only each memory's last
+    refold, so this is an approximation: a reset whose memory was folded at an earlier
+    refold the dump lacks reads as dropped."""
     by_time: dict[datetime, list[tuple[str, str, str]]] = defaultdict(list)
     for t in dump.totals:
         key = (str(t["org"]), str(t["namespace"]), str(t["mid"]))
@@ -255,15 +255,14 @@ def fold(
             by_id[(str(r["org"]), str(r["namespace"]), str(r["mid"]))].append(r)
         targets = usage_fold._targets(dump.totals, by_id)
     folded: dict[FoldKey, Folded] = {}
-    held = dict(holders or {})
-    # The last refold's row is the identity's newest, as in the ReplacingMergeTree.
-    for target in sorted(targets, key=lambda x: dump.refold_at[(x.org, x.namespace, x.memory_id)]):
-        ident = (target.agent, target.user_id, target.memory_key)
-        if target.reinforcement is None or (target.resets and held.get(ident) != target.memory_id):
+    held = set(holders)
+    for target in targets:
+        ident = (target.agent, target.user_id, target.memory_key, target.memory_id)
+        if target.reinforcement is None or (target.resets and ident not in held):
             continue
         folded[ident] = Folded(int(target.reinforcement), target.last_activity, target.memory_id)
-        held[ident] = target.memory_id
-    return folded, held
+        held.add(ident)
+    return folded, frozenset(held)
 
 
 def _chunks(items: list[Any], size: int) -> Iterator[list[Any]]:
@@ -396,7 +395,8 @@ def run(
         folds = {days: fold(local, dump, days, holders)[0] for days in candidates}
     demote = settings.memory_negative_demote_threshold if threshold is None else threshold
     base = {(str(m["agent"]), str(m["user_id"]), str(m["memory_key"])): m for m in dump.memories}
-    eligible = sorted(k for k in baseline if k in base)
+    # The pools rank each identity's memory in `base`, by its own folded row.
+    eligible = sorted(k for k in base if (*k, str(base[k]["mid"])) in baseline)
     drawn = list(pools(dump, eligible, queries, pool, seed))
     reference = [top(p, baseline, base, dump.newest) for p in drawn]
     rejections = sum(e["event_type"] == "rejection" for e in dump.events)
@@ -409,7 +409,7 @@ def run(
             for p, ref in zip(drawn, reference, strict=True)
         )
         credits, retractions, memories = outside(dump, days)
-        touched = sum(any(ident in moved for ident, _ in p) for p in drawn)
+        touched = sum(any((*i, str(base[i]["mid"])) in moved for i, _ in p) for p in drawn)
         changes = quarantine_changes(dump, days, demote)
         reasons = []
         if dump.span_days <= days - 1:

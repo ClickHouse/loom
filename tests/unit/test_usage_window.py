@@ -158,47 +158,68 @@ def test_a_refold_with_nothing_left_in_the_window_writes_the_write_time_base(
         )
 
 
+async def _folded_rows(db: KeptCH, *rows: tuple[str, int, int]) -> None:
+    """Rows of the key `k` as the fold wrote them: (memory_id, count, version)."""
+    await db.execute(
+        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
+        "reinforcement_count, memory_id, version) VALUES "
+        + ", ".join(f"('o', 'n', 'bot', '-', 'k', {n}, '{mid}', {v})" for mid, n, v in rows)
+    )
+
+
+async def _counts_by_memory(db: KeptCH) -> list[tuple[str, int]]:
+    rows = await db.query_all(
+        "SELECT toString(memory_id) AS mid, argMax(reinforcement_count, version) AS rc "
+        "FROM loom.memory_reinforcement GROUP BY memory_id ORDER BY mid"
+    )
+    return [(r["mid"], int(r["rc"])) for r in rows]
+
+
 @needs_clickhouse
 async def test_a_reset_replaces_only_the_row_folded_for_its_own_memory(
     tmp_path: Path, retention: Any
 ) -> None:
-    """A key written in two sessions is two memories under one fold identity: the one
-    with nothing left in the window leaves the other's boost, and an identity with no row
-    needs no reset."""
+    """A key written in two sessions is two memories under one identity, each with a row of
+    its own: the one with nothing left in the window writes its base over its own row and
+    leaves the other's boost, and a memory with no row needs no reset."""
     db = KeptCH(tmp_path, ddl("memory_reinforcement"))
-    await db.execute(
-        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
-        f"reinforcement_count, memory_id, version) VALUES ('o', 'n', 'bot', '-', 'k', 9, "
-        f"'{M1}', 1)"
-    )
+    await _folded_rows(db, (M1, 9, 1))
     targets = [*_target(), *_target(mid=M2), *_target(mid=M2, key="k2")]
     await usage_fold._keep_own_resets(db, targets)
     assert [t.reinforcement for t in targets] == [3, None, None]
 
 
 @needs_clickhouse
-async def test_a_reset_leaves_the_boost_its_own_batch_folds_for_another_memory(
+async def test_a_reset_is_written_when_another_memory_was_folded_after_it(
     tmp_path: Path, retention: Any
 ) -> None:
-    """The row was folded for the memory that resets, but the other session's memory
-    earns a boost in the same batch: the reset, written after it, must not replace it."""
+    """The copy of `k` in another session was folded after this memory, which now has
+    nothing left in the window. Fails when the reset is dropped because the identity's
+    newest row names the other memory: this memory would keep its stale 9 beside it."""
     db = KeptCH(tmp_path, ddl("memory_reinforcement"))
-    await db.execute(
-        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
-        f"reinforcement_count, memory_id, version) VALUES ('o', 'n', 'bot', '-', 'k', 9, "
-        f"'{M2}', 1)"
-    )
+    await _folded_rows(db, (M1, 9, 1), (M2, 4, 2))
+    targets = _target()
+    await usage_fold._keep_own_resets(db, targets)
+    assert [t.reinforcement for t in targets] == [3]
+    await usage_fold._fold_reinforcement_rows(db, targets, 100)
+    assert await _counts_by_memory(db) == [(M1, 3), (M2, 4)]
+
+
+@needs_clickhouse
+async def test_a_reset_and_another_memorys_boost_in_one_batch_write_a_row_each(
+    tmp_path: Path, retention: Any
+) -> None:
+    """The other session's memory earns a boost in the batch where this one resets: each
+    writes its own memory's row, so neither replaces the other."""
+    db = KeptCH(tmp_path, ddl("memory_reinforcement"))
+    await _folded_rows(db, (M2, 9, 1))
     earned, reset = targets = [*_target(used_cited=5), *_target(mid=M2)]
     boost = earned.reinforcement
     assert boost is not None and boost > 3 and reset.resets
     await usage_fold._keep_own_resets(db, targets)
-    assert (earned.reinforcement, reset.reinforcement) == (boost, None)
+    assert (earned.reinforcement, reset.reinforcement) == (boost, 3)
     await usage_fold._fold_reinforcement_rows(db, targets, 100)
-    rows = await db.query_all(
-        "SELECT argMax(reinforcement_count, version) AS rc, "
-        "toString(argMax(memory_id, version)) AS mid FROM loom.memory_reinforcement"
-    )
-    assert [(int(r["rc"]), r["mid"]) for r in rows] == [(boost, M1)]
+    assert await _counts_by_memory(db) == [(M1, boost), (M2, 3)]
 
 
 # ---- the readers on clickhouse-local ----

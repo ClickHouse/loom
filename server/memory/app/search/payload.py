@@ -267,7 +267,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
             )
             # The served copies are the scope's own user's and session's already. A fold
             # row counts when it was written for any of them, and the key takes the largest.
-            for (_agent, _uid, key), hit in folded.items():
+            for (_agent, _uid, key, _mid), hit in folded.items():
                 served = rows_by_key.get((ns, key)) or {}
                 if not takes_fold(ns, hit, {str(m) for m in served.get("mids") or ()}):
                     continue  # folded for a copy the read does not serve, or for none

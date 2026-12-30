@@ -22,7 +22,7 @@ CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (373)
+-- Tables (374)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -6658,7 +6658,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_reinforcement
     `last_recalled_at` DateTime DEFAULT toDateTime(0)
 )
 ENGINE = ReplacingMergeTree(version)
-ORDER BY (org, namespace, agent, user_id, memory_key)
+ORDER BY (org, namespace, agent, user_id, memory_key, memory_id)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_schema_fields

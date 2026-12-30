@@ -959,8 +959,8 @@ async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
 
 
 async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
-    """A key written in two sessions is two memories and one folded row, and a row of an
-    older release names none."""
+    """A key written in two sessions is two memories, each with a folded row of its own,
+    here only the first's, and a row of an older release names none."""
     world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
     world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
     world.memory(3, "Rule three is here.", updated_days_ago=3)
@@ -973,10 +973,10 @@ async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: Wor
 async def test_a_rule_of_a_derived_shadow_ranks_by_no_folded_score(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fold keeps one row for an identity of the shadow, written for whichever copy it
-    folded last, the caller's or one under a set the caller does not read. Fails when the
-    caller's rule ranks by its own folded score (`mid(1)` first) and so would move once the
-    other copy is folded after it."""
+    """The fold's table has no label column, and an identity of the shadow can hold the
+    caller's copy and one under a set the caller does not read. Fails when the caller's rule
+    ranks by its own folded score (`mid(1)` first): a rule of the shadow ranks by its
+    write's count, the same whichever copy was folded."""
     _label_scope(monkeypatch, shadows={SHADOW: (1,)})
     world.memory(1, "Rule one is here.", ns=SHADOW, label_set_id=1, updated_days_ago=5)
     world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)

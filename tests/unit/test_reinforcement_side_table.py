@@ -44,6 +44,7 @@ def test_builder_mirrors_every_column_of_the_table() -> None:
 
 
 def test_lookup_statement_is_a_keyed_group_by_over_one_namespace() -> None:
+    """Grouped by the table's key: one row for each memory, a memory's newest fold."""
     sql = R.reinforcement_lookup_sql()
     assert f"FROM {R.TABLE}" in sql
     for fragment in (
@@ -52,15 +53,15 @@ def test_lookup_statement_is_a_keyed_group_by_over_one_namespace() -> None:
         "memory_key IN {keys:Array(String)}",
         "argMax(reinforcement_count, version)",
         "argMax(last_reinforced_at, version)",
-        "argMax(memory_id, version)",
-        "GROUP BY agent, user_id, memory_key",
+        "toString(memory_id) AS mid",
+        "GROUP BY agent, user_id, memory_key, memory_id",
     ):
         assert fragment in sql
     assert "FINAL" not in sql  # argMax by version is the collapse
 
 
 @pytest.mark.asyncio
-async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
+async def test_fetch_dedups_keys_and_maps_by_memory() -> None:
     ch = StubCH()
     t = datetime(2026, 9, 1, 12, 0, 0)
     ch.query_all_returns.append(
@@ -83,7 +84,7 @@ async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
         ]
     )
     out = await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=["k", "k", "", "z"])
-    assert out == {("bot", "-", "k"): R.Folded(9, t, MID)}
+    assert out == {("bot", "-", "k", MID): R.Folded(9, t, MID)}
     _, params = ch.query_all_calls[0]
     assert params == {"org": "o", "ns": "n", "keys": ["k", "z"]}
     assert await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=[]) == {}
@@ -110,10 +111,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     now = datetime(2026, 9, 14)
     rows = [_row("a", base=1), _row("b", base=1), _row("c", base=50, sql_boost=0.2)]
     folded = {
-        ("bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
+        ("bot", "-", "a", MID): R.Folded(6, datetime(2026, 9, 10), MID),
         # below the write-time base: base wins
-        ("bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
-        ("other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
+        ("bot", "-", "c", MID): R.Folded(3, datetime(2026, 8, 1), MID),
+        ("other", "-", "b", MID): R.Folded(9, now, MID),  # a different agent's row: not this one
     }
     holds = {hold_key(r): Hold(pinned=False, held=False, memory_id=MID) for r in rows}
     n = R.apply_folded_reinforcement(

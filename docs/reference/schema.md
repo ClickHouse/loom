@@ -404,7 +404,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_record_versions` | `ReplacingMergeTree` | `(org, namespace, schema_name, memory_key, record_id, version)` | `toYYYYMM(created_at)` |  | 1 skip index (bloom_filter) |
 | `memory_records` | `ReplacingMergeTree(version)` | `(org, namespace, schema_name, memory_key, record_id)` |  |  | 1 skip index (bloom_filter) |
 | `memory_refusals` | `MergeTree` | `(org, scope_kind, scope_value, user_id, kind, units, digest)` |  |  |  |
-| `memory_reinforcement` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, memory_key)` |  |  |  |
+| `memory_reinforcement` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, memory_key, memory_id)` |  |  |  |
 | `memory_schema_fields` | `ReplacingMergeTree(version)` | `(org, namespace, schema_id, field_name)` |  |  |  |
 | `memory_schemas` | `ReplacingMergeTree(version)` | `(org, namespace, name)` |  |  |  |
 | `memory_served_daily` | `SummingMergeTree` | `(org, namespace, memory_id, agent, day)` | `toYYYYMM(day)` |  |  |

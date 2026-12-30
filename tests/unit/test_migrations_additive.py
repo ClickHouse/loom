@@ -311,6 +311,9 @@ REVIEWED_KEY_CHANGES = {
     "operator_edges": "author joins the key: each author's edge between two keys is its own "
     "row, which only that author's tombstone retracts, and every reader takes an edge's "
     "author rows as one edge",
+    "memory_reinforcement": "memory_id joins the key: a fold of one memory is kept beside the "
+    "fold of another memory of its agent, user and key, such as the key's copy in another "
+    "session, and every reader takes the row of the memory it reads",
 }
 
 

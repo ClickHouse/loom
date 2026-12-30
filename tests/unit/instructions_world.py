@@ -327,7 +327,7 @@ class World:
         self.folded_reads.append(memory_keys)
         clock = datetime(2026, 12, 9)
         return {
-            ("a", "-", k): Folded(score, clock, memory_id)
+            ("a", "-", k, memory_id): Folded(score, clock, memory_id)
             for k, (score, memory_id) in self.folded.items()
             if k in memory_keys
         }

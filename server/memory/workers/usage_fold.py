@@ -95,7 +95,6 @@ from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import _CHClient
 from server.memory.domain.usage_score import FORMULA_MARK, USAGE_FORMULA_MIGRATION, helped
-from server.memory.store.rows import ZERO_UUID
 from server.memory.store.usage import (
     LABEL_KEPT,
     USAGE_WINDOW,
@@ -208,8 +207,8 @@ class _Target:
     recall_total: int
     last_recalled: datetime
     # The write-time base of a memory with nothing to count: only ever recalled, or its
-    # credits all left the usage window. It replaces only a row folded for this memory
-    # (`_keep_own_resets`).
+    # credits all left the usage window. It is written only over a row folded for this
+    # memory (`_keep_own_resets`).
     resets: bool
 
 
@@ -327,15 +326,13 @@ def _targets(
     return out
 
 
-# The memory each fold identity's newest reinforcement row was folded for, a read by the
+# The memories each fold identity holds a reinforcement row of, a read by a prefix of the
 # table's sort key.
 FOLDED_FOR_STATEMENT = """
-SELECT org, namespace, agent, user_id, memory_key,
-       toString(argMax(memory_id, version)) AS mid
+SELECT DISTINCT org, namespace, agent, user_id, memory_key, toString(memory_id) AS mid
 FROM loom.memory_reinforcement
 WHERE (org, namespace, agent, user_id, memory_key)
       IN {idents:Array(Tuple(String, String, String, String, String))}
-GROUP BY org, namespace, agent, user_id, memory_key
 """
 
 
@@ -344,30 +341,23 @@ def _identity(t: _Target) -> tuple[str, str, str, str, str]:
 
 
 async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
-    """Drop a reset in three cases: another target of the batch folds the same identity with
-    reinforcing activity, the identity's folded row names another memory, or the identity
-    has no folded row. A key written in two sessions is two memories under one identity: the
-    one with nothing to count must not take the other's boost away. A row that names no
-    memory (`ZERO_UUID`, as builds before the column folded it) may be this one's, so the
-    reset replaces it; when it was the other's, that memory's own fold writes its boost
-    again."""
-    # The table does not hold the boosts this batch is about to write.
-    folding = {_identity(t) for t in targets if t.reinforcement is not None and not t.resets}
-    for t in targets:
-        if t.resets and _identity(t) in folding:
-            t.reinforcement = None
+    """Drop the reset of a memory the fold wrote no row for: it ranks by its write-time base
+    already. The table keeps a row for each memory, so a reset replaces this memory's row
+    alone, never the boost of another memory of its identity, such as the key's copy in
+    another session, and a row that names no memory (the zero id, as builds before the
+    column folded it) is no memory's to replace."""
     idents = sorted({_identity(t) for t in targets if t.resets and t.reinforcement is not None})
     if not idents:
         return
-    folded: dict[tuple[str, str, str, str, str], str] = {}
+    folded: set[tuple[str, str, str, str, str, str]] = set()
     for part in ch_params.chunks(idents):
         for r in await ch.query_all(FOLDED_FOR_STATEMENT, params={"idents": part}):
-            org, ns, agent, user, key = (
-                str(r[c]) for c in ("org", "namespace", "agent", "user_id", "memory_key")
+            org, ns, agent, user, key, mid = (
+                str(r[c]) for c in ("org", "namespace", "agent", "user_id", "memory_key", "mid")
             )
-            folded[(org, ns, agent, user, key)] = str(r["mid"])
+            folded.add((org, ns, agent, user, key, mid))
     for t in targets:
-        if t.resets and folded.get(_identity(t)) not in (t.memory_id, ZERO_UUID):
+        if t.resets and (*_identity(t), t.memory_id) not in folded:
             t.reinforcement = None
 
 
@@ -387,9 +377,9 @@ async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> Non
 
 async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
     """loom.memory_reinforcement: one INSERT per chunk of the
-    targets with a value to write, one row per fold identity (org,
-    namespace, agent, user_id, memory_key; every session's row of the key
-    reads the same value). The row carries the ABSOLUTE target, so a re-fold collapses to
+    targets with a value to write, one row per memory (org, namespace, agent, user_id,
+    memory_key, memory_id; a key written in two sessions is two memories, each with its
+    own row). The row carries the ABSOLUTE target, so a re-fold collapses to
     itself under the table's ReplacingMergeTree(version). Nothing here
     touches loom.memory_embeddings: a lightweight UPDATE there leaves a
     patch part that switches the fact leg's codes-first read off."""
@@ -400,8 +390,6 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
         return 0
     statements = 0
     for part in _chunks(live, chunk):
-        # One key may carry several memory_ids (versions); all targets for a
-        # key are absolute so any is correct, and the newest version wins.
         rows = [
             build_reinforcement_row(
                 org=t.org,
@@ -571,7 +559,7 @@ async def _fold_batch(
 
     # Resolve each (org, namespace, memory_id) to the keys holding it, with their
     # write-time reinforcement base, via loom.memory FINAL (loom.memory_reinforcement is
-    # keyed by the identity tuple, not memory_id).
+    # keyed by the identity and key the memory is held under, then its id).
     by_id: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for keys in ch_params.chunks([_fold_key(r["org"], r["namespace"], r["mid"]) for r in rows]):
         for r in await ch.query_all(IDENTITY_STATEMENT, params=_scope_params(keys)):

@@ -452,7 +452,7 @@ WRITTEN = T0 - timedelta(days=30)
 
 async def _fold_shown_only(*folded_for: str) -> list[tuple[int, datetime]]:
     """The (count, clock) a pass writes for a memory shown fifty times and used by nobody,
-    written at a count of 4, whose folded row names `folded_for`."""
+    written at a count of 4, whose identity holds folded rows of the memories `folded_for`."""
     ch = StubCH()
     _seed_active_pass(
         ch,
@@ -466,7 +466,8 @@ async def _fold_shown_only(*folded_for: str) -> list[tuple[int, datetime]]:
 
 async def test_recall_only_memory_folds_to_its_base(monkeypatch) -> None:
     """Whatever the usage window; one that was never folded gets no row, and a row folded
-    for another memory of the key stays."""
+    for another memory of the key stays. A memory's own row is reset whether or not
+    another memory of its key was folded after it, which keeps a row of its own."""
     from server.settings import settings
 
     for days in (0, 90):
@@ -474,11 +475,13 @@ async def test_recall_only_memory_folds_to_its_base(monkeypatch) -> None:
         assert await _fold_shown_only(MID) == [(4, WRITTEN)]
         assert await _fold_shown_only() == []
         assert await _fold_shown_only(MID2) == []
+        assert await _fold_shown_only(MID, MID2) == [(4, WRITTEN)]
 
 
-async def test_refold_resets_a_row_with_the_zero_id() -> None:
-    """A build before the memory's id was folded wrote the row's fifty recalls."""
-    assert await _fold_shown_only(ZERO_UUID) == [(4, WRITTEN)]
+async def test_refold_writes_no_reset_beside_a_row_with_the_zero_id() -> None:
+    """A build before the memory's id was folded wrote a row with the zero id, which no
+    read takes: the memory has no row of its own to reset."""
+    assert await _fold_shown_only(ZERO_UUID) == []
 
 
 async def test_batch_is_one_statement_per_table_not_per_identity_group() -> None:

@@ -90,24 +90,22 @@ def folded_join(writer: str = "") -> str:
     of its key.
 
     The score is that of the memory's last fold, so it lags usage since then. The table
-    holds one row per (namespace, agent, user_id, memory_key), with no session and no label
-    column: of a key the writer holds in two sessions, only the memory the fold wrote last
-    takes its score here. The other is ordered by its own row's count, its write's. A row
-    joins a folded row of its own name and memory id, and only one of `ns` itself: a row of
-    the derived shadow, a person's kept version included, which keeps the shared version's
-    id, takes no folded score and is ordered by its own row's count, so its order never
-    moves with a copy the reader is not served. A folded row that names no memory joins
-    none."""
+    keeps a row for each memory, keyed by (namespace, agent, user_id, memory_key,
+    memory_id) with no session and no label column, so of a key the writer holds in two
+    sessions each memory takes its own score, whichever the fold wrote last. A row joins a
+    folded row of its own name and memory id, and only one of `ns` itself: a row of the
+    derived shadow, a person's kept version included, which keeps the shared version's id,
+    takes no folded score and is ordered by its own row's count, so its order never moves
+    with a copy the reader is not served. A folded row that names no memory joins none."""
     where = _SCOPES["namespace"] + (f" AND {writer}" if writer else "")
     return f"""
         LEFT JOIN (
             SELECT namespace AS usage_namespace, agent AS usage_agent, user_id AS usage_user,
-                   memory_key AS usage_key,
-                   argMax(memory_id, version) AS usage_mid,
+                   memory_key AS usage_key, memory_id AS usage_mid,
                    argMax(reinforcement_count, version) AS usage_helped
             FROM loom.memory_reinforcement
             WHERE {where}
-            GROUP BY namespace, agent, user_id, memory_key
+            GROUP BY namespace, agent, user_id, memory_key, memory_id
         ) AS usage
           ON usage.usage_namespace = memory.namespace AND usage.usage_agent = memory.agent
          AND usage.usage_user = memory.user_id AND usage.usage_key = memory.memory_key

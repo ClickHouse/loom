@@ -2551,7 +2551,8 @@ Upgrading to the first release after 1.4 does not roll: it is
    and evidence, and an org deletion's delete waits there on the copy's stopped merges:
    drop that one with `--drop-pre-rebuild --yes` once the result is checked, before an
    erasure runs
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481). The
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481). The same
+   holds for `loom.memory_reinforcement_pre_rebuild`, which holds memory keys (rule 1100). The
    content backup above takes the copy as one more table, though a restore never brings it
    back, so that backup takes longer by the copy's size.
 

@@ -710,10 +710,10 @@ class _Planner:
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
         """Each memory's score as last folded, as the fact leg takes it
-        (`reinforcement.takes_fold`): a row folded for another memory of the key, in another
-        session, or for none, is not its own. A memory of a derived shadow takes no folded
-        score and ranks by its write's count, so the shadow's folded rows are not read: the
-        fold keeps one row an identity, with no session and no label column, so its rank
+        (`reinforcement.takes_fold`): the fold keeps a row for each memory, and a row folded
+        for another memory of the key, in another session, or for none, is not its own. A
+        memory of a derived shadow takes no folded score and ranks by its write's count, so
+        the shadow's folded rows are not read: the table has no label column, so its rank
         would move with a copy the caller is not served."""
         helped = {m.key: m.reinforcement for m in memories}
         by_ns: dict[str, list[_Memory]] = defaultdict(list)
@@ -731,7 +731,7 @@ class _Planner:
         )
         for folded, of in zip(found, by_ns.values(), strict=True):
             for m in of:
-                hit = folded.get((m.agent, m.user_id, m.memory_key))
+                hit = folded.get((m.agent, m.user_id, m.memory_key, m.memory_id))
                 if hit is not None and takes_fold(m.namespace, hit, (m.memory_id,)):
                     helped[m.key] = max(m.reinforcement, hit.score)
         return helped

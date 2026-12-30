@@ -8,10 +8,11 @@ lazy step. The fact leg reads this table after its fetch for
 the candidates it returned and recomputes the decayed boost here, in Python,
 with the same formula the SQL rank expression uses for the write-time base.
 A pinned row takes no boost and a locked or verified one does not decay
-(`reads.Hold`). The table holds one row per identity with no session and no label column,
-so two memories of one identity, in two sessions or under two label sets, share a row: a
-row of the namespace takes it only when it was folded for the memory the row holds, which
-the hold read names, and a row of the derived shadow takes none (`_own_fold`).
+(`reads.Hold`). The table keeps a row for each memory it folds, keyed by the namespace the
+memory is stored in, its agent, user and key, and its id, so a fold of one memory never
+replaces another's: a key the writer holds in two sessions is two memories with a row
+each. A row of the namespace takes the row of the memory it holds, which the hold read
+names, and a row of the derived shadow takes none (`_own_fold`).
 
 Everything that touches the table is in this module: the column set (the
 RMT rule — every column on every row), the insert funnel, the keyed lookup
@@ -81,8 +82,8 @@ async def insert_reinforcement_rows(rows: list[dict[str, Any]], *, ch: Any) -> N
     await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
 
 
-# (agent, user_id, memory_key): what the fold writes one row per, in a namespace.
-FoldKey = tuple[str, str, str]
+# (agent, user_id, memory_key, memory_id): what the fold writes one row per, in a namespace.
+FoldKey = tuple[str, str, str, str]
 
 
 class Folded(NamedTuple):
@@ -94,28 +95,28 @@ class Folded(NamedTuple):
 
 
 def reinforcement_lookup_sql() -> str:
-    """The keyed post-fetch read: the newest folded values for the candidates'
-    keys in one (org, namespace). A primary-key read (org, namespace lead the
-    sorting key, memory_key is in it); argMax by version is the RMT collapse
-    without FINAL, so the statement is one GROUP BY over a few dozen rows."""
+    """The keyed post-fetch read: the newest folded values of each memory under the
+    candidates' keys in one (org, namespace). (org, namespace) lead the sorting key and
+    memory_key follows the writer in it, so the read covers the namespace's range of the
+    table; argMax by version is the RMT collapse without FINAL, grouped by the table's key,
+    so the statement answers a row for each folded memory of the candidates' keys."""
     return f"""
-        SELECT agent, user_id, memory_key,
+        SELECT agent, user_id, memory_key, toString(memory_id) AS mid,
                argMax(reinforcement_count, version) AS reinforcement_count,
-               argMax(last_reinforced_at, version) AS last_reinforced_at,
-               toString(argMax(memory_id, version)) AS mid
+               argMax(last_reinforced_at, version) AS last_reinforced_at
         FROM {TABLE}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
-        GROUP BY agent, user_id, memory_key
+        GROUP BY agent, user_id, memory_key, memory_id
     """
 
 
 async def fetch_reinforcement(
     ch: Any, *, org: str, namespace: str, memory_keys: list[str]
 ) -> dict[FoldKey, Folded]:
-    """The newest folded row of each identity that holds one of `memory_keys`. `ch` is any
-    client with `query_all(sql, params)` (the repo protocols differ only in parameter
-    spelling, so this is structural by hand)."""
+    """The newest folded row of each memory whose identity holds one of `memory_keys`.
+    `ch` is any client with `query_all(sql, params)` (the repo protocols differ only in
+    parameter spelling, so this is structural by hand)."""
     keys = sorted({str(k) for k in memory_keys if k})
     rows = await query_all_sliced(
         ch, reinforcement_lookup_sql(), {"org": org, "ns": namespace, "keys": keys}, "keys"
@@ -125,12 +126,14 @@ async def fetch_reinforcement(
         last = r.get("last_reinforced_at")
         if not isinstance(last, datetime):
             continue
+        mid = str(r.get("mid") or "")
         ident = (
             str(r.get("agent") or ""),
             str(r.get("user_id") or ""),
             str(r.get("memory_key") or ""),
+            mid,
         )
-        out[ident] = Folded(int(r.get("reinforcement_count") or 1), last, str(r.get("mid") or ""))
+        out[ident] = Folded(int(r.get("reinforcement_count") or 1), last, mid)
     return out
 
 
@@ -170,14 +173,14 @@ class _Plan(NamedTuple):
 
 
 def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> bool:
-    """Whether a row stored in `namespace` that holds one of `memory_ids` takes `fold`, the
+    """Whether a row stored in `namespace` that holds one of `memory_ids` takes `fold`, a
     folded row of its identity.
 
-    The fold writes one row per identity with no session and no label column, the values
-    of the memory it folded last, so a row of the derived shadow takes none: whether a copy
-    the reader is not served was folded since would move it, and it ranks by its write-time
-    base. The fold's rows read for the namespace are its own, which a kept version in the
-    shadow, keeping the shared row's id, never takes either.
+    The fold keeps a row for each memory it folds, with no session and no label column. A
+    row of the derived shadow takes none and ranks by its write-time base, the same whether
+    or not a copy its reader is not served was folded. The fold's rows read for the
+    namespace are its own, which a kept version in the shadow, keeping the shared row's id,
+    never takes either.
 
     A row of the namespace itself takes the folded row written for a memory it holds, so a
     copy in another session never lends it its count, and a row with no hold takes none.
@@ -190,10 +193,10 @@ def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> boo
 
 
 def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:
-    """The folded row of `ident`'s fold identity that the row takes (`takes_fold`), by the
-    memory its hold names, else None."""
+    """The folded row of the memory the row's hold names, when the row takes it
+    (`takes_fold`), else None."""
     namespace, agent, user, _session, key = ident
-    hit = folded.get((agent, user, key))
+    hit = folded.get((agent, user, key, hold.memory_id))
     return hit if hit is not None and takes_fold(namespace, hit, (hold.memory_id,)) else None
 
 

@@ -1,12 +1,12 @@
 """Which folded row the fact leg's reinforcement boost takes (`reinforcement.takes_fold`).
 
-`loom.memory_reinforcement` holds one row per (namespace, agent, user_id, memory_key), with
-no session and no label column, the values of the memory the fold wrote last. Two memories
-share that row: a key the writer holds in two sessions, which a reader whose labels admit
-one copy and not the other can be served apart, and copies under two label sets in the
-derived shadow. A row of the namespace takes the folded row written for the memory it holds,
-which the holds read names, and no row that names no memory; a row of the shadow takes
-none, so its rank never moves with a copy its reader is not served."""
+`loom.memory_reinforcement` keeps a row for each memory, keyed by (namespace, agent, user_id,
+memory_key, memory_id), with no session and no label column. Two memories share an
+identity: a key the writer holds in two sessions, which a reader whose labels admit one copy
+and not the other can be served apart, and copies under two label sets in the derived
+shadow. A row of the namespace takes the folded row written for the memory it holds, which
+the holds read names, and no row that names no memory; a row of the shadow takes none, so
+its rank never moves with a copy its reader is not served."""
 
 from __future__ import annotations
 
@@ -55,11 +55,11 @@ def _counts(rows: list[dict[str, Any]], folded: dict, holds: dict) -> list[int]:
 
 
 def test_a_row_takes_no_fold_written_for_another_memory_of_its_identity() -> None:
-    """The key in two sessions is two memories under one fold identity, the fold last
-    written for the copy in `s2`, under labels the reader does not hold. Fails when the
-    reader's copy in `s1` ranks by that copy's count (`[50, 50]`)."""
+    """The key in two sessions is two memories under one identity, folded only for the
+    copy in `s2`, under labels the reader does not hold. Fails when the reader's copy in
+    `s1` ranks by that copy's count (`[50, 50]`)."""
     seen, other = _row("k", "s1"), _row("k", "s2")
-    folded = {("a", "-", "k"): R.Folded(50, NOW, HIDDEN)}
+    folded = {("a", "-", "k", HIDDEN): R.Folded(50, NOW, HIDDEN)}
     holds = {hold_key(seen): _hold(SEEN), hold_key(other): _hold(HIDDEN)}
     assert _counts([seen, other], folded, holds) == [1, 50]
     # The reader's copy alone ranks as it does with the other copy missing.
@@ -73,23 +73,22 @@ def test_a_shadow_row_takes_no_fold_of_the_namespaces_row_at_its_identity() -> N
     row may be under labels that person does not hold. Fails when the kept version ranks
     by the shared row's count (`[50]`)."""
     labelled = _row("k", "-", namespace="n~derived")
-    other = {("a", "-", "k"): R.Folded(50, NOW, OTHER)}
+    other = {("a", "-", "k", OTHER): R.Folded(50, NOW, OTHER)}
     assert _counts([labelled], other, {hold_key(labelled): _hold(SEEN)}) == [1]
     kept = _row("k", "-", namespace="n~derived")
-    shared = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
+    shared = {("a", "-", "k", SEEN): R.Folded(50, NOW, SEEN)}
     assert _counts([kept], shared, {hold_key(kept): _hold(SEEN)}) == [1]
 
 
 def test_a_shadow_rows_rank_does_not_move_with_a_hidden_copys_fold() -> None:
-    """The fold keeps one row for a key the writer holds in two sessions of the shadow, the
-    reader's copy under its set and another under a set it does not hold, with the values
-    of whichever it folded last. Fails when the reader's copy takes its own fold (`[50]`)
-    and loses it once the hidden copy is folded after it (`[1]`): its rank would then tell
-    whether that copy was used."""
+    """A key the writer holds in two sessions of the shadow, the reader's copy under its set
+    and another under a set it does not hold, each folded. Fails when the reader's copy
+    takes its own fold (`[50]`): a row of the shadow ranks by its write-time base, the
+    same whether or not any copy was folded."""
     seen = _row("k", "s1", namespace="n~derived")
     holds = {hold_key(seen): _hold(SEEN)}
-    own = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
-    hidden = {("a", "-", "k"): R.Folded(80, NOW, HIDDEN)}
+    own = {("a", "-", "k", SEEN): R.Folded(50, NOW, SEEN)}
+    hidden = {("a", "-", "k", HIDDEN): R.Folded(80, NOW, HIDDEN)}
     assert _counts([seen], own, holds) == _counts([seen], hidden, holds) == [1]
     assert _counts([seen], {}, holds) == [1]
 
@@ -101,7 +100,7 @@ def test_a_fold_row_that_names_no_memory_counts_for_no_row() -> None:
     it (`[50]`), with its hold read or not, or a row of the shadow does."""
     seen, hidden = _row("k", "s1"), _row("k", "s2")
     shadow = _row("k", "-", namespace="n~derived")
-    folded = {("a", "-", "k"): R.Folded(50, NOW, NO_MEMORY)}
+    folded = {("a", "-", "k", NO_MEMORY): R.Folded(50, NOW, NO_MEMORY)}
     assert _counts([seen], folded, {hold_key(seen): _hold(SEEN)}) == [1]
     assert _counts([seen], folded, {}) == [1]
     holds = {hold_key(seen): _hold(SEEN), hold_key(hidden): _hold(HIDDEN)}
@@ -111,9 +110,9 @@ def test_a_fold_row_that_names_no_memory_counts_for_no_row() -> None:
 
 def test_a_row_whose_hold_was_not_read_proves_no_fold() -> None:
     """A holds read that found no row names no memory: the row keeps its write-time base
-    rather than rank by whichever memory the fold wrote last, when that row names one."""
+    rather than rank by a folded row of its identity."""
     row = _row("k", "-")
-    folded = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
+    folded = {("a", "-", "k", SEEN): R.Folded(50, NOW, SEEN)}
     assert _counts([row], folded, {}) == [1]
     assert _counts([row], folded, {hold_key(row): _hold("")}) == [1]
     assert _counts([row], folded, {hold_key(row): _hold(SEEN)}) == [50]
