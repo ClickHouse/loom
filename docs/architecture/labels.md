@@ -121,10 +121,22 @@ working-memory blocks the first boot under the Postgres authority copies. A row 
 key takes the defaults, but a document written with `moved_from` takes the label of the
 document it replaces, which is in the same org and namespace, and the new key of a
 `memory.move` takes the label of the row it renames, its item set included, so a row of a
-derived shadow is renamed within that shadow and served to the same readers. A build that
-knows the columns therefore keeps a label a later build wrote through its own appends,
-replacements and deletes. A working-memory write instead stores the label it computes, with its head's
-added when it keeps the head's text ([working memory](#working-memory)).
+derived shadow is renamed within that shadow and served to no reader the old key did not
+have. A build that knows the columns therefore keeps a label a later build wrote through
+its own appends, replacements and deletes. A working-memory write instead stores the label
+it computes, with its head's added when it keeps the head's text
+([working memory](#working-memory)).
+
+Over a version of the new key whose label carries items, the moved row keeps the outcome
+of the row it renames, never the one the mover's own reads would settle: kept for that
+row's person when it was kept, labelled otherwise. A move whose row would then hold
+another kept entry, or none in place of one, is refused 422 and stores nothing
+(`labels.CARRIED_OUTCOME_TEXT`). The move removes an edge from the old key only when no
+other writer's live row there rests on it, a row its caller cannot read included, which it
+reads under both names with no label condition as private work (`move._old_key_held`); its
+answer (`old_edges_kept`, `rows_sharing_edges`) counts only the rows the caller reads, so
+it names nothing of a hidden one: it answers `old_edges_kept: false` when only such a row
+keeps the edges.
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take
@@ -2024,10 +2036,10 @@ whose readers differ, and the resolver reads a row's cluster with no label set, 
 would judge one set's row against another's. A labelled write that merges into a target
 row adds that row no evidence and links none of its relations or entity types to it, since
 the row's readers may not read what the write was derived from. A revision of a row in a
-shadow by `memory.update` or `memory.update_by_id` retires no row of its key by same-key
-supersession, as `memory.set` retires none for a row it stores there: the shadow's name
-reads rows of every label set stored there, and a target's row would retire for text its
-readers may not read.
+shadow by `memory.update` or `memory.update_by_id` runs no same-key supersession and no
+restate probe, as `memory.set` runs neither for a row it stores there: the shadow's name
+reads rows of every label set stored there, and a target's row would retire or be flagged
+for text its readers may not read.
 
 A memory write versions its row over the head under the name it lands in, and reads,
 compares and supersedes the key's versions under both names ([one current version per

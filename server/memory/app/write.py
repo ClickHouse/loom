@@ -698,13 +698,15 @@ async def _label_over(
 ) -> LabelSet | None:
     """The label the write stores over `served`, the version it is served: `label` with
     that version's label and items joined (`labels.stored_label`) and settled again over
-    them (`labels.with_revised_items`), then for a disclosure without the items or a kept
+    them (`labels.with_revised_items`; a stored label the write carries as it is keeps its
+    own outcome, `_label_carried`), then for a disclosure without the items or a kept
     entry (`disclosure.settled`), refused `label_too_wide` where that widens it past the
     limit and past the labels it was built over, that version's and `over`
     (`labels.held_to_width`)."""
     replaced = _row_label(served)
     stored = label_rules.stored_label(replaced, label)
-    stored = await labels.with_revised_items(input.org, stored, served, ctx=ctx)
+    carried = input._label if input._label_carried else None
+    stored = await labels.with_revised_items(input.org, stored, served, ctx=ctx, carried=carried)
     if input._disclosed is not None and stored is not None:
         stored = disclosure.settled(input._disclosed, stored)
     if stored is not None:

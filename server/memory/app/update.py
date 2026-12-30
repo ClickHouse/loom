@@ -215,16 +215,18 @@ async def _supersede_and_probe(
     op: str,
 ) -> None:
     """Same-key supersession, exactly as memory.set runs it after its insert: a writer's own
-    revision retires the older rows of its key, one nobody asked for retires none, and
-    neither does a revision of a row of a derived shadow, as memory.set's row stored there
-    retires none (`set_commit._SetWrite.stored_apart`). Beside it, the restate probe of
-    the value the revision replaced (`restates`), which reads rows of other keys only and
-    flags them after the response."""
+    revision retires the older rows of its key, one nobody asked for retires none. Beside
+    it, the restate probe of the value the revision replaced (`restates`), which reads rows
+    of other keys only and flags them after the response. A revision of a row of a derived
+    shadow runs neither, as memory.set's row stored there runs neither
+    (`set_commit._SetWrite.stored_apart`, `restates.after_set`)."""
+    if is_shadow(str(memory_row["namespace"])):
+        # The shadow's name reads every row stored there, of any label set, and the
+        # target's rows would retire or be flagged for text their readers may not read.
+        return
     probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
     jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]
-    # The shadow's name reads every row stored there, of any label set, and the target's
-    # rows would retire for text its readers may not read.
-    if not pipeline and not is_shadow(str(memory_row["namespace"])):
+    if not pipeline:
         jobs.append(
             _revision_supersession(
                 existing.org,

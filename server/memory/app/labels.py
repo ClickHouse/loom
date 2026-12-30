@@ -289,6 +289,11 @@ PERSONAL_AGENT_MCP_TEXT: Final = (
 PERSON_ENTRY_USER_TEXT: Final = (
     "This write carries a person's entry, so its user_id is that person's."
 )
+CARRIED_OUTCOME_TEXT: Final = (
+    "This move was refused: the version at the new key carries document items, and the "
+    "moved row stored over it would be kept for another reader, or read by others, than "
+    "the row it renames. Nothing was stored; move it to another key."
+)
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
     "a person's kept version and the version every other reader reads each stay as they "
@@ -1665,18 +1670,33 @@ async def items_of_sets(
 
 @overload
 async def with_revised_items(
-    org: str, label: LabelSet, served: Any, *, ctx: WriteContext | None
+    org: str,
+    label: LabelSet,
+    served: Any,
+    *,
+    ctx: WriteContext | None,
+    carried: LabelSet | None = None,
 ) -> LabelSet: ...
 
 
 @overload
 async def with_revised_items(
-    org: str, label: LabelSet | None, served: Any, *, ctx: WriteContext | None
+    org: str,
+    label: LabelSet | None,
+    served: Any,
+    *,
+    ctx: WriteContext | None,
+    carried: LabelSet | None = None,
 ) -> LabelSet | None: ...
 
 
 async def with_revised_items(
-    org: str, label: LabelSet | None, served: Any, *, ctx: WriteContext | None
+    org: str,
+    label: LabelSet | None,
+    served: Any,
+    *,
+    ctx: WriteContext | None,
+    carried: LabelSet | None = None,
 ) -> LabelSet | None:
     """The label a keyed write stores over the version it is served (`served`), once its
     own label and that version's are joined (`rules.stored_label`): the version's items
@@ -1684,8 +1704,9 @@ async def with_revised_items(
     the row it revises), so a revision never serves what it revises to a reader that
     version's items refuse, and keeps the version's kept entry only when it is kept again.
     A write that computed no label (a server-internal one, `ctx` None) keeps the
-    version's label and items as they are. A write over no version, or over one that
-    carries no item, is unchanged."""
+    version's label and items as they are. A write that carries a stored row's label as it
+    is (`carried`, memory.move's source's) keeps that label's outcome (`_carried_over`). A
+    write over no version, or over one that carries no item, is unchanged."""
     if served is None:
         return label
     revising, item_set = await revised_with_set(org, served)
@@ -1693,17 +1714,43 @@ async def with_revised_items(
         return label
     if ctx is None or label is None:
         entries, removed = rules.row_label(served)
-        base = label or LabelSet(entries, removed, "person", "person", checked=False)
+        base = label or LabelSet(
+            entries, removed, rules.NOT_COMPUTED, rules.NOT_COMPUTED, checked=False
+        )
         return dataclasses.replace(base, items=revising.items, item_set_id=item_set)
+    if carried is not None:
+        return await _carried_over(ctx, label, carried, revising)
     known = label.resolved
-    # The write's own items: those its reads settled, or those of a stored label it
-    # carries (a moved row's), which no outcome settled.
-    items = {*label.items, *(known.items if known is not None else ()), *revising.items}
+    items = {*(known.items if known is not None else ()), *revising.items}
     person = (known.person if known is not None else "") or _write_person(
         ctx, rules.ItemEvidence(), revising
     )
     resolved = await _resolve(ctx, items, person, ctx.requested, revising)
     return await _settled_label(ctx, label, resolved)
+
+
+async def _carried_over(
+    ctx: WriteContext, label: LabelSet, carried: LabelSet, revising: RevisedRow
+) -> LabelSet:
+    """`label`, a stored label the write carries (`carried`) joined with that of a version
+    it revises whose label carries items, settled over both their items with the outcome
+    `carried` was stored with, never the writer's: kept for its person when it holds a kept
+    entry, labelled otherwise. 422 when that outcome cannot be kept as it was, where the
+    row would hold another kept entry than `carried` or none in place of it: it would be
+    served to readers `carried` does not admit, or kept from those it does
+    (`CARRIED_OUTCOME_TEXT`). Nothing is stored here."""
+    requested: Outcome = "kept" if is_kept(carried) else "labelled"
+    items = {*label.items, *revising.items}
+    resolved = await _resolve(ctx, items, carried.person, requested, revising)
+    settled = await _settled_label(ctx, label, resolved)
+    if _kept_entries(settled) != _kept_entries(carried):
+        raise ValidationError(CARRIED_OUTCOME_TEXT)
+    return settled
+
+
+def _kept_entries(label: LabelSet) -> frozenset[str]:
+    """The kept entries of `label`: its person's or its writer identity's."""
+    return frozenset(e for e in label.entries if label_scope.is_kept_entry(e))
 
 
 def is_kept(label: LabelSet | None) -> bool:

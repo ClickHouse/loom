@@ -280,17 +280,24 @@ async def version_states(
 
 
 async def pg_head_versions(
-    org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    label: LabelScope | None = None,
 ) -> tuple[dict[KeyId, tuple[str, int]], set[KeyId]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
-    inside `scope` that the request's label scope admits, by identity and key, and the
+    inside `scope` that `label` admits, the request's label scope of the namespace unless a
+    write passes the plain filter of the names it decides on, by identity and key, and the
     identities whose head it hides; both empty under ClickHouse. A caller reads a hidden
     head's identity as cut with no version, as `ladder_versions` reads one, whatever
     version of it the history holds yet: one the history has not received would otherwise
     leave its older version standing for the key."""
     if not pg.enabled():
         return {}, set()
-    label = await label_scope.scope(org, [namespace])
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
     heads: dict[KeyId, tuple[str, int]] = {}
     hidden: set[KeyId] = set()
     for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):

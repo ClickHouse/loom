@@ -50,6 +50,7 @@ import server.memory.store as memory_repo
 from server.core import governance_journal, label_scope, naming, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.ifc import copied_class
@@ -162,8 +163,8 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     """The memory.set that writes the destination: the source's columns
     unless an override says otherwise, under the source row's own identity
     (a rename stays with the row's writer) in the source's target: a row of the
-    target's derived shadow is written as a labelled memory.set into the target is,
-    with the label `_carried_label` gives it. `source_class` is carried only
+    target's derived shadow is written as a labelled memory.set into the target, with the
+    label `_carried_label` gives it. `source_class` is carried only
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
@@ -244,11 +245,12 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     """The edges' part of the move, read before the destination is written: the counted
     edges out of the old key and an experiment's live evidence edges, with them the edges
     the new key stores and the rows of both keys. With no other live row left at the old
-    key, the edges it carries are removed from it. With no counted edge out of it, the
-    destination is marked only to keep a chain the rule follows (`_keeps_chain`). The
-    answer lists the counted edges alone. The edges and the rows are read under the
-    source's target, which holds a key's edges whichever name its rows are stored under:
-    the rows by the request's label scope, which admits the shadow rows the caller reads."""
+    key, one the caller cannot read included (`_old_key_held`), the edges it carries are
+    removed from it. With no counted edge out of it, the destination is marked only to
+    keep a chain the rule follows (`_keeps_chain`). The answer lists the counted edges
+    alone. The edges and the rows are read under the source's target, which holds a key's
+    edges whichever name its rows are stored under: the rows the answer counts by the
+    request's label scope, which admits the shadow rows the caller reads."""
     org, from_key = source.org, source.memory_key
     namespace = naming.target_of(source.namespace)
     relations = WATCHED | EVIDENCE_RELATIONS if source.memory_type == "experiment" else WATCHED
@@ -272,9 +274,10 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     copies, carried, refreshed = _copies([*out, *evidence], stored, to_key)
     now = datetime.now(UTC)
     writer = (source.agent, source.user_id, source.session_id)
-    # An edge belongs to the key pair, so every writer's row at the old key keeps it; the
-    # answer counts only the rows at the new key the caller may read.
+    # An edge belongs to the key pair, so every writer's row at the old key keeps it, one
+    # the caller cannot read too; the answer names only the rows the caller may read.
     kept = any(i[:3] != writer for i in upstream.live_identities(read, from_key, now))
+    held = kept or await _old_key_held(source, namespace, now, ch)
     scope = request_scope()
     sharing = sum(
         1
@@ -284,7 +287,7 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     removed = naive_utc_now()
     removals = (
         []
-        if kept
+        if held
         else [{**r, "created_at": removed, "tombstoned_at": removed} for r in (*out, *evidence)]
     )
     return _EdgeMove(
@@ -296,6 +299,28 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
         old_edges_kept=kept and bool(out),
         rows_sharing_edges=sharing if out else 0,
     )
+
+
+async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: Any) -> bool:
+    """Whether another writer's live row at the old key, under either name of `namespace`
+    (the source's target), rests on its edges whatever its labels: a row the caller cannot
+    read keeps them too, so the move removes no edge a row it does not address rests on.
+    Read with no label condition, as private work: nothing of it reaches the request's
+    answer, ledger or logs."""
+    org, key = source.org, source.memory_key
+    every = label_scope.every_row(*naming.key_names(namespace))
+    with private_work():
+        (versions, cut), (heads, _) = await asyncio.gather(
+            upstream_reads.ladder_versions(
+                org, namespace, [key], scope=WHOLE_NAMESPACE, label=every, states=False, ch=ch
+            ),
+            upstream_reads.pg_head_versions(
+                org, namespace, [key], scope=WHOLE_NAMESPACE, label=every
+            ),
+        )
+    read = upstream.KeysRead(versions, cut, heads)
+    writer = (source.agent, source.user_id, source.session_id)
+    return any(i[:3] != writer for i in upstream.live_identities(read, key, now))
 
 
 async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
@@ -503,8 +528,10 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
-    # A rename keeps who reads the row: written with the source's label, never without it.
+    # A rename keeps who reads the row: written with the source's label, never without it,
+    # and with its outcome over a version at the new key that carries items.
     set_input._label = await _carried_label(source)
+    set_input._label_carried = set_input._label is not None
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)

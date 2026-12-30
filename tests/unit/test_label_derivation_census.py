@@ -429,7 +429,7 @@ UNLABELLED: dict[str, str] = {
     ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
-    "memory.move": "moves a memory to a new key in the namespace",
+    "memory.move": "moves a memory to a new key in the namespace under its row's label",
     "memory.proposal_decide": (
         "writes each decided proposal again with every column of its row; a reject stores "
         "the reason it sends, under its row's label"
