@@ -1531,11 +1531,14 @@ Only a person sets or removes a document's protection or a namespace's prefixes:
 over HTTP with a person's token. An agent's token, and any call over MCP whatever its
 token, answers 403 `AUTH_INSUFFICIENT` with `reason: "person_only"`
 (`Only a person can change protection. Tell the user.`). Both fields are hidden from MCP
-tools.
+tools. A labelled document stored in its namespace's derived shadow is protected in that
+namespace: an admin of the namespace removes the protection, and a refusal names the
+namespace.
 
 | Case                                                                     | Answer                                                                                              |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `protected: false` from neither protector nor admin, both checks read    | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected` on a document the caller's labels hide                       | 404 `NOT_FOUND`, as for no document, before any check of who may change it; nothing is written      |
 | `protected: false` when a check cannot be read and none allows it        | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
 | `protected: true` on a repository's document                             | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
 | Turning protection on where the server does not require sign-in          | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |

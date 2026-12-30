@@ -1,10 +1,10 @@
 """Namespace-list erasures another domain starts.
 
-A domain that retires namespaces (a removed repository index, throwaway bench
-namespaces) calls these instead of building an `erasure.request` input
-itself. Both run the same `namespace_list` saga the op runs, with its
-checkpoints, fail-closed backend steps and residue census; they differ only in
-whether the caller waits for the saga to finish.
+A domain that retires namespaces (a removed repository index, throwaway bench namespaces, a
+removed person's own namespaces) calls these instead of building an `erasure.request` input
+itself. Both run the same `namespace_list` saga the op runs, with its checkpoints,
+fail-closed backend steps and residue census; they differ only in whether the caller waits
+for the saga to finish.
 """
 
 from __future__ import annotations

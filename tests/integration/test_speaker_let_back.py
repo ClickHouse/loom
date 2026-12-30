@@ -179,7 +179,7 @@ def _stored(ch_client: Any, org: str, ns: str, uri: str) -> bool:
 
 def _bypassed(url: str, token: str, org: str) -> list[dict[str, Any]]:
     """The server's writes of the entries' table outside the governance journal, as the
-    platform admin's `ops.health` check lists them."""
+    `ops.health` check lists them to an org admin with the platform role."""
     checks = _post(url, token, "ops.health", {"org": org})["checks"]
     [check] = [c for c in checks if c["name"] == "governance_journal_bypass"]
     return [s for s in check["data"]["sites"] if s["table"] == speaker_suppressions.TABLE]
@@ -200,8 +200,8 @@ def _later_meeting_keeps_the_turns_out(
     params = {"org": org, "ns": ns, "uri": run(written)}
     [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
     assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    assert _bypassed(url, platform, org) == []
+    operator = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "platform_admin"])
+    assert _bypassed(url, operator, org) == []
 
 
 def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_stay_out(

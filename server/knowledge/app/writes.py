@@ -46,7 +46,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
-from server.core.pg_lease import PublicationPending
+from server.core.pg_lease import PublicationPending, answered
 from server.core.principals import PROCESS_PREFIX
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
@@ -4227,6 +4227,13 @@ class _Bulk:
     source: SourceBatch | None = None
     # When the call's entries were embedded; None before.
     embedded_at: datetime | None = None
+    # The refusal of a commit not yet published (Postgres authority), which
+    # `handle_knowledge_bulk_add` raises once the rest of the call is written. A source
+    # worker's batch has none: its entries answer `published`.
+    unpublished: PublicationPending | None = None
+    # Beside `unpublished`, what kept the links of the `unchanged` entries from applying: a
+    # repeat of the call applies them, so it is answered in place of that refusal.
+    unapplied: Exception | None = None
 
     @property
     def now(self) -> datetime:
@@ -4783,7 +4790,10 @@ async def _store_bulk_under_claim(
     chunk and one of every document row, each over its head (`_insert_bulk`), and the
     effects of the committed entries and of every entry not judged a draft that settles
     `unchanged` with `derived_from` or `replaces`, which their `published` and `unchanged`
-    outcomes answer. Answers the entries committed.
+    outcomes answer. Answers the entries committed. The entries of a commit not yet
+    published answer `published` with no effects run, and its refusal is left in
+    `b.unpublished`; a rebuild that fails beside it is left in `b.unapplied`, so the call
+    writes the rest first.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here, and answers the entries of a commit whose rows are in, with
@@ -4877,14 +4887,8 @@ async def _store_bulk_under_claim(
             )
         ]
     )
-    try:
-        committed = await _insert_bulk(b, stored, carried, heads.rows, values)
-    except (PublicationPending, documents_repo.OlderNotRetired):
-        if b.source is None:
-            raise
-        for s in stored:  # every entry is unguarded: the commit left none out
-            uri = s.entry.source_uri
-            b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
+    stored, committed = await _insert_answered(b, stored, carried, heads.rows, values)
+    if committed is None:
         return stored
     for s in committed:
         if (marks := b.hidden(s.entry.source_uri)) is not None:
@@ -4906,12 +4910,45 @@ async def _store_bulk_under_claim(
         for e in every
         if e.source_uri not in judged.drafts and _rebuilds_entry(b, e.source_uri)
     ]
-    anchors = await document_effects.after_publish_many(published + rebuilt)
+    try:
+        anchors = await document_effects.after_publish_many(published + rebuilt)
+    except Exception as e:
+        if b.unpublished is None:
+            raise
+        b.unapplied = e  # raised once the rest of the call is written
+        return stored
     for i, (c, a) in enumerate(zip(published + rebuilt, anchors, strict=True)):
         how: write_outcome.BulkOutcome = "published" if i < len(published) else "unchanged"
         assert c.row is not None  # a stored or rebuilt entry has its row
         b.outcomes[c.source_uri] = _entry_outcome(c.source_uri, how, c.row.revision, anchors=a)
-    return committed
+    return stored
+
+
+async def _insert_answered(
+    b: _Bulk,
+    stored: list[_BulkStored],
+    carried: Mapping[str, TurnMap],
+    heads: Mapping[str, DocumentRow | None],
+    held: screening.HeldWrite,
+) -> tuple[list[_BulkStored], list[_BulkStored] | None]:
+    """`_insert_bulk`: the entries stored, and those of them whose effects are to run. With
+    PUBLICATION_PENDING, whose refusal is left in `b.unpublished`, the rows are in: their
+    entries answer `published` and none has its effects run, as after a single write. So do
+    a source worker's, with OlderNotRetired too, and it runs no effect at all (None)."""
+    try:
+        committed = await _insert_bulk(b, stored, carried, heads, held)
+        return committed, committed
+    except (PublicationPending, documents_repo.OlderNotRetired) as e:
+        if b.source is None:
+            if not isinstance(e, PublicationPending):
+                raise
+            b.unpublished = e
+    # An entry the commit left out has its outcome.
+    stored = [s for s in stored if s.entry.source_uri not in b.outcomes]
+    for s in stored:
+        uri = s.entry.source_uri
+        b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
+    return stored, [] if b.source is None else None
 
 
 async def _insert_bulk(
@@ -5070,12 +5107,14 @@ async def handle_knowledge_bulk_add(
     live. An entry of new text on a repository's document is refused (`_judged`), the
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
-    screened first (`_screened_entries`)."""
+    screened first (`_screened_entries`). A commit not yet published raises its refusal
+    with the answer (`pg_lease.answered`), and with the failure of a rebuild beside it
+    (`PublicationPending.unapplied`)."""
     b, stored = await _bulk_write(input)
     input = b.input
     uris = [e.source_uri for e in input.entries]
     applied = _applied_links(b)
-    return KnowledgeBulkAddOutput(
+    out = KnowledgeBulkAddOutput(
         written=[
             _KnowledgeBulkEntryResult(
                 source_uri=s.entry.source_uri,
@@ -5094,6 +5133,9 @@ async def handle_knowledge_bulk_add(
         embedding_model=b.embedder.model_name,
         embedding_dim=b.embedder.dim,
     )
+    if b.unpublished is not None:
+        b.unpublished.unapplied = b.unapplied
+    return answered(out, b.unpublished)
 
 
 async def store_source_batch(
@@ -5396,7 +5438,10 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     `labels_applied` counts the entries whose `labels` were applied. The batch leaves one
     audit row (`_audit_batch`), each entry written alone its own. A failed read refuses
     the whole call before any write; a 5xx of an entry written alone fails the call once
-    the batch and every other entry written alone have ended, which a retry restates."""
+    the batch and every other entry written alone have ended, which a retry restates. A
+    write committed but not yet published stops no other: once every entry has ended and
+    none failed, the call answers its refusal, which names the entries refused. The links of
+    an `unchanged` entry that failed to apply beside it are such a failure."""
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
@@ -5435,19 +5480,8 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     for e, _ in apart[write_labels.ALONE_MAX :]:
         outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
     apart = apart[: write_labels.ALONE_MAX]
-    if plain:
-        batch = input.model_copy(update={"entries": [e for e, _ in plain]})
-        out = await handle_knowledge_bulk_add(batch)
-        await _audit_batch(batch, out, [f for _, f in plain])
-    else:
-        embedder = get_embedder()
-        out = KnowledgeBulkAddOutput(
-            written=[],
-            sources_linked=0,
-            replaces_linked=0,
-            embedding_model=embedder.model_name,
-            embedding_dim=embedder.dim,
-        )
+    batch = input.model_copy(update={"entries": [e for e, _ in plain]})
+    out, unpublished = await _write_batch(batch, [f for _, f in plain])
     # A label that carries items is stored apart, so a batch entry's `written` row answers
     # no per-item outcome.
     batch_labels = {e.source_uri: f for e, f in plain}
@@ -5462,10 +5496,13 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         [_bulk_entry_alone(ctx, input, e, label, written) for e, label in apart],
         return_exceptions=True,
     )
+    unapplied = unpublished.unapplied if unpublished is not None else None
+    _raise_failed([unapplied, *ended])
+    unpublished = next((e for e in ended if isinstance(e, PublicationPending)), unpublished)
     held = list(out.skipped_checks_required)
     for (e, _), got in zip(apart, ended, strict=True):
         if isinstance(got, BaseException):
-            raise got
+            continue  # committed and not yet published: the call answers its refusal
         o, entry_held = got
         held.extend(entry_held)
         outcomes[e.source_uri] = o
@@ -5473,6 +5510,9 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
             # As the batch counts the links of an entry written or rebuilt.
             out.sources_linked = (out.sources_linked or 0) + len(e.derived_from or ())
             out.replaces_linked = (out.replaces_linked or 0) + len(e.replaces or ())
+    if unpublished is not None:
+        known = not plain or out.outcomes is not None
+        raise _naming_refused(unpublished, uris, outcomes) if known else unpublished
     out.written = [written[u] for u in uris if u in written]
     out.outcomes = [outcomes[u] for u in uris]
     place = {u: n for n, u in enumerate(uris)}
@@ -5484,6 +5524,61 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     )
     out.applied = write_labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     return out
+
+
+async def _write_batch(
+    batch: KnowledgeBulkAddInput, found: Sequence[LabelSet]
+) -> tuple[KnowledgeBulkAddOutput, PublicationPending | None]:
+    """`batch`, whose entries are labelled `found`, on the batch path with its audit row
+    (`_audit_batch`), and its refusal when it is committed but not yet published: the
+    answer then has no outcomes when the refusal does not know them. No entries write
+    nothing."""
+    unpublished: PublicationPending | None = None
+    out: KnowledgeBulkAddOutput | None = None
+    if batch.entries:
+        try:
+            out = await handle_knowledge_bulk_add(batch)
+        except PublicationPending as e:
+            out, unpublished = e.answer, e
+    if out is None:
+        embedder = get_embedder()
+        return KnowledgeBulkAddOutput(
+            written=[],
+            sources_linked=0,
+            replaces_linked=0,
+            embedding_model=embedder.model_name,
+            embedding_dim=embedder.dim,
+        ), unpublished
+    await _audit_batch(batch, out, found)
+    return out, unpublished
+
+
+def _raise_failed(ended: Sequence[object]) -> None:
+    """Raise the first failure in `ended` that is no refusal of a write committed but not yet
+    published: its entry is not stored, or its links are not applied, and that refusal, which
+    the call would answer instead, forbids the retry that does it."""
+    for got in ended:
+        if isinstance(got, BaseException) and not isinstance(got, PublicationPending):
+            raise got
+
+
+def _naming_refused(
+    unpublished: PublicationPending,
+    uris: Sequence[str],
+    outcomes: Mapping[str, _KnowledgeBulkEntryOutcome],
+) -> PublicationPending:
+    """`unpublished` naming the entries that stored nothing: each one refused, by its reason
+    or code (`labels.refusal_word`), and each `conflict`."""
+
+    def why(o: _KnowledgeBulkEntryOutcome) -> str:
+        no = o.refused
+        return write_labels.refusal_word(no.code, no.reason) if no is not None else o.outcome
+
+    return unpublished.naming(
+        (i, u, why(o))
+        for i, u in enumerate(uris)
+        if (o := outcomes.get(u)) is not None and o.outcome in ("refused", "conflict")
+    )
 
 
 def _row_label(row: DocumentRow | Mapping[str, Any] | None) -> RowLabel | None:
