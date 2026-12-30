@@ -1150,17 +1150,20 @@ async def stale_of_served(
     return await (ch or _default_client()).query_all(
         f"""
         SELECT l.memory_key AS memory_key, toString(l.memory_id) AS memory_id,
+               m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id,
+               m.version AS version, m.namespace AS stored_namespace,
                l.code_namespace AS code_namespace,
                l.path AS path, l.qualified_name AS qualified_name, l.state AS state,
                l.changed_since AS changed_since, l.checked_at AS checked_at,
                uniqExact(l.memory_id) OVER () AS total
         FROM (
-            SELECT memory_id, memory_key, code_namespace, path, qualified_name, state,
+            SELECT memory_id, memory_key, namespace, agent, user_id, session_id,
+                   code_namespace, path, qualified_name, state,
                    changed_since, checked_at, changed_at, inputs_hash
             {_LIVE} AND {narrow} AND code_namespace IN {{readable:Array(String)}}
         ) AS l
         INNER JOIN (
-            SELECT memory_id,
+            SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
                    {inputs_hash_sql("toString(content_sha256)", "files", cns_now, "user_id")}
                    AS inputs_now,
                    greatest(ifNull(confirmed_at, toDateTime(0)),
@@ -1170,7 +1173,9 @@ async def stale_of_served(
             WHERE org = {{org:String}} AND {names}
               AND memory_id IN (SELECT memory_id FROM {TABLE} WHERE {narrow})
               AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
-        ) AS m ON m.memory_id = l.memory_id
+        ) AS m ON m.memory_id = l.memory_id AND m.memory_key = l.memory_key
+            AND m.namespace = l.namespace AND m.agent = l.agent
+            AND m.user_id = l.user_id AND m.session_id = l.session_id
         WHERE l.inputs_hash = m.inputs_now
           AND (l.state NOT IN {{stale:Array(String)}}
                OR if(l.changed_at > toDateTime(0), l.changed_at, l.checked_at) > m.cleared_until)

@@ -7373,6 +7373,9 @@ fn default_conflicts_list_output_keys() -> Option<Vec<String>> {
 fn default_conflicts_propose_revision_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflict_candidate_memory_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_conflicts_propose_revision_output_memories() -> Vec<ConflictCandidateMemory> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -18831,8 +18834,14 @@ fn default_dedup_cluster_canonical_created_at() -> Option<String> {
 fn default_dedup_cluster_bulk_revision() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_dedup_cluster_ambiguous_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_dedup_duplicate_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_dedup_duplicate_pair_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_dedup_cluster_duplicates() -> Vec<DedupDuplicate> {
     serde_json::from_str("[]").expect("schema default")

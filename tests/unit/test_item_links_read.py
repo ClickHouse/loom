@@ -793,6 +793,177 @@ async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_ta
     assert builds == [("decisions",)] * 3
 
 
+async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label scope a links read builds, over the namespaces it reads or for a
+    dropped row's decision end, loads and checks again the items of a set the request's own
+    scope judged: a check that fails the second time, as a plan whose read fails does,
+    would mark the request as one that read a mirror, note it degraded, mark its answer the
+    server's and leave its per-item entry with no count, where a read without that row does
+    none of it. Fails too when such a build charges the set to the bound of item rows
+    again, past which it is refused."""
+    from server.auth import context, namespace_labels
+    from server.auth.jwt import AuthInfo
+    from server.auth.namespace_labels import ShadowSet
+    from server.core import per_item_scope
+    from server.core.label_scope import ItemRef, ItemsChecked
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.observability import degradations
+    from server.operations.base import Role
+
+    carried = ShadowSet(31, ("decisions#0",), 131, 2)
+    items = [ItemRef(_PER_ITEM_MIRROR, f"https://docs.example.com/{n}") for n in "ab"]
+    loads: list[list[int]] = []
+    checks: list[list[ItemRef]] = []
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        loads.append(list(ids))
+        return [(i, item.mirror, item.source_uri) for i in ids for item in items]
+
+    async def check(org: str, asked: Any) -> ItemsChecked:
+        checks.append(list(asked))
+        if len(checks) > 1:
+            # As a plan whose read fails marks the request and notes it degraded.
+            degradations.partial("knowledge", "mirror_unread")
+            request_work.mark_mirrored()
+            raise RuntimeError("the source's lists are unread")
+        return ItemsChecked(frozenset(asked))
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def built(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    async def with_shadows(org: str, scope: LabelScope, **_: Any) -> LabelScope:
+        # The decisions' shadow holds a set that carries items.
+        if "decisions" in (scope.targets or ()):
+            await namespace_labels._readable_item_sets(org, [carried], with_items=False)
+        return scope
+
+    resolve = item_links_read.decision_ends.resolve
+
+    async def decisions(org: str, namespaces: Any, addresses: Any, **kw: Any) -> Any:
+        # As `active_decision_records` does, a decision is read under its namespace's scope.
+        held = {world.decisions[a][0] for a in addresses if a in world.decisions}
+        for ns in sorted(held & set(namespaces)):
+            await label_scope.scope(org, [ns])
+        return await resolve(org, namespaces, addresses, **kw)
+
+    decision = decision_address("decisions", "db-choice")
+    world.reach.add("decisions")
+    world.decisions[decision] = ("decisions", "Use the column store")
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+    scope = await item_links_read.scope_for(ORG, "pub")
+    monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    # The request's own scope loads the whole bound.
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", carried.item_count)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", decisions)
+    reader = AuthInfo(
+        subject="ana",
+        org=ORG,
+        namespaces=("pub", "decisions"),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+    async def answered() -> tuple[Any, ...]:
+        checks.clear()
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            degradations.begin()
+            context.set_current_auth(reader)
+            try:
+                with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+                    request_work.note_ch_summary(dict(_OWN))
+                    # The request's own scope over what it reads, as `scope_for` builds it.
+                    await label_scope.scope(ORG, ["decisions", "pub"])
+                    got = await links_of(scope, seed_ref(), 1)
+                    uncounted = per_item_scope.uncounted()
+            finally:
+                context.set_current_auth(None)
+            header = server_timing_header(9, 8, narrowed=False)
+        shown = sorted(link.other_address for link in got.links)
+        return (
+            shown,
+            header,
+            bag.mirror_marked,
+            bag.answered_unverified,
+            uncounted,
+            (degradations.current()),
+        )
+
+    readable = await answered()
+    world.link("docs/hidden.md", SEED, decision)
+    refused = await answered()
+    assert readable == (["docs/a.md"], _OWN_TIMING, False, False, False, [])
+    assert refused == readable
+    assert (loads, checks) == ([[131]] * 2, [items])
+
+
+async def test_a_scope_that_binds_a_mirror_is_marked_whatever_rows_its_checks_drop(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row the owner check drops changes whether the request is marked as one
+    that read a mirror: the scope's plan binds the mirror that holds a per-item decision,
+    which marks the request when it is prepared, so a read with a dropped row toward that
+    decision and one without it are both marked."""
+    from server.memory.app.decision_ends import DecisionEnd
+
+    world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    shown = decision_address("pub", "db-choice")
+    end = DecisionEnd(
+        _PER_ITEM_MIRROR,
+        "Use the column store",
+        "derived",
+        shown="pub",
+        shown_address=shown,
+        access="per_item",
+    )
+
+    async def resolve(
+        org: str, namespaces: Any, addresses: Any, *, mirrors: Any = None
+    ) -> dict[str, DecisionEnd | None]:
+        # As `decision_mirror.admit` does, the check admits the decision once it marks.
+        admitted = (mirrors or {}).get(_PER_ITEM_MIRROR) in namespaces
+        return {
+            a: end if a == stored and admitted and request_work.mark_mirrored() else None
+            for a in addresses
+            if parse_decision_address(a) is not None
+        }
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", resolve)
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+
+    async def answered() -> tuple[int, str, bool]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            request_work.note_ch_summary(dict(_OWN))
+            scope = await item_links_read.scope_for(ORG, "pub")
+            got = await links_of(scope, seed_ref(), 5)
+            header = server_timing_header(9, 8, narrowed=False)
+        return len(got.links), header, bag.mirror_marked
+
+    readable = await answered()
+    world.link("docs/hidden.md", SEED, stored)
+    dropped = await answered()
+    assert readable == dropped == (1, "app;dur=9, handler;dur=8", True)
+
+
 async def test_a_links_read_that_raises_keeps_the_mark_of_a_check_it_could_not_verify(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

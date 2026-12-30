@@ -4893,7 +4893,7 @@ export interface CollectionDeleteInput {
 export interface CollectionDeleteOutput {
   namespace: string;
   deleted: boolean;
-  /** The erasure of what the collection held; `erasure.status` follows it. */
+  /** The erasure of what the collection held; `erasure.status` follows it. An error met after it was recorded names it in `detail.erasure_id`. */
   erasure_id?: string;
   /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call… */
   erasure_status?: string;
@@ -5341,6 +5341,7 @@ export interface ConflictCandidateMemory {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   pinned: boolean;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ConflictRevisionSuggestion {
@@ -15679,7 +15680,7 @@ export interface ProbeOut {
 export interface FailedCountsOut {
   /** Items given up for their own failure. */
   item?: number;
-  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer. */
+  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer, or while an unfinished erasure held back their write. */
   dependency?: number;
   /** Items waiting for another try, those a retry or a recovery re-queued included. */
   queued?: number;
@@ -22038,6 +22039,7 @@ export interface DedupCluster {
   canonical_agent?: string;
   canonical_created_at?: string | null;
   bulk_revision?: string;
+  ambiguous_ids?: string[];
   dup_count: number;
   duplicates?: DedupDuplicate[];
 }
@@ -22047,6 +22049,7 @@ export interface DedupDuplicate {
   memory_key: string;
   agent: string;
   created_at?: string | null;
+  pair_revision?: string;
 }
 
 export interface MemoryDedupListOutput {
@@ -22060,6 +22063,7 @@ export interface MemoryDedupResolveInput {
   duplicate_id: string;
   decision: "keep_canonical" | "keep_duplicate" | "keep_both";
   confirm_canonical_key: string;
+  if_match_pair?: string;
   canonical_key?: string;
   duplicate_key?: string;
 }
@@ -35613,6 +35617,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_collection_move": "collection.move",
   "loom_collection_settings_set": "collection.settings_set",
   "loom_conflicts_list": "conflicts.list",
+  "loom_conflicts_propose_revision": "conflicts.propose_revision",
   "loom_conflicts_resolve": "conflicts.resolve",
   "loom_connection_disconnect": "connection.disconnect",
   "loom_connection_list": "connection.list",

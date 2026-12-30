@@ -1654,6 +1654,63 @@ async def test_a_held_model_call_is_a_backlog_and_an_empty_row_is_neither() -> N
     assert [s["memory_key"] for s in _finding(audit, "unembedded_rows").samples] == ["failed/row"]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_backlog_row_is_paired_with_the_vector_of_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads label set 7 of the derived shadow, so the backlog reads the rows
+    and the vectors of both names. Each key is held under both names and has a vector
+    under one of them alone. Fails when the anti-join pairs the rows on their identity
+    without the namespace: the row of either name would read as embedded by the other's
+    vector, and the backlog would be empty."""
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    def row(key: str, namespace: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id) VALUES ('o', "
+            f"'{namespace}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            "now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, "
+            f"{7 if namespace == shadow else 0})"
+        )
+
+    def vector(key: str, namespace: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+            f"status, version, label_set_id) SELECT 'o', '{namespace}', 'bot', '-', '-', "
+            f"'{key}', 'm', 3072, v, v, 'active', 1, {7 if namespace == shadow else 0} "
+            "FROM (SELECT arrayWithConstant(3072, toBFloat16(0)) AS v)"
+        )
+
+    rows = [
+        # the shadow's row is embedded, the namespace's is not
+        row("shadow/embedded", "ns"),
+        row("shadow/embedded", shadow),
+        vector("shadow/embedded", shadow),
+        # the namespace's row is embedded, the shadow's is not
+        row("target/embedded", "ns"),
+        vector("target/embedded", "ns"),
+        row("target/embedded", shadow),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory", "memory_embeddings"], rows))
+    await audit.summary_live()
+    await audit.index_backlog()
+    backlog = _finding(audit, "index_backlog")
+    assert backlog.count == 2
+    assert sorted(s["memory_key"] for s in backlog.samples) == [
+        "shadow/embedded",
+        "target/embedded",
+    ]
+
+
 def test_the_backlog_grace_is_validates_default() -> None:
     from server.identity.api.models_namespace_catalog import NamespaceValidateInput
 

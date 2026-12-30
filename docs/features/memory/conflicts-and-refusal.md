@@ -1110,10 +1110,11 @@ If A names B and you cannot find B in the queue, check the remaining pages.
 B may already be settled. Under Postgres a recent write can also reach the queue
 one memory at a time. Even the count can agree with the shorter list.
 A token limited to one person can list that person's conflicts. Suggestions
-and decisions require a token with namespace access. For advice through HTTP
-or the command line, call `conflicts.propose_revision` with the `memory_id`.
-This operation is unavailable over MCP. It reads the committed versions on
-Postgres and changes nothing.
+and decisions require a token with namespace access. A viewer can ask for
+advice through HTTP, the command line or `loom_op` over MCP. Call
+`conflicts.propose_revision` with the `memory_id` from `conflicts.list`.
+This reads the committed versions on Postgres and changes nothing.
+The advice uses pins and keys. It can differ from a saved resolver judgement.
 It skips sensitive values that require a read by key. To check the queue again,
 start `conflicts.list` on the first page with `fresh=true`. A fresh read still
 shows only published rows. Check that both memories name each other before
@@ -1347,6 +1348,20 @@ row that names it, and the rows before that one stay duplicates. It also re-acti
 that name one another in a ring, as updates that exchange texts at the same moment leave
 them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
 rows as `orphan_duplicates`.
+
+A restore can leave the same ID under two writers in one namespace.
+`memory.dedup_list` names the affected IDs in `ambiguous_ids` and leaves
+`bulk_revision` empty for that group. The dashboard leaves that group out of cleanup.
+Check the writer, user and session in Memories. If either ID matches
+several live records, or the copy points to itself, `memory.dedup_resolve`
+returns 409 `DEDUP_AMBIGUOUS_ID`. A missing pair returns 404
+`DEDUP_PAIR_NOT_FOUND`.
+
+Pass the selected copy’s `pair_revision` as `if_match_pair` in
+`memory.dedup_resolve` to decide only the two versions you saw. If the
+version, writer, user, session or key changes on either side, the call
+returns 409 `DEDUP_PAIR_CHANGED`. Read the list and compare the pair again. Resolving one copy leaves the other copies’
+revisions usable while the original stays unchanged.
 
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. **Keep the original in each group** keeps the memory that the copies

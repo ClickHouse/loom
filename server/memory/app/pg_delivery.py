@@ -30,6 +30,7 @@ from typing import Any, NamedTuple
 from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed
 from server.core.ch_writes import Partition, partition_blocks
 from server.core.error_summary import error_summary
+from server.core.errors import ErasureUnfinished
 from server.memory.app import record_publish
 from server.memory.store import pg_memory, pg_publish, refusals, visibility
 from server.memory.store.pg_memory import Claimed
@@ -669,7 +670,7 @@ async def _publish_pass(
     Postgres outage, a cancellation; a lane's cancelled pass keeps the mark of the
     publish that was running, `_Pass`), and a pass that stops holds back what it did not
     send. The claims of a namespace an erasure holds, by its refusal lock
-    (`refusals.RefusalLocked`) or its unfinished ledger row (`refusals.ErasureUnfinished`),
+    (`refusals.RefusalLocked`) or its unfinished ledger row (`errors.ErasureUnfinished`),
     are released the same way; a session erasure's ledger row reaches only its own
     session's claims, each released alone. A claim of an org that is not active now
     (`org_registry.takes_work` against `refused`) gets nothing, not even a release: it
@@ -690,7 +691,7 @@ async def _publish_pass(
                 continue
             try:
                 await _last_attempt(c, None, run)
-            except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+            except (refusals.RefusalLocked, ErasureUnfinished):
                 await pg_memory.release([c])
                 held.add(_ns(c))
         live = run.takes([c for c in claims if c.attempts < limit])
@@ -793,7 +794,7 @@ def _holds_namespace(error: Exception) -> bool:
     """An erasure holds the whole namespace: its refusal lock, or a ledger row that may
     reach every row of it."""
     return isinstance(error, refusals.RefusalLocked) or (
-        isinstance(error, refusals.ErasureUnfinished) and error.whole_namespace
+        isinstance(error, ErasureUnfinished) and error.whole_namespace
     )
 
 
@@ -804,7 +805,7 @@ async def _refused_namespace(claims: list[Claimed], error: Exception, run: _Pass
         log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(claims[0]))
         await pg_memory.release(claims)
         return
-    if isinstance(error, refusals.ErasureUnfinished):
+    if isinstance(error, ErasureUnfinished):
         log.info("pg_delivery: an erasure holds part of %s; one at a time", _ns(claims[0]))
     else:
         why = error_summary(error)
@@ -836,7 +837,7 @@ async def _publish_alone(c: Claimed, run: _Pass) -> bool:
     error = await _try([c], run, may_count=True)
     if error is None:
         return True
-    if isinstance(error, refusals.RefusalLocked | refusals.ErasureUnfinished):
+    if isinstance(error, refusals.RefusalLocked | ErasureUnfinished):
         await pg_memory.release([c])  # not tried: no attempt counted
         return not _holds_namespace(error)
     if c.attempts + 1 < settings.pg_delivery_max_attempts:
@@ -845,7 +846,7 @@ async def _publish_alone(c: Claimed, run: _Pass) -> bool:
         return True
     try:
         await _last_attempt(c, error, run)  # this one counts, and is the last
-    except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+    except (refusals.RefusalLocked, ErasureUnfinished):
         await pg_memory.release([c])
         return False
     return True
@@ -871,7 +872,7 @@ async def _try(batch: list[Claimed], run: _Pass, *, may_count: bool = False) -> 
         # Read after the await: the suspects' two sends add to it at once.
         run.landed += landed
         return None
-    except (refusals.RefusalLocked, refusals.ErasureUnfinished) as e:
+    except (refusals.RefusalLocked, ErasureUnfinished) as e:
         return e
     except pg.PostgresUnavailableError:
         raise
@@ -1026,7 +1027,7 @@ async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None
             return
     except pg.PostgresUnavailableError:
         raise
-    except refusals.ErasureUnfinished as e:
+    except ErasureUnfinished as e:
         if error is not None:
             counted = await pg_memory.record_failure([c], error)
             run.failed += counted
