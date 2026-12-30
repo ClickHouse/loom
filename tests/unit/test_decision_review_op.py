@@ -163,7 +163,7 @@ class _Op:
             )
             return version
 
-        async def live_head(org: str, ns: str, mid: str) -> MemoryRow | None:
+        async def live_head(org: str, ns: str, mid: str, **_: Any) -> MemoryRow | None:
             if op.under_lease and world.leases and world.leases[-1].startswith("take"):
                 return op.under_lease.pop(0)
             return world.heads.get(mid)
@@ -792,6 +792,44 @@ async def test_a_head_moved_under_the_lease_refuses_a_confirm_and_moves_a_withdr
     op.under_lease = [moved]
     out = await _review(BEN, "withdraw")
     assert out.sha256_before == OTHER and op.world.records[-1].sha256_before == OTHER
+
+
+async def test_a_review_lands_on_the_shared_version_never_the_callers_kept_one(
+    op: _Op, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's kept version of a decision keeps its id beside the shared version, and a
+    read by id serves the person the newer of the two. Fails when decision.review acts on
+    that head: the person would review their own version, which no other reader is served
+    and the review queue never lists, refused here as changed since the hash the queue
+    served. The review lands on the shared version, at every read of the head."""
+    from server.core import label_scope, naming
+    from server.memory import store as memory_repo
+    from server.memory.app import id_namespace
+
+    shared = op.head
+    kept = _decision(
+        namespace=naming.shadow_of("ns"),
+        user_id="ben@acme.com",
+        version=shared.version + 1,
+        value="Decided Keep the Redis session cache.",
+        input_namespaces=[label_scope.kept_entry("ben@acme.com")],
+    )
+    asked: list[bool] = []
+
+    async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
+        return kept if memory_id == MID else None
+
+    async def heads(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
+        asked.append(kw.get("shared", False))
+        return {MID: op.head if kw.get("shared") else kept}
+
+    monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads)
+    out = await _review(BEN)
+    assert out.changed and asked and all(asked)
+    assert [w["sha"] for w in op.writes] == [SHA]
+    assert (op.head.namespace, op.head.user_id, op.head.verified_by) == ("ns", "-", BEN)
 
 
 async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> None:

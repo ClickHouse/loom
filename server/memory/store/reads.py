@@ -964,16 +964,22 @@ async def heads_by_ids(
     *,
     ch: _CHClient | None = None,
     strong: bool = False,
+    shared: bool = False,
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids_for_write` under the request's label scope of the namespace: the heads
     of the namespace and of each derived shadow the scope reads (the names
     `label_scope.key_sql` renders), less those the scope leaves out (`label_scope.admits`).
     Each id answers with its newest head the scope admits under either name; a head of the
     shadow keeps the shadow as its namespace. A shadow the scope reads none of is not
-    named, so an id held only there reads as absent. Each head served is noted for the
-    request's audit rows that name it (`audit_label.note`)."""
+    named, so an id held only there reads as absent. With `shared`, a person's kept version
+    (`label_scope.holds_kept`), which keeps the id beside the shared version and is its
+    person's own, is left out: the id answers with its newest shared head the scope
+    admits. Each head served is noted for the request's audit rows that name it
+    (`audit_label.note`)."""
     label = await label_scope.scope(org, [namespace])
-    return await _served_heads(org, namespace, memory_ids, label, ch=ch, strong=strong)
+    return await _served_heads(
+        org, namespace, memory_ids, label, ch=ch, strong=strong, shared=shared
+    )
 
 
 async def own_heads_by_ids(
@@ -1035,12 +1041,19 @@ async def _served_heads(
     *,
     ch: _CHClient | None,
     strong: bool,
+    shared: bool = False,
 ) -> dict[str, MemoryRow]:
     """The newest head of each of `memory_ids` that `label` admits under the names it
-    reads, keyed by each spelling given, each noted (`audit_label.note`)."""
+    reads, with `shared` of the shared ones alone, keyed by each spelling given, each
+    noted (`audit_label.note`)."""
     canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(org, namespace, canonical, label, ch=ch, strong=strong)
-    heads = _newest_by_id(row for row in rows if label_scope.admits(row, label))
+    heads = _newest_by_id(
+        row
+        for row in rows
+        if label_scope.admits(row, label)
+        and not (shared and label_scope.holds_kept(row.input_namespaces))
+    )
     served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
     for head in served.values():
         audit_label.note(head)

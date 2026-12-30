@@ -1501,11 +1501,13 @@ async def _proposal_round(
     """memory_id -> the pending proposed revision of each decision, its own identity's,
     the latest said: one read per namespace, side by side, each under `timeout_s`. A read
     that fails leaves every revision out and names `decision_trust: proposals_unread` in
-    `degraded`."""
-    by_ns: dict[str, dict[MemoryKey, str]] = {}
+    `degraded`. A live row of the identity under the namespace and one under its derived
+    shadow each take the revision stored under the namespace's key
+    (`decision_proposals.stored_key`)."""
+    by_ns: dict[str, dict[MemoryKey, list[str]]] = {}
     for r in decisions:
         key = decision_proposals.stored_key(_key(r))
-        by_ns.setdefault(key[0], {})[key] = str(_field(r, "memory_id"))
+        by_ns.setdefault(key[0], {}).setdefault(key, []).append(str(_field(r, "memory_id")))
     names = sorted(by_ns)
     try:
         found = await asyncio.gather(
@@ -1524,9 +1526,8 @@ async def _proposal_round(
     for ns, pending in zip(names, found, strict=True):
         for proposals in pending.values():
             for p in proposals:
-                mid = by_ns[ns].get(p.key)
-                if mid is not None and mid not in out:
-                    out[mid] = p
+                for mid in by_ns[ns].get(p.key, ()):
+                    out.setdefault(mid, p)
     return out
 
 

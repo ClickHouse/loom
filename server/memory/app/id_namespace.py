@@ -290,15 +290,24 @@ def refuse_wildcard_row(namespace: str) -> None:
         raise ValidationError(WILDCARD_REFUSED)
 
 
-async def live_head_by_id(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+async def live_head_by_id(
+    org: str, namespace: str, memory_id: str, *, shared: bool = False
+) -> MemoryRow | None:
     """The id's head in `namespace`, read current; None when it is gone or past its
-    expiry, which a read by id does not filter."""
+    expiry, which a read by id does not filter. With `shared`, a person's kept version
+    (`label_scope.holds_kept`) gives way to the id's newest shared head the request reads
+    (`heads_by_ids` with `shared`), None with none: what a review acts on."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
     )
+    if shared and row is not None and label_scope.holds_kept(row.input_namespaces):
+        found = await memory_repo.heads_by_ids(
+            org, namespace, [memory_id], strong=True, shared=True
+        )
+        row = found.get(memory_id)
     expired = (
         row is not None
         and row.expires_at is not None

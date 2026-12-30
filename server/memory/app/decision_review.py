@@ -877,13 +877,16 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     answers as a missing one, and a per-item decision's row is read as private work until
     its list admits the caller, so a refused one answers as an id nobody holds, its
     `Server-Timing` included. It answers nothing the row holds: the rules of the row's
-    namespace judge the call before its type is named."""
+    namespace judge the call before its type is named. The row is the shared version: a
+    person's kept version, which keeps the id beside it, is never reviewed in its place
+    (`live_head_by_id` with `shared`), so a review lands on the row the review queue
+    serves and its records count for that row."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     collection = ""
     if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
         collection, ns = found
     with private_work() if collection else nullcontext():
-        row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
+        row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
     if row is None or (collection and not await _admitted(collection, row)):
         raise _not_found(memory_id)
     refuse_wildcard_row(row.namespace)
@@ -1136,7 +1139,7 @@ async def _review_reads(row: MemoryRow, collection: str = "") -> _ReviewReads:
     cite = parse_citation(row.source_resource_id or "") if mined else None
     with own_write_reads():
         head, read, edges, docs, ids, (may_write, may_admin) = await asyncio.gather(
-            live_head_by_id(org, ns, mid),
+            live_head_by_id(org, ns, mid, shared=True),
             store.records_of(org, [(ns, mid)]),
             decision_sources.edges_of_decisions(org, [key]) if mined else skipped({}),
             discussion_reads.item_facts(org, cite[0], cite[1]) if cite else skipped({}),

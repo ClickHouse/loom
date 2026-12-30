@@ -150,8 +150,8 @@ def _shadow_page(
     f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,), **over)
     params = store.queue_keys_params(ORG, NS, f, aliases=(), caller=caller, after=None, limit=10)
     names = label_scope.namespaces_sql(reads, params)
-    keys = label_scope.key_sql(reads, params)
-    sql = store.queue_keys_sql(f, names, keys, after=False, params=params, owner_tags=[OWNER])
+    key_names = label_scope.key_sql(reads, params)
+    sql = store.queue_keys_sql(f, names, key_names, after=False, params=params, owner_tags=[OWNER])
     return [(r["mid"], r["item_time"], list(r["kinds"])) for r in run(setup, sql, params)]
 
 
@@ -267,8 +267,8 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     def marked(reads: label_scope.LabelScope) -> tuple[list[str], int]:
         params: dict[str, Any] = {"org": ORG, "ns": NS, "limit_plus_one": 11}
         names = label_scope.namespaces_sql(reads, params)
-        keys = label_scope.key_sql(reads, params)
-        sql = store.marked_keys_sql(names, keys, memory_key=False, after=False)
+        key_names = label_scope.key_sql(reads, params)
+        sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
         rows = run(setup, sql, params)
         return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
 
@@ -278,3 +278,72 @@ def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_read
     )
     assert marked(unheld) == ([_id(9)], 1)
     assert marked(label_scope.LabelScope(targets=(NS,))) == ([_id(11)], 1)
+
+
+PERSON = "ben@acme.com"
+
+
+def _version(n: int, namespace: str, user: str, status: str, said: str, **over: Any) -> str:
+    """A version of decision `n` stored under `namespace` for `user`: with a kept entry in
+    its label (`kept`), its person's kept version, which keeps the decision's id beside
+    the shared one."""
+    entries = [label_scope.kept_entry(user)] if over.get("kept") else []
+    tags = list(over.get("tags", ()))
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, tags, valid_at, label_set_id,"
+        " input_namespaces) VALUES"
+        f" ('{ORG}', '{namespace}', 'writer', '{user}', '-', 'decision:{n}', 'decision',"
+        f" 'Decided.', 1, '{_id(n)}', '{status}', {tags}, '{said}',"
+        f" {READ_SET if namespace == SHADOW else 0}, {entries})"
+    )
+
+
+def test_a_persons_kept_version_of_a_decision_is_never_listed() -> None:
+    """Fails when a kind read from decision rows lists a person's kept version: the queue
+    would list a decision whose shared version waits for no reviewer, at the kept
+    version's time, under the decision's id. The request reads the kept version's set."""
+    kept = _version(41, SHADOW, PERSON, "active", "2026-01-05 00:00:00", kept=True, tags=[OWNER])
+    unowned = _version(41, NS, "-", "active", "2026-01-02 00:00:00")
+    assert _shadow_page("owner_inactive", READS, [*TABLES, unowned, kept]) == []
+    owned = _version(41, NS, "-", "active", "2026-01-02 00:00:00", tags=[OWNER])
+    assert _shadow_page("owner_inactive", READS, [*TABLES, owned, kept]) == [
+        (_id(41), "2026-01-02 00:00:00.000", ["owner_inactive"])
+    ]
+
+
+def _mark(n: int, user: str, at: str) -> str:
+    """A reject record of decision `n`'s version stored in the shadow for `user`."""
+    return (
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " user_id, memory_key, action, via, actor) VALUES"
+        f" ('{ORG}', '{SHADOW}', '{_id(n)}', '{at}', 'r-{user}-{n}', 'writer', '{user}',"
+        f" 'decision:{n}', 'reject', 'decision.review', '{CY}')"
+    )
+
+
+def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
+    """The shared version of decision 42 and its person's kept version, which keeps its
+    id, are both rejected in the shadow, each with a reject record of its own identity.
+    Fails when a record pairs with any rejected row of its name and id, so the kept
+    version's newer mark moves the shared decision in the view, or when the kept version
+    alone lists a mark."""
+    tables = [ddl("decision_reviews"), ddl("decision_rederivations"), ddl("memory")]
+    kept = [
+        _version(42, SHADOW, PERSON, "rejected", "2026-01-01 00:00:00", kept=True),
+        _mark(42, PERSON, "2026-01-05 00:00:00"),
+    ]
+    shared = [
+        _version(42, SHADOW, "-", "rejected", "2026-01-01 00:00:00"),
+        _mark(42, "-", "2026-01-02 00:00:00"),
+    ]
+
+    def marks(setup: list[str]) -> list[tuple[str, str]]:
+        params: dict[str, Any] = {"org": ORG, "ns": NS, "limit_plus_one": 11}
+        names = label_scope.namespaces_sql(READS, params)
+        key_names = label_scope.key_sql(READS, params)
+        sql = store.marked_keys_sql(names, key_names, memory_key=False, after=False)
+        return [(r["mid"], r["marked_at"]) for r in run(setup, sql, params)]
+
+    assert marks([*tables, *shared, *kept]) == [(_id(42), "2026-01-02 00:00:00.000")]
+    assert marks([*tables, *kept]) == []

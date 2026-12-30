@@ -727,7 +727,12 @@ included; a read that loads heads by id or by key and filters them in Python
 (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
 `heads_by_ids` reads each id under the names `key_sql` renders for the scope, the
 namespace and each shadow the scope reads, and serves a head under the name it is stored
-in; `heads_by_ids_for_write` reads the namespace alone. A caller that acts on the
+in; `heads_by_ids_for_write` reads the namespace alone. So a plan of `instructions` names a
+memory given by its full id that only a shadow the request reads holds, and an upstream
+note names a successor stored there. With `shared`, it leaves out a person's kept version
+and serves the id's newest shared head: the review queue serves a decision so, and
+`decision.review` acts on that head (`live_head_by_id` with `shared`), so a review lands
+on the row the queue lists. A caller that acts on the
 namespace's own rows reads them alone with `own_heads_by_ids`, under the scope's targets
 (`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
 shadow row, a decision report, which reads none of the shadow's heads, the link

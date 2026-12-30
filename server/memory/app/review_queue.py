@@ -25,6 +25,11 @@ A decision whose remaining sources are stating a version again after a privacy r
 leaves every view and count but its `memory_key` filter, which lists it with every review
 action refused (`rederiving`) until that ends.
 
+A decision is listed, counted and served by its shared version, the one `decision.review`
+acts on: a person's kept version, which keeps the decision's id beside it in the
+namespace's derived shadow and is its person's own, is never one
+(`store.sql.SHARED_ROW_SQL`, `heads_by_ids` with `shared`).
+
 A collection's per-item decisions, which live in its mirror, are listed with its own: a leg
 of at most `decision_mirror.leg_size(limit)` rows of the mirror is read by the same key
 page, from the same position, admitted in one check of the caller against the list of each
@@ -816,7 +821,7 @@ async def _waiting_rows(
     (edges, heads, parts, read), (docs, grants, pending, restated) = await asyncio.gather(
         asyncio.gather(
             decision_sources.edges_of_decisions(org, mined_keys),
-            heads_by_ids(org, ns, mids),
+            heads_by_ids(org, ns, mids, shared=True),
             _statement_parts(org, ns, names),
             _stored_records(org, ns, mids),
         ),
@@ -1094,7 +1099,9 @@ async def _marked_rows(
     last the items their speaking edges quote that their citations do not name."""
     org, ns = input.org, input.namespace
     mids = [m.memory_id for m in marks]
-    heads, read = await asyncio.gather(heads_by_ids(org, ns, mids), _stored_records(org, ns, mids))
+    heads, read = await asyncio.gather(
+        heads_by_ids(org, ns, mids, shared=True), _stored_records(org, ns, mids)
+    )
     kept: list[_Kept] = []
     for m in marks:
         head = heads.get(m.memory_id)

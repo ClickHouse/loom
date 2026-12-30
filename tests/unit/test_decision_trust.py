@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 
 from server.core.ifc import copied_class
+from server.core.naming import shadow_of
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.app.document_state import HeadFacts
@@ -37,6 +38,7 @@ from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.store import decision_reviews
+from server.memory.store.decision_proposals import Proposal
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -1502,6 +1504,25 @@ def _versioned(
     `said` was."""
     edge = _edge(row, quotes=(said,), **kw)
     return replace(edge, record_ids=(record_id,), stance=stance, said_at=said.said_at)
+
+
+@pytest.mark.asyncio
+async def test_each_live_row_of_an_identity_is_given_its_pending_revision(reads):
+    """Fails when the proposal round keeps one memory id per stored key: a labelled write
+    whose retirement of the other version failed leaves a live row of one identity under
+    the namespace and one under its derived shadow, each with its own id, and both rest
+    on the proposal stored under the namespace's key, so each is offered it."""
+    own = _row()
+    moved = {**_row(ns=shadow_of(NS)), "memory_id": "id-moved"}
+    proposal = Proposal(
+        key=_key(own), proposal_id="p-1", base_record_id="r-beta-date", record_json="{}",
+        source_class="", said_at=SAID, doc_namespace=NS, source_uri="slack://c",
+        doc_user_id="-", quotes=(LATER,), state="pending", decided_by="", decided_at=None,
+        created_at=SAID, version=1,
+    )  # fmt: skip
+    reads.pending["beta-date"] = [proposal]
+    found = await decision_trust._proposal_round(ORG, [own, moved], timeout_s=None)
+    assert found == {"id-beta-date": proposal, "id-moved": proposal}
 
 
 @pytest.mark.asyncio
