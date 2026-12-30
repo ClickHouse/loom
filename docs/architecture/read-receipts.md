@@ -1798,16 +1798,16 @@ bearer. Such a deployment still verifies a bearer it is sent, and covers that re
 deployment does. At `off`, the default, every
 read queues its receipts after the answer as [cost](#cost) describes.
 
-A covered read builds its rows as any read does, then sends each store's share as one
-waited async insert under a majority quorum, the private store's first: one insert for an
-answer whose rows all go to one store, two for one whose items are split between the
-stores ([the private store](#the-private-store)). When the second is not committed the
+A covered read builds its rows as any read does, then sends each store's share, the
+private store's first, as one waited async insert under a majority quorum
+(`receipt_commit.commit_receipts`, `store.insert_committed`): `async_insert = 1` with
+`wait_for_async_insert = 1`, the buffer written `audit_receipt_commit_ms` after its first
+read joined it (`async_insert_use_adaptive_busy_timeout = 0`), `insert_quorum = 'auto'`,
+`insert_quorum_parallel = 1` and a 5-second `insert_quorum_timeout`. An answer whose rows
+all go to one store sends one insert, and one whose items are split between the stores
+([the private store](#the-private-store)) sends two: when the second is not committed the
 read is refused, and the private store keeps the first share's rows of the answer the
-server built (`receipt_commit.commit_receipts`,
-`store.insert_committed`): `async_insert = 1` with `wait_for_async_insert = 1`, the
-buffer written `audit_receipt_commit_ms` after its first read joined it
-(`async_insert_use_adaptive_busy_timeout = 0`), `insert_quorum = 'auto'`,
-`insert_quorum_parallel = 1` and a 5-second `insert_quorum_timeout`. The async-insert
+server built. The async-insert
 buffer on each ClickHouse server is the group commit. ClickHouse keys a buffer by the
 insert's settings, leaving out its `log_comment`, query id and deduplication token, so
 the commit sends no setting that differs between callers: no quota key. Every process's
@@ -1816,12 +1816,12 @@ most `1000 / audit_receipt_commit_ms` parts a second per server (20 at the defau
 50 ms), whatever the read rate or the number of Loom processes. The wait is fixed
 because ClickHouse's adaptive one writes a part for each insert while they arrive
 further apart than its shortest wait. Inserts with other settings go to another buffer,
-so the read batch's rows never share a covered read's part. The commit is a statement
+so the read batch's rows never share a covered read's part. Each commit is a statement
 of the request: it carries the op's query tag and counts in the request's ledger row.
 Under a reply budget the commit runs when the transport has fitted the reply, before it
 sends it (`flush_deferred`), so a read cut to its budget commits the rows of the items
-it kept and is refused as a direct read is. The ledger row's `latency_ms` counts the
-commit's wait on both paths, served or refused.
+it kept and is refused as a direct read is. The ledger row's `latency_ms` counts each
+commit's wait on both paths, served or refused: two for a split answer.
 
 What acknowledges the commit depends on where the receipt tables live:
 
@@ -2591,10 +2591,10 @@ removed answer answers as missing.
   (`server/operations/receipt_census.py`) with its reason;
   `test_every_content_op_writes_receipts_or_names_why_not` in
   `tests/unit/test_read_receipts.py` checks the registry against both.
-- A request that runs a mirror leg, an answer made under private work and an answer
-  that carries an item under a reserved name write their receipts to
-  `loom.read_receipts_private` alone, with no content hash, under the reader any other
-  receipt of the request would name.
+- A request that reads a mirror, and an answer made or noted under private work, write
+  all their receipts to `loom.read_receipts_private`; any other answer writes there only
+  its items under a reserved name. A private row holds no content hash and names the
+  reader any other receipt of the request would name.
 - Over MCP the session's run labels every receipted read, not every call of one: a
   read whose input takes no `run_id`, or whose `run_id` names the run it reads, is in
   `_LABELLED_READS`, and

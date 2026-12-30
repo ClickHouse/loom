@@ -904,14 +904,10 @@ _Share = tuple[read_batch.Table, list[tuple[Item, Noted]]]
 
 
 def _shares(served: list[tuple[Item, Noted]], *, noted_private: bool) -> list[_Share]:
-    """Each store's share of an answer's items, the private store's first: every item of a
-    private answer (`is_private_answer`) in the private store, else each item in the store
-    the name it is stored under goes to, whatever else the answer carries: one under a
-    reserved name (a code store's, a derived shadow's or the org layer's), which the
-    ordinary table refuses with every row of its insert, in the private store, every other
-    in the ordinary table. So an ordinary row's receipts, which every reader of the
-    ordinary table counts, never move for a row beside it that reader may not read. No
-    share for a store no item goes to."""
+    """Each store's share of an answer, the private store's first: the whole answer for a
+    private one (`is_private_answer`); else items under a reserved name, which the
+    ordinary table refuses with its whole insert, in the private store and the rest in the
+    ordinary table."""
     if not served:
         return []
     if is_private_answer(served, noted_private=noted_private):
