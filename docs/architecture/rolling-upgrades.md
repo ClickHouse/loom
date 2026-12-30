@@ -27950,10 +27950,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `knowledge.citations.check`, resolves in a draft check, is outlined by
       `knowledge.outline` and is a `readable` source of a proposal for a reader whose
       labels admit it. N-1 reads the namespace alone and answers the same document
-      `missing`, `found: false` or `unavailable`. A shadow document the scope leaves out
-      answers as an absent one on both builds. Under the Postgres authority N confirms a
-      published head whose version ClickHouse does not hold, as after a restore of
-      ClickHouse before the reconcile, and answers from ClickHouse's row as
+      `missing`, `found: false` or `unavailable`. For a person whose kept version in the
+      shadow is newer than the shared document under the namespace, N-1 outlines the
+      shared document where N outlines the kept version. A shadow document the scope
+      leaves out answers as an absent one on both builds. Under the Postgres authority N
+      confirms a published head whose version ClickHouse does not hold, as after a restore
+      of ClickHouse before the reconcile, and answers from ClickHouse's row as
       `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
       proposal source answers such a head `readable` where N answers `unavailable` when
       ClickHouse holds no row of the document. N's citation check and a proposal's
