@@ -1315,6 +1315,31 @@ async def test_a_moves_value_waits_as_memory_set_while_its_label_cannot_be_compu
     assert counted == ["error", "error"]
 
 
+async def test_a_move_without_a_value_whose_rows_items_cannot_be_read_is_counted_once(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move that keeps its row's text, whose row's label set's items cannot
+    be read, is stored without them, or is refused uncounted or counted twice: 503
+    `derivation_pending` with nothing stored, counted `error` once, as memory.set counts a
+    refusal of its label."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=ITEMS)
+
+    async def unreadable(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(labels, "items_of_set", unreadable)
+    before = list(store.versions)
+    counted = _outcomes(monkeypatch)
+    with pytest.raises(LoomServerError) as refused:
+        await mv.handle_memory_move(_move())
+    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
+        503,
+        "derivation_pending",
+    )
+    assert store.versions == before
+    assert counted == ["error"]
+
+
 async def test_a_moves_value_that_adds_no_namespace_keeps_its_rows_width(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1342,7 +1367,8 @@ async def test_a_persons_move_with_a_value_kept_for_them_is_refused_and_keeps_it
     row stores the kept version beside the shared row, which every other reader still
     reads; the move would redirect the old key to a row only that person reads, so every
     other reader would lose the fact at both keys. The move is refused 422 with nothing
-    stored or counted, and the row stays live at its key."""
+    stored, counted `rejected` once and in `loom.write.derived_from_mirror` not at all, and
+    the row stays live at its key."""
     _signed_in(monkeypatch, MOVER)
     _run_read(monkeypatch)
 
@@ -1354,6 +1380,7 @@ async def test_a_persons_move_with_a_value_kept_for_them_is_refused_and_keeps_it
     (source,) = _live(store, OLD).values()
     before = list(store.versions)
     recorded.labels.clear()
+    counted = _outcomes(monkeypatch)
     with pytest.raises(ValidationError) as refused:
         await mv.handle_memory_move(_move(value=REWRITTEN))
     assert refused.value.to_detail() == {
@@ -1361,7 +1388,7 @@ async def test_a_persons_move_with_a_value_kept_for_them_is_refused_and_keeps_it
         "message": labels.RENAMED_READERS_TEXT,
     }
     assert store.versions == before
-    assert (recorded.labels, recorded.counted) == ([], [])
+    assert (recorded.labels, recorded.counted, counted) == ([], [], ["rejected"])
     assert _live(store, OLD) == {SHADOW: source}
 
 
@@ -1378,6 +1405,7 @@ async def test_a_bots_move_with_a_value_for_one_person_is_refused_and_keeps_its_
     (source,) = _live(store, OLD).values()
     before = list(store.versions)
     recorded.labels.clear()
+    counted = _outcomes(monkeypatch)
     with _for_person():
         label = await labels.label_for_write(
             labels.WriteContext.current(ORG, NS, "memory.set"),
@@ -1388,8 +1416,41 @@ async def test_a_bots_move_with_a_value_for_one_person_is_refused_and_keeps_its_
     assert label.person == P1
     assert refused.value.to_detail()["message"] == labels.RENAMED_READERS_TEXT
     assert store.versions == before
-    assert recorded.labels == []
+    assert (recorded.labels, counted) == ([], ["rejected"])
     assert _live(store, OLD) == {SHADOW: source}
+
+
+async def test_a_bots_move_with_a_value_for_one_person_of_their_own_row_lands_under_them(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when a bot reading for one person is refused the move of that person's own
+    row with a value: the person entry its label carries files the row under the user
+    it is already stored under, and keeps it for no one, so the row is read as the one it
+    renames by everyone who reads it, and memory.set of the text over its key stores it in
+    place of that row. It lands in the shadow under the person, the old key redirected."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=P1)
+    (source,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    with _for_person():
+        out = await mv.handle_memory_move(_move(value=REWRITTEN, user_id=P1))
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    (stored,) = recorded.labels
+    (entry,) = stored.entries
+    assert (stored.person, label_scope.is_kept_entry(entry)) == (P1, False)
+    assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {
+        "input_namespaces": [entry],
+        "label_set_id": stored.label_set_id,
+        "reach_removed": [],
+        "derived_from_run": "",
+    }
+    assert (dest[SHADOW]["memory_id"], dest[SHADOW]["user_id"]) == (out.memory_id, P1)
+    relabelled = {"namespace", "input_namespaces", "label_set_id"}
+    assert _changed(source, dest[SHADOW]) == REWRITE_CHANGES | relabelled
+    redirect = _live(store, OLD)[NS]
+    assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
 
 
 async def test_a_bots_move_with_a_value_for_one_person_of_another_users_row_is_refused(
@@ -1458,9 +1519,10 @@ async def test_a_kind_rows_move_with_a_value_stays_in_its_namespace_or_is_refuse
     """Fails when a decision of the namespace itself, moved with a value its bot drew from
     what its runs read, is stored in the derived shadow, apart from the record a decision
     keeps beside its row in the namespace. Text drawn from a restricted document is
-    refused as the decision ops refuse it, 422 `derived_from_mirror`; a label naming a
-    namespace as a typed record's is, 422 `label_too_wide` (cause `record`); nothing is
-    stored. With nothing read, the decision moves within its namespace."""
+    refused as the decision and record ops refuse it, 422 `derived_from_mirror`; a label
+    naming a namespace as a typed record's is, 422 `label_too_wide` (cause `record`);
+    nothing is stored, and the refusal is counted `rejected` once. With nothing read, the
+    decision moves within its namespace."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, *((READ_S,) if read == "namespace" else ()))
     if read == "item":
@@ -1481,15 +1543,17 @@ async def test_a_kind_rows_move_with_a_value_stays_in_its_namespace_or_is_refuse
         assert dest[NS]["memory_type"] == "decision"
         assert _changed(source, dest[NS]) == REWRITE_CHANGES
         return
+    counted = _outcomes(monkeypatch)
     with pytest.raises(ValidationError) as refused:
         await mv.handle_memory_move(_move(value=REWRITTEN))
     assert store.versions == before
+    assert counted == ["rejected"]
     detail = refused.value.to_detail()
     if read == "item":
         assert isinstance(refused.value, DerivedFromMirrorError)
         assert (detail["reason"], detail["message"]) == (
             "derived_from_mirror",
-            labels.DECISION_FROM_ITEMS_TEXT,
+            labels.KIND_FROM_ITEMS_TEXT,
         )
         assert recorded.counted == [("refused", "service_account")]
     else:

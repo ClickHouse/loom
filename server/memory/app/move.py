@@ -244,20 +244,20 @@ async def _destination_label(
     joins it (`write.rewritten_label`), so the text reaches no reader of the source's
     label that what the mover read excludes. Refused as memory.set refuses that label,
     and where the row would be kept for one person or filed under another user than the
-    source, which the move retires for it (`_renamed_user`). A kind row's record is kept
-    only beside a row of its namespace, so the value of one stored there is refused as a
-    decision's text is, 422 `derived_from_mirror` when per-item reads attribute it, and as
-    a typed record's label is, 422 `label_too_wide` (cause `record`), when its label would
-    store it in the derived shadow."""
+    source, which the move retires for it (`MemorySetInput._renamed_user`). A kind row's
+    record is kept only beside a row of its namespace, so the value of one stored there
+    is refused as the decision and record ops refuse text drawn from restricted
+    documents, 422 `derived_from_mirror`, and as a typed record's label is, 422
+    `label_too_wide` (cause `record`), when its label would store it in the derived
+    shadow."""
     if input.value is None:
         label = await _carried_label(source)
         return label, label is not None
-    set_input._renamed_user = source.user_id
     kind = set_input.memory_type in KIND_TYPES and not naming.is_shadow(source.namespace)
     if kind:
         # Under memory.set, as the value's label is computed (`write.rewritten_label`).
         ctx = labels.WriteContext.current(set_input.org, set_input.namespace, write_mod.MEMORY_SET)
-        await labels.refuse_drawn_from_items(ctx)
+        await labels.refuse_drawn_from_items(ctx, labels.KIND_FROM_ITEMS_TEXT)
     label = await write_mod.rewritten_label(set_input, source)
     if kind and label.stored_apart:
         raise labels.not_carried(labels.KIND_LABEL_TEXT, label.names, cause="record")
@@ -677,11 +677,13 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
+    # The row it renames: held to its width, and for a value to its readers.
+    set_input._renamed_label = label_rules.row_label(source)
+    set_input._renamed_user = source.user_id if input.value is not None else None
     with write_mod.outcome_counted(set_input):  # a refused label is counted as memory.set's
         set_input._label, set_input._label_carried = await _destination_label(
             input, set_input, source
         )
-    set_input._renamed_label = label_rules.row_label(source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)

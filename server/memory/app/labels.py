@@ -296,10 +296,20 @@ CARRIED_OUTCOME_TEXT: Final = (
     "Nothing was stored; move it to another key."
 )
 RENAMED_READERS_TEXT: Final = (
-    "This move was refused: what this request read keeps its value for one person or files "
-    "it under another user, while the row it renames is read by others, who would lose it "
-    "at both keys. Nothing was stored; save the value with memory.set, or move the row "
+    "This move was refused: with its value, the moved row would be read by other readers "
+    "than the row it renames, which the move retires: kept for one person or withheld for "
+    "its writer where that row is not, shared where that row is kept, or filed under "
+    "another user. Nothing was stored; save the value with memory.set, or move the row "
     "without a value."
+)
+# A kind row's value drawn from per-item reads (`refuse_drawn_from_items`), as the
+# decision and record ops refuse such text: its record is kept beside it in its namespace.
+KIND_FROM_ITEMS_TEXT: Final = (
+    "This value draws on restricted documents this writer read, each served through its "
+    "own access list, and a decision, requirement, hypothesis or experiment is served to "
+    "every reader of its namespace; nothing was stored. Save it with memory.set, which "
+    "serves it only to readers those documents admit, or move it from a run that read none "
+    "once this writer's reads of them have left labels_token_run_window_s."
 )
 # A kind row's value move whose label would store it in the derived shadow
 # (`not_carried`): its record is kept only beside a row of its namespace.
@@ -1766,7 +1776,7 @@ async def _carried_over(
     items = {*label.items, *revising.items}
     resolved = await _resolve(ctx, items, carried.person, requested, revising)
     settled = await _settled_label(ctx, label, resolved, counted=False)
-    if _kept_entries(settled) != _kept_entries(carried):
+    if _kept_entries(settled.entries) != _kept_entries(carried.entries):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
 
@@ -1776,25 +1786,23 @@ def refuse_renamed_readers(
 ) -> None:
     """Refuse memory.move's new text, stored with `label` under `user_id`, where it is not
     read as the row it renames, labelled `renamed` under `renamed_user`: stored under
-    another user (a person's entry files it under that person), or with other person or
-    kept entries (kept for its person or withheld for its writer). memory.set stores such
-    a row beside the version every other reader reads, never in place of it, while the
-    move retires the renamed row for it, so every other reader would lose the fact at
-    both keys. 422 (`RENAMED_READERS_TEXT`), as a move without a value is refused another
-    outcome than its row's (`_carried_over`); nothing is stored."""
+    another user (a person's entry files it under that person), or with other kept entries
+    (kept for its person or withheld for its writer, or shared where that row is kept).
+    memory.set stores a kept row beside the version every other reader reads, never in
+    place of it, and a row of another user is another identity's, while the move retires
+    the renamed row for it, so every other reader would lose the fact at both keys. A
+    person entry alone changes neither: a row under that person's user that gains one,
+    as a bot reading for them labels it, is stored in place of the row as memory.set over
+    its key stores it. 422 (`RENAMED_READERS_TEXT`), as a move without a value is refused
+    another outcome than its row's (`_carried_over`); nothing is stored."""
     entries = label.entries if label is not None else ()
-    if user_id != renamed_user or _person_entries(entries) != _person_entries(renamed[0]):
+    if user_id != renamed_user or _kept_entries(entries) != _kept_entries(renamed[0]):
         raise ValidationError(RENAMED_READERS_TEXT)
 
 
-def _person_entries(entries: Iterable[str]) -> frozenset[str]:
-    """The person entries of `entries`, kept ones among them."""
-    return frozenset(e for e in entries if is_person_entry(e))
-
-
-def _kept_entries(label: LabelSet) -> frozenset[str]:
-    """The kept entries of `label`: its person's or its writer identity's."""
-    return frozenset(e for e in label.entries if label_scope.is_kept_entry(e))
+def _kept_entries(entries: Iterable[str]) -> frozenset[str]:
+    """The kept entries of `entries`: a person's or a writer identity's."""
+    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
 
 
 def is_kept(label: LabelSet | None) -> bool:

@@ -27980,19 +27980,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as `memory.set` refuses that label (422 `label_too_wide`, `person_entry_user` or
       `per_item_label_over_limit`, 503 `derivation_pending` or `rollout_incomplete`), with
       nothing stored and the refusal counted in the write outcomes. A move whose row
-      would be kept for one person or filed under another user than the source's, which
-      the move retires, is refused 422 (`labels.refuse_renamed_readers`), and so is a
+      would hold other kept entries than the source's, which the move retires, or land
+      under another user, is refused 422 (`labels.refuse_renamed_readers`), and so is a
       kind row's value whose label would store it in the shadow (422
       `derived_from_mirror`, or `label_too_wide` with cause `record`). Its receipt names
       the mover's writer rule, kind and declaration, the outcome is counted in
-      `loom.write.derived_from_mirror`, and an implicit declaration in
-      `loom.write.label_declared_empty` under `memory.move`. N-1 stores no label of the
-      mover's reads: beside N, a move with a `value` that N-1 serves stores the mover's
-      text readable to every reader of the source's label, as before the upgrade. Either
-      build reads the rows the other stores as the labelled rows they are, so a rollback
-      needs no step and a row N stored keeps its label on N-1; no operator step is
-      needed. `tests/unit/test_labelled_row_rewrites.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      `loom.write.derived_from_mirror`, and the stored label's counters name
+      `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
+      bot's label that left out what only its token run read in
+      `loom.write.token_run_excluded`. A move without a `value` refused 503
+      `derivation_pending` for its row's items is counted in the write outcomes too. N-1
+      stores no label of the mover's reads: beside N, a move with a `value` that N-1
+      serves stores the mover's text readable to every reader of the source's label, as
+      before the upgrade. Either build reads the rows the other stores as the labelled
+      rows they are, so a rollback needs no step and a row N stored keeps its label on
+      N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
