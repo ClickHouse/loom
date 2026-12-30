@@ -349,6 +349,30 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     assert (narrowed.proposals, narrowed.visibility[WAITING]) == (False, "hidden")
 
 
+async def test_an_update_of_a_mirrored_source_narrowed_to_an_audience_marks_its_request(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update of a mirrored source of private channels marks its request where an
+    admin may read a listing, as a list marks its own: for the caller alone, who is
+    shown each channel by name, and on a request narrowed to an audience, which is
+    shown no channel and no follow name."""
+    world["plan"] = _Plan(lists=[])
+    marks: list[str] = []
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: not marks.append("marked"))
+
+    alone = await source_items_view.update_view(MEMBERS, CHANNELS)
+    assert marks == ["marked"]
+    assert alone.visibility == {SECRET: "name_only", QUIET: "name_only"}
+    assert alone.shows_follow_names is True
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    with reach.bound(audience):
+        narrowed = await source_items_view.update_view(MEMBERS, CHANNELS)
+    assert marks == ["marked", "marked"]
+    assert narrowed.visibility == {SECRET: "hidden", QUIET: "hidden"}
+    assert narrowed.shows_follow_names is False
+
+
 async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
     """Fails when the statements an answer runs after judging a member's access lists
     are tagged as the mirror check's rather than the answer's own op."""

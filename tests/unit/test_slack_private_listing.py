@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import authz, reach
+from server.core import request_work
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -408,6 +409,39 @@ def test_an_update_narrowed_to_an_audience_answers_the_channels_and_items_a_read
     out, listed = asyncio.run(narrowed(rated))
     assert out.items == listed.items == _answers()[0].items
     assert [i["type"] for i in out.items] == ["channel"]
+
+
+def test_a_confirmation_on_a_mirrored_source_narrowed_to_an_audience_marks_its_request(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A confirmation on a mirrored source of private channels marks its request when it
+    is narrowed to an audience, as one for the caller alone does: its audit row names the
+    source and no channel, and its answer shows no channel and no item."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, MEMBERS, items=[{"type": "channel", "id": SECRET}, follow])
+    for cid in (CONFIRMED, WAITING):
+        _waiting(world, _stored(world), cid)
+    body = _update(confirm_channels=[CONFIRMED], members_notified=True)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def narrowed() -> tuple[Any, bool, dict[str, Any]]:
+        """The answer, whether the request is marked, and the audit row's subject."""
+        with request_work.bind(request_work.RequestWork()), reach.bound(audience):
+            out = await app.handle_knowledge_source_update(body)
+            subject = app.source_update_audit_subject(body, out.model_dump())
+            return out, request_work.mirror_marked(), subject
+
+    out, marked, subject = asyncio.run(narrowed())
+    assert out.confirmed == [CONFIRMED] and marked is True
+    assert (out.channels, out.items) == ([], [])
+    assert subject == {"org": ORG, "namespace": NS, "name": "eng-slack"}
 
 
 def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(

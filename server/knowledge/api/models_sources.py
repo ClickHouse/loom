@@ -1141,10 +1141,10 @@ class KnowledgeSourceMissingScope(BaseModel):
 
 
 _CARD_WRITTEN = (
-    "The source's card as stored after the call, with this call's lint advice; null when "
-    "the call set no card field. A call that sets the card answers the items, `include`, "
-    "`config` and `recording_links` of a shared source, and leaves them empty for a "
-    "connected, crawl or worker source."
+    "The source's card as stored after the call, with this call's lint advice to a "
+    "namespace admin; null when the call set no card field. A call that sets the card "
+    "answers the items, `include`, `config` and `recording_links` of a shared source, and "
+    "leaves them empty for a connected, crawl or worker source."
 )
 _CARD_ADDED = (
     "The card the add stores, with this call's lint advice; a dry run answers the card it "
@@ -5138,8 +5138,8 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Of a mail source whose mail fields the call set: each mailbox with its "
-        "verdict; left out otherwise.",
+        description="Of a mail source whose mail fields the call set, to a namespace admin: "
+        "each mailbox with its verdict; left out otherwise.",
     )
     applied: list[Applied] = Field(
         default_factory=list,

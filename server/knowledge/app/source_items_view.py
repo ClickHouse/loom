@@ -208,15 +208,15 @@ async def update_view(
     shows its channels to that admin, sign-in off included, and a mirrored one where an
     admin may read a listing at all (`source_access.admin_reads_listing`), on a request
     that can be marked. An update narrowed to an audience is shown the channels as a
-    reader who is no admin is."""
+    reader who is no admin is; a mirrored source's still marks its request."""
     narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:
-        if narrowed:
-            return False
         if s.access == NAMESPACE_ACCESS:
-            return True
-        return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
+            return not narrowed
+        # Marked before the verdict, as a list marks its request (`sources._admin_reads`).
+        marked = source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
+        return marked and not narrowed
 
     async def admin_role(s: KnowledgeSource) -> bool:
         return not narrowed  # the update itself asked for the namespace's admin grant
