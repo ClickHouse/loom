@@ -307,7 +307,8 @@ def _location_request(question: str, observation: str) -> bool:
     # A bare name can specify a subtree. A number or noun phrase after
     # "just under" can instead describe a threshold.
     if re.search(
-        r"\b(?:only|just|solely|exclusively)\s+(?:under|within|inside|outside|from)\s+"
+        r"\b(?:only|just|solely|exclusively|strictly|entirely) "
+        r"(?:under|within|inside|outside|from|in|on|at|to|beneath|below) "
         r"""(?:['"‘“]|[^\W\d][\w.-]*$)""",
         question,
         re.I,
@@ -483,18 +484,17 @@ def _ask(part: str) -> bool:
 
 def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str] | None:
     """Split a report and two questions while preserving the subject of each action."""
+    if not 1 <= len(query) <= 256 or not query.isprintable():
+        return None
+    if not preview_only:
+        # Extra spaces cannot change which parts of a request restrict the search.
+        query = re.sub(" +", " ", query)
     # The source command joins two location questions before checking the catalog.
-    if (
-        len(query) <= 256
-        and query.count("?") == 1
-        and re.search(r"\. where .+ and where ", query, re.I)
-    ):
+    if query.count("?") == 1 and re.search(r"\. where .+ and where ", query, re.I):
         query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
     if (
         query.count("?") != 2
         or not query.endswith("?")
-        or not 1 <= len(query) <= 256
-        or not query.isprintable()
         or (not preview_only and any(c in query for c in ("/", "\\", "=", "\x60")))
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)

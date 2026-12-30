@@ -185,6 +185,13 @@ async def test_an_instruction_or_competing_operation_cannot_resolve_locally(quer
         "only   under  “billing”",
         "only inside 'billing rules'",
         "only within the 'billing' package",
+        'only  in "billing"',
+        "only  in billing",
+        'exclusively in "billing"',
+        "strictly within billing",
+        "only   from   billing",
+        "solely in the 'billing' directory",
+        "only  in  the  billing  directory",
     ],
 )
 async def test_an_action_cannot_set_a_location_for_a_new_candidate(scope: str) -> None:
@@ -296,6 +303,7 @@ async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> N
         " — keep ledger off the list",
         " [pass over ledger]",
         " and keep ledger off the list",
+        " and  keep ledger off  the  list",
         " and pass over ledger",
         " and steer clear of ledger",
         " with ledger omitted from this search",
