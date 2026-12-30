@@ -10,7 +10,9 @@ that the call names, else the row's own (`disclosure.own_target`), else the newe
 request's. A caller who reads the row through requests alone and names another target is
 answered as for a missing row, and the requests stay open. A kept row's disclosure, once
 recorded, closes its open requests to the target. A labelled row is
-rewritten in place without its items (`declassify.drop_items`); a kept row is copied into
+rewritten in place without its items (`declassify.drop_items`), once no pinned row of another
+identity holds its key against the readers that adds (`_refuse_beside_pin`, its preview
+too); a kept row is copied into
 the target as a write of its key over memory.set's path, which stores the copy's label
 without the items or the kept entry once it is settled over the version it revises, and
 retires no kept row, so the kept row stays as it was; a copy the target already states in
@@ -27,13 +29,14 @@ from typing import Any, Final
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
 from server.core import label_scope, naming, request_work
+from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.label_scope import ItemRef
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateByIdOutput
 from server.memory.api.models_labels import Disclosure
-from server.memory.app import declassify, disclosure, labels, publish_requests, share
+from server.memory.app import declassify, disclosure, labels, pin_guard, publish_requests, share
 from server.memory.app.get_output import set_input_from_row
 from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row, requested_only
 from server.memory.app.write import handle_memory_set, nested_value_refusal
@@ -110,6 +113,8 @@ async def handle_disclosure_by_id(
         # not carry cannot be: refused once the disclosure's own checks pass, at the
         # preview too, which no later preview changes.
         raise nested_value_refusal()
+    if not revised.kept:
+        await _refuse_beside_pin(row, target)
     if preview is not None:
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, disclosure_preview=preview)
     subject = await disclosure.with_item_set(subject)
@@ -128,6 +133,20 @@ async def handle_disclosure_by_id(
     if revised.kept:
         await publish_requests.close_on_disclosure(input.org, str(row.memory_id), target)
     return MemoryUpdateByIdOutput(updated=True)
+
+
+async def _refuse_beside_pin(row: MemoryRow, target: str) -> None:
+    """Refuse a labelled row's disclosure, its preview too, as `pin_guard.refuse_relabelled`
+    refuses the version it would store: the row without its items
+    (`declassify.disclosed_label`), in the target's shadow while that label names a
+    namespace, else in the target. Its text reaches readers the items left out, so a pinned
+    row of another identity among the rows that label is judged beside holds the key
+    against it, as against a new text (`pin_guard.reaches_past`). A kept row's copy goes
+    through memory.set, which judges it so."""
+    label = declassify.disclosed_label(row)
+    stored = naming.shadow_of(target) if label.entries else target
+    columns = {"namespace": stored, **labels.label_columns(label)}
+    await pin_guard.refuse_relabelled(row, columns, ch=get_client())
 
 
 @dataclass(frozen=True, slots=True)

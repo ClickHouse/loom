@@ -296,7 +296,7 @@ async def _guard_existing_row(
     own_pin = bool(getattr(existing, "pinned", False))
     # A restatement stored where its served version is not read tells those readers its text
     # anew, so the pinned rows beside it judge it as a new text.
-    said = restated and not pin_guard.reaches_past(existing, label)
+    said = restated and not pin_guard.reaches_past(existing, pin_guard.written_label(label))
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
     ):

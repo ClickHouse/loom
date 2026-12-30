@@ -803,28 +803,33 @@ shadow row. `memory.set`, a `memory.bulk_set` entry written alone, an update, a 
 `memory.bulk_set` stores no labelled row and reads the target's alone. The read keeps one
 pinned row of the key and scope for each name it reads, ranked, and the write is judged
 beside each, so a restatement of the target's pinned text does not let it stand beside
-another text pinned in its own set. Where rows of both names refuse it, the refusal names
-the first one the caller reads, and names none only when every refusing row is hidden from
-it. A write that says again the text its served version holds in that scope passes beside
-each, as beside the pin of a single name, where the label it stores holds that version's
-entries and items, so that every reader of the row it stores already reads that version.
-Where it drops one, as a labelled revision of the writer's kept version drops the kept
-entry and a disclosure drops the items, the text is new to those readers, and each pin
-judges it as a new text, an agent's restated pin too (`pin_guard.reaches_past`).
-`memory.set` reads the pinned rows beside the key's versions for its own label, and again
-once the label it stores adds the served version's, or keeps that label for a write that
-computed none. The read leaves none of those rows out: one the caller may not read refuses
-the write, its own text included, and its refusal names no id, since no write lands above
-that row. A pinned row of the write's own set that the caller's scope admits is named, as
-a target's pinned row the caller reads is; one its per-item mode leaves out
-(`include_per_item` false or `own`, or a client that sends none and reads its own rows of
-the documents it is served) refuses unnamed. Where the request's scope may leave out a set
-the caller reads, the guard judges that set itself (`conflict_candidates._reads_unseen`).
-A set of no items in a capped shadow, whose sets the loader did not load whole, is read
-when the caller holds every entry it names. A set that carries items is never read where
-the loader checked every item of it and refused it (`LabelScope.items_judged`, kept per
-set, so a bound or an unverified check of another set changes nothing). Where no check of
-the scope judged it (`include_per_item` false on `memory.set`, a `none` ceiling,
+another text pinned in its own set. Where rows of both names refuse it, the refusal, a 409
+or an agent's 423, names the first one the caller reads, and names none only when every
+refusing row is hidden from it. Within one name only the top-ranked row is read, so a
+newer row of that name the caller may not read stands in front of an older one it may. A
+write that says again the text its served version, or the row it revises, holds in that
+scope passes beside each, as beside the pin of a single name, where the label it stores
+holds that version's entries and items, so that every reader of the row it stores already
+reads that version. Where it drops one, the text is new to those readers, and each pin
+judges it as a new text, an agent's restated pin too (`pin_guard.reaches_past`, in
+`memory.set` and in `pin_guard.refuse_beside_pin`): a labelled revision or a share of the
+writer's kept version drops the kept entry, and a disclosure, through `memory.set` or of a
+labelled row by id, drops the items. A declassification (`governance.declassify`), an
+administrator's decision, is not judged beside pinned rows. `memory.set` reads the pinned
+rows beside the key's versions for its own label, and again once the label it stores adds
+the served version's, or keeps that label for a write that computed none. The read leaves
+none of those rows out: one the caller may not read refuses the write, its own text
+included, and its refusal names no id, since no write lands above that row. A pinned row
+of the write's own set that the caller's scope admits is named, as a target's pinned row
+the caller reads is; one its per-item mode leaves out (`include_per_item` false or `own`,
+or a client that sends none and reads its own rows of the documents it is served) refuses
+unnamed. Where the request's scope may leave out a set the caller reads, the guard judges
+that set itself (`conflict_candidates._reads_unseen`). A set of no items in a capped
+shadow, whose sets the loader did not load whole, is read when the caller holds every
+entry it names. A set that carries items is never read where the loader checked every item
+of it and refused it (`LabelScope.items_judged`, kept per set, so a bound or an unverified
+check of another set changes nothing). Where no check of the scope judged it
+(`include_per_item` false on `memory.set`, a `none` ceiling,
 `label_scope.per_item_ceiling`, or a check of item sets that stopped at a bound or could
 not be verified, `items_past_bound`, `items_unchecked`), a label the write computed is
 read when the request's own settlement of its items found every item's list admitting the
@@ -4030,6 +4035,11 @@ sends one. Its checks run in order, and each refusal names no item and stores no
    otherwise, since no share, disclosure or publication request removes such an entry.
 6. No version it replaces under the other name is one a person pinned or verified: 423
    `LOCKED`, as `memory.set` over such a version answers (`protection_gate.refuse_early`).
+7. No pinned row of another identity holds its key and scope with another text among the
+   rows its shared label is judged beside, the target's and its new set's: 409
+   `PINNED_CONFLICT`, or 423 for an agent's pinned row beside a person's, since its text
+   is new to the readers the share adds (`pin_guard.refuse_beside_pin`,
+   [reading labelled rows](#reading-labelled-rows)).
 
 The shared row is the kept row's next version, with the same items and namespace entries
 and without the kept entry: its label set is stored before it, and it is served to every
@@ -4398,7 +4408,12 @@ as the server's. A source's `disclosure` control, set by a namespace admin with
 `knowledge.source.update` on a mirrored source, the only kind whose items carry lists, is
 `declassify_role` (the default) or `off`, which no holder overrides. No refusal names an
 item. The preview runs the checks too, so it counts a target's readers only for a caller
-who could confirm.
+who could confirm. A labelled row's disclosure, its preview included, is then judged as
+the row it would store, without its items, beside the pinned rows of its key
+(`disclose_row._refuse_beside_pin`): another identity's pin of another text among the
+rows that label is judged beside refuses it 409 `PINNED_CONFLICT` before anything is
+written, as for any text new to the readers it reaches ([reading labelled
+rows](#reading-labelled-rows)). A kept row's copy meets that guard on `memory.set`'s path.
 
 The confirm then writes:
 

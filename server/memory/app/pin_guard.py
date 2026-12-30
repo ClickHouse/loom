@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from server.auth import namespace_labels
 from server.auth.context import current_auth
-from server.core import label_scope, naming
+from server.core import naming
 from server.core.error_summary import error_summary
 from server.core.hashing import served_row_value
 from server.core.logging_config import log_value
@@ -28,7 +28,13 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
 from server.memory.store import conflict_candidates, protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder, WrittenLabel
-from server.memory.store.rows import Identity, MemoryRow, row_field, served_now
+from server.memory.store.rows import (
+    Identity,
+    MemoryRow,
+    build_memory_version_row,
+    row_field,
+    served_now,
+)
 
 log = logging.getLogger(__name__)
 
@@ -136,8 +142,9 @@ def refuses(
     """Whether `holder` refuses an unpinned row of the text `sha` in its key and scope.
     One whose own `valid_to` has passed is refused over the holder itself alone, whose text
     it would replace: beside another identity's pin it says what held until then.
-    `head` is the live row the write replaces, None for one the writer may not read: a text
-    it serves in that scope already stays.
+    `head` is the live row the write replaces, None for one the writer may not read and for
+    a row stored for readers it does not reach (`reaches_past`): a text it serves in that
+    scope already stays.
     The holder's own text passes, except over the holder itself, which would lose its pin,
     and for a writer who may not read it, whom it would tell the text."""
     if not holder.own and past_end(None, valid_to):
@@ -157,14 +164,21 @@ def refusing(
     """The row a refusal of an unpinned row of the text `sha` names, of `holder` and the
     rows beside it under the write's other names (`PinnedHolder.each_name`, `refuses`):
     the first that refuses and that the writer may read, else the first hidden one, so
-    which row is named never tells whether a hidden pin outranks a readable one; None
-    where none refuses, or there is no holder. `head` is the writer's served version, None
-    where the stored row reaches a reader it does not (`reaches_past`): a text it serves in
-    that scope already stays beside each, as beside one (`refuses`)."""
+    which row is named never tells whether a hidden pin of one name outranks a readable
+    one of the other (`_named`); None where none refuses, or there is no holder. `head` is
+    the writer's served version, None where the stored row reaches a reader it does not
+    (`reaches_past`): a text it serves in that scope already stays beside each, as beside
+    one (`refuses`)."""
     if holder is None:
         return None
-    blocking = [h for h in holder.each_name if refuses(h, sha, head, valid_to=valid_to)]
-    return next((h for h in blocking if _readable(h)), blocking[0] if blocking else None)
+    return _named([h for h in holder.each_name if refuses(h, sha, head, valid_to=valid_to)])
+
+
+def _named(rows: Sequence[PinnedHolder]) -> PinnedHolder | None:
+    """Of the ranked `rows`, one of each name, the one an answer names: the first the writer
+    may read, else the first. Within one name only the top-ranked row is read, so a newer
+    row the writer may not read still stands in front of an older one it may."""
+    return next((h for h in rows if _readable(h)), rows[0] if rows else None)
 
 
 def outranked(holder: PinnedHolder) -> bool:
@@ -173,22 +187,20 @@ def outranked(holder: PinnedHolder) -> bool:
     return not holder.own and bool(holder.held_by)
 
 
-def reaches_past(served: Any, label: LabelSet | None) -> bool:
-    """Whether a row stored with `label` over `served`, the version its writer is served,
-    reaches a reader `served` does not: `label` lacks an entry of that version's label, as
-    a labelled revision of a kept version lacks its kept entry, or lacks the items it
-    carries, as a disclosure does. Its text is new to that reader, so saying it again
-    restates nothing beside a pinned row (`refusing`, `pin_stands`). A label set that
-    carries items has another id than that of its entries alone
-    (`label_scope.label_identity`)."""
+def reaches_past(served: Any, stored: WrittenLabel) -> bool:
+    """Whether a row stored with the label `stored` over `served`, the version it revises or
+    is served, reaches a reader `served` does not: `stored` lacks an entry of that version's
+    label, as a labelled revision or a share of a kept version lacks its kept entry, or
+    lacks the items it carries, as a disclosure does. Its text is new to that reader, so
+    saying it again restates nothing beside a pinned row (`refusing`, `pin_stands`,
+    `refuse_beside_pin`)."""
     if served is None:
         return False
     entries, _removed = row_label(served)
-    if not set(entries) <= set(label.entries if label is not None else ()):
-        return True
-    set_id = int(row_field(served, "label_set_id") or 0)
-    items = bool(set_id) and set_id != label_scope.label_identity(entries, 0)
-    return items and not (label is not None and (label.item_set_id or label.items))
+    held = WrittenLabel(int(row_field(served, "label_set_id") or 0), entries)
+    return not set(entries) <= set(stored.entries) or (
+        held.carries_items and not stored.carries_items
+    )
 
 
 def pin_stands(
@@ -207,24 +219,25 @@ async def pin_refusal(
     holder: PinnedHolder | None, written: Any, value: Any, *, apart: bool
 ) -> MemoryProtectedError | None:
     """The 423 of an agent's new pin or pinned text, the `value` of `written` stored labelled
-    or not (`apart`, `held_change`), beside `holder` (`outranked`), where only people change
-    protected memories; None where it may stand. A pinning write reads no row of its own
-    writer (`others`), and a row a person stands behind ranks first, so `holder` is the one
-    of any name that would be outranked."""
-    if holder is None or not outranked(holder):
-        return None
-    if not await protection_gate.of(
+    or not (`apart`, `held_change`), beside `holder` or a row beside it under the write's
+    other names that a person stands behind (`outranked`), where only people change
+    protected memories; None where it may stand. It names the first such row the writer
+    may read, else the first (`_named`), so which row it names never tells whether a hidden
+    one outranks a readable one of the other name."""
+    rows = [] if holder is None else [h for h in holder.each_name if outranked(h)]
+    over = _named(rows)
+    if over is None or not await protection_gate.of(
         str(row_field(written, "org")), str(row_field(written, "namespace"))
     ):
         return None
-    named = _readable(holder)
+    named = _readable(over)
     return MemoryProtectedError(
         str(row_field(written, "memory_key")),
-        holder.held_by,
+        over.held_by,
         "text",
-        memory_id=holder.memory_id if named else "",
-        version=holder.version if named else 0,
-        change=held_change(holder, written, value, apart=apart),
+        memory_id=over.memory_id if named else "",
+        version=over.version if named else 0,
+        change=held_change(over, written, value, apart=apart),
     )
 
 
@@ -234,16 +247,21 @@ async def refuse_beside_pin(
     """Refuse (409 PINNED_CONFLICT) the version row `row`, about to be written over `head`,
     where a pinned row holds its key and scope. One that pins, a proposal or a retired row
     passes, and so does one that keeps the text of `head`, unless it brings that text back
-    to reads: none of them asks, but for a new text under an agent's own pin, which may
-    stand beside no protected row (423, `pin_refusal`). `value`: the new text, where `row`
-    does not hold it yet. The holders are those memory.set reads for a row of its label
-    set, whichever name `row` is stored under (`conflict_candidates.pinned_key_holders`):
-    the target's, and for a labelled row the pinned rows of its own set in the shadow."""
+    to reads, or to readers `head` does not reach (`reaches_past`: a share of a kept row, a
+    labelled row's disclosure): none of them asks, but for a new text under an agent's own
+    pin, which may stand beside no protected row (423, `pin_refusal`). `value`: the new
+    text, where `row` does not hold it yet. The holders are those memory.set reads for a
+    row of its label set, whichever name `row` is stored under
+    (`conflict_candidates.pinned_key_holders`): the target's, and for a labelled row the
+    pinned rows of its own set in the shadow."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
     pins = bool(row["pinned"])
     if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
         return
-    if row["status"] not in LIVE_STATUSES or _keeps_text(head, sha, scope_id, row):
+    written = _written(int(row.get("label_set_id") or 0), row.get("input_namespaces") or ())
+    if row["status"] not in LIVE_STATUSES or (
+        _keeps_text(head, sha, scope_id, row) and not reaches_past(head, written)
+    ):
         return
     key = str(row["memory_key"])
     target = naming.target_of(str(row["namespace"]))
@@ -256,7 +274,7 @@ async def refuse_beside_pin(
         [key],
         [scope_id],
         others=pins,
-        written=_written(int(row.get("label_set_id") or 0), row.get("input_namespaces") or ()),
+        written=written,
         held_now=entries_held,
     )
     holder = holders.get((key, scope_id))
@@ -270,6 +288,15 @@ async def refuse_beside_pin(
     elif (blocking := refusing(holder, sha, valid_to=row["valid_to"])) is not None:
         change = held_change(blocking, row, text, apart=apart)
         raise await offered_refusal(key, blocker_id(blocking), change)
+
+
+async def refuse_relabelled(head: MemoryRow, columns: Mapping[str, Any], *, ch: Any) -> None:
+    """Refuse, as `refuse_beside_pin` does, the next version of `head` stored with `columns`
+    in place of its own name and label columns, its text and the rest as they are: a
+    share's of a kept row, at its dry run too, and a labelled row's disclosure by id, its
+    preview too. Where that label reaches readers `head` does not (`reaches_past`), its
+    text is new to them, and a pinned row of another text holds the key against it."""
+    await refuse_beside_pin(build_memory_version_row(head, **columns), ch=ch, head=head)
 
 
 async def refuse_new_text(

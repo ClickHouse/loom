@@ -311,8 +311,10 @@ async def handle_memory_update_by_id(
         return _no_live_row()
     if shared is not None and input.dry_run:
         # The share's answer as it would be stored, after the checks its write runs first,
-        # and nothing stored.
+        # the pinned rows its new readers read among them, and nothing stored.
         _refuse_unrevisable(input, existing, op="memory.update_by_id")
+        if shared.columns is not None:
+            await pin_guard.refuse_relabelled(existing, shared.columns, ch=ch)
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, **share.answer(shared))
     if shared is not None:
         input.char_limit = shared.char_limit

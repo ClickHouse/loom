@@ -463,14 +463,16 @@ A pin is a write-time rule, not a ranking hint:
   own agent, user and session, which would replace its text, is still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
   pin, and of the pinned text by another writer, whose row stands beside it. A restatement
-  stored for readers its served version did not reach, as a labelled revision of the
-  writer's kept row and a disclosure are, is new to them and is judged as a new text. An
-  update that changes only tags or other fields of a row beside the pin passes as well,
-  unless it moves the row into the pinned row's scope, as new scope tags or
-  `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
-  does for an expired row. A head the caller's label scope leaves out, which a read
-  answers as missing, restates nothing, so its own value is refused as a changed one is,
-  in `memory.set` and in `memory.bulk_set` alike
+  stored for readers its served version did not reach is new to them and is judged as a
+  new text: a labelled revision or a share of the writer's kept row (`memory.update_by_id`
+  with `per_item_outcome` set to `labelled`), and a disclosure, through `memory.set` or of
+  a labelled row by id. An administrator's declassification (`governance.declassify`) is
+  not judged beside pinned rows. An update that changes only tags or other fields of a row
+  beside the pin passes as well, unless it moves the row into the pinned row's scope, as
+  new scope tags or `memory.apply_everywhere` do, or brings the row's text back to reads,
+  as `revive=true` does for an expired row. A head the caller's label scope leaves out,
+  which a read answers as missing, restates nothing, so its own value is refused as a
+  changed one is, in `memory.set` and in `memory.bulk_set` alike
   ([labels](../../architecture/labels.md#reading-labelled-rows)).
 - In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`, and its
   result names the row in `pinned_blocker_id`); one

@@ -153,7 +153,8 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
 
 
 # Fails when a share's dry run stores the label set, replaces the shared version or writes
-# the row's next version, or answers other parts than the share it previews.
+# the row's next version, answers other parts than the share it previews, or leaves out the
+# pinned rows its share's next version is judged beside.
 @pytest.mark.parametrize("outside", [2, None], ids=["counted", "uncounted"])
 async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
     world: World,
@@ -161,13 +162,19 @@ async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
     monkeypatch: pytest.MonkeyPatch,
     outside: int | None,
 ) -> None:
-    from server.memory.app import disclose_row, update
+    from server.memory.app import disclose_row, pin_guard, update
 
     async def revise(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a share's dry run stored a revision")
 
+    guarded: list[tuple[str, Any]] = []
+
+    async def relabelled(head: Any, columns: Any, *, ch: Any) -> None:
+        guarded.append((head.memory_id, dict(columns)))
+
     monkeypatch.setattr(update, "get_client", lambda: None)
     monkeypatch.setattr(update, "_update_live_row", revise)
+    monkeypatch.setattr(pin_guard, "refuse_relabelled", relabelled)
     world.outside = outside
     body = MemoryUpdateByIdInput(
         org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=True
@@ -181,6 +188,10 @@ async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
         assert out.withheld.kept_in is None
     assert world.judged == [((world.shared_head,), "text")]
     assert world.recorded == [] and world.superseded == []
+    # The next version it would store, without the kept entry, meets the pin guard.
+    assert [(memory_id, cols["input_namespaces"]) for memory_id, cols in guarded] == [
+        ("m-kept", ["r1#0"])
+    ]
 
 
 async def test_a_shares_dry_run_is_refused_as_the_share_is(
