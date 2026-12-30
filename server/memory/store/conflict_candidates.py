@@ -13,6 +13,7 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, naming, per_item_scope, pg
 from server.core.ch import query_step_tag, sequential_reads
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, Rows
@@ -339,9 +340,11 @@ async def pinned_key_holders(
     reads that set (`_reads_own_set`), so no row of another set, nor one a publication
     request lets in, holds the key against it. Each is read whatever the caller's label
     scope admits of it: a row that scope leaves out holds the key too, marked `hidden`, so
-    a write the request's mode or unread label state keeps from its own set's rows is
-    refused beside one rather than let stand beside it, and no refusal names it. A write
-    with no caller hides no row."""
+    a write the request's per-item mode or a capped shadow keeps from its own set's rows
+    is refused beside one rather than let stand beside it, and no refusal names it. A
+    write with no caller hides no row. A labelled write whose request's label sets could
+    not be read raises `BackendUnavailableError`, 503 `label_state_unavailable`, before
+    any row is read."""
     if not keys:
         return {}
     target = naming.target_of(writer.namespace)
@@ -382,32 +385,56 @@ async def pinned_key_holders(
     }
 
 
+# A labelled write's refusal where the request's label sets could not be read
+# (`LabelScope.shadows_unread`): whether it reads its own set is unknown, so it is refused
+# whatever pinned rows that set holds.
+OWN_SET_UNREAD_TEXT: Final = (
+    "The label sets of this write's namespace could not be read, so the pinned memories "
+    "its label set holds were not checked; nothing was written. Retry."
+)
+
+
 def _reads_own_set(label: LabelScope, shadow: str, written: WrittenLabel) -> bool:
     """Whether the pin guard of a write of `written` reads the rows of its own label set in
     `shadow`, its target's, under the request's scope `label`: always for a write with no
     caller; where the request reads the set, under any per-item mode, on any writer's
     rows or its own alone (`beside_write`, `own_only`); and, failing closed, where the
-    request may read it unseen: label state left unread (`shadows_unread`), a capped
-    shadow whose sets no statement can judge (Postgres, no `admit`), a capped one that
-    admits a set of no items whose every entry the request holds, and a set that carries
-    items, whose entries the request holds, under a mode that checks no item to serve its
-    rows (`_items_unchecked`): its items were checked when the write's label was built. A
-    set the request does not read is never read, so a label it declares tells it nothing
-    of another's pins."""
+    request holds every entry of the set (`_holds`) but its scope may leave the set out:
+    a set of no items in a capped shadow, whose sets the loader did not load whole, and a
+    set that carries items under a mode that checks no item to serve its rows
+    (`_items_unchecked`), its items checked when the write's label was built. A set that
+    names a namespace the request does not hold is never read, so a namespace a write's
+    label declares tells the caller nothing of another identity's pins. Where the
+    request's label sets could not be read (`shadows_unread`), neither whether it reads
+    the set nor what it holds is known: the write is refused, 503
+    `label_state_unavailable`, before any row is read."""
     label_set_id = written.label_set_id
     if not label_set_id:
         return False
     if written.unattended or label_scope.beside_write(label, label_set_id).shadows:
         return True
-    if label_set_id in label.own_only.get(shadow, ()) or label.shadows_unread:
+    if label_set_id in label.own_only.get(shadow, ()):
         return True
-    if label.admit is None:
-        return shadow in label.capped or (written.carries_items and _items_unchecked())
-    if not label_scope.set_admitted(written.entries, label.admit):
+    if label.shadows_unread:
+        raise BackendUnavailableError(
+            OWN_SET_UNREAD_TEXT, retry_after_s=5, reason="label_state_unavailable"
+        )
+    if not _holds(label, written.entries):
         return False
     if written.carries_items:
         return _items_unchecked()
     return shadow in label.capped
+
+
+def _holds(label: LabelScope, entries: Sequence[str]) -> bool:
+    """Whether the request holds every entry of `entries` as its scope `label` can tell:
+    by what it holds (`admit`), as a statement judges a capped shadow's sets; under
+    Postgres, whose scope keeps no `admit`, each namespace entry by the entries its
+    loader admitted (`allowed`), and a person entry, which nothing there judges, as held,
+    so a set naming one refuses unnamed rather than lets a write stand beside its pin."""
+    if label.admit is not None:
+        return label_scope.set_admitted(entries, label.admit)
+    return all(label_scope.is_person_entry(e) or e in label.allowed for e in entries)
 
 
 def _items_unchecked() -> bool:

@@ -194,11 +194,6 @@ def _writer(input: MemorySetInput) -> Identity:
     return identity_of(input)
 
 
-def _set_id(label: LabelSet | None) -> int:
-    """The label set a row of `label` is stored with, 0 for an unlabelled one."""
-    return label.label_set_id if label is not None else 0
-
-
 async def _key_holder(
     input: MemorySetInput,
     tags: list[str],
@@ -215,9 +210,13 @@ async def _key_holder(
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
     pins = input.pinned or own_pin
     guarded = [key] if not pins or protection_gate.judges() else []
-    written = pin_guard.written_label(_set_id(label), label.entries if label is not None else ())
     holders = await conflict_candidates.pinned_key_holders(
-        ch, _writer(input), guarded, [scope_id], others=pins, written=written
+        ch,
+        _writer(input),
+        guarded,
+        [scope_id],
+        others=pins,
+        written=pin_guard.written_label(label),
     )
     return holders.get((key, scope_id))
 
@@ -712,7 +711,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     labels.refuse_over_other_side(pair, head, stored)
     if head is not None and is_sweep_tombstone(head):
         blacklist_guard.read_again()
-    if _set_id(stored) != _set_id(input._label):
+    if label_rules.set_id_of(stored) != label_rules.set_id_of(input._label):
         holder = await _key_holder(input, input.tags, ch, label=stored)
     return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
 

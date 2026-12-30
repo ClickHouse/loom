@@ -1011,6 +1011,12 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
     )
 
 
+def set_id_of(label: LabelSet | None) -> int:
+    """The label set a row of `label` is stored with (`LabelSet.label_set_id`), 0 for an
+    unlabelled row."""
+    return label.label_set_id if label is not None else 0
+
+
 def refuse_labelled_copy(row: object, op: str, *, into: str | None) -> None:
     """Refuse `op`'s copy of `row` into `into` when the copy would be served wider than
     `row` is, or carry a removal out of its namespace (`label_scope.copy_widens`): the

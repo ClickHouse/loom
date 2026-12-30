@@ -18,6 +18,7 @@ from server.memory.app import change_requests
 from server.memory.app.set_commit import _peer_in_read_scope
 from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.protection import AGENT, MemoryProtectedError, RefusedChange
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
@@ -54,10 +55,16 @@ async def offered_refusal(
     return pinned_refusal(memory_key, blocker_id, advice=advice, fields=fields)
 
 
-def written_label(label_set_id: int, entries: Iterable[str]) -> WrittenLabel:
-    """The label a row of the set `label_set_id` naming `entries` is stored with, as its pin
-    guard judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write
-    with no caller."""
+def written_label(label: LabelSet | None) -> WrittenLabel:
+    """`label` (None: unlabelled), the label a call's row is stored with, as its pin guard
+    judges it (`_written`)."""
+    return _written(0, ()) if label is None else _written(label.label_set_id, label.entries)
+
+
+def _written(label_set_id: int, entries: Iterable[str]) -> WrittenLabel:
+    """The label set `label_set_id` naming `entries` as the pin guard of a row stored with
+    it judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write with
+    no caller."""
     return WrittenLabel(label_set_id, tuple(entries), unattended=current_auth() is None)
 
 
@@ -173,18 +180,18 @@ async def refuse_beside_pin(
     writer = Identity(
         **{field: row[field] for field in Identity.model_fields} | {"namespace": target}
     )
-    entries = tuple(row.get("input_namespaces") or ())
     holders = await conflict_candidates.pinned_key_holders(
         ch,
         writer,
         [key],
         [scope_id],
         others=pins,
-        written=written_label(int(row.get("label_set_id") or 0), entries),
+        written=_written(int(row.get("label_set_id") or 0), row.get("input_namespaces") or ()),
     )
     holder = holders.get((key, scope_id))
     text = served_row_value(row) if value is None else value
-    apart = bool(entries)
+    # Stored in the shadow: a label of items alone names no namespace.
+    apart = naming.is_shadow(str(row["namespace"]))
     if pins:
         if over := await pin_refusal(holder, row, text, apart=apart):
             await change_requests.explain(over)

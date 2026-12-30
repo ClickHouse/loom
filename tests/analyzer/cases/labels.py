@@ -395,8 +395,9 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The pinned rows that hold a write's key, under a scope that reads one set of the
     target's shadow: an unlabelled write's in the target alone, a labelled one's beside
-    them the rows of its own set (`label_scope.beside_write`), and the same where the
-    shadow's sets could not be read (`shadows_unread`)."""
+    them the rows of its own set (`label_scope.beside_write`). Where the shadow's sets
+    could not be read, a labelled write reads no row and is refused, 503
+    `label_state_unavailable`."""
     from server.memory.store import conflict_candidates
     from server.memory.store.rows import Identity
 
@@ -405,8 +406,6 @@ async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         key = None if targets is None else tuple(sorted(set(targets)))
-        if c["set"] == "unread":
-            return LabelScope(targets=key, shadows_unread=True)
         read = (written.label_set_id,)
         return LabelScope(targets=key, shadows={naming.shadow_of(t): read for t in key or (NS,)})
 
@@ -475,7 +474,7 @@ def cases() -> list[Case]:
             "label.pinned_key_holders",
             "server.memory.store.conflict_candidates",
             _pinned_key_holders,
-            {"set": ("none", "own", "unread")},
+            {"set": ("none", "own")},
         )
     )
     for name in _OWN_BASES:

@@ -71,7 +71,7 @@ from server.memory.domain.conflicts import (
     pinned_peer_text,
 )
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import LabelSet, Pair, set_id_of
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
@@ -1302,7 +1302,7 @@ def _label_set_id(w: _SetWrite) -> int:
     """The label set the write's row is stored with (`_SetWrite.label`, the computed label
     with the served version's added), 0 for an unlabelled one: its peers are the rows of
     the same readers (`conflicts.check_on_commit`)."""
-    return w.label.label_set_id if w.label is not None else 0
+    return set_id_of(w.label)
 
 
 def _dry_run_per_item(input: MemorySetInput) -> Rows | None:
