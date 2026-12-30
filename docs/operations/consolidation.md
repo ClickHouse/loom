@@ -176,9 +176,24 @@ on the source and keep the source or a restorable backup for excluded data.
   The source lease stays on the source. Before using `task.accept`, check
   that the original worker stopped and that the work still needs doing.
 
+Use `--with-mirrored-turns` to include turns that depend on a mirrored
+document's reader list. This includes `--with-activity`. Before exporting,
+select the conversation namespace and each namespace that owns a cited
+mirror. On the destination, enable authentication and mirrored sources,
+register and sync each source under the same name and reader policy, and
+map its namespace with `merge`. The registration ids can differ. Keep the
+source registrations and permissions stable until the import finishes.
+
+The plan checks the upstream address, document text, host id and reader
+list on both copies. A missing or different destination copy stops the
+import. Map each private turn's user to the exact destination login handle.
+Future reads follow the destination mirror. Turns with missing source
+copies, unselected dependencies or private labels tied to a session or bot
+stay behind. Check `conversations_with_items` in the export report.
+
 Check `turns_imported`, `tasks_created` and `tasks_for_review` in the apply
 receipt. A retry uses the same message and task keys. Use a whole-org
-absorb for turns attached to runs, per-item restrictions, thread metadata,
+absorb for turns attached to runs, other restricted turns, thread metadata,
 child tasks, completed tasks, original task ids and task events. A selective
 import leaves out reasoning, message metadata, webhooks and posting grants.
 
@@ -209,8 +224,19 @@ org, as do document removals. Loom rewrites the org in pending expiry and
 sensitivity retries. Pending owner claims expire during a rename. Use
 `org.update` with `reissue_owner_claim` on the destination to issue a fresh claim.
 
-The plan refuses a rename for speaker erasures, unfinished erasures, opt-outs,
-personal namespaces, person-scoped memories, directory identity hashes, memory
+Loom can move address history, directory identities, participant keys and
+completed email-only speaker erasures when it can verify every identifier
+against a linked sign-in address or a verified discussion participant.
+For person keys, pass `--source-secret-file` on both runs. Both deployments
+must already hold readable entity keys. The destination uses its own key
+and the destination org name for future matches.
+
+Loom checks the preview markers and person records of a completed
+email-only erasure against the receipt. Keep the original name for
+unconfirmed previews, detailed document or run lists, unresolved identities,
+unsettled outside rows and rules that also name a speaker or upstream id.
+The plan also refuses a rename for unfinished erasures, opt-outs,
+personal namespaces, person-scoped memories, decision person references, memory
 suggestions and their rejections, private drafts, assistant rule candidates
 and corrections. Keep the original name to move those records intact.
 Loom recomputes category ids and their links, upload mining ids and
@@ -432,7 +458,12 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   hashed under the source's own entity hash key. A record comes back when its catalogue or
   identity stream next writes its key here.
 - **The audit trail.** Each copied audit row keeps its time and hash; this deployment's
-  audit verifier reports the windows they land in as late inserts, not as tampering.
+  audit verifier reports the windows they land in as late inserts, not as tampering. A
+  row that names a document by a keyed hash of its address (`address_hmac`, [audit rows
+  and pass ids](../architecture/source-governance.md#audit-rows-and-pass-ids)) keeps the
+  value the team's root secret made, so no document check here (`audit.list` with
+  `document`, the Audit log's **Check a document**, `loom audit document`) matches it.
+  Run the document checks the team needs on its own deployment before the absorb.
 
 A team on Loom Lite moves its directory onto a ClickHouse first with
 `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), into an empty
