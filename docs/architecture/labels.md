@@ -2728,7 +2728,7 @@ serve (`memories_used` for `used_versions`, every list when it names no field), 
 a page, made whenever the fields serve one, so neither its statements nor its answer while
 ClickHouse lags tells a page of hidden keys from one of none. A projection without them
 reads nothing. For a scope that may hide a row the read is handed no key, judges none and
-serves none; only its wait for Postgres runs. For any other it judges the page's distinct
+serves none; only the request's wait for Postgres runs. For any other it judges the page's distinct
 keys in one statement, sent in a table of the request's body (`reads.hidden_keys`, as every
 caller of it sends them), then reads the shadow's live label sets and its rows of other
 sets, as for any hit judged by its name. Since a `memory_key IN` list narrows
@@ -2736,29 +2736,33 @@ sets, as for any hit judged by its name. Since a `memory_key IN` list narrows
 repeat across granules, the first takes up to every row the namespace and its shadow hold,
 as private work. The work on the event loop between its awaits grows with the keys (their
 encoding, the rows they answer, each row's label test), and no deadline cuts it, so a page
-of more than 10,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none: when the part of
-the rule that holds for every key alike serves the caller none (`key_holders.names_served`,
-below) its lists answer empty, as its fold reads them, and otherwise every list the fields
-serve answers empty and `degraded` names `stored_keys_unread`. The read, with its wait for
-Postgres, runs within what is left of `run.list`'s judged latency budget when it starts
-(`budgets.judged_budget_ms`, the budget with the gates' waits it does not price added back),
-at least 100 ms. Past that, or when the wait fails, every list the fields serve answers
-empty and `degraded` names `stored_keys_unread`: no key is served unjudged, and the page
-still answers. Whether a page's lists answer unread follows the count of keys its rows store
-and the namespace's rows, never which of them are hidden; for a caller served stored keys,
-its relied-on order already reads that count. Its memory-activity fold (`memory_activity`),
-its `total` and its relied-on orders read the lists in the statement that pages the runs.
-Before it, the part of the rule that holds for every key of the namespace alike is taken
-(`key_holders.names_served`): the scope hides no row of the namespace and its shadow, reads
-each of the shadow's live label sets, read again past its cached copy, and the shadow holds
-no `loom.memory` row of a set no longer stored. The two reads run as private work, only for
-a request whose filter or order reads the lists and a scope that hides no row, once
-ClickHouse holds every revision committed in the namespace and its shadow under the Postgres
-authority. Where a check fails, or that wait does, they read every run's lists as empty, as
-its rows answer them, so none of them follows the keys hidden from the caller; otherwise
+of more than 10,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads nothing
+to: every list the fields serve answers empty and `degraded` names `stored_keys_unread`. A
+request whose filter, order or fields read the lists waits for Postgres once, as private
+work, within what is left of `run.list`'s judged latency budget (`budgets.judged_budget_ms`,
+the budget with the gates' waits it does not price added back), at least 100 ms; its fold's
+check and its page's judgment both read after that one wait, and the judgment runs within
+what is left of the budget once the page is read, at least 100 ms too. When the wait fails
+or runs past its time, the judgment runs past its own, or the key read answers more rows
+than its keys' ceiling, every list the fields serve answers empty and `degraded` names
+`stored_keys_unread`: no key is served unjudged, and the page still answers. A failure of
+any other read fails the op, a Postgres pool's or connection's failure of the live-set read
+included. Whether a page's lists answer unread follows the wait, the count of keys its rows
+store, the rows stored at them and the namespace's rows, never which of them are hidden; for
+a caller served stored keys, its relied-on order already reads that count. Its
+memory-activity fold (`memory_activity`), its `total` and its relied-on orders read the
+lists in the statement that pages the runs. Before it, the part of the rule that holds for
+every key of the namespace alike is taken (`key_holders.names_served`): the scope hides no
+row of the namespace and its shadow, reads each of the shadow's live label sets, read again
+past its cached copy, and the shadow holds no `loom.memory` row of a set no longer stored.
+The two reads run as private work, after the request's wait, only for a request whose filter
+or order reads the lists and a scope that hides no row. Where a check fails, or the wait
+does, they read every run's lists as empty, as its rows answer them, so none of them follows
+the keys hidden from the caller; a failed wait is noted as `stored_keys_unread`. Otherwise
 they read the lists as stored. Whether the reads run follows the request and the scope; what
-they answer is the same for every run of the namespace, reads no stored key, and the lists
-the page serves already show it. For a caller served stored keys, the fold, `total` and the
+they answer is the same for every run of the namespace and reads no stored key. The fold,
+not the lists, shows that answer: a page whose stored keys are all hidden answers its lists
+empty while the check passes too. For a caller served stored keys, the fold, `total` and the
 relied-on orders still count two kinds of key the lists leave out: a key whose rows are no
 longer stored, and a per-item decision's key whose live row a narrowing moved out of the
 namespace into the mirror, which the lists leave out by `live_only`.

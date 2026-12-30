@@ -22,6 +22,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
@@ -31,7 +32,13 @@ from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.core import audit_label, label_scope, org_registry, request_work, turn_labels
-from server.core.ch import get_client, sequential_reads, statement_timeout, stops_when_cut
+from server.core.ch import (
+    get_client,
+    op_named,
+    sequential_reads,
+    statement_timeout,
+    stops_when_cut,
+)
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.diagnostics import private_work
@@ -60,7 +67,7 @@ from server.memory.domain import labels
 from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
-from server.memory.domain.search_types import TraceHit
+from server.memory.domain.search_types import KeyRowsPastCeiling, TraceHit
 from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -529,55 +536,91 @@ def _served_lists(shown: AbstractSet[str] | None) -> tuple[str, ...]:
     return tuple(name for name in _STORED_LISTS if name in asked)
 
 
-async def _page_served(input: RunListInput, keys: Collection[str]) -> set[str]:
-    """Of `keys`, the distinct keys a page of run.list's rows store in the lists its fields
-    serve, those the caller is served (`_served_recalled`), judged within what is left of
-    the op's judged latency budget (`budgets.judged_budget_ms`, which adds back the gates'
-    waits the budget does not price), at least `_STORED_KEYS_MIN_S`.
+def _folds_lists(input: RunListInput) -> bool:
+    """Whether run.list `input`'s filter or order reads a run's stored key lists in the
+    statement that pages the runs: its memory-activity fold or a relied-on order."""
+    return input.memory_activity != "" or input.order_by in runs_store.UNSERVED_ORDERS
 
-    A caller whose labels may hide a row is served none, and the judgment, handed no key,
-    reads none: whatever the page stores, only its wait for Postgres runs. For any other
-    caller, past `STORED_KEYS_JUDGED_MAX` keys none is judged: a caller served no stored
-    key by the rule for every key of the namespace alike (`key_holders.names_served`)
-    answers its lists empty, as its fold reads them, any other unread. Past the deadline,
-    or when the wait for Postgres fails, it serves none and `degraded` names
-    `stored_keys_unread`: a key is never served unjudged, and the page still answers. The
-    label scope is taken first, on the request and outside the bound, so the bound cuts
-    only the waits and the reads, which run for every page whose fields serve a list."""
+
+def _judged_left() -> float:
+    """Seconds left of run.list's judged latency budget (`budgets.judged_budget_ms`, which
+    adds back the gates' waits the budget does not price), at least `_STORED_KEYS_MIN_S`."""
+    budget = judged_budget_ms("run.list", OP_BUDGETS_P99_MS["run.list"]) / 1000
+    return max(_STORED_KEYS_MIN_S, budget - request_work.age_s())
+
+
+async def _stored_keys_published(
+    input: RunListInput, published: AsyncExitStack
+) -> BaseException | None:
+    """The one wait for Postgres of a run.list request that reads a run's stored key lists,
+    in its fold, its order or its fields: under the Postgres authority, until ClickHouse
+    holds every revision committed in the namespace and its shadow (`published_reads`,
+    entered on `published`, which the request holds until its lists are judged, so neither
+    the fold's check nor the page's judgment waits again, and the reads after it run
+    sequentially where the wait says so). It runs as private work, within what is left of
+    the op's judged budget (`_judged_left`), for every such request, whatever the caller's
+    labels or the page's keys. When it fails or runs past that, `degraded` names
+    `stored_keys_unread`, and the failure is returned: the fold then reads every run's
+    lists as empty and the page serves none of them. None once the wait passed."""
+    every = [input.namespace, shadow_of(input.namespace)]
+    try:
+        with private_work(logs_after=True), op_named():
+            async with asyncio.timeout(_judged_left()):
+                await published.enter_async_context(pg_validation.published_reads(input.org, every))
+    except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
+        degradations.partial("run.list", "stored_keys_unread", e)
+        return e
+    return None
+
+
+async def _page_served(
+    input: RunListInput, keys: Collection[str], behind: BaseException | None
+) -> set[str]:
+    """Of `keys`, the distinct keys a page of run.list's rows store in the lists its fields
+    serve, those the caller is served (`_served_recalled`), judged after the request's
+    wait for Postgres (`_stored_keys_published`) within what is left of the op's judged
+    budget (`_judged_left`).
+
+    It serves none, and `degraded` names `stored_keys_unread`, when that wait failed
+    (`behind`, noted there), for a page of more than `STORED_KEYS_JUDGED_MAX` keys, which
+    is not judged, when the judgment runs past the deadline, and when its key read answers
+    more rows than its keys' ceiling (`reads.KeyRowsPastCeiling`): a key is never served
+    unjudged, and the page still answers. A failure of any read fails the op. A caller
+    whose labels may hide a row is served none, and the judgment, handed no key, reads
+    none, so neither the bound nor the ceiling applies to it. The label scope is taken
+    first, on the request and outside the deadline."""
     label = await label_scope.scope(input.org, [input.namespace])
     if not label.hides_none_of(input.namespace):
         keys = ()
-    budget = judged_budget_ms("run.list", OP_BUDGETS_P99_MS["run.list"]) / 1000
-    left = max(_STORED_KEYS_MIN_S, budget - request_work.age_s())
+    if behind is not None:
+        return set()
+    if len(keys) > STORED_KEYS_JUDGED_MAX:
+        degradations.partial("run.list", "stored_keys_unread", "past the page's bound of keys")
+        return set()
+    left = _judged_left()
     try:
         async with asyncio.timeout(left):
             with statement_timeout(left), stops_when_cut():
-                if len(keys) <= STORED_KEYS_JUDGED_MAX:
-                    return await _served_recalled(input.org, input.namespace, keys)
-                # The wait comes first, so ClickHouse's lag answers unread here too.
-                every = [input.namespace, shadow_of(input.namespace)]
-                with private_work(logs_after=True):
-                    async with pg_validation.published_reads(input.org, every):
-                        any_served = await key_holders.names_served(input.org, input.namespace)
-    except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
+                return await _served_recalled(input.org, input.namespace, keys)
+    except (TimeoutError, KeyRowsPastCeiling) as e:
         degradations.partial("run.list", "stored_keys_unread", e)
         return set()
-    if any_served:
-        degradations.partial("run.list", "stored_keys_unread", "past the page's bound of keys")
-    return set()
 
 
-async def _stored_keys_unserved(input: RunListInput) -> bool:
+async def _stored_keys_unserved(input: RunListInput, behind: BaseException | None) -> bool:
     """Whether the caller of run.list `input` is served no key a run's row stores, by the
     part of `_served_recalled`'s rule that holds for every key of the namespace alike
     (`key_holders.names_served`): its labels may hide a row of the namespace, a live label
     set of the shadow is one they do not read, or the shadow holds a memory row of a set
     no longer stored. The answer follows the scope, the shadow's live sets and whether
-    such a row exists, never a stored key nor which rows are stored at one, and the lists a
-    page serves show it anyway. It is taken only for a request whose filter or order reads
-    the lists."""
-    if input.memory_activity == "" and input.order_by not in runs_store.UNSERVED_ORDERS:
+    such a row exists, never a stored key nor which rows are stored at one. While the
+    request's wait for Postgres failed (`behind`, noted in `degraded` as
+    `stored_keys_unread`), it is served none. A failure of a read fails the op. It is
+    taken only for a request whose filter or order reads the lists (`_folds_lists`)."""
+    if not _folds_lists(input):
         return False
+    if behind is not None:
+        return True
     return not await key_holders.names_served(input.org, input.namespace)
 
 
@@ -2782,76 +2825,87 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     A row's `memories_used`, `used_versions`, `misled`, `likely_used` and `memories_written`
     hold only the keys whose every stored row you read, and none while your labels may hide
     a row of the namespace. They are judged in one read for the page within the op's
-    latency budget; past it, or while ClickHouse lags behind Postgres, they answer empty and
-    `degraded` names `stored_keys_unread`, never unjudged. A page storing more than
-    `STORED_KEYS_JUDGED_MAX` distinct keys judges none, and names it too unless no stored
-    key would be served."""
-    # A caller served no key a run's row stores folds, orders and counts every run as one
-    # whose lists are empty, as its rows answer them, so neither the page, its order nor
-    # `total` follows the keys hidden from it. Any other caller's labels hide no row of
-    # the namespace and its shadow, so the stored lists serve as they are.
-    unserved = await _stored_keys_unserved(input)
-    where, params = _run_list_filters(input, unserved=unserved)
-    order_by: str = input.order_by
-    if unserved:
-        order_by = runs_store.UNSERVED_ORDERS.get(order_by, order_by)
-    ch = get_client()
-    coverage = None
-    if input.served_key:
-        # The runs the item's receipts name, then the list's own filters over them.
-        served_runs, cut = await runs_store.runs_served(
-            ch, input.org, input.namespace, input.served_kind, input.served_key
-        )
-        where.append("run_id IN {served:Array(String)}")
-        params["served"] = served_runs
-        coverage = run_as_served.served_runs_coverage(input.namespace, cut=cut)
-    limit, offset = input.limit, input.offset
-    page = runs_store.list_runs(
-        ch,
-        input.org,
-        input.namespace,
-        where=where,
-        params=params,
-        limit=limit,
-        offset=offset,
-        order_by=order_by,
-    )
-    # The count reads the namespace's runs under FINAL, so it runs only where the page cannot
-    # tell the total. The first page counts beside the page, even when the page alone would do.
-    total: int | None = None
-    if offset == 0:
-        rows, total = await asyncio.gather(
-            page, runs_store.count_runs(ch, input.org, input.namespace, where=where, params=params)
-        )
-    else:
-        rows = await page
-        if not rows:
-            total = await runs_store.count_runs(
-                ch, input.org, input.namespace, where=where, params=params
+    latency budget, after one wait for Postgres; past it, while ClickHouse lags behind
+    Postgres, or for a page storing more than `STORED_KEYS_JUDGED_MAX` distinct keys, they
+    answer empty and `degraded` names `stored_keys_unread`, never unjudged. While it lags,
+    `memory_activity` and the relied-on orders read every run's lists as empty, with the
+    same note."""
+    # The stored lists the fields serve, as `resolve` below projects them: it adds no list.
+    lists = _served_lists(frozenset(input.fields) if input.fields else None)
+    # One wait for Postgres serves the fold's check and the page's judgment alike, held
+    # until the lists are judged.
+    async with AsyncExitStack() as published:
+        behind = None
+        if lists or _folds_lists(input):
+            behind = await _stored_keys_published(input, published)
+        # A caller served no key a run's row stores folds, orders and counts every run as
+        # one whose lists are empty, as its rows answer them, so neither the page, its order
+        # nor `total` follows the keys hidden from it. Any other caller's labels hide no row
+        # of the namespace and its shadow, so the stored lists serve as they are.
+        unserved = await _stored_keys_unserved(input, behind)
+        where, params = _run_list_filters(input, unserved=unserved)
+        order_by: str = input.order_by
+        if unserved:
+            order_by = runs_store.UNSERVED_ORDERS.get(order_by, order_by)
+        ch = get_client()
+        coverage = None
+        if input.served_key:
+            # The runs the item's receipts name, then the list's own filters over them.
+            served_runs, cut = await runs_store.runs_served(
+                ch, input.org, input.namespace, input.served_kind, input.served_key
             )
-        elif len(rows) < limit:
-            total = offset + len(rows)
+            where.append("run_id IN {served:Array(String)}")
+            params["served"] = served_runs
+            coverage = run_as_served.served_runs_coverage(input.namespace, cut=cut)
+        limit, offset = input.limit, input.offset
+        page = runs_store.list_runs(
+            ch,
+            input.org,
+            input.namespace,
+            where=where,
+            params=params,
+            limit=limit,
+            offset=offset,
+            order_by=order_by,
+        )
+        # The count reads the namespace's runs under FINAL, so it runs only where the page
+        # cannot tell the total. The first page counts beside the page, even when the page
+        # alone would do.
+        total: int | None = None
+        if offset == 0:
+            rows, total = await asyncio.gather(
+                page,
+                runs_store.count_runs(ch, input.org, input.namespace, where=where, params=params),
+            )
+        else:
+            rows = await page
+            if not rows:
+                total = await runs_store.count_runs(
+                    ch, input.org, input.namespace, where=where, params=params
+                )
+            elif len(rows) < limit:
+                total = offset + len(rows)
 
-    # The fields the reply carries: a text `fields` leaves out notes no read of its line.
-    shown = resolve(RunRow, input.fields, always=_RUN_LIST_ALWAYS)
-    read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
-    runs = [_row_to_model(r) for r in read]
-    await hide_store_writes(runs, input.org, input.namespace)
-    # A row leaves out its recalled keys: nothing reads them from run.list, and up to 500
-    # a run would add up to 100,000 keys to the page's judgment below. run.get serves a
-    # run's, judged.
-    for run in runs:
-        run.metadata.pop(RECALLED, None)
-    # The keys the rows' reports store and those their closes counted as written, of the
-    # lists the fields serve, take the judgment of a run's recalled keys, one statement for
-    # the page, within the op's budget. It runs whenever the fields serve such a list, so
-    # neither its statements nor its answer while ClickHouse lags tells a page whose keys
-    # are hidden from the caller from one that names none; only the page's time grows with
-    # the keys it judges, and past the budget the lists answer as unread.
-    if lists := _served_lists(shown):
-        served = await _page_served(input, _stored_keys(runs, lists))
+        # The fields the reply carries: a text `fields` leaves out notes no read of its line.
+        shown = resolve(RunRow, input.fields, always=_RUN_LIST_ALWAYS)
+        read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
+        runs = [_row_to_model(r) for r in read]
+        await hide_store_writes(runs, input.org, input.namespace)
+        # A row leaves out its recalled keys: nothing reads them from run.list, and up to
+        # 500 a run would add up to 100,000 keys to the page's judgment below. run.get
+        # serves a run's, judged.
         for run in runs:
-            _keep_served(run, served, lists)
+            run.metadata.pop(RECALLED, None)
+        # The keys the rows' reports store and those their closes counted as written, of the
+        # lists the fields serve, take the judgment of a run's recalled keys, one statement
+        # for the page, within the op's budget. It runs whenever the fields serve such a
+        # list, so neither its statements nor its answer while ClickHouse lags tells a page
+        # whose keys are hidden from the caller from one that names none; past the budget or
+        # the bound the lists answer as unread.
+        if lists:
+            served = await _page_served(input, _stored_keys(runs, lists), behind)
+            for run in runs:
+                _keep_served(run, served, lists)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

@@ -449,24 +449,43 @@ def test_run_list_judges_its_stored_keys_within_what_is_left_of_the_judged_budge
     assert given == []
 
 
-@pytest.mark.parametrize("case", ["served", "set-unread", "may-hide", "behind"])
+@pytest.mark.parametrize("case", ["served", "set-unread", "pool-busy", "may-hide", "behind"])
 def test_run_list_judges_no_key_of_a_page_past_its_bound(ledger, monkeypatch, case) -> None:
     """Fails when run.list judges the stored keys of a page holding more than
     `STORED_KEYS_JUDGED_MAX` distinct keys, whose judgment's work on the event loop no
-    deadline cuts, or serves one of them. Such a page answers every list empty: unread for
-    a caller served stored keys (`degraded` names `stored_keys_unread`), and while ClickHouse
-    lags behind Postgres; as its fold reads them, with no note, for a caller the rule for
-    every key of the namespace serves none (a label set of the shadow it does not read) and
-    for one whose labels may hide a row, which is handed no key at all."""
+    deadline cuts, serves one of them, or reads anything to tell how to answer them. Such a
+    page answers every list empty and unread (`degraded` names `stored_keys_unread`): for a
+    caller served stored keys, for one the rule for every key of the namespace serves none
+    (a label set of the shadow it does not read), while the shadow's live-set read would
+    find the Postgres pool busy, and while ClickHouse lags behind Postgres. A caller whose
+    labels may hide a row is handed no key at all, so its lists answer empty with no note,
+    as judged ones do."""
+    from server.auth import namespace_labels
+    from server.core import pg
+    from server.memory.app import key_holders
+
     fake, _, h = ledger
     made = _counted_judgment(monkeypatch, set())
     monkeypatch.setattr(h, "STORED_KEYS_JUDGED_MAX", 3)
     if case == "set-unread":
         _shadow_holds(monkeypatch, "set-stored-since")
+    elif case == "pool-busy":
+
+        async def busy(*_: Any, **__: Any) -> Any:
+            raise pg.PgPoolBusyError("every pooled Postgres connection is in use")
+
+        monkeypatch.setattr(namespace_labels, "live_set_ids", busy)
     elif case == "may-hide":
         _may_hide(monkeypatch)
     elif case == "behind":
         _behind(monkeypatch)
+    checked: list[str] = []
+
+    async def names_served(org: str, namespace: str) -> bool:
+        checked.append(namespace)
+        return True
+
+    monkeypatch.setattr(key_holders, "names_served", names_served)
     rows = _listed_rows(False)
     assert len(h._stored_keys([h._row_to_model(r) for r in rows], h._STORED_LISTS)) > 3
     _page(fake, rows)
@@ -475,19 +494,60 @@ def test_run_list_judges_no_key_of_a_page_past_its_bound(ledger, monkeypatch, ca
     assert {name: [] for name in lists} == {
         name: [k for run in out["runs"] for k in run[name]] for name in lists
     }
-    assert made == []
-    unread = ["run.list: stored_keys_unread"] if case in ("served", "behind") else []
+    assert (made, checked) == ([], [])
+    unread = [] if case == "may-hide" else ["run.list: stored_keys_unread"]
     assert [note.split(" (")[0] for note in notes] == unread
+
+
+def test_run_list_judges_a_page_of_as_many_keys_as_its_bound(ledger, monkeypatch) -> None:
+    """Fails when a page storing exactly `STORED_KEYS_JUDGED_MAX` distinct keys is not
+    judged: the bound leaves out only the pages past it."""
+    fake, _, h = ledger
+    _counted_judgment(monkeypatch, set())
+    judged = _keys_judged(monkeypatch)
+    rows = _listed_rows(False)
+    keys = h._stored_keys([h._row_to_model(r) for r in rows], h._STORED_LISTS)
+    monkeypatch.setattr(h, "STORED_KEYS_JUDGED_MAX", len(keys))
+    _page(fake, rows)
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n"))
+    assert judged == [sorted(keys)]
+    assert notes == []
+    assert [k for run in out["runs"] for k in run["memories_used"]]
+
+
+def test_run_list_answers_its_lists_unread_when_its_key_read_passes_its_ceiling(
+    ledger, monkeypatch
+) -> None:
+    """Fails when a page whose key read answers more rows than its keys' ceiling
+    (`KeyRowsPastCeiling`) fails the op, which would fail every load of the page until its
+    runs page off, or serves a key: its lists answer empty and unread."""
+    from server.memory import store as memory_repo
+    from server.memory.domain.search_types import KeyRowsPastCeiling
+
+    fake, _, h = ledger
+
+    async def past(*_: Any, **__: Any) -> Any:
+        raise KeyRowsPastCeiling("4 keys answered more than 20000 label rows")
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", past)
+    _page(fake, _listed_rows(False))
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n"))
+    lists = ("memories_used", "used_versions", "misled", "likely_used", "memories_written")
+    assert {name: [] for name in lists} == {
+        name: [k for run in out["runs"] for k in run[name]] for name in lists
+    }
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
 
 
 def test_run_list_folds_as_unserved_while_clickhouse_lags_behind_postgres(
     ledger, monkeypatch
 ) -> None:
     """Fails when run.list's fold and relied-on order read the stored lists while the wait
-    for Postgres before the fold's check fails: the check would miss a shadow row of an
-    erased label set that Postgres committed and ClickHouse does not hold yet. The fold
-    reads every run's lists as empty, as the rows answer them then, the check reads
-    nothing, and the page still answers."""
+    for Postgres before the fold's check fails, or answer so with no note: the check would
+    miss a shadow row of an erased label set that Postgres committed and ClickHouse does not
+    hold yet. The fold reads every run's lists as empty, as the rows answer them then, the
+    check reads nothing, `degraded` names `stored_keys_unread`, and the page still
+    answers."""
     from server.auth import namespace_labels
 
     fake, _, h = ledger
@@ -501,36 +561,103 @@ def test_run_list_folds_as_unserved_while_clickhouse_lags_behind_postgres(
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     _page(fake, [])
     listed = RunListInput(org="o", namespace="n", memory_activity="with", fields=["run_id"])
-    asyncio.run(h.handle_run_list(listed))
+    _, notes = _listed_with_notes(h, listed)
     page = _page_statement(fake)
     assert runs_store.MEMORY_ACTIVE_UNSERVED in page
     assert runs_store.MEMORY_ACTIVE not in page
     assert read == []
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
+
+
+@pytest.mark.parametrize("behind", [False, True], ids=["published", "behind"])
+def test_run_list_waits_for_postgres_once_for_its_fold_and_its_lists(
+    ledger, monkeypatch, behind
+) -> None:
+    """Fails when a run.list request whose fold and fields both read the stored lists waits
+    for Postgres more than once, or waits again once its wait failed: the fold's check and
+    the page's judgment share one wait for the namespace and its shadow, and its failure
+    answers both, the fold as unserved and the lists unread, with one note."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    made = _counted_judgment(monkeypatch, set())
+    waits: list[list[str]] = []
+
+    async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        waits.append(list(namespaces))
+        if behind:
+            raise ProjectionBehindError("ClickHouse is behind")
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    _page(fake, _listed_rows(False))
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n", memory_activity="with"))
+    assert waits == [["n", "n~derived"]]
+    page = _page_statement(fake)
+    assert (runs_store.MEMORY_ACTIVE_UNSERVED in page) is behind
+    assert bool(made) is not behind
+    served = [k for run in out["runs"] for k in run["memories_used"]]
+    assert bool(served) is not behind
+    unread = ["run.list: stored_keys_unread"] if behind else []
+    assert [note.split(" (")[0] for note in notes] == unread
 
 
 class _ReadFailed(Exception):
     """A read of the fold's check failed."""
 
 
-@pytest.mark.parametrize("read", ["live_set_ids", "shadow_holds_other_sets"])
-def test_run_list_fails_when_a_read_of_its_folds_check_fails(ledger, monkeypatch, read) -> None:
-    """Fails when a failed read of the fold's check (the shadow's live label sets, or its
-    rows of other sets) answers the page with the fold that reads the stored lists: it
-    would count keys the rows answer empty. The op fails instead."""
+def _failed_read(read: str, error: str) -> Exception:
+    from server.core import pg
+
+    return {
+        "read": _ReadFailed(read),
+        "pool-busy": pg.PgPoolBusyError("every pooled Postgres connection is in use"),
+        "postgres-down": pg.PostgresUnavailableError("Postgres did not answer"),
+    }[error]
+
+
+@pytest.mark.parametrize("asks", ["fold", "lists"])
+@pytest.mark.parametrize(
+    ("read", "error"),
+    [
+        ("live_set_ids", "read"),
+        ("live_set_ids", "pool-busy"),
+        ("live_set_ids", "postgres-down"),
+        ("shadow_holds_other_sets", "read"),
+    ],
+)
+def test_run_list_fails_when_a_read_of_its_folds_check_fails(
+    ledger, monkeypatch, asks, read, error
+) -> None:
+    """Fails when a failed read of the rule for every key of the namespace (the shadow's
+    live label sets, or its rows of other sets) answers the page: the fold as one that
+    reads the stored lists would count keys the rows answer empty, and as one served none,
+    or lists answered as served none, would say no run used or wrote a memory. Under the
+    Postgres authority the live-set read fails as a wait for Postgres does (a busy pool, or
+    Postgres down), and is no wait's failure. The op fails instead, whether the fold's
+    check or the page's judgment made the read."""
     from server.auth import namespace_labels
     from server.memory import store
 
     fake, _, h = ledger
+    failure = _failed_read(read, error)
 
     async def failed(*_: Any, **__: Any) -> Any:
-        raise _ReadFailed(read)
+        raise failure
 
     monkeypatch.setattr(namespace_labels if read == "live_set_ids" else store, read, failed)
-    _page(fake, [])
-    listed = RunListInput(org="o", namespace="n", memory_activity="with", fields=["run_id"])
-    with pytest.raises(_ReadFailed):
+    if asks == "fold":
+        _page(fake, [])
+        listed = RunListInput(org="o", namespace="n", memory_activity="with", fields=["run_id"])
+    else:
+        _counted_judgment(monkeypatch, set())
+        _page(fake, _listed_rows(False))
+        listed = RunListInput(org="o", namespace="n")
+    with pytest.raises(type(failure)):
         asyncio.run(h.handle_run_list(listed))
-    assert not [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
+    if asks == "fold":
+        assert not [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
 
 
 @pytest.mark.parametrize("case", list(HELD_AND_NEVER), ids=list(HELD_AND_NEVER))

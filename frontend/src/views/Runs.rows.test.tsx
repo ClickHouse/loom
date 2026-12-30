@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunListOptions, RunListPage, RunRow } from "../api";
 import { useStore } from "../lib/state";
-import { Runs } from "./Runs";
+import { EMPTY_WHY, Runs } from "./Runs";
 
 // Under 769 px Click UI's Table stacks seven label/value pairs per run (~240 px each);
 // there the runs are list rows of two lines: the goal and its status, then agent ·
@@ -252,6 +252,41 @@ describe("Runs rows", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
     const caption = await screen.findByText(/^2 runs · /);
     expect(caption.textContent).not.toMatch(/used|written/);
+  });
+
+  // Fails when a run opened from a page whose stored key lists the server answered unread
+  // draws the row's empty lists as the run's: "none reported" before run.get answers, and
+  // still once it fails, as it does while ClickHouse lags behind Postgres.
+  it("opens a run of an unread page with its lists unread, not as reporting none", async () => {
+    let fail: (e: Error) => void = () => {};
+    getRun.mockImplementationOnce(
+      () =>
+        new Promise<never>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    listRunsPage.mockResolvedValue({
+      runs: [run("r-1", "first", "s-1", { memories_used: [], memories_written: [] })],
+      total: 1,
+      paged: true,
+      listsUnread: true,
+    });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "first" }));
+    const dialog = await screen.findByRole("dialog");
+    const drawnUnread = () => {
+      expect(within(dialog).getByText("Memories the agent used")).toBeInTheDocument();
+      expect(within(dialog).queryByText(EMPTY_WHY.used)).toBeNull();
+      expect(within(dialog).queryByText(EMPTY_WHY.written)).toBeNull();
+      const unread = within(dialog)
+        .getAllByRole("note")
+        .filter((note) => note.textContent === "—");
+      expect(unread).toHaveLength(2);
+    };
+    drawnUnread();
+    act(() => fail(new Error("ClickHouse is behind")));
+    expect(await within(dialog).findByText(/Couldn't load the replay/)).toBeInTheDocument();
+    drawnUnread();
   });
 
   it("put each session under its own heading when grouped", async () => {

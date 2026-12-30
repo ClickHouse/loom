@@ -536,6 +536,8 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
 
 /** What a figure of a run's stored lists says when the server answered them unread. */
 export const LISTS_UNREAD_TIP = "Not read for this page: open the run to see the memories it used and wrote.";
+/** The tip of a replay's lists while the run's own read has not answered them. */
+export const REPLAY_UNREAD_TIP = "Not read yet: the run's own read shows the memories it used and wrote.";
 
 function runRow(r: RunRow, onOpen: (r: RunRow) => void, listsUnread: boolean): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
@@ -747,6 +749,9 @@ interface Opened {
   id: string;
   namespace: string;
   row: RunRow | null;
+  /** The page that listed the row answered its stored key lists unread: the row's are empty,
+   *  not the run's, so the replay draws them from run.get's answer alone. */
+  listsUnread?: boolean;
 }
 
 /** The run the address names (`?run=`, in `?run_namespace=` when that is not the page's
@@ -786,8 +791,8 @@ function ranAt(run: RunRow): string {
 }
 
 interface RunHistoryProps {
-  /** Opens a row's run over the page. */
-  onOpen: (r: RunRow) => void;
+  /** Opens a row's run over the page, saying whether the page read the row's key lists. */
+  onOpen: (r: RunRow, listsUnread: boolean) => void;
   /** A run is open over the list: the keys are the dialog's. */
   dialogOpen: boolean;
   /** How many grades the open run's panel has made: each one reads the list again. */
@@ -795,7 +800,7 @@ interface RunHistoryProps {
 }
 
 /** The History tab: the runs of the namespace picked, paged, searched and filtered. */
-function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps) {
+function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
   const identity = useIdentity();
   const roleHere = useNamespaceRoleRead(identity.namespace).role;
   // Below Tailwind's sm breakpoint the toolbar holds the search alone; below Click UI's
@@ -1076,6 +1081,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
       : (shown?.runs ?? []);
   const busy = loading && shown !== null;
   const listsUnread = shown?.listsUnread === true;
+  const openRun = (r: RunRow) => onOpen(r, listsUnread);
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
   // page size it pages from the page asked for.
@@ -1512,10 +1518,10 @@ export function Runs() {
   const openerRef = useRef<HTMLElement | null>(null);
   // Opening and closing a run writes and drops `?run=` in the entry: not a navigation.
   // A row is a run of the page's namespace.
-  const openRun = (r: RunRow) => {
+  const openRun = (r: RunRow, listsUnread: boolean) => {
     const el = document.activeElement;
     openerRef.current = el instanceof HTMLElement ? el : null;
-    setOpened({ id: r.run_id, namespace: identity.namespace, row: r });
+    setOpened({ id: r.run_id, namespace: identity.namespace, row: r, listsUnread });
     setViewParam("run", r.run_id);
     setViewParam("run_namespace", null);
   };
@@ -1638,8 +1644,12 @@ export function Runs() {
   const replayed = fetched ?? open;
   // A closed run its client closed more than once; 0 otherwise.
   const closes = replayed && replayed.status !== "active" ? clientCloses(replayed.metadata) : 0;
+  // The run whose reported memories the replay draws: run.get's answer, else the list's row
+  // when its page read the row's key lists. A row of a page that did not holds empty lists,
+  // which say nothing of the run's: those are unread until run.get answers.
+  const listed = fetched ?? (opened?.listsUnread ? null : open);
   // The memories written under the run: run.get's live read, else the list row's.
-  const written = fetched?.memories_written ?? open?.memories_written ?? [];
+  const written = fetched?.memories_written ?? listed?.memories_written ?? [];
   const notFound = opened?.row === null && missing === opened.id;
   // The namespace that holds the open run: its reads, its grade and its memories are there.
   const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
@@ -1845,11 +1855,23 @@ export function Runs() {
               />
             </Section>
           )}
-          {replayed && <ReportedMemories run={replayed} namespace={runScope.namespace} />}
+          {listed ? (
+            <ReportedMemories run={listed} namespace={runScope.namespace} />
+          ) : (
+            replayed && (
+              <Section title="Memories the agent used">
+                <TipTarget tip={REPLAY_UNREAD_TIP}>—</TipTarget>
+              </Section>
+            )
+          )}
           <Section title="Memories this run wrote">
-            <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
+            {listed || !replayed ? (
+              <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
+            ) : (
+              <TipTarget tip={REPLAY_UNREAD_TIP}>—</TipTarget>
+            )}
           </Section>
-          {replayed && <StoreWritesSection run={replayed} written={written.length} />}
+          {replayed && <StoreWritesSection run={replayed} written={listed ? written.length : null} />}
           <Section title="Observations and cost" headingId={FIGURES_HEADING_ID}>
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&

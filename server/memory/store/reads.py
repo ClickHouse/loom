@@ -62,6 +62,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
+from server.memory.domain.search_types import KeyRowsPastCeiling
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -3098,14 +3099,14 @@ async def _listed_rows(
     one `memory_key` column in the request's body, read at `/*listed*/`, rather than bound a
     form field at a time: one statement however many keys. It answers at most
     `_KEY_ROWS_EACH` rows a key, and never fewer than `_KEY_LABELS_MAX` in all; a read
-    answering more raises."""
+    answering more raises `KeyRowsPastCeiling`."""
     keys: list[str] = params.pop(name)
     ceiling = max(_KEY_LABELS_MAX, _KEY_ROWS_EACH * len(keys))
     data = ExternalData(**ch_params.column_file(_KEYS_TABLE, "memory_key", keys))
     sql = sql.replace("/*listed*/", f"(SELECT memory_key FROM {_KEYS_TABLE})")
     rows = await ch.query_all(sql, params | {"lim": ceiling + 1}, external_data=data)
     if len(rows) > ceiling:
-        raise RuntimeError(f"{len(keys)} keys answered more than {ceiling} label rows")
+        raise KeyRowsPastCeiling(f"{len(keys)} keys answered more than {ceiling} label rows")
     return rows
 
 
