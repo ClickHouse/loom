@@ -816,7 +816,10 @@ flowchart TD
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
   ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
-  attempt is given back, and the worker completes it once the outbox takes the record.
+  attempt is given back, and the worker completes it once the outbox takes the record. A
+  recorded saga whose own row cannot be written, as while a store is down, answers
+  `in_progress` with its `erasure_id` too. A request refused because every long Postgres
+  session of the process is in use (503 `OVERLOADED`) recorded nothing: send it again.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

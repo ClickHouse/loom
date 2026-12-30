@@ -31,6 +31,7 @@ from server.core import audit_label, ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
     AuthInsufficientError,
@@ -145,7 +146,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.ledger import REACHED_NAMESPACES
-from server.erasure.store.rows import RequestStatusRow
+from server.erasure.store.rows import RequestRow, RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces
@@ -320,6 +321,30 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
         )
 
 
+async def _run_recorded(
+    input: ErasureRequestInput, row: RequestRow, erasure_id: str, now: datetime
+) -> ErasureRequestOutput:
+    """The first run of a saga `begin_erasure` recorded. One that raises, such as when its
+    own row could not be written, answers `in_progress`: the row stays open and the recovery
+    worker resumes it, so an error would hide from the caller an erasure that will run."""
+    try:
+        return await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
+    except Exception as e:  # the answer names the recorded erasure
+        if isinstance(e, pg.STORE_NOT_NOW):
+            log.warning("erasure %s: left to recovery: %s", erasure_id, error_summary(e))
+        else:
+            log.exception("erasure %s: its run raised; left to recovery", erasure_id)
+        return ErasureRequestOutput(
+            erasure_id=erasure_id, status="in_progress", steps=[], requested_at=now
+        )
+
+
 async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
@@ -362,13 +387,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 input.org, scope_namespaces(input.scope_type, input.scope_value)
             )
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now)
     out.ignored_args = ignored
     if input.scope_type == "user_id":
         out.memories_written_left, out.memories_written_left_truncated = await written_left(
@@ -471,13 +490,7 @@ async def erase_session(
     await require_session_rollout()
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 async def erase_namespace(org: str, namespace: str, *, requester: str) -> ErasureRequestOutput:
@@ -494,13 +507,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now)
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -518,13 +525,7 @@ async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureReques
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:

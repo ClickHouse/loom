@@ -445,3 +445,50 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
         ErasureRequestInput(org=ORG, scope_type="namespace", scope_value="team-x", requester="a")
     )
     assert out.memories_written_left == [] and len(left.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [pg.PostgresUnavailableError("Postgres did not answer"), RuntimeError("no such state")],
+    ids=["a store's outage", "a fault"],
+)
+@pytest.mark.parametrize("scope_type", ["namespace", "session", "user_id", "namespace_list"])
+async def test_a_run_that_raises_once_recorded_answers_its_id_in_progress(
+    monkeypatch: pytest.MonkeyPatch, left: _Left, error: Exception, scope_type: str
+) -> None:
+    """Fails when an erasure whose request is recorded answers an error: the caller is not
+    told that recovery will run it, nor under which id."""
+
+    async def begin(input: ErasureRequestInput, **_: Any):
+        return input, {}, _ID, _AT
+
+    async def saga(**_: Any) -> ErasureRequestOutput:
+        raise error
+
+    async def nothing(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield
+
+    monkeypatch.setattr(handlers, "begin_erasure", begin)
+    monkeypatch.setattr(handlers, "run_saga", saga)
+    monkeypatch.setattr(handlers, "saga_session", session)
+    monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
+    monkeypatch.setattr(handlers, "require_session_rollout", nothing)
+    monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
+    monkeypatch.setattr(handlers.authz, "org_reach", lambda *_a: True)
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
+    if scope_type == "session":
+        out = await handlers.erase_session(ORG, "team-x", "s", requester="a")
+    elif scope_type == "namespace_list":
+        out = await handlers.erase_namespace(ORG, "team-x", requester="a")
+    else:
+        out = await handlers.handle_erasure_request(
+            ErasureRequestInput(org=ORG, scope_type=scope_type, scope_value="team-x", requester="a")
+        )
+    assert (out.erasure_id, out.status, out.completed_at) == (_ID, "in_progress", None)
