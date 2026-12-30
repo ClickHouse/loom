@@ -140,6 +140,8 @@ class _World:
     edges_rewritten: bool = False
     journal_only: list[int] = field(default_factory=list)
     records_there: bool = False
+    # Whether the source's key holds a record, in any version.
+    source_records: bool = True
     # What each write of the target names as its key.
     written: list[tuple[str, str]] = field(default_factory=list)
     # Memory ids the source's key held before its head's.
@@ -327,7 +329,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {k: [_edge(there), *other] for k in keys if w.target_edges}
 
     async def record_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
-        if namespace == COLLECTION and not w.records_there:
+        if not (w.records_there if namespace == COLLECTION else w.source_records):
             return {}
         return {k: {"22222222-2222-4222-8222-222222222222"} for k in keys}
 
@@ -1103,10 +1105,14 @@ def test_a_version_only_the_authority_holds_leaves_the_key_busy(world: _World) -
     """Fails when, under Postgres, a move copies the versions ClickHouse holds while the
     authority's journal holds one it does not yet, and purges the source with that
     version uncopied; or when it writes anything at the target first, its records
-    included, which go last."""
+    included, which go last; or when that `busy`, answered before any write, runs the
+    undo, which would remove a copy an earlier run left there that the next move goes on
+    from."""
     world.pg, world.journal_only = True, [43]
+    # An earlier run's copy, stopped after its first version.
+    world.target_versions, world.there = [40], _row(namespace=COLLECTION)
     assert _move() == decision_moves.Moved(KEY, "busy")
-    assert not {"version", "records", "purge"} & set(_names(world))
+    assert not {"version", "records", "purge", "undo"} & set(_names(world))
     assert world.written == []
     assert world.log[-1] == ("released", ID)
     world.journal_only = []
@@ -1168,6 +1174,20 @@ def test_a_copy_stopped_before_its_records_is_no_landed_copy(world: _World) -> N
     assert _move() == decision_moves.Moved(KEY, "gone")
     assert world.log == [("undo", [KEY])]
     assert not world.target_edges
+
+
+def test_the_copy_of_a_decision_with_no_record_finishes_its_move(world: _World) -> None:
+    """A move of a decision whose source's key holds no record in any version, as a pinned
+    decision whose record write failed after its row: the move copied every row and sent
+    the source's purge, which was not confirmed, and the source's head went. Fails when its
+    copy, which holds no record because the source has none, is taken for a move stopped
+    before its records and removed, which would delete the decision from both stores. The
+    source's purge is finished instead and the move audited."""
+    world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
+    world.source_records = False
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _names(world) == ["purge", "audit"]
+    assert ("purge", [MIRROR], "moved", None) in world.log
 
 
 def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:

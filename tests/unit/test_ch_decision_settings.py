@@ -2566,9 +2566,8 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert (
         await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == m._CopyLeft()
     )
-    assert await m._copy_versions("acme", head, **stores, to_key="k") == (
-        0,
-        {str(head.memory_id)},
+    assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
+        [], 0, {str(head.memory_id)}
     )
     await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
 

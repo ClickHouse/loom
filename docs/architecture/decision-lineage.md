@@ -2178,10 +2178,13 @@ what an earlier one left.
   recognised by its edges, copied after every row in one statement, and its records,
   copied last: a namespace that holds a live or kept edge of the key under a memory id the
   mirror's edges of the key name, its head under one of those ids, and records holds the
-  whole copy, so the key is only purged from the mirror again. One with that head and
-  those edges and no record is a move stopped before its records whose source went since
-  by another hand (its own purge runs only once the records landed): it is removed at the
-  head's version, and the key is `purging` until that is confirmed.
+  whole copy, so the key is only purged from the mirror again; so does one with no record
+  when the mirror's key holds no record in any version, a decision with none, whose move
+  copies none. One with that head and those edges and no record while the mirror's key
+  still holds records is a move stopped before its records whose source went since by
+  another hand (its own purge runs only once the records landed): it is removed at the
+  head's version, and the key is `purging` until that is confirmed. A copy whose source's
+  records a purge took with its rows reads as one of a decision with none, and is kept.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
@@ -2322,11 +2325,15 @@ reader still reads, so it is split by version rather than moved whole.
   mined at the other key form leaves the part at the key the run derives; and one at a key
   the key lookup chose is never copied onto (`refused`). A key that holds no record and
   serves no row but holds another decision's live or kept edges, as a removal whose rows
-  went leaves them, is taken as a mined decision's is: the part goes beside it, or is
-  `busy` at a key the lookup chose, since its edges would share those edges' sort key at a
-  document both cite. While the key under the part's list origin holds no copy of the
-  part, the
-  disambiguated key is the part's once it holds anything, so every later run finds the
+  went leaves them, is taken as a mined decision's is: the part goes beside it. The key
+  the part is copied to that holds such edges (the key the lookup chose, or the key
+  beside when it holds them too) is purged whole first, as a keeper move purges the key
+  it moves to (`decision_narrowing._clear_edged`, `decision_moves.purge_left`), and the
+  part is copied there once that purge is confirmed and no link names the key, `busy`
+  until then: its edges would share those edges' sort key at a document both cite, and
+  nothing else removes them. While the key under the part's list origin holds no copy of
+  the part, the disambiguated key is the part's once it holds anything, so every later
+  run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
   edge. Before a run copies a part, it removes what a move of the decision whole (below)
   that an earlier run began left in the mirror, when the move stopped and its copy's
