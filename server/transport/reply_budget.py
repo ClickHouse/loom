@@ -75,12 +75,14 @@ non-blank character, or, when the cut names a continuation, one character of a t
 whitespace alone or a page of the whitespace before that first character when the page
 cannot hold both: a reply that cannot is refused with `ReplyBudgetTooSmallError`, which
 names the least budget that serves one with its continuation. Fitting measures the skeleton
-once (twice when a reply holds stored and live items), each item once and a text by the
-escaped length of its slices, and measures the whole reply only to find it over, to confirm
-the result, to size the least reply that keeps a range's text, which bounds the cut, to
-size a page of the whitespace that leads a text and the page after it, cut and whole, when
-that least reply is over, and, for a refusal, the least reply that keeps an item, so a
-large reply costs a few full measures.
+once (twice when a reply holds stored and live items), each item once, in both of its forms
+for a client that is sent them apart (`Measure.also_unfenced`), and a text by the escaped
+length of its slices. It measures the whole reply only to find it over, to confirm the
+result, to step back from a count of items that does not fit (`_StepBack`), to size the
+least reply that keeps a range's text, which bounds the cut, to size a page of the
+whitespace that leads a text and the page after it, cut and whole, when that least reply is
+over, and to size the least reply that keeps an item, for a refusal and before the clip of
+a first item counted in both forms, so a large reply costs a few full measures.
 """
 
 from __future__ import annotations
@@ -507,10 +509,13 @@ class _StepBack:
     by doubling, down to `floor`, then the middle of the gap between the most that fit and
     the least that did not. The tries grow with the logarithm of what the estimate was over
     by, so a count that ran short of what the reply sends of each item costs a few whole
-    measures of the reply, never one for each item it was over by."""
+    measures of the reply, never one for each item it was over by. `via` is a count the
+    doubling tries on its way past it: one whose reply can fit where the reply of fewer
+    items does not."""
 
-    def __init__(self, floor: int) -> None:
+    def __init__(self, floor: int, via: int | None = None) -> None:
         self._floor = floor
+        self._via = via
         self._fits: int | None = None
         self._over: int | None = None
         self._top, self._back = 0, 1
@@ -532,6 +537,8 @@ class _StepBack:
         assert self._over is not None
         if self._fits is None:
             fewer = max(self._floor, self._top - self._back)
+            if self._via is not None and fewer < self._via < count:
+                return self._via
             self._back *= 2
             return fewer
         middle = (self._fits + self._over) // 2
@@ -1129,12 +1136,17 @@ async def _most_whole(
     size. A reply of `k` items is over the budget when the filled continuation or counts
     outgrew the placeholder, or the count of an item ran short of what the reply sends of
     it: fewer items are tried (`_StepBack`), the tail parked again from each count. A
-    blob another try parked is left to expire. When no count fits, the answer is the reply
-    of the first item alone, whose size is over the budget."""
-    search = _StepBack(1)
+    blob another try parked is left to expire. The count of stored items is tried on the
+    way past it: the cut that keeps them all names no `next`, so its reply can fit where
+    the reply of one fewer does not. A parker that fails on a try after one that fits
+    ends the search on that fit, whose page is stored. When no count fits, the answer is
+    the reply of the first item alone, whose size is over the budget."""
+    search = _StepBack(1, via=is_live.count(False))
     most: tuple[int, dict[str, Any], Cut, int] | None = None
     while True:
         payload, cut = await _cut_items(fit, lists, is_live, flat, k, None)
+        if fit.park_error is not None and most is not None:
+            return most
         size = fit.measure.whole(payload)
         fits = size <= fit.chars
         if fits:

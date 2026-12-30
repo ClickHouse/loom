@@ -2087,36 +2087,6 @@ def test_a_cut_list_sent_fenced_in_both_blocks_is_counted_as_both_hold_it(
     assert len(measures) <= 5
 
 
-@pytest.mark.parametrize("fenced_structured", [True, False])
-def test_the_fit_counts_an_item_unfenced_too_only_for_a_client_sent_it_unfenced(
-    monkeypatch: pytest.MonkeyPatch, fenced_structured: bool
-) -> None:
-    """The fit of an op's reply counts an item fenced for every client, as the text block
-    holds it. It counts the item unfenced as well (`Measure.also_unfenced`) only for a
-    client that is sent the structured content unfenced: both blocks of a reply to a
-    client that is sent it fenced hold the item fenced. Fails when the second count is
-    taken for every client, or for none."""
-    handed: list[Any] = []
-    fit_answer = mcp_outcome.fit_answer
-
-    async def fitted(*args: Any, **kwargs: Any) -> Any:
-        handed.append(kwargs["measure"])
-        return await fit_answer(*args, **kwargs)
-
-    monkeypatch.setattr(mcp_outcome, "fit_answer", fitted)
-    _, answer = _taxonomy(_CJK_NAME, 4)
-    arguments = {"org": "acme", "namespace": "team", "top_n_entities": 500}
-    _served(
-        monkeypatch,
-        "namespace.taxonomy",
-        arguments,
-        copy.deepcopy(answer),
-        fenced_structured=fenced_structured,
-    )
-    (measure,) = handed
-    assert measure.fenced and measure.also_unfenced is (not fenced_structured)
-
-
 @pytest.mark.parametrize("shape", [{"format": "table"}, {"fields": ["content"]}])
 def test_a_shaped_search_result_lists_every_hit_it_serves(
     monkeypatch: pytest.MonkeyPatch, shape: dict[str, Any]

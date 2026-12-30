@@ -1965,12 +1965,14 @@ async def test_a_stored_park_that_fails_stores_no_live_handle():
     assert (fitted.live_dropped, fitted.live_handle) == (3, False)
 
 
-async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_whole():
+@pytest.mark.parametrize("room", [4, 3], ids=["failed_try_over", "failed_try_fits"])
+async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_whole(room: int):
     """The fit sends the largest reply it measured within the budget, which a try before
-    its last may have parked. A parker that fails on a later try, whose reply does not
-    fit, leaves the reply sent as it was parked: it names its stored page, its live handle
-    is stored, and what it left out and kept are that try's. Fails when the later failure
-    leaves the reply sent the live placeholder and no handle."""
+    its last may have parked. A parker that fails on a later try leaves the reply sent as
+    it was parked, whether the reply of the failed try, which names no continuation, would
+    fit or not: it names its stored page, its live handle is stored, and what it left out
+    and kept are that try's. Fails when the later failure leaves the reply sent the live
+    placeholder and no handle, and when the reply of the failed try is sent in its place."""
     parkers = _Parkers(_NEXT_LIVE)
     tries: list[int] = []
 
@@ -1981,8 +1983,8 @@ async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_w
         return NextCall(op="search.query", arguments={"page": f"page/p@{kept}"})
 
     def whole(payload: dict[str, Any]) -> int:
-        # A reply that holds more than four under the first count tried is over any budget.
-        over = bool(tries) and len(payload["results"]) > tries[0] - 4
+        # A reply that holds more than `room` under the first count tried is over any budget.
+        over = bool(tries) and len(payload["results"]) > tries[0] - room
         return HTTP_MEASURE.whole(payload) + (100_000 if over else 0)
 
     payload = {"results": _hits(12, 100), "live": {"results": _live(3)}}
@@ -2009,6 +2011,45 @@ async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_w
     assert (fitted.live_dropped, fitted.live_handle) == (3, True)
     assert len(fitted.dropped) == 12 - kept + 3 == cut["dropped"]
     assert fitted.kept["results"] == (0, kept, 12)
+
+
+async def test_a_step_back_from_live_items_tries_the_cut_that_keeps_every_stored_item():
+    """The cut that keeps every stored item and no live one names no `next`, so its reply
+    can fit where the reply of one stored item fewer, which names one, does not. A step
+    back from a count that kept three live items tries that cut on its way past it and
+    serves both stored items whole. Fails when the doubling steps from three live items
+    to one stored item: that reply is over, and the first item is clipped."""
+    parkers = _Parkers(_NEXT_LIVE)
+    seen: list[tuple[int, int]] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        stored, live = len(payload["results"]), len(payload["live"]["results"])
+        seen.append((stored, live))
+        # Within the budget: the reply of no item and the reply of both stored items alone.
+        return HTTP_MEASURE.whole(payload) + (100_000 if live or stored == 1 else 0)
+
+    payload = {"results": _hits(2, 300), "live": {"results": _live(5, 400)}}
+    kept_three = {"results": _hits(2, 300), "live": {"results": _live(3, 400)}}
+    budget = HTTP_MEASURE.whole(kept_three) + 430
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        measure=dataclasses.replace(HTTP_MEASURE, whole=whole),
+        park=parkers.park,
+        park_live=parkers.park_live,
+    )
+    assert (2, 3) in seen, "the counts kept both stored items and three live ones"
+    assert [hit["key"] for hit in fitted.payload["results"]] == ["k00", "k01"]
+    assert fitted.payload["results"] == payload["results"]
+    assert fitted.payload["live"]["results"] == []
+    cut = fitted.payload["cut"]
+    assert "next" not in cut and "clipped" not in cut and cut["dropped"] == 5
+    assert cut["next_live"] == {"op": "live.query", "arguments": _NEXT_LIVE.arguments}
+    assert parkers.stored == []
+    assert parkers.live == [([f"l{i}" for i in range(5)], 0)]
+    assert (fitted.live_dropped, fitted.live_handle) == (5, True)
 
 
 async def test_a_live_item_is_never_clipped():
@@ -2062,6 +2103,19 @@ def test_a_step_back_finds_the_most_that_fit_in_a_logarithm_of_tries(floor: int)
                 count = search.tried(count, fits)
             assert found == most, (top, most)
             assert tries <= 2 * (top - most).bit_length() + 2, (top, most, tries)
+
+
+def test_a_step_back_tries_the_count_it_is_given_on_its_way_past_it() -> None:
+    """A count named as `via` is tried when the doubling would step past it, and the
+    doubling then goes on from where it was: a fit there is the least of the gap the
+    search halves, and a miss costs one try."""
+    for fits_at, expected in ((14, [20, 19, 18, 16, 14, 15]), (0, [20, 19, 18, 16, 14, 12, 4, 1])):
+        search, tried = reply_budgets._StepBack(1, via=14), []
+        count: int | None = 20
+        while count is not None:
+            tried.append(count)
+            count = search.tried(count, count <= fits_at)
+        assert tried == expected, fits_at
 
 
 def test_a_step_back_that_finds_no_count_ends_on_its_floor() -> None:

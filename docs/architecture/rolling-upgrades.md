@@ -28386,18 +28386,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reply whose other fields are longer in the structured content. The first item of a
       list is the exception: for such a client N measures the reply that holds it alone
       before it clips or refuses it, and serves it whole wherever that reply fits, where
-      N-1 goes by its count of the item, which can pass that reply by a few characters. A
-      read op that declares no shape is cut in its largest top-level list, or in its
-      longest top-level text when that is larger, and N measures a list by the same rule
-      as its items, so for such a client N and N-1 can cut different parts of an answer
-      that holds two lists, or a list and a text, near in size. A `cut.next` of either
-      build names where its page stopped, which both read alike, so the pages N and N-1
-      serve in turn join; a replay by `reply_offset` that reaches a build that cuts the
-      other list or text reads on in that list or text, says `set_changed` and serves
-      every item, some of them again, or is refused with `reply_budget_too_small` for the
-      least budget that build serves when the list or text it holds whole does not fit. A
-      `loom_search` reply, whose text is a summary, and a reply over HTTP are measured
-      alike on both builds. Nothing is stored, so a rollback needs no step.
+      N-1 goes by its count of the item, which can pass that reply. A read op that
+      declares no shape is cut in its largest top-level list, or in its longest top-level
+      text when that is larger, and N measures a list by the same rule as its items, so
+      for such a client N and N-1 can cut different parts of an answer that holds two
+      lists, or a list and a text, near in size. A `cut.next` of either build names where
+      its page stopped, which both read alike, so the pages N and N-1 serve in turn join;
+      a replay by `reply_offset` that reaches a build that cuts the other list or text
+      reads on in that list or text, says `set_changed` and serves every item, some of
+      them again, or is refused with `reply_budget_too_small` for the least budget that
+      build serves when the list or text it holds whole does not fit. A `loom_search`
+      reply, whose text is a summary, and a reply over HTTP are measured alike on both
+      builds. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_mcp_lean_results.py`, `tests/unit/test_reply_budget.py` and
       `tests/unit/test_reply_shaping.py` check N's side; the mixed-version gate does not
       check this rule.
