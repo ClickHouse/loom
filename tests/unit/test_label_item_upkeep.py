@@ -1035,4 +1035,4 @@ async def test_the_delete_of_a_rows_last_version_carries_no_mirrored_mark(
         (per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED, True)
     ]
     assert [(how["op"], how["leave_served"]) for how in judged] == [("memory.delete", True)]
-    assert callable(judged[0]["served"])
+    assert isinstance(judged[0]["served"], label_scope.LabelScope)

@@ -9,7 +9,8 @@ the notes are the same, and the answer's `Server-Timing` and ledger row name no 
 count or bytes read in either. The rows live in loom.memory on clickhouse-local, and
 every row a case reads back is compared whole. `memory.delete_version` and
 `memory.delete_unreadable` judge a summary their caller does not read without noting it,
-alike."""
+alike, and every delete tells a summary its caller reads as a read of the key's versions
+does."""
 
 from __future__ import annotations
 
@@ -28,8 +29,8 @@ import server.memory.app.handlers as hm
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import audit_label, governance_journal, label_scope, naming, request_work
-from server.core.hashing import sha256_value
-from server.core.label_scope import LabelScope
+from server.core.hashing import hash_text, sha256_value
+from server.core.label_scope import LabelScope, RequestedRow
 from server.core.per_item_scope import Rows
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryDeleteInput, MemoryDeleteVersionInput
@@ -136,11 +137,14 @@ def _world(monkeypatch: pytest.MonkeyPatch, path: Path) -> _LoggedCH:
     return ch
 
 
-def _loader(*, own_only: bool = False) -> Callable[..., Awaitable[LabelScope]]:
+def _loader(
+    *, own_only: bool = False, requested: tuple[RequestedRow, ...] = ()
+) -> Callable[..., Awaitable[LabelScope]]:
     """The caller's label scope loader. Its scope of the target reads the SEEN and KEPT
     sets of its shadow, and knows every set the shadow holds, as a loader that read the
     shadow whole does; it does not hold the removal GONE. With `own_only` it reads MINE and
-    MINE_KEPT on the rows its request's writer wrote."""
+    MINE_KEPT on the rows its request's writer wrote, and it reads the shadow's versions
+    open publication requests name to it (`requested`)."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         shadows = {naming.shadow_of(t): (SEEN, KEPT) for t in targets or ()}
@@ -152,6 +156,7 @@ def _loader(*, own_only: bool = False) -> Callable[..., Awaitable[LabelScope]]:
             kept={s: frozenset({KEPT, WIDE, MINE_KEPT}) for s in shadows},
             own_only={s: frozenset({MINE, MINE_KEPT}) for s in shadows} if own_only else {},
             own_actor=writer_actor() if own_only else "",
+            requested={s: requested for s in shadows} if requested else {},
         )
 
     return load
@@ -675,6 +680,69 @@ async def test_a_summary_its_caller_does_not_read_is_judged_unnoted(
         assert run.after[(deleted["namespace"], "a", KEY)]["tombstoned_at"] is not None
     gone = judged.rewritten((SHADOW, "a", "summary"), _SUMMARY_TOMBSTONE_WRITES)
     assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
+
+
+async def test_a_kept_delete_judges_a_summary_its_caller_asked_for_as_one_it_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a person's delete of her kept version reads her summary without the
+    memory id and content hash that name the version an open publication request lets
+    her read, or tests them otherwise than a read of the key's versions does: she reads
+    it, though not its label set, so it is judged by the versions she is served and
+    counted, here tombstoned, alike beside a version she is not served and with none."""
+    monkeypatch.setattr(labels, "_reader", lambda: (PERSON, Rows.ADMITTED))
+    summary = _summary(WIDE)
+    asked = RequestedRow(SUMMARY_ID, WIDE, hash_text(summary["content_sha256"]), NS)
+    monkeypatch.setattr(label_scope, "_loader", _loader(requested=(asked,)))
+    rows = [_row(label=KEPT, version=_NEW), summary]
+    beside = _row(label=UNSEEN, version=_OLD, agent="b", memory_id=OTHER_ID)
+    runs = {}
+    for world, stored in (("hidden", [beside, *rows]), ("none", rows)):
+        with monkeypatch.context() as m:
+            runs[world] = await _deleted(m, tmp_path / world, stored)
+    hidden, none = runs["hidden"], runs["none"]
+    _same_answers(hidden, none)
+    assert (hidden.out.dependents_tombstoned, hidden.out.dependents_downgraded) == (1, 0)
+    for run in (hidden, none):
+        run.tombstoned((SHADOW, "a", KEY))
+        gone = run.rewritten((SHADOW, "a", "summary"), _SUMMARY_TOMBSTONE_WRITES)
+        assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
+    hidden.kept_whole((SHADOW, "b", KEY))
+
+
+# The version each delete of a summary's source removes, by op: memory.delete's and
+# memory.delete_version's the caller's own under the namespace itself.
+_SOURCE = {"memory.delete": 0, **_DELETED}
+
+
+@pytest.mark.parametrize("op", sorted(_SOURCE))
+async def test_a_summary_of_the_callers_own_rows_is_one_it_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str
+) -> None:
+    """Fails when a delete tests whether its caller reads a summary otherwise than a read
+    of the key's versions does: a summary of a set the caller reads on its own rows, one
+    it wrote, would count as unread, so `memory.delete` and `memory.delete_version` would
+    leave it out of the reply's count and note no label for it, and
+    `memory.delete_unreadable`, which leaves the summaries its caller reads as they are,
+    would tombstone it."""
+    monkeypatch.setattr(label_scope, "_loader", _loader(own_only=True))
+
+    async def own() -> str:
+        return writer_actor()
+
+    summary = _summary(MINE, actor=await _as(CALLER, own))
+    deleted = _row(label=_SOURCE[op], version=_OLD)
+    run = await _deleted(monkeypatch, tmp_path / "run", [deleted, summary], op=op)
+    assert run.after[(deleted["namespace"], "a", KEY)]["tombstoned_at"] is not None
+    at = (SHADOW, "a", "summary")
+    if op == "memory.delete_unreadable":
+        assert run.out is True
+        run.kept_whole(at)
+    else:
+        assert (run.out.dependents_tombstoned, run.out.dependents_downgraded) == (1, 0)
+        gone = run.rewritten(at, _SUMMARY_TOMBSTONE_WRITES)
+        assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
+        assert (ORG, NS, SUMMARY_ID) in run.work.row_labels
 
 
 @pytest.mark.parametrize("world", ["hidden", "none"])

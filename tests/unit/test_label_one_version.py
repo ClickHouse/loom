@@ -284,12 +284,13 @@ async def test_a_delete_beside_a_hidden_version_leaves_it_and_judges_the_summari
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
     )
     assert (out.tombstoned, out.dependents_tombstoned, out.dependents_downgraded) == (True, 2, 3)
-    [(namespace, live, admits)] = judged
+    [(namespace, live, scope)] = judged
     assert (namespace, live) == (NS, [SHADOW])
     assert list(_live(store)) == [SHADOW]
-    # The summaries are counted by what the caller reads: the target's rows, and not
-    # the shadow's label set it is not served.
-    assert admits(served) and not admits(hidden)
+    # The summaries are counted by what the caller reads, as the key's versions are read:
+    # the target's rows, and not the shadow's label set it is not served.
+    assert label_scope.admits(served, scope, table="loom.memory")
+    assert not label_scope.admits(hidden, scope, table="loom.memory")
 
 
 async def test_under_postgres_a_delete_beside_a_hidden_version_commits_the_served_one_alone(
@@ -1088,7 +1089,12 @@ async def test_a_delete_version_counts_only_the_summaries_its_caller_reads(
     summary = {"namespace": SHADOW, "label_set_id": LABELLED.label_set_id, "reach_removed": []}
 
     async def downgrade(org: str, namespace: str, key: str, **kw: Any) -> tuple[int, int]:
-        kept = sum(1 for s in [summary] if kw["served"] is None or kw["served"](s))
+        scope = kw["served"]
+        kept = sum(
+            1
+            for s in [summary]
+            if scope is None or label_scope.admits(s, scope, table="loom.memory")
+        )
         return kept, kept
 
     async def nothing(*_a: Any, **_kw: Any) -> None:

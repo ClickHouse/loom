@@ -29180,23 +29180,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       served and the call deletes the caller's own kept row of the key, N-1 removes those
       versions first, so the kept row's removal retires the key's run ledger, record and
       summaries; N leaves them, so the key's run ledger and record stay while they are
-      live, and the summaries the caller reads that carry her kept entry are judged by the
-      versions the caller is served. Beside a version the caller is not served, N keeps
-      the key's run ledger, which N-1 deletes with the versions it removes; both builds
-      judge the kind record by its writer's row under the target. A person's delete of her
-      kept version on N judges the summaries its caller reads that carry her kept entry by
-      the versions the caller is served, where N-1 leaves every summary while a version
-      the caller cannot read keeps the key live, and judges them on every version once
-      none does. On `memory.delete`, `memory.delete_version` and
-      `memory.delete_unreadable`, N writes a summary the caller does not read noted for no
-      other audit row of the request, where N-1 notes it. N holds the store figures back
-      on every answer: its `Server-Timing` and its ledger row carry no statement count,
-      rows or bytes read, which N-1 sends. So during the upgrade the same delete leaves or
-      removes a version its caller is not served, and its run ledger, by the build that
-      serves it. A version or ledger N-1 removed stays removed, with its record in the
-      governance journal, and a version N left goes with a later delete by a caller it is
-      served or with a keyed write of the key. A rollback needs no step, and the upgrade
-      needs no operator step. `tests/unit/test_memory_delete_served_versions.py`,
+      live. Beside a version the caller is not served, N keeps the key's run ledger, which
+      N-1 deletes with the versions it removes; both builds judge the kind record by its
+      writer's row under the target. A person's delete of her kept version on N judges the
+      summaries its caller reads that carry her kept entry by the versions the caller is
+      served, where N-1 leaves every summary while a version the caller cannot read keeps
+      the key live, and judges them on every version once none does. On `memory.delete`,
+      `memory.delete_version` and `memory.delete_unreadable`, N tests whether the caller
+      reads a summary as a read of the key's versions tests a row, so a summary the caller
+      reads only through a set read on its own rows or through an open publication request
+      counts as read: N counts it in the reply and `memory.delete_unreadable` leaves it as
+      it is, where N-1 leaves it out of the count and judges it there. N writes a summary
+      the caller does not read noted for no other audit row of the request, where N-1
+      notes it. N holds the store figures back on every answer: its `Server-Timing` and
+      its ledger row carry no statement count, rows or bytes read, which N-1 sends. So
+      during the upgrade the same delete leaves or removes a version its caller is not
+      served, and its run ledger, by the build that serves it. A version or ledger N-1
+      removed stays removed, with its record in the governance journal, and a version N
+      left goes with a later delete by a caller it is served or with a keyed write of the
+      key. A rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_memory_delete_served_versions.py`,
       `tests/unit/test_label_one_version.py` and `tests/unit/test_kept_rows_reads.py`
       check N's side; the mixed-version gate does not check this rule.
 

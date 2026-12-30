@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, pg
+from server.core import governance_journal, label_scope, pg
 from server.core.ch import OrgRowsRefused
 from server.core.errors import (
     AuthInsufficientError,
@@ -302,15 +302,15 @@ async def test_a_retry_finishes_the_owed_check_under_the_first_calls_record(
     async def retired(*_: Any, **__: Any) -> tuple[int, int]:
         return 0, 0
 
-    async def every_row(*_: Any, **__: Any) -> Callable[[Any], bool]:
-        return lambda _row: True
+    async def every_row(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=None)  # an org-wide scope keeps every row
 
     _moved_on(monkeypatch)
     monkeypatch.setattr(memory_repo, "get_by_key", gone)
     monkeypatch.setattr(memory_repo, "find_delete_check", open_check)
     monkeypatch.setattr(memory_repo, "fetch_version_rows", history)
     monkeypatch.setattr(handlers, "_retire_derived", retired)
-    monkeypatch.setattr(handlers, "_admits", every_row)
+    monkeypatch.setattr(handlers, "_target_scope", every_row)
     monkeypatch.setattr(handlers.webhooks, "announce", gone)
     store.sent.clear()
     out = await _delete_version()
@@ -704,12 +704,12 @@ def _unannounced_followers(monkeypatch: pytest.MonkeyPatch) -> None:
     async def counted(*_: Any, **__: Any) -> tuple[int, int]:
         return 0, 0
 
-    async def every_row(*_: Any, **__: Any) -> Callable[[Any], bool]:
-        return lambda _row: True
+    async def every_row(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=None)  # an org-wide scope keeps every row
 
     monkeypatch.setattr(handlers, "_retire_followers", nothing)
     monkeypatch.setattr(handlers, "_retire_summaries", counted)
-    monkeypatch.setattr(handlers, "_admits", every_row)
+    monkeypatch.setattr(handlers, "_target_scope", every_row)
     monkeypatch.setattr(handlers.webhooks, "announce", nothing)
 
 

@@ -2813,7 +2813,8 @@ caller, under the other name or hidden from it (`tombstone_unannounced`, a docum
 `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
 own audit row of the key or address is listed as it would be with no such version. The
 summaries `memory.delete`, `memory.delete_version` and `memory.delete_unreadable` judge
-that the caller does not read are noted for no other audit row of the request either
+and the caller does not read, tested as a read of the key's versions tests a row, are
+noted for no other audit row of the request either
 (`lifecycle.downgrade_consolidated_dependents`). A read judges inside
 `audit_label.unnoted` the rows it serves none of too: a search at a past time
 judges the heads of the ingestions it found under another embedding model only to tell
@@ -4267,21 +4268,22 @@ tombstoned one included.
   nothing changed, since the served version is gone. A version only a person may delete
   refuses an agent's delete when the agent is served it.
   The summaries that cite the key, read under both names, are judged once, after the
-  versions the delete removes are tombstoned, on every live version of their sources
-  under either name, whoever deletes, so what a delete removes never depends on what its
-  caller reads; the reply counts the ones the caller reads, and one it does not read is
-  noted for no other audit row of the request (`audit_label.unnoted`). The cost is one
-  bit: a summary the caller reads whose source, the deleted key included, is live only
-  in a version the caller is not served is downgraded, not tombstoned, so its state and
-  the reply's counts tell the caller that such a version exists. A summary carries the
-  labels of the versions it was built from, so a caller that reads it reads those, and
-  this needs a version of a source the summary was not built from: one written or
-  relabelled since it was built, or one that lived beside the version it was built from
-  under the other name (a proposal beside an accepted fact, a supersession that failed).
-  Judging on the served versions alone would instead let a caller without the label
-  tombstone a summary whose evidence its readers still hold. A person's delete of her
-  kept version judges the summaries its caller reads that carry her kept entry by what
-  the caller is served instead
+  versions the delete removes are tombstoned, on every live version of their sources under
+  either name, whoever deletes, so what a delete removes never depends on what its caller
+  reads; the reply counts the ones the caller reads, tested as a read of the key's
+  versions tests a row (its own rows of a set it reads on them alone and a version an open
+  publication request names included), and one it does not read is noted for no other
+  audit row of the request (`audit_label.unnoted`). The cost is one bit: a summary the
+  caller reads whose source, the deleted key included, is live only in a version the
+  caller is not served is downgraded, not tombstoned, so its state and the reply's counts
+  tell the caller that such a version exists. A summary carries the labels of the versions
+  it was built from, so a caller that reads it reads those, and this needs a version of a
+  source the summary was not built from: one written or relabelled since it was built, or
+  one that lived beside the version it was built from under the other name (a proposal
+  beside an accepted fact, a supersession that failed). Judging on the served versions
+  alone would instead let a caller without the label tombstone a summary whose evidence
+  its readers still hold. A person's delete of her kept version judges the summaries its
+  caller reads that carry her kept entry by what the caller is served instead
   ([kept versions and sharing](#kept-versions-and-sharing)). `memory.unpin` answers a
   missing key when nothing is served.
 - **Version delete.** `memory.delete_version` removes the version its caller is served.

@@ -20,7 +20,7 @@ carries the label of the row it read. So a label rides only an audit row that wo
 its row, and an audit row that names no labelled row is served to every reader of its
 namespace. The rows a write or delete leaves behind without serving them to its caller,
 versions under the other name or hidden from it, are written `unnoted`: no audit row of the
-request names them. The summaries a delete judges that its caller does not read are
+request names them. The summaries a delete judges and its caller does not read are
 written `unnoted` too (`lifecycle.downgrade_consolidated_dependents`): no other audit row
 of the request takes their labels.
 
@@ -190,7 +190,7 @@ def per_item_field(
 def unnoted() -> Iterator[None]:
     """Note no row written inside: the versions a keyed write or delete leaves behind that
     its caller is not answered about, under the other name or hidden from it, and the
-    summaries a delete judges that its caller does not read. No audit row of the request
+    summaries a delete judges and its caller does not read. No audit row of the request
     names them, so none takes their labels, and a caller's own row of a plain key is
     listed as it would be with no such version. A read wraps its judging of
     rows it serves none of too, such as the heads of the ingestions a search at a past

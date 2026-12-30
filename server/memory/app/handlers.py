@@ -1749,7 +1749,7 @@ async def _judge_kept_summaries(existing: Any, *, key_live: bool) -> tuple[int, 
     names. A failed read of the served versions leaves every summary as it is."""
     import server.memory.store as memory_repo
 
-    scope = await label_scope.scope(existing.org, [naming.target_of(existing.namespace)])
+    scope = await _target_scope(existing.org, existing.namespace)
     if key_live:
         try:
             served_live = await memory_repo.served_source_keys(
@@ -1766,11 +1766,7 @@ async def _judge_kept_summaries(existing: Any, *, key_live: bool) -> tuple[int, 
             return 0, 0
     entries = frozenset(e for e in row_label(existing)[0] if label_scope.is_kept_entry(e))
     return await _retire_summaries(
-        existing,
-        op="memory.delete",
-        # The summaries read as the key's versions are (`served_source_keys`).
-        served=functools.partial(label_scope.admits, scope=scope, table="loom.memory"),
-        reader=ReaderSummaries(entries, scope, alone=key_live),
+        existing, op="memory.delete", served=scope, reader=ReaderSummaries(entries, key_live)
     )
 
 
@@ -1817,7 +1813,7 @@ async def _retire_other_names(existing: Any, others: Sequence[Any]) -> tuple[int
     except Exception as e:  # noqa: BLE001 — the summaries are judged whatever stays
         left = e
     counts = await _retire_summaries(
-        existing, op="memory.delete", served=await _admits(existing.org, existing.namespace)
+        existing, op="memory.delete", served=await _target_scope(existing.org, existing.namespace)
     )
     if left is not None:
         # Reads now serve that version: the caller deletes again. `existing` went, so the
@@ -1862,7 +1858,7 @@ async def delete_unread_row(row: Any) -> bool:
         if not key_live:
             # The answer is `deleted` alone, so nothing the check admits reaches it.
             with per_item_scope.checking_rows(serves=False):
-                served = await _admits(row.org, row.namespace)
+                served = await _target_scope(row.org, row.namespace)
             await _retire_summaries(row, op="memory.delete", served=served, leave_served=True)
     return True
 
@@ -1920,11 +1916,11 @@ def _identity_of(row: Any) -> Any:
     )
 
 
-async def _admits(org: str, namespace: str) -> Callable[..., bool]:
-    """The request's label condition of `namespace`'s target, as a test of one stored row
-    (`label_scope.admits`, whose keywords it takes)."""
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
-    return functools.partial(label_scope.admits, scope=scope)
+async def _target_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope of `namespace`'s target: a delete tests a stored version
+    or summary of a key by it as a read of the key's versions does (`label_scope.admits`
+    with `table="loom.memory"`)."""
+    return await label_scope.scope(org, [naming.target_of(namespace)])
 
 
 async def tombstone_unannounced(
@@ -2223,7 +2219,7 @@ async def finish_delete_check(
             version=tombstone,
             op="memory.delete_version",
             only_its_chunks=True,
-            served=await _admits(existing.org, existing.namespace),
+            served=await _target_scope(existing.org, existing.namespace),
         )
         answer = MemoryDeleteVersionOutput(
             tombstoned=True,
@@ -2735,14 +2731,15 @@ async def _strong_head(row: Any, *, as_caller: bool = False) -> Any:
 async def _caller_served(row: Any) -> bool:
     """Whether the caller is served `row`, a version of the key a delete's check read
     whatever the caller may read: whether the request's label scope of the row's target
-    keeps it (`_admits`), as a read of the key's head under that scope does, a version an
-    open publication request names included (`label_scope.REQUESTED_TABLES`). A worker,
-    and a request with auth off, has no caller to hide a row from and judges every row, as
-    its plain label scope reads them. A scope that cannot be loaded raises, and the check
-    stays owed."""
-    return current_auth() is None or (await _admits(row.org, row.namespace))(
-        row, table="loom.memory"
-    )
+    (`_target_scope`) keeps it, as a read of the key's head under that scope does, a
+    version an open publication request names included (`label_scope.REQUESTED_TABLES`).
+    A worker, and a request with auth off, has no caller to hide a row from and judges
+    every row, as its plain label scope reads them. A scope that cannot be loaded raises,
+    and the check stays owed."""
+    if current_auth() is None:
+        return True
+    scope = await _target_scope(row.org, row.namespace)
+    return label_scope.admits(row, scope, table="loom.memory")
 
 
 async def _write_tombstone_row(
@@ -2825,12 +2822,12 @@ async def _retire_derived(
     op: str,
     only_its_chunks: bool = False,
     keep_runs: bool = False,
-    served: Callable[[Any], bool] | None = None,
+    served: label_scope.LabelScope | None = None,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed
     (`_retire_followers`) and judge the summaries built from its key
-    (`_retire_summaries`, which counts those `served` keeps). Returns how many
-    consolidated summaries it tombstoned and downgraded."""
+    (`_retire_summaries`, which counts those the label scope `served` admits). Returns how
+    many consolidated summaries it tombstoned and downgraded."""
     await _retire_followers(
         existing, version=version, op=op, only_its_chunks=only_its_chunks, keep_runs=keep_runs
     )
@@ -2908,7 +2905,7 @@ async def _retire_summaries(
     existing: Any,
     *,
     op: str,
-    served: Callable[[Any], bool] | None = None,
+    served: label_scope.LabelScope | None = None,
     leave_served: bool = False,
     reader: ReaderSummaries | None = None,
 ) -> tuple[int, int]:
@@ -2916,12 +2913,12 @@ async def _retire_summaries(
     target's derived shadow, once the key's versions are tombstoned: one none of whose
     sources has a live version under either name goes too, and the rest say something
     their evidence no longer supports, so each is downgraded to `conflicted` (review
-    queue) with a `stale-source:<key>` tag. `served`, the request's label condition
-    (`label_scope.admits`), picks the summaries counted; with `leave_served` those are
-    left as they are, and with `reader` (`ReaderSummaries`) a person's own are judged by
-    what she is served (`downgrade_consolidated_dependents`). Best effort, as the delete
-    never fails on it: returns how many it tombstoned and downgraded, none when it
-    failed."""
+    queue) with a `stale-source:<key>` tag. `served`, the request's label scope of the
+    target (`_target_scope`), picks the summaries counted, those its caller reads; with
+    `leave_served` those are left as they are, and with `reader` (`ReaderSummaries`) a
+    person's own are judged by what she is served (`downgrade_consolidated_dependents`).
+    Best effort, as the delete never fails on it: returns how many it tombstoned and
+    downgraded, none when it failed."""
     import server.memory.store as memory_repo
 
     try:

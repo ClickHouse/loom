@@ -951,8 +951,12 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.canonical_refs(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
-    # A person's kept delete judges her own summaries by the sources she is served.
-    await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch, versions=True)
+    # A delete whose caller reads a set on its own rows tests each summary's writer and
+    # version too; a person's kept delete judges her own by the sources she is served.
+    own = label_scope.LabelScope(
+        targets=(NS,), own_only={f"{NS}~derived": frozenset({1})}, own_actor="user:u1"
+    )
+    await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch, served=own)
     await M.served_source_keys(ORG, NS, ["k1"], await label_scope.scope(ORG, [NS]), ch=ch)
     # The user_id axis drives a rollback's two history reads with and without a retention
     # window in force.

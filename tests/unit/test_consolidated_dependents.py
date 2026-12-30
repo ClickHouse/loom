@@ -5,7 +5,6 @@ on both tables."""
 
 from __future__ import annotations
 
-import functools
 import re
 import time
 from collections.abc import Callable
@@ -156,12 +155,18 @@ async def test_dependents_are_found_by_the_src_tag_with_their_sources() -> None:
     assert params["srctag"] == "src:k1" and "select_sequential_consistency = 1" in sql
     # A summary built from a key under either of its names is the key's.
     assert params["names"] == ["ns", "ns~derived"]
-    # A person's kept delete also reads what `label_scope.admits` tests of a summary its
-    # reader wrote or asked for by version.
-    ch.all_answers.append(_scan(summary))
-    await memory_repo.consolidated_dependents_of("o", "ns", "k1", ch=ch, versions=True)
-    versioned = ch.calls[-1][0]
-    assert "reach_removed, actor, toString(memory_id) AS memory_id, content_sha256" in versioned
+    # A scope with a set read on its reader's own rows, or a requested version, also reads
+    # what `label_scope.admits` tests of a summary its reader wrote or asked for; a scope
+    # with neither reads the label columns alone.
+    own = label_scope.LabelScope(targets=("ns",), own_only={_SHADOW: frozenset({3})}, own_actor="a")
+    requested = label_scope.LabelScope(
+        targets=("ns",),
+        requested={_SHADOW: (label_scope.RequestedRow("m1", 3, "h", "ns"),)},
+    )
+    versioned = "reach_removed, actor, toString(memory_id) AS memory_id, content_sha256"
+    for scope, reads in ((_SERVED, False), (own, True), (requested, True)):
+        await memory_repo.consolidated_dependents_of("o", "ns", "k1", ch=ch, served=scope)
+        assert (versioned in ch.calls[-1][0]) is reads
 
 
 @pytest.mark.asyncio
@@ -202,9 +207,7 @@ async def test_delete_tombstones_orphaned_summaries_and_downgrades_the_rest(
 
 
 # A request that reads the namespace and label set 3 of its derived shadow.
-_SERVED = functools.partial(
-    label_scope.admits, scope=label_scope.LabelScope(targets=("ns",), shadows={_SHADOW: (3,)})
-)
+_SERVED = label_scope.LabelScope(targets=("ns",), shadows={_SHADOW: (3,)})
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["alone", "beside hidden rows"])
@@ -300,7 +303,7 @@ async def test_a_capped_shadow_summary_its_caller_reads_is_left_as_served(
         "ns",
         "k1",
         ch=ch,
-        served=functools.partial(label_scope.admits, scope=capped),
+        served=capped,
         leave_served=True,
     )
     assert counts == (0, 0)
