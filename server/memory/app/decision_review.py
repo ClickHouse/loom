@@ -234,9 +234,9 @@ _LAPSED: Final = "the review's hold lapsed; retry it"
 _CHANGED: Final = "the decision changed since it was read; read it again and review what it says"
 
 _ready_until = 0.0
-_logged = LogOnce()
-# The orgs warned of a stuck backfill, apart from `_logged`: the leg repairs before it
-# backfills, and a day whose repairs fill `_logged` leaves the org's warning its room.
+_decision_logged = LogOnce()
+# The orgs warned of a stuck backfill, apart from `_decision_logged`: the leg repairs before
+# it backfills, and a day whose repairs fill that set leaves the org's warning its room.
 _past_bound_logged = LogOnce()
 
 
@@ -2173,10 +2173,10 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _once_a_day(what: str, key: str) -> bool:
-    """Whether to log `what` of the decision `key`: once a day a process, while the day's
-    keys leave room (`LogOnce`)."""
-    return _logged.first((what, key), _now().date())
+def _once_a_day(what: str, memory_id: str) -> bool:
+    """Whether to log `what` of the decision `memory_id`: once a day a process, while the
+    day's keys leave room (`LogOnce`)."""
+    return _decision_logged.first((what, memory_id), _now().date())
 
 
 async def review_records_leg(org: str, refused: Collection[str], *, stop_at: float) -> LegCounts:

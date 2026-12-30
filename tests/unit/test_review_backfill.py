@@ -355,17 +355,13 @@ async def test_a_confirmer_past_the_spellings_read_is_counted_in_one_warning_a_d
         )
     leg.attested = {"ns": [MID, OTHER]}
 
-    def warnings() -> list[str]:
-        lines = (r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
-        return [line for line in lines if "upgrade records" in line]
-
     with caplog.at_level(logging.WARNING, logger=dr.__name__):
         leg.world.erasure = "namespace"
-        assert (await leg.run()).backfilled == 0 and warnings() == []
+        assert (await leg.run()).backfilled == 0 and _stuck_warnings(caplog) == []
         leg.world.erasure = "past_bound"
         assert (await leg.run()).backfilled == 0
         assert (await leg.run()).backfilled == 0
-    (line,) = warnings()
+    (line,) = _stuck_warnings(caplog)
     assert line.startswith("decision review leg: 2 upgrade records of org 'o' are not stored")
     assert "`loom claim-release`" in line
     assert not any(named in line for named in (MID, OTHER, "carol", "ns"))
@@ -439,6 +435,22 @@ async def test_a_day_full_of_decision_warnings_still_logs_the_stuck_backfill_onc
         await leg.run()
         await leg.run()
     assert len(_stuck_warnings(caplog)) == 1
+
+
+def test_a_day_that_fills_the_decisions_keys_does_not_silence_the_next_days_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keys of the warnings logged for each decision hold their date, or
+    their day is read past the leg's clock: a process that had warned of a thousand
+    decisions then warns of no further one until it restarts. A decision past a day's
+    thousandth is not warned of that day; the next day's room starts empty."""
+    _fresh_logs(monkeypatch)
+    monkeypatch.setattr(dr, "_now", lambda: T0)
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    assert not dr._once_a_day("pending", _mid(1000))  # the day's room is used
+    monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+    assert dr._once_a_day("pending", _mid(1000))
+    assert not dr._once_a_day("pending", _mid(1000))
 
 
 async def test_a_refused_org_and_a_fleet_behind_read_nothing(leg: _Leg) -> None:
