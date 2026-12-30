@@ -458,7 +458,7 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
         add = OrgAdminChangeInput(org=org, subject="ann")
         with acting_as(ADMIN), pytest.raises(AuthInsufficientError):
             await org_admin_changes.handle_add(add)
-        owner = principal(Role.ORG_ADMIN, org=org, subject="owner", service_account=False)
+        owner = principal(Role.ORG_ADMIN, org=org, namespaces=())
         with acting_as(owner), pytest.raises(NotFoundError):
             await org_admin_changes.handle_add(add)
         assert await local_orgs.configure({org}) == []

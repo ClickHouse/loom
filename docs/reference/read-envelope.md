@@ -670,6 +670,20 @@ never replayed, which are cut the same way and name no `next`. An answer that ca
 own `cut` (`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipped` add the
 reply budget's.
 
+Over MCP the items a cut keeps are chosen by counting each item as the reply holds it. For
+Claude Code and Codex an item that names its own class or needs none to be fenced is counted
+fenced and with its non-ASCII characters escaped, as the structured content they receive
+holds it. For any other client it is counted as the longer of two forms: fenced, as the text
+holds it, and unfenced with those characters escaped, as the structured content holds it.
+That count is no less than what the text or the structured content sends of the item, so a
+reply can be cut to fewer items than its budget has room for where the text holds part of it
+longer and the structured content holds the rest longer: a list that mixes items that are
+longer in the text with items that are longer in the structured content, or a list of items
+that are longer in the text beside fields that are longer in the structured content. The
+first item of a list is the exception: for such a client the reply that holds it alone is
+measured, and the item is served whole wherever that reply fits. A `loom_search` hit is
+counted fenced only for Claude Code and Codex.
+
 The caller's own [private notes](../architecture/security.md#private-notes) in a
 `memory.search`, `memory.list` or `search.query` answer take only the room the rest of the
 reply leaves. A reply with no room for all of them is not cut for it: it holds those that

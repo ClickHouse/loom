@@ -127,6 +127,84 @@ describe("DuplicatesPanel", () => {
       { memory_id: "old", memory_key: "middle", agent: "bot", created_at: "2026-01-02" },
     ],
   };
+  it("closes an old comparison when either version changes during a list refresh", async () => {
+    const pair = (revision: string) => ({
+      canonical_id: "c1",
+      canonical_key: "home_city",
+      canonical_agent: "claude-code",
+      dup_count: 1,
+      duplicates: [{ memory_id: "d1", memory_key: "user_city", agent: "cursor", pair_revision: revision }],
+    });
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [pair("first"), datedGroup] })
+      .mockResolvedValueOnce({ clusters: [pair("changed")] });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+    expect(await screen.findByText("Lives in Berlin")).toBeVisible();
+    expect(api.getMemoryById).toHaveBeenCalledTimes(2);
+    await userEvent.click(screen.getByRole("button", { name: "Keep both: latest" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "latest" })).toBeNull());
+    const updated = screen.getByRole("button", { name: "user_city" });
+    expect(updated).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Lives in Berlin")).toBeNull();
+    await userEvent.click(updated);
+    expect(await screen.findByText("Lives in Berlin")).toBeVisible();
+    expect(api.getMemoryById).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows a comparison without decisions while a revision is unavailable", async () => {
+    const waiting = {
+      ...datedGroup,
+      bulk_revision: "",
+      duplicates: datedGroup.duplicates.map((d) => ({ ...d, pair_revision: "" })),
+    };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [waiting] });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByRole("button", { name: "latest" })).toBeVisible();
+    expect(screen.getByText(/reload the queue before deciding/i)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /keep both:|actions for latest|review all duplicate/i })).toBeNull();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ambiguous_ids: ["c"], duplicates: datedGroup.duplicates },
+    { ambiguous_ids: [], duplicates: [datedGroup.duplicates[0], { ...datedGroup.duplicates[0], agent: "restored" }] },
+    { ambiguous_ids: [], duplicates: [{ ...datedGroup.duplicates[0], memory_id: "c" }] },
+  ])(
+    "explains a shared memory ID and offers no decisions or comparison for it (%#)",
+    async ({ ambiguous_ids, duplicates }) => {
+      const group = { ...datedGroup, ambiguous_ids, duplicates, dup_count: duplicates.length };
+      vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [group] });
+      render(<DuplicatesPanel />);
+      expect(await screen.findByText(/same memory ID/i)).toBeVisible();
+      expect(screen.getByText(/check the writer, user and session/i)).toBeVisible();
+      expect(screen.queryByText(/repair orphaned duplicates brings/i)).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /review all duplicate|keep both:|actions for latest|^latest/i }),
+      ).toBeNull();
+      expect(api.getMemoryById).not.toHaveBeenCalled();
+      expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rechecks the list when an ID starts naming two records after comparison", async () => {
+    const changed = { ...datedGroup, ambiguous_ids: ["new"], bulk_revision: "" };
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [datedGroup] })
+      .mockResolvedValueOnce({ clusters: [changed] });
+    vi.mocked(api.resolveMemoryDuplicate).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "DEDUP_AMBIGUOUS_ID" }),
+    );
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Keep both: latest" }));
+    expect(await screen.findByText(/same memory ID/i)).toBeVisible();
+    expect(screen.getByText("ID new")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open Memories" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Keep both: latest" })).toBeNull();
+    expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(1);
+    expect(api.listMemoryDuplicates).toHaveBeenCalledTimes(2);
+  });
+
   it("names every repeated key in the list by ID before a reviewer chooses a copy", async () => {
     const copies = datedGroup.duplicates.map((d, i) => ({
       ...d,
@@ -435,6 +513,30 @@ describe("DuplicatesPanel", () => {
     } finally {
       timeout.mockRestore();
     }
+  });
+
+  it.each([true, false])("explains excluded groups when one ID is shared (eligible %s)", async (eligible) => {
+    const blocked = {
+      ...datedGroup,
+      canonical_id: "restored",
+      ambiguous_ids: ["restored"],
+      bulk_revision: "",
+      canonical_key: "restored key",
+      duplicates: [{ ...datedGroup.duplicates[0], memory_id: "copy", memory_key: "other" }],
+      dup_count: 1,
+    };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [blocked, eligible ? datedGroup : { ...datedGroup, bulk_revision: "" }],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/same memory ID/i)).toBeVisible();
+    if (eligible) {
+      await userEvent.click(screen.getByRole("button", { name: "Review all duplicate memories" }));
+      expect(screen.getByText(/1 group excluded from bulk cleanup/i)).toBeVisible();
+    } else {
+      expect(screen.getByText(/no group is ready for bulk cleanup/i)).toBeVisible();
+    }
+    expect(screen.queryByText(/left for individual review|these groups need individual review/i)).toBeNull();
   });
 
   it("leaves protected and incomplete groups out of bulk review", async () => {

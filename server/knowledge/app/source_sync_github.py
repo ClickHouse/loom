@@ -134,7 +134,7 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import github_boards, native_write, source_unread, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import kinds
+from server.knowledge.domain import failures, kinds
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.kinds.base import NativeDocument
@@ -1406,7 +1406,7 @@ async def _write(
         out = await _write_document(src, result, f, doc)
     except Exception as e:  # noqa: BLE001 — one issue's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     if out == "written":
         _count_events(repo.counts, len(record.events), composed.events_folded)
         record_issue_events_folded(composed.events_folded)
@@ -1528,7 +1528,7 @@ async def _write_pull(
         raise  # the registration is gone: the turn stops
     except Exception as e:  # noqa: BLE001 — one pull request's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
 
 
 async def write_pull(

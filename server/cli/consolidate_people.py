@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from server.cli import move_ch
@@ -93,6 +94,34 @@ def _participants(raw: str) -> list[dict[str, Any]]:
     return people
 
 
+def _roster(path: Path) -> Iterator[str]:
+    """A local directory export. Keep the addresses and file name out of diagnostics."""
+    count = 0
+    try:
+        with path.open(encoding="utf-8-sig") as source:
+            for line, raw in enumerate(source, 1):
+                address = raw.strip()
+                if not address:
+                    continue
+                local, _, domain = address.partition("@")
+                if (
+                    not local
+                    or not domain
+                    or "@" in domain
+                    or any(c.isspace() or c in ",;<>" for c in address)
+                    or account_address_refusal(address)
+                ):
+                    raise move_ch.MoveRefused(
+                        f"--person-addresses-file: expected one email address on line {line}"
+                    )
+                count += 1
+                yield address
+    except (OSError, UnicodeError):
+        raise move_ch.MoveRefused("--person-addresses-file: cannot read a UTF-8 file") from None
+    if not count:
+        raise move_ch.MoveRefused("--person-addresses-file: no addresses")
+
+
 def _contacts(src: Store, org: str, *, referenced: set[str] | None = None) -> Iterator[str]:
     # Use the same verified account and alias rows as the directory. A
     # password account alone does not vouch for the address it names.
@@ -165,7 +194,9 @@ class People:
                 target, tokens
             )
 
-    def _directory(self, src: Store, org: str, target: str) -> None:
+    def _directory(
+        self, src: Store, org: str, target: str, addresses_file: Path | None
+    ) -> dict[str, str]:
         """Only a completed receipt can vouch for a preview and its write-ahead copy."""
         from server.erasure.app.speaker_added import identifiers_digest
 
@@ -191,6 +222,18 @@ class People:
             referenced.update(h for (h,) in _rows(src, org, table, "address_sha256"))
         for (hashes,) in _rows(src, org, "speaker_suppressions", "email_sha256"):
             referenced.update(hashes)
+        # An address missing from the directory may have only a keyed reference
+        # left. Keep its two hashes for bind, never a new directory or account row.
+        keyed_only = {}
+        if addresses_file:
+            for email in _roster(addresses_file):
+                address = person_hash.person_hash(org, "email", email)
+                if address not in referenced:
+                    keyed_only[address] = person_hash.person_hash(target, "email", email)
+                    continue
+                self.add(org, target, email)
+                if address in contacts:
+                    contacts[address] = email
         for email in _contacts(src, org, referenced=referenced):
             self.add(org, target, email)
             address = person_hash.person_hash(org, "email", email)
@@ -204,10 +247,20 @@ class People:
                     identifiers_digest(org, emails, (), (), ()),
                     identifiers_digest(target, emails, (), (), ()),
                 )
+        return keyed_only
 
-    def prepare(self, src: Store, dst: Store, org: str, target: str, reseal: Reseal | None) -> None:
+    def prepare(
+        self,
+        src: Store,
+        dst: Store,
+        org: str,
+        target: str,
+        reseal: Reseal | None,
+        *,
+        addresses_file: Path | None = None,
+    ) -> None:
         """Check every physical row before claiming the name, including on a resumed pass."""
-        self._directory(src, org, target)
+        keyed_only = self._directory(src, org, target, addresses_file)
         keyed = False
         for table, fields in COLUMNS.items():
             columns = fields
@@ -225,7 +278,7 @@ class People:
                     if reseal is None:
                         raise move_ch.MoveRefused("person keys require --source-secret-file")
                     old, new = _entity_key(src, reseal), _entity_key(dst, None)
-                    self.bind(old, new)
+                    self.bind(old, new, keyed_only)
                     if table == "discussion_turns":
                         self._participant_keys(src, org, target, old, new)
                     keyed = True
@@ -254,12 +307,12 @@ class People:
                     after = person_hash.person_hash(target, "email", email)
                     self.keys[key] = keyed_hash.person_key(after, entity_key=new)
 
-    def bind(self, old: bytes, new: bytes) -> None:
+    def bind(self, old: bytes, new: bytes, keyed_only: dict[str, str] | None = None) -> None:
         self.keys = {
             keyed_hash.person_key(before, entity_key=old): keyed_hash.person_key(
                 after, entity_key=new
             )
-            for before, after in self.addresses.items()
+            for before, after in (self.addresses | (keyed_only or {})).items()
         }
 
     def translate(self, table: str, row: dict[str, Any]) -> None:
@@ -283,7 +336,12 @@ class People:
                 row["scope_value"] = self._receipt(row["scope_value"])
             elif table == "speaker_erasure_items":
                 self._work_item(row)
-        except (KeyError, ValueError, TypeError, RecursionError):
+        except KeyError:
+            raise move_ch.MoveRefused(
+                f"{table}: cannot translate every person identifier. Supply historical addresses "
+                "with --person-addresses-file or keep the original org name"
+            ) from None
+        except (ValueError, TypeError, RecursionError):
             raise move_ch.MoveRefused(
                 f"{table}: cannot translate every person identifier. Keep the original org name"
             ) from None

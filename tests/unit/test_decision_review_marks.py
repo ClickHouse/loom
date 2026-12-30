@@ -35,7 +35,7 @@ from server.memory.domain.lineage import LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY
 from server.memory.domain.review_state import reject_reason_text, standing_reject
 from server.memory.store import MemoryRow
-from server.memory.store.records import WriterRecord
+from server.memory.store.records import DecisionRecord, WriterRecord
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.test_decision_review import MID, SHA, T0, _decision
@@ -120,6 +120,17 @@ class _Marks:
             status(head, "active", "")
             return True
 
+        async def active_records(
+            org: str, ns: str, keys: list[str], **kw: Any
+        ) -> list[DecisionRecord]:
+            head = op.head
+            identity = (head.agent, head.user_id, head.session_id)
+            return [
+                DecisionRecord(
+                    head.memory_key, json.dumps(RECORD), T0, False, "rec-1", identity, version=10
+                )
+            ]
+
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> WriterRecord:
             head = op.head
             return WriterRecord(
@@ -129,13 +140,16 @@ class _Marks:
                 json.dumps(RECORD),
                 T0 - timedelta(days=2),
                 "derived",
+                "rec-1",
+                10,
             )
 
         async def rewrite_decision(
-            row, writer, payload, *, tags, if_match_sha256, valid_at, own_class
+            row, writer, payload, *, tags, if_match_sha256, reviewed_head, valid_at, own_class
         ):
             head = op.head
             assert row.memory_id == head.memory_id
+            assert reviewed_head is None  # this caller checked the statement alone
             assert valid_at is None  # a correction keeps when the decision took effect
             assert own_class is None  # and adds no source's text
             if served_content_sha256(head.value) != if_match_sha256:
@@ -159,6 +173,7 @@ class _Marks:
         monkeypatch.setattr(dr, "reject_by_identity", reject_by_identity)
         monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
         monkeypatch.setattr(dr, "live_writer_record", live_writer_record)
+        monkeypatch.setattr(dr, "active_decision_records", active_records)
         monkeypatch.setattr(dr, "rewrite_decision", rewrite_decision)
 
     def states(self) -> dict[str, tuple[str, str]]:
@@ -300,7 +315,7 @@ async def test_a_correction_whose_record_read_finds_the_decision_gone_answers_as
 
 @pytest.mark.parametrize(
     "found",
-    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0, "derived")],
+    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0, "derived", "rec-1", 10)],
     ids=["none", "other-writer"],
 )
 async def test_a_correction_whose_writer_has_no_live_record_answers_its_not_found(

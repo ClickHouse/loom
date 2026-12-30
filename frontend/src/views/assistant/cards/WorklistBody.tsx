@@ -39,7 +39,7 @@ import {
   ASKED_TO_PUBLISH,
   ASKS_TO_PUBLISH,
   CHANGES_ASKED,
-  COUNT_HOLDS_NOT_SHOWN,
+  countIncludes,
   DECLINED,
   ITEMS_GONE,
   KEPT_FOR_PEOPLE_WHO_LEFT,
@@ -58,6 +58,7 @@ import {
   retryName,
   showing,
   showingFirst,
+  SUGGESTIONS_NOT_SHOWN,
   SUITE_DRAFTS,
   totalWords,
   WAITING_FOR_REVIEW,
@@ -73,8 +74,9 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer: the card adds and subtracts none, compares only the suggestions' count with that
- * kind's rows (below), and shows a null as words, never 0.
+ * answer: the card adds and subtracts none, compares only the suggestions' count and the
+ * limit of its own List all with the number of that kind's rows (below), and shows a null
+ * as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
@@ -95,8 +97,10 @@ import { useCardSection } from "./section";
  * never reads as empty. A kind that holds more than the card read says how many of it show
  * and offers List all, one read of that kind alone at the op's largest limit: its answer
  * replaces the section's rows and is kept in the section, never with the conversation, whose
- * stored card is bounded. The suggestions' count holds some no list shows the caller: read
- * whole with fewer rows than its count, that kind says what the rest are, with no number.
+ * stored card is bounded. The suggestions' count holds some no list shows the caller: with
+ * fewer rows than its count, read whole or listed by List all short of its limit, that kind
+ * says what the rest are, with no number; listed to that limit, it says what of the rest
+ * settling its rows does not list.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name, and the
@@ -409,8 +413,9 @@ const KINDS: Record<string, KindSpec> = {
   // A kind or a link Loom suggested for a memory, named by the memory's key, with what is
   // suggested after its state: the Review queue's Suggestions tab, where a writer accepts
   // or rejects it. The tab lists a memory's suggestions together and has no address for one.
-  // The count holds every pending suggestion and the rows those whose memories the caller
-  // reads as they were when suggested, so a kind read whole can count more than it lists.
+  // The count holds the pending suggestions, one on a memory held for review only for a
+  // caller who sees every held row, and the rows those whose memories the caller reads as
+  // they were when suggested, so a kind read whole can count more than it lists.
   link_suggestion: {
     label: LOOM_SUGGESTED,
     link: (e) => ({
@@ -420,7 +425,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     name: (e) => e.target_key,
     stateWords: () => WAITING_FOR_REVIEW,
-    unlisted: COUNT_HOLDS_NOT_SHOWN,
+    unlisted: SUGGESTIONS_NOT_SHOWN,
   },
   live_operation: {
     label: "Proposed operations",
@@ -1036,6 +1041,11 @@ export function KindSection({
     );
   };
   const total = totalWords(k);
+  // List all asked for the op's largest limit, and its answer lists fewer rows of a kind
+  // whose count holds what no list shows the caller: the read ended short of its limit, so
+  // its rows are every one a read shows the caller. The first answer names no limit, so
+  // the card never reads it so.
+  const ended = !!spec?.unlisted && all !== null && rows.length < WORKLIST_MAX_LIMIT;
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
       <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
@@ -1070,18 +1080,19 @@ export function KindSection({
           Show the other {rows.length - shown.length} listed
         </Link>
       )}
-      {/* A kind read whole lists every row the caller may be shown: its count holds more. */}
-      {spec?.unlisted && !k.truncated && k.total > rows.length && (
+      {/* A kind read whole, or listed by List all short of its limit, lists every row a
+          read shows the caller: its count holds more. */}
+      {spec?.unlisted && (!k.truncated || ended) && k.total > rows.length && (
         <p className="text-xs text-text-muted" data-unlisted>
-          {spec.unlisted}
+          {countIncludes(spec.unlisted)}
         </p>
       )}
-      {k.truncated && (
+      {k.truncated && !ended && (
         <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-cut>
           <p role="status">
             {offered
               ? `${showing(shown.length, total)}${failed ? `. ${REST_UNREAD}` : ""}`
-              : showingFirst(shown.length, total)}
+              : showingFirst(shown.length, total, spec?.unlisted)}
           </p>
           {offered && (
             <Unavailable reason={blocked}>

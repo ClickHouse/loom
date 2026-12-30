@@ -76,7 +76,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core.ascii_case import ascii_lower
+from server.core.ascii_case import DOTTED_I, KELVIN_SIGN, ascii_lower, translation
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
@@ -666,24 +666,54 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
     return min(owners, key=lambda o: ("@" in o, o), default=None)
 
 
+async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
+    """The read of `account_handles` on the registry's head: each stored handle once, in
+    byte order, one past the bound, as the ClickHouse statement answers them. The head
+    folds ASCII letters alone (`pg_registry.folded`). Where that fold of every handle
+    `str.lower()` lowers to `low` is `low` itself, a handle is matched on its index key,
+    then whole (`pg_registry.equals`). Where the Kelvin sign is the one capital beyond
+    ASCII that lowers into `low`, a handle is matched the same way with that sign as `k`,
+    the fold of the `namespaces_owner_address` index. For any other `low` the statement
+    lowers the fold the rest of the way (`ascii_case.translation`): `İ` to the two
+    characters it lowers to, each capital beyond ASCII that lowers to a character of `low`
+    to that character, and the sigma that ends a word to the one within it, in `low` too.
+    So a handle the statement reads lowers to `low`, or to `low` with a sigma in its other
+    form. The caller's fold leaves out the second, the only kind of handle that takes a
+    place of the bound and is not answered."""
+    from server.core import pg
+    from server.core.pg_registry import equals, folded
+
+    handle, lowered = folded("owner_email"), translation(low)
+    if lowered is not None and lowered[0] == KELVIN_SIGN and DOTTED_I not in low:
+        handle, lowered = folded("replace(owner_email, U&'\\212A', 'k')"), None
+    if lowered is None:
+        named, args = equals(handle, "$2::text"), [org, low]
+    else:
+        source, target, spelling = lowered
+        dotted = f"replace({handle}, U&'\\0130', U&'i\\0307')"
+        named = f"translate({dotted}, $3::text, $4::text) = $2::text"
+        args = [org, spelling, source, target]
+    return await pg.fetch_rows(
+        'SELECT DISTINCT owner_email COLLATE "C" AS owner_email FROM loom.namespaces'
+        f" WHERE org = $1 AND active AND {named} ORDER BY 1 LIMIT {WHOLE_TIE_ROWS + 1}",
+        *args,
+    )
+
+
 async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     """The login handles (`owner_email`), as stored and sorted, of the active accounts
     whose handle is `name` in any case, verified or not, with or without a contact email:
     what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). The
-    first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more.
-    Read past another replica's write, in one decision statement; raises when the
-    directory cannot be read."""
+    first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more:
+    either store answers each handle once, in order, one past the bound. Read past another
+    replica's write, in one decision statement, or under Postgres from the registry's head
+    (`_handles_in_postgres`); raises when the directory cannot be read."""
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads
-    from server.core.pg_registry import folded_or_wide, select
 
     low = name.lower()
-    more = False
     if pg.enabled():
-        # No LIMIT: the head answers a row for each namespace of a handle, and each handle
-        # wider than its folding, for the fold below to judge.
-        where = f"org = $1 AND active AND {folded_or_wide('owner_email', '$2')}"
-        rows = await select(("owner_email",), where, org, low)
+        rows = await _handles_in_postgres(org, low)
     else:
         with own_write_reads(), decision_reads():
             rows = await get_client().query_all(
@@ -693,10 +723,9 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
                 f" ORDER BY owner_email LIMIT {WHOLE_TIE_ROWS + 1}",
                 params={"org": org, "low": low},
             )
-        # Counted before the fold: a handle it drops took a place of the statement's bound.
-        more = len(rows) > WHOLE_TIE_ROWS
     handles = sorted({h for h in (str(r["owner_email"]) for r in rows) if h.lower() == low})
-    return handles[:WHOLE_TIE_ROWS], more or len(handles) > WHOLE_TIE_ROWS
+    # Counted before the fold: a handle it drops took a place of the statement's bound.
+    return handles[:WHOLE_TIE_ROWS], len(rows) > WHOLE_TIE_ROWS
 
 
 async def account_handle(org: str, name: str) -> str | None:

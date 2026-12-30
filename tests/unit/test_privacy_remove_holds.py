@@ -1,10 +1,12 @@
 """The backstop catches of `privacy_remove` and `tombstone_again`: a hold placed after the
 caller read the holds refuses a page's tombstones, which then delete nothing; the page's
-held documents are recorded `deferred` with the holds covering them, never `removed`."""
+held documents are recorded `deferred` with the holds covering them, never `removed`. A
+`HeadMoved` the delete sent again raises ends the call before that, the page's records
+still `removed`."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -16,6 +18,7 @@ from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_hmac, 
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.removals import NoHolds
 from server.knowledge.store import document_removals as store
+from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit.test_document_removals import (
     ACTOR,
     DOC_A,
@@ -36,9 +39,13 @@ class _Refusing:
 
     def __init__(self, w: _World, refusals: Sequence[Exception]) -> None:
         self.w, self.refusals, self.calls = w, list(refusals), []
+        self.handed: list[dict[str, int] | None] = []  # the versions each call was handed
 
-    async def __call__(self, input: Any, *, review_route: str) -> None:
+    async def __call__(
+        self, input: Any, *, review_route: str, over: Mapping[str, int] | None = None
+    ) -> None:
         self.calls.append(list(input.source_uris))
+        self.handed.append(None if over is None else dict(over))
         if self.refusals:
             raise self.refusals.pop(0)
         for u in input.source_uris:
@@ -106,6 +113,34 @@ async def test_a_hold_placed_since_defers_its_documents_and_the_rest_go(
     assert deletes.calls == [[U1, U2], [U2]]
     assert _audited(world, DEFERRED) == {address_hmac(ORG, NS, U1)}
     assert _audited(world, REMOVED) == {address_hmac(ORG, NS, U2)}
+
+
+# Fails when the delete sent again for the addresses no hold covers is handed no version,
+# or another one than the removal's facts read answered.
+async def test_the_delete_sent_again_after_a_hold_s_refusal_is_handed_the_same_versions(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {U1: _head(DOC_A, version=5), U2: _head(DOC_B, version=6)}
+    deletes = _refuse(monkeypatch, world, [LegalHoldError("held", held_count=1)], {U1: (7,)})
+    result = await _remove([U1, U2])
+    assert (result.removed, result.deferred) == ([U2], [U1])
+    assert deletes.handed == [{U1: 5, U2: 6}, {U2: 6}]
+
+
+# Fails when a `HeadMoved` the delete sent again raises does not end the call, or when
+# the call has written a record of the page `deferred`, or an audit row, by then.
+async def test_the_delete_sent_again_refused_for_a_moved_address_ends_the_removal_with_the_held_record_removed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {U1: _head(DOC_A, version=5), U2: _head(DOC_B, version=6)}
+    refusals = [LegalHoldError("held", held_count=1), HeadMoved(U2)]
+    deletes = _refuse(monkeypatch, world, refusals, {U1: (7,)})
+    with pytest.raises(HeadMoved) as refused:
+        await _remove([U1, U2])
+    assert (refused.value.source_uri, refused.value.status_code) == (U2, 409)
+    assert deletes.calls == [[U1, U2], [U2]]
+    assert _state(world, U1) == _state(world, U2) == ("removed", [])
+    assert world.audits == []
 
 
 async def test_unread_holds_defer_the_whole_page(

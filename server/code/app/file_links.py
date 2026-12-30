@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 from starlette.exceptions import HTTPException
 
+from server.code.app.common import optional_read_scale
 from server.code.app.index.pr_overlay import TYPE_KINDS
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.resolve import _indexed_commit
@@ -47,18 +48,20 @@ class _ReadLimit(TimeoutError):
     """No more read attempts fit, even when time remains."""
 
 
-def _deadline(started: float | None) -> float:
+def _read_budget(started: float | None) -> _ReadBudget:
     now = time.monotonic()
     spent = max(request_work.age_s(), now - started if started is not None else 0.0)
     target = budgets.effective_budget_ms("code.files", OP_BUDGETS_P99_MS["code.files"]) / 1000
-    # The latency target can extend the shared allowance up to two reads' worth.
-    # A small target still permits the ordinary single statement's worth of work.
-    return now + min(_SECONDS, max(_STATEMENT_S, target - spent - _RESERVE_S))
+    scale = optional_read_scale()
+    # Keep the single-statement floor fixed when the listing used the spare time.
+    allowance = min(_SECONDS * scale, max(_STATEMENT_S, target - spent - _RESERVE_S))
+    return _ReadBudget(now + allowance, min(_STATEMENT_S * scale, allowance))
 
 
 @dataclass
 class _ReadBudget:
     deadline: float
+    statement_s: float
     left: int = _MAX_READS
     reserved: int = 1  # Even a single link needs an owner read.
 
@@ -247,7 +250,7 @@ async def linked_files(
 
     with code_span("files.links") as span:
         try:
-            budget = _ReadBudget(_deadline(started))
+            budget = _read_budget(started)
             nodes = _nodes(files, rows)
             if len(nodes) > _MAX_SYMBOLS or len({n.file for n in nodes.values()}) < 2:
                 return None
@@ -256,7 +259,7 @@ async def linked_files(
                 ch.stops_when_cut(),
                 ch.sequential_reads(),
                 ch.checked_read_attempts(budget.charge),
-                ch.statement_timeout(_STATEMENT_S),
+                ch.statement_timeout(budget.statement_s),
                 ch.statement_ceilings(
                     max_rows_to_read=250_000,
                     max_bytes_to_read=32 << 20,
