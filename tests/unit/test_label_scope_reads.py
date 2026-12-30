@@ -192,10 +192,6 @@ _JUDGED_VERSIONS = (
     "rule after it judges by each version's or head's label columns: a past change read's "
     "heads, the upstream ladder (`upstream_reads.ladder_versions`)"
 )
-_SPELLINGS = (
-    "the entity spellings a search's filter adds: a spelling only a row the request may not "
-    "read holds matches no row the search serves"
-)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -564,7 +560,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.capacity:_pg_live_heads",
             "server.memory.store.capacity:live_heads",
             "server.memory.store.capacity:vector_rows",
-            "server.memory.store.embeddings:holds_user_rows",
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
@@ -963,7 +958,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.identity.app.namespace_validate:_severity": (
         "reads the severity kept beside each check's statement without running the statement"
     ),
-    "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     **dict.fromkeys(
         (
             "server.memory.store.past_time:_change_range",

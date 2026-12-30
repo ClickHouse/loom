@@ -29,8 +29,10 @@ reads start only then, when the pool has a free slot for each of their statement
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
 No count covers those, so one more statement beside the reads asks whether the namespaces
-hold any live one in a status the search serves (`embeddings.holds_user_rows`), and when
-they do the tally is marked.
+hold any live one in a status the search serves that the caller reads, a row of each
+namespace's label scope or of a label set the audience withheld there
+(`embeddings.holds_user_rows`), and when they do the tally is marked. A row the caller is
+not served marks nothing.
 
 The count is what those reads held, a bound in neither direction: the fact leg over the
 namespaces' search copies, without the pools added after the main leg, the Postgres overlay
@@ -260,12 +262,14 @@ def _ranked(found: list[tuple[str, list[Any]]], floor: float) -> set[tuple[str, 
 
 
 async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, ...]) -> _Reads:
-    """Whether any of `namespaces` holds a row of one user the search would serve, and the
-    main vector search of each of `cut` under `nested`'s plan, at once (`_gathered`). The
-    first reads every one of `namespaces` by its name with no label condition, those the
-    search's legs never reached too, so the rows and bytes it reads grow with a row the
-    caller is not served: each namespace's scope, the one `_withheld_scopes` takes, decides
-    first whether the request's store figures are held back (`reads.hold_figures_under`)."""
+    """Whether any of `namespaces` holds a row of one user the search would serve its
+    caller, and the main vector search of each of `cut` under `nested`'s plan, at once
+    (`_gathered`). The first reads every one of `namespaces`, those the search's legs never
+    reached too, under its scope, the one `_withheld_scopes` takes, and the label sets the
+    audience withheld there: the rows its caller reads, so a row the caller is not served
+    marks nothing. It prunes by the names and applies the condition after, so the rows and
+    bytes it reads grow with a row that condition leaves out: both scopes decide first
+    whether the request's store figures are held back (`reads.hold_figures_under`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
@@ -273,11 +277,14 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
         include_proposed=input.include_proposed,
     )
     with query_step_tag("audience_count"), stops_when_cut():
-        scopes = await gather_or_cancel(*(label_scope.scope(input.org, [ns]) for ns in namespaces))
+        names = list(dict.fromkeys(namespaces))
+        scopes = await gather_or_cancel(*(label_scope.scope(input.org, [ns]) for ns in names))
         for scope in scopes:
             await hold_figures_under(input.org, scope)
+            if scope.withhold:
+                await hold_figures_under(input.org, label_scope.withheld_scope(scope))
         user_rows, *found = await _gathered(
-            embeddings.holds_user_rows(input.org, namespaces, statuses),
+            embeddings.holds_user_rows(input.org, scopes, statuses),
             *(_read(nested, ns) for ns in cut),
         )
     return _Reads(user_rows, found)

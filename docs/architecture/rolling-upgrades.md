@@ -29300,6 +29300,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1131. **A search's spelling read and an audience's read of user rows judge each row by the
+      caller's label scope** (no migration, no setting, no stored form, no wire field;
+      `entities.held_entity_spellings`, `embeddings.holds_user_rows`). N keeps a spelling
+      of a search's names only when a row the request reads names it, so the names the
+      legs bind and the `identity` entry that lists them leave out a spelling only a row of
+      a label set the request does not read, or one carrying a removal it leaves out,
+      holds. Under an audience, N leaves the memory leg partial only for a row of one user
+      that the caller reads: one of a namespace's scope, under its removals, or of a label
+      set the audience withheld, in the namespace or its derived shadow. N-1 reads both by
+      the names: it binds and lists the hidden row's spelling, marks the leg for a hidden
+      row of one user in the namespace, and reads no row of one user in the shadow. While
+      both serve, an answer of `memory.search`, or of a read that runs it, can list a
+      different `identity` entry, rank by a different set of names, or read partial for
+      the audience on one build and not the other, by the build that served it. Neither
+      writes a row. A rollback needs no step.
+      `tests/unit/test_search_hidden_rows.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

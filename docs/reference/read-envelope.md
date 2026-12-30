@@ -393,7 +393,8 @@ the page served, names `knowledge: audience_uncounted` or
 `partial` with `audience` too: the documents leg, the mirrored copies of the namespaces it
 reads, when one of them holds an active mirrored source and the caller's own read would
 serve mirrored copies; the memory leg, the memories of one user (`user_id` other than
-`-`), when a namespace it reads holds one the search would serve. A `code.search` over
+`-`), when a namespace it reads, or one the audience cut, holds one the search would serve
+that the caller reads, so a row hidden from the caller marks nothing. A `code.search` over
 several namespaces or a repository group counts the lexical candidates of the namespaces
 the audience cut, at most 200 each, and its `code` leg is `partial` with `audience`
 whatever comes of the count; it names `code_index: audience_uncounted` in `degraded`
