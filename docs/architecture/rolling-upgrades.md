@@ -17021,8 +17021,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      address by the `source:` tags of the head ClickHouse stores and of the head committed
      in Postgres there, published or not, so a delete, a move, a retirement and a person's
      erasure take such a document as held, and a document purge keeps the originals that
-     the versions stored at its address name. A server of N-1 reads the head ClickHouse
-     stores alone, and its purge slice keeps an original by that head alone, until every
+     the versions stored at its address name, and the retired-version purge keeps the
+     retired versions of a document at such an address. A server of N-1 reads the head
+     ClickHouse stores alone, and its purge slice keeps an original, and its
+     retired-version purge keeps the retired versions, by that head alone, until every
      server runs N. Each step of a person's erasure reads the holds itself and is
      checkpointed: a document N listed as held has its wait row, which a server of N-1
      that resumes the erasure skips as any listed document and whose release erases it,
@@ -17047,7 +17049,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      server runs N. Both builds store rows of one form, so a
      rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
      `tests/unit/test_speaker_saga_steps.py`,
-     `tests/unit/test_purge_keeps_held_originals.py` and
+     `tests/unit/test_purge_keeps_held_originals.py`,
+     `tests/unit/test_legal_hold_purges.py` and
      `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
      does not check this rule.
 
@@ -28755,28 +28758,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its `memory_ids` or an adopted row, and under the Postgres memory authority, the
       capture's row of one of its keys under its session (a deleted row's restore or
       rollback not published yet, or a ClickHouse restored from a backup before
-      `loom reconcile` publishes the head again). With no row of it live, a failure that
-      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
-      waited for no longer. One that finds no row and names none by id fails its retry on
-      every pass and stays active, on both builds. A delete leaves a row's links in place,
-      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
-      once the failure is done brings it back without the capture's turns as its evidence.
-      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
-      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
-      adopted row, is live only in the authority, and fails its retry, on every pass, of a
-      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
-      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
-      row: N links what it names, the rows of its keys, and the rows its capture adopted
-      stay without that link, as they do on N-1. One that names no key either, from a
-      capture that only adopted, N gives up as `no_rows_named` before any read, since no
-      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
-      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
-      so an adopted row stays without that link when an N-1 replica resolves the failure,
-      and an N failure from a capture that only adopted fails N-1's retry and stays active
-      until an N replica links it. No pass removes a link an earlier repair wrote. A
-      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
-      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      `loom reconcile` publishes the head again). With no row of it live, a failure is
+      done: a row deleted since is waited for no longer, whether the failure names it by
+      id, in `memory_ids` or `adopted`, or by key alone. A delete leaves a row's links in
+      place, so a `memory.restore` or `namespace.rollback` that brings the row back under
+      its id once the failure is done brings it back without the capture's turns as its
+      evidence. N-1 waits only for the rows a failure names in `memory_ids`: it resolves a
+      failure once it linked the rows `loom.memory` shows while a row of one of its keys,
+      or an adopted row, is live only in the authority, and fails its retry, on every
+      pass, of a failure that names no `memory_ids` and has no row of its keys live, which
+      N is done with. A failure N-1 recorded names no adopted row: N links what it names,
+      the rows of its keys, and the rows its capture adopted stay without that link, as
+      they do on N-1. One that names no key either, from a capture that only adopted, N
+      gives up as `no_rows_named` before any read, since no pass can tell which rows its
+      capture adopted; N-1 fails its retry on every pass and leaves it active. N-1 reads
+      no `adopted`: it replays N's failure by its keys alone, so an adopted row stays
+      without that link when an N-1 replica resolves the failure, and an N failure from a
+      capture that only adopted fails N-1's retry and stays active until an N replica
+      links it. No pass removes a link an earlier repair wrote. A rollback restores N-1's
+      replay, which ignores `adopted` and leaves a failure N gave up abandoned, and needs
+      no step. `tests/unit/test_belief_source_adopted_retry.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1118. **A read of memory at a past time dates the namespace's history from the oldest
       version the caller may read, and widens past an identity that holds none** (no
@@ -28831,6 +28833,291 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step and no operator step is needed.
       `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1120. **A repository's instruction-file refs are read by the names each caller reads, up
+      to 5,000 a name** (no migration, no wire field, no stored row changes;
+      `instructions.refs_for_repo`). N's sync, plan and hide bind the names they read in
+      the refs read and keep at most 5,000 refs under each; N's plan binds the request's
+      read scope too. When it names at least one id, N's sync also reads the refs of those
+      ids in every namespace, first within each name, and every namespace's watermark row;
+      a sync that names no id reads its own names alone. N-1 reads the first 5,000 refs of
+      the repository across the org in sort-key order. The builds answer alike while the
+      repository holds at most 5,000 refs in all. Past that, refs of namespaces that sort
+      first push the caller's out of N-1's read: N-1's hide serves a memory whose ref was
+      cut, its sync locates the marker of such a ref again and writes it `present`, which
+      drops a decline or keep, and its plan can propose a declined line again. N reads the
+      caller's namespaces whole; past 5,000 under one name its sync leaves that namespace
+      out of the call, its plan proposes nothing of that namespace's memories and its hide
+      hides none of them, each noting a partial answer (`refs_over_cap`,
+      `instruction_refs_over_cap`). A ref N-1 rewrote stays as written: a line declined
+      before such a rewrite is proposed again until a review declines it again, and a line
+      kept before a rewrite from `kept` to `present` can be proposed for removal again
+      until a review keeps it again. A rollback needs no step.
+      `tests/unit/test_instruction_refs_store.py`, `tests/unit/test_instruction_hide.py`,
+      `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1121. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
+      the verdict rests on did not run** (no migration, no stored form; wire change): N
+      answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
+      `summary_live`, `summary_ledger`, `exact_key_store`, `double_encoded_values` or
+      `projection`, and on `namespace.validate` when it names a check of severity
+      `error`, with `strict` a check of severity `warning`, or `projection`, whatever the
+      findings say. N-1 answers the field from the findings of the rules that ran. A call
+      gets the answer of the replica it reaches, so during the overlap one replica may
+      answer `healthy: true` to a report another answers `false`. `skipped` and
+      `coverage` read the same on both builds, and a reader that needs one answer across
+      the overlap reads `coverage.rules_skipped`. Nothing is stored (the stored finding
+      counts hold no verdict), no gate holds the rollout and a rollback leaves nothing
+      behind. `tests/unit/test_namespace_audit.py` and
+      `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1122. **A usage credit is recorded under the name its row is stored in** (no migration,
+      setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
+      another namespace by build). N records each credit of `memory.outcome`,
+      `run.complete`, a batch's merge and restatement and a capture's dropped restatement
+      under the name of the row it credits, a labelled row's under its namespace's derived
+      shadow, as both builds record the recall touch and the usage fold's `acted`;
+      `memory.set`'s merge and `memory.outcome_run` record under the namespace's name on
+      both builds, since the rows they credit are stored there. N-1 records those credits
+      under the namespace's name. N counts a credit for the row of its id stored under
+      the name it was recorded under and for no other, so on N a credit N-1 recorded for
+      a labelled row counts for the namespace's row of its id, if one holds it. A kept
+      version keeps the shared row's id, and so does a person's labelled revision of
+      their kept version, so N-1's credit of either counts on N for the shared row, as
+      N-1 counts it. A credit of any other labelled row, whose id no row of the
+      namespace holds, counts for no row: an undercount while N-1 serves, and no leak.
+      N-1's reads of a credit N recorded under the shadow: a search hit's counters
+      (`include_usage`) take it on the labelled row's hit and on the hit of the
+      namespace's row of the same id, as N-1 takes the recall and `acted` credits there;
+      `memory.get` and the usage fold take it for the labelled row, and `memory.bulk_get`
+      and `memory.list` for a page whose first row is in the shadow; the stack,
+      `memory.list` by score, `memory.outcome`'s answer, `memory.proposals`, the namespace
+      worklist, team promotion and the curator read the namespace's name, so N-1 shows no
+      count of it on the labelled row (team promotion can promote a labelled row whose
+      harm N recorded); `memory.health` and the owner report match a row's totals by its
+      name and id on both builds, so both show it on the labelled row alone. N-1's
+      `run.retract_credit` reads the namespace's name alone: it leaves N's labels of
+      labelled rows standing, and a retraction on N, which reads both names and writes each
+      compensation under its label's name, cancels them. A report sent again labels a
+      memory once more only across builds: N reads a row's labels under its stored name
+      and a kept version's under the namespace's name too, so a report N-1 labelled is not
+      labelled again on N for a kept version and is labelled once under the shadow for any
+      other labelled row; N-1 reads the namespace's name alone, so a report N labelled is
+      labelled again on N-1 under the namespace's name, which counts on N as any credit
+      N-1 recorded, and N's retraction of the run cancels both. N-1's quarantine counts
+      the rejections recorded under the namespace's name and rejects the namespace's rows
+      of the reported row's identity and key, so a report of a labelled row it serves can
+      quarantine the namespace's row of that key and never the labelled row; N counts the
+      served row's rejections under its stored name and, in a shadow, rejects that row
+      alone, by its id and label set, so it counts none N-1 recorded for a labelled row.
+      An OKF import's check for an evidence event it already recorded reads the
+      namespace's name on N-1 and the row's stored name on N, so a batch served by the
+      other build can add one event to a row of the shadow it merged into or restated.
+      Every count differs by build only in which rows it names, and no reader is served a
+      count of a row it cannot read that N-1 alone would not serve. A rollback keeps the
+      credits N recorded: N-1 then reads them as above, and a later N reads them as its
+      own. No operator step is needed.
+      `tests/unit/test_usage_credit_stored_names.py`,
+      `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1123. **An evidence import labels the chunks it stores from its runs' reads**
+      (`533_import_chunks_apart_gate.sql`, a migration with no statement;
+      `label_scope.IMPORT_CHUNKS_MIGRATION`; no wire field added or removed;
+      `memory.import_evidence` answers 422 `derived_from_mirror`, `person_entry_user` and
+      `label_too_wide` and 503 `derivation_pending` and `rollout_incomplete`, and its audit
+      row gains the label fields; the text of the export's chunk link read, of memory.ask's
+      reads of the turns a chunk copies and of a user erasure's chunk and chunk link
+      predicates changes, the export reads the hashes of the chunks with no user its caller
+      admits at each position it serves, the link of an imported chunk with no user stores
+      the first half of the chunk's hash as its `evidence_id`, and the export's chunk cursor
+      gains a field). N stores a chunk whose label names a namespace or a person in the
+      target's derived shadow with its label set, once every live build stores labels, and
+      checks it against the target's refusals as well as the shadow's. N-1 stores every
+      imported chunk in the target with no label, so while both serve, one import is stored
+      for every reader of the target or for its label's readers alone by the replica that
+      serves it. N reads a served chunk's links under the name the chunk is stored in, and
+      writes the link of an imported chunk with no user, in the target too, with the first
+      half of the chunk's hash as its `evidence_id`, which keeps each chunk's links apart
+      under the table's sort key (`chunk_links.chunk_link_id`). It names and holds back a
+      chunk with no user by the links of each chunk with no user its caller admits at its
+      position, and in the target by the links there that name no chunk as well, as N-1
+      writes an import's. N pages an export's chunks by session, index, importer, hash and
+      whether the chunk is stored in the shadow (`chunk_links.ChunkAddress`): the same text
+      imported with a label and without one is stored at the same four in the target and in
+      the shadow, and a page that ends on one copy leaves the other to the next. Each build
+      answers the other's chunk cursor 422 `CURSOR_INVALID`, so a client paging one export
+      across both builds starts it again rather than skip a chunk; N-1's own pages, by the
+      four alone, page past the second copy. N-1 names a chunk with no user in the target by
+      every link at its position, N's among them, and reads links in the target alone, so it
+      exports a chunk N stored in a shadow linked to no key, or to the keys of the target's
+      chunk at its address, and judges its hold by those. N-1's other reads of `evidence_id`
+      take N's value for a turn's id: memory.ask's probation finds no turn of that id and
+      holds nothing by it, though for a chunk whose row stores no class at that position it
+      then reads every turn id of the namespace (`lookups.held_by_copied_turns`), where N
+      leaves such a link out of both reads (`lookups._NAMES_A_TURN`), and a person erasure's
+      read of the chunks that copy a turn matches no such link (`apart_turns`). A user
+      erasure N runs matches a chunk stored with no user, and its links, under the target of
+      its name against the user's keys under the targets of theirs: a chunk in a shadow
+      whose parent row lies in the target, and a chunk in the target whose parent row lies
+      in the shadow, are deleted, and N's census counts both. N-1's saga and census match
+      such a chunk under its own name alone, and its saga deletes the user's rows last
+      (`memory.retire`), so a later saga finds no key to match it by. As N-1 names a chunk
+      in the target by every link at its position, a chunk N stored there with a removal
+      would name and hold, for a reader the removal hides it from, the chunk that reader is
+      served there. N therefore stores a chunk with no user under a label, in a shadow or in
+      the target with a removal, only once `instances.fleet_at_cached` says every live
+      process runs migration 533; before that it refuses such an import 503
+      `rollout_incomplete`, with `retryable: true`, before it stores anything
+      (`evidence_transfer._refuse_unbound_labelled`), so no such chunk exists while N-1
+      serves. A chunk bound to a user is matched by that user and named by its own links on
+      either build. N-1's erasure also leaves a chunk with no user in the target whose
+      parent row a label stored in the shadow; N stores such a chunk with no label, as N-1
+      does, so the gate does not wait for it. A rollback below migration 533 is refused by
+      `loom doctor --rollback-to` while `loom.memory_chunks` holds an imported chunk with no
+      user under a label, in a derived shadow or in the target with a removal
+      (`rollback_import_chunks`): N-1 would leave one in a shadow, and its links, when it
+      erases the user whose row of its parent key lies in the target, and pass its census,
+      and would name and hold a chunk in the target by the links of one a removal hides.
+      `tests/unit/test_import_evidence_label.py`,
+      `tests/unit/test_import_evidence_label_sql.py`,
+      `tests/unit/test_import_evidence_refuses_blacklisted.py`,
+      `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1124. **A narrowed decision lands in the mirror under its list origin's key once every
+      live process writes it there, and a decision of the whole collection takes its key
+      whatever a mirror holds** (migration 534, a comment-only gate; no wire field added
+      or removed; no stored row changes shape). When a narrowing leaves no version of a
+      decision in the collection
+      ([narrowing a source](decision-lineage.md#narrowing-a-source)), N moves the part
+      that holds every version whole with its memory id, as N-1 does, but to the
+      decision's base key with that part's list origin digest (`under_origin`), every row
+      the decision's memory id or key names and each link another decision holds to it
+      renamed to that key, and copies each other part under a new memory id at the base
+      key with its part's digest; N-1 moves the decision under its own key and copies a
+      part after the decision's whole key. N writes its key forms only once every live
+      process runs migration 534 (`decision_gates.narrowing_keys_ready`); before then it
+      writes N-1's (`decision_scope.after_key`), so N-1 reads every narrowing N writes as
+      its own: a move N stopped partway is at the decision's own key, where N-1 goes on
+      with it, and a part N copied is at N-1's copy key, where N-1 goes on from it. The
+      exceptions are a move and a split N began after the gate held: if the gate closes
+      again, N goes on with each at N's form, where it began. The two copy keys are one
+      for a plain key; for a `~s` or widened key N-1's is `K~s<8hex>~<16hex>` or
+      `K~<16hex>~<16hex>`, which no decision key pattern of either build reads as a
+      per-item key, and N's is `K~<16hex>`. A widened decision narrowed back to its own
+      list origin derives its own key, which the collection holds, so N copies a part of
+      it at that key with a `~s` suffix and moves it whole under its own key. Whatever the
+      gate, N goes on from a copy begun at either form (at the form the gate does not
+      name, only from one that holds records), never from a decision the mirror mined
+      there from the item's copy, which names a document of the mirror by its edge or its
+      row's citation (`decision_narrowing._mined`; N-1 judges by texts and times alone;
+      for a decision a widening moved into the collection, whose head cites the mirror,
+      the citation tells nothing, and one with no edge yet is judged by texts and times),
+      and from a move where it began
+      while no other decision holds that key, by its rows or its live or kept edges: at
+      the decision's own key, beside the part's key, or under it
+      (`decision_narrowing._keeper_key`). A move at a key another decision took since goes
+      where a new move goes: to the decision's own key before the gate, else under the
+      part's key while it is free, else beside it. N moves no decision beside another
+      decision's row: it answers `refused` while that decision's row stands at the key, a
+      tombstone too, as the move itself reads the key. Where only other decisions'
+      history, records or live or kept edges are there, with no row, as a removal not
+      confirmed or a memory retention window leaves them, N purges the key whole first
+      (`decision_moves.purge_left`), with what the decision's own earlier move left there:
+      under the review leases of the memory ids the key's versions and edges carry, only
+      while the key holds no head but that move's copy, taking those ids' rows by id but
+      an id a row at another key holds (under Postgres, or a head the authority holds
+      there), unless the id's head stands at that key, the copy N's own move made, which
+      goes with the key in both storage modes, under Postgres with its head at every key;
+      and dropping each link to the key; N answers
+      `busy` until that purge is confirmed and no link names the key, and on every later
+      run it moves the decision or copies a part's first rows to a key that holds none of
+      the decision's rows only while no link names that key and its links' holders can
+      be read (`decision_lineage_links.key_named`). N narrows the
+      decisions of one base key one after another, since they derive the same keys for a
+      part of one list origin and a move judges the key it writes at under its own
+      decision's review lease alone. Before it moves the decision or copies a part, N
+      removes what a move left at each of those keys it does not go on at, at one another
+      decision holds too, at the decision's own key, and at every other key of the mirror
+      that holds the decision's memory ids or record ids (`keys_of_ids`, and under
+      Postgres each key the authority holds a head of such an id at), one under the key of
+      a part that left the plan since included, its rows or the live or kept edges a
+      removal whose rows went leaves (`decision_narrowing._moves_left`), the keeper's keys
+      too while another key holds the decision's rows (a removal by its memory id takes
+      its head at every key under Postgres, so the move then starts afresh), and answers
+      `busy` while any of it is left, or
+      `refused` while a write made there since keeps it, the rows staying; where that
+      write's row stands and the key holds only the decision's edges, N writes those edges
+      alone `deleted` (`decision_moves.remove_moved`), and a key that holds other
+      decisions' history, records or edges, with no row of theirs, is purged whole, every
+      edge there then written `deleted`. So a split or a move begun on either side of the
+      gate leaves no second decision of a part, and no rows of the decision in the mirror
+      under its memory id while the collection holds it but those a write made there since
+      keeps. N reads no mirror when it keys a new decision of the whole collection
+      (`decision_scope_keys.may_be_disambiguated`, which reads only the registry of the
+      collection's mirrors); N-1 reads every mirror the collection has had and gives the
+      decision a `~s` key when one holds the plain key. N revises a decision of the whole
+      collection at that `~s` key, as N-1 does (`recorded_key`, `revised_keys`), so
+      neither a `decision.record` call nor the extractor on N writes a second decision of
+      it at the plain key. N reads every precision item of a stratum task in the live
+      mirror too, whatever its key, so N lists a decision a narrowing took into the
+      mirror, at any of these keys, to a caller the list of the item it governs from
+      admits, reads its review for that caller, and counts it in that caller's report
+      answer; N-1 lists one first said in the collection's documents to no one, and counts
+      its review in a report's answer for a caller its list admits. The decisions N-1, or
+      N before the gate, moved whole stay in the mirror at their plain keys, and their
+      copies at N-1's key forms stay where they are: N reads them as N-1 does, but for a
+      stratum task. N records a new decision of the whole collection that derives such a
+      plain key at that key, beside the mirror's, and so does a `decision.record` call on
+      N; N-1 records it at a `~s` key. Those mirror decisions, N-1's `~s` decisions and
+      N's plain-key twins all remain once every replica runs N, and while the collection
+      holds a twin every later widening of its key is refused (`decision_moves`), so the
+      mirror keeps its decision. A reader both the twin and the mirror's decision admit
+      gets both from a list, a search and `decision.precedents`, under the collection's
+      name and the one key, the mirror's marked `per_item`, and `decision.precedents`
+      notes the mirror's as read from its item whenever it serves the twin; `memory.get`
+      at that key reads the twin alone, and `memory.get_by_id` serves each by its id. N-1
+      reads N's moved decisions and copies as it reads its own copied parts, finds no
+      plain key in a mirror for them, and reads a link N renamed as any link to a decision
+      of the mirror. A rollback to N-1 changes no stored row, and the gate closes again
+      while an N-1 process is live. A rollback stops every N process, a narrowing moving
+      a decision whole among them, and no N run goes on with that move; N-1's run of the
+      owed split comes back to the decision, as it does to one whose move N stopped
+      earlier. After the gate such a move is at `K~<16hex>` for a plain key `K`, the key
+      N-1 copies that part to, and N-1 takes records there that state the part's
+      versions at their times for its own copy of the part, which it finishes before it
+      purges the collection's decision. So N writes a move's records last, after every
+      memory version, search document, proposal, keyed row and edge
+      (`decision_moves._write_target`): a move stopped before them holds no record
+      there, N-1 moves the decision whole under its own key, and N's rows at `K~<16hex>`
+      stay as a second decision under the same memory id, with no record; no row is
+      lost. A move stopped once its records are written has copied every row: N-1 takes
+      it for a whole copy and purges the collection's decision as its own split does,
+      which drops each link another decision holds to it, where N's purge would name the
+      moved decision, and, while N has not sent the moved decision's link set (it goes
+      after the records, which it reads), the decision's own `restates` and `revises`
+      links, which live only as its links; that window runs from the records' write
+      until the collection's purge is confirmed. Writing the records any earlier would
+      let N-1 finish a partial copy and purge the rows the move had not carried (memory
+      versions, proposals, and the rows the decision's memory id or key names), and
+      writing them after the purge would lose them if it stopped there. A widening's
+      move writes its records last too, and N-1's `_finish_gone`, which its widening and
+      its narrowing's move share, counts a head and a live or kept edge at the target as
+      a landed copy whatever its records: where N stopped a move's copy before its
+      records and the source's row went since, an N-1 run finishes that move, keeps the
+      copy with no record, and purges what the source still holds, its records among
+      them. No step is needed before the rollback. A split N began after the gate of a
+      `~s` or widened key is copied again by an N-1 run at N-1's form, which leaves N's
+      copy as a second decision of the part.
+      `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_moves.py`,
+      `tests/unit/test_decision_gates.py`, `tests/unit/test_decision_scope.py`,
+      `tests/unit/test_decision_extract.py`, `tests/unit/test_decision_strata_draw.py`,
+      `tests/unit/test_decision_strata_label.py` and
+      `tests/unit/test_decision_strata_report.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

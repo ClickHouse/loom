@@ -1063,9 +1063,10 @@ async def handle_decision_record(
     computed for them (`_write_decision`). The extractor passes the `key` it derived for
     the decision, its `scope` (a per-item document's list origin in the namespace's mirror)
     and, for a per-item decision, the item it was mined from (`origin_item`); none is a
-    wire field. A new decision whose key the collection's other store holds takes a
-    disambiguated one, where a later record of it revises it (`recorded_key`), so a wire
-    call and the extractor share one rule."""
+    wire field. A new per-item decision whose key the collection holds takes a
+    disambiguated one, where a later record of it revises it (`recorded_key`); a decision
+    of the whole collection, as every wire call's is, takes its key whatever a mirror
+    holds."""
     scope = scope or scope_of(input.namespace)
     # superseded_prior needs only whether an active record exists; a revision of its claims
     # names the documents resting on it.

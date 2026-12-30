@@ -1609,6 +1609,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_import_evidence_label.py
           tests/integration/test_memory_get_served_row.py::test_a_labelled_rows_breakdown_counts_only_the_reads_its_labels_admit
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
@@ -3020,6 +3021,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_import_evidence_label.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
           tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed

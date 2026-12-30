@@ -135,6 +135,10 @@ class ConflictResult:
     verdict: str
     peers: list[ConflictPeer]
     existing_memory_id: str | None = None  # set when verdict=='merge'
+    # verdict=='merge': the name that row is stored in (`ConflictPeer.namespace`), the
+    # write's namespace or, beside a labelled entry, its derived shadow: a batch records
+    # the merge's evidence bump there (`bulk_verdicts.BulkVerdictPlan.reinforced`).
+    existing_namespace: str = ""
     pinned_blocker_id: str | None = None  # set when verdict=='rejected'
     duplicate_of_id: str | None = None  # set when verdict=='duplicate'
     # verdict=='merge': which scope the restated peer belongs to — "same_run",
@@ -3175,6 +3179,7 @@ def merge_or_run_duplicate(
         verdict="merge",
         peers=peers,
         existing_memory_id=peer.memory_id,
+        existing_namespace=peer.namespace,
         merge_scope=merge_scope(new_run_id, peer.run_id),
     )
 

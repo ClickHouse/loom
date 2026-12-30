@@ -923,21 +923,23 @@ async def copy_heads(
     *,
     from_namespace: str,
     to_namespace: str,
+    to_key: str,
     writer: tuple[str, str, str],
     rows: Sequence[Mapping[str, Any]],
     fields: Mapping[str, Sequence[Mapping[str, Any]]],
     read_versions: Mapping[str, int],
 ) -> jobs.Job | None:
-    """The Postgres step of a key's records copied into another namespace
-    (`records.copy_records`), in one transaction under the key's record lock in both
-    namespaces: the source's head, when the copy holds its record, becomes the target's
-    head in place of the one the target holds, when that one is a record the copy writes
-    again or there is none (`rows` are the copies, `fields` their field rows by record
-    id), and a held `record.publish` job of the target carries every copy to ClickHouse.
+    """The Postgres step of a key's records copied into another namespace at `to_key`
+    (`records.copy_records`), in one transaction under the record lock of the key in the
+    source and of `to_key` in the target: the source's head, when the copy holds its
+    record, becomes the target's head in place of the one the target holds, when that one
+    is a record the copy writes again or there is none (`rows` are the copies, `fields`
+    their field rows by record id), and a held `record.publish` job of the target carries
+    every copy to ClickHouse.
     None, with nothing written, while the source's head stands at another version than
     `read_versions` names, or a job still owes ClickHouse a row of the source's key: the
     rows read are not the key's whole state, and the caller reads again."""
-    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key):
+    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key, to_key):
         return None
     mine, by = _of_writer(schema, writer)
     by_id = {str(r["record_id"]): r for r in rows}
@@ -953,7 +955,7 @@ async def copy_heads(
                 org,
                 [from_namespace, to_namespace],
                 [schema, schema],
-                [memory_key, memory_key],
+                [memory_key, to_key],
             )
             owed = await conn.fetchval(owed_sql, *owed_args)
             head = await conn.fetchrow(
@@ -973,7 +975,7 @@ async def copy_heads(
                 org,
                 to_namespace,
                 schema,
-                memory_key,
+                to_key,
                 *by,
             )
             copied = by_id.get(head["record_id"]) if head is not None else None
