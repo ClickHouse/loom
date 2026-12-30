@@ -273,7 +273,9 @@ async def _revise(
             continue
         if link is not None:
             out.updated[key] = link
-    if out.updated:
+    # An unsure verdict or a definition we could not read also clears the mark.
+    # Check the holder before settling any of these links.
+    if len(out.due) + len(out.failed) < len(changed):
         unchanged = await _unchanged(org, row)
         if not unchanged:
             return None if unchanged is None else _Revised()

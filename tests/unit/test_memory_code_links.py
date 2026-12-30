@@ -580,6 +580,35 @@ async def test_ambiguous_policy_rechecks_the_holder_around_judgement(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("judged", [True, False])
+async def test_ambiguous_policy_rechecks_the_holder_without_a_suggestion(
+    world, monkeypatch, replace, judged
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+
+    async def no_result(*args):
+        if replace:
+            world.rows["m"] = _row("m", agent="other")
+        return None
+
+    async def unsure(claim, link, texts, head, budget, *, writer=""):
+        budget.judgements -= 1
+        return await no_result()
+
+    if judged:
+        monkeypatch.setattr(code_link_policy, "_judge", unsure)
+    else:
+        monkeypatch.setattr(code_link_policy, "_texts", no_result)
+    result = await _apply()
+    assert not result.errors
+    assert not result.suggested
+    assert _cleared(world) == ([] if replace else ["m"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("other", ["holder", "writer"])
 async def test_an_ambiguous_policy_page_leaves_the_next_memory_a_turn(
     world, monkeypatch, other
