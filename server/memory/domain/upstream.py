@@ -100,9 +100,11 @@ class Version:
     not say): a kept version and the shared one beside it can hold one memory id.
     `text_of` is the stored version whose text, hash, number, writer and stamp the version
     stands for, None for its own: a copy `standing_lines` puts in place of a version that
-    ended its name's line keeps that version's number, stamp and actor, and one it puts
-    where a stated end or expiry passed is numbered and stamped at the end, with no actor;
-    either dates and names the change, and stands for the alive version (`text_source`)."""
+    ended its name's line keeps that version's number, stamp and actor, which date and name
+    the change, and one it puts where a stated end or expiry passed (`lapse`) is numbered
+    and stamped at the end and names no actor; either stands for the alive version
+    (`text_source`). A lapse copy is no one's act, so a dependent's own claim is read
+    without it."""
 
     memory_key: str
     memory_id: str
@@ -142,6 +144,7 @@ class Version:
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
     text_of: Version | None = None
+    lapse: bool = False
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -183,8 +186,10 @@ class Cause:
 class Change:
     """One changed upstream row on one edge. `row` is the row's newest version, `then` the
     version the dependent stood behind (None for a row that was not live then).
-    `changed_by` is null for `retired` and `expired`, and for `superseded` until the
-    successor is read. A `refuted` or `set_aside` change names its `cause` and its own
+    `changed_by` is null for `retired` and `expired`, for `superseded` until the
+    successor is read, and for a change a lapse copy makes (`Version.lapse`), which
+    nobody wrote: `revised` there, or `refuted`, `set_aside` or `reinstated` whose run
+    starts or ends there. A `refuted` or `set_aside` change names its `cause` and its own
     reference time `since` (`state_reference`); None takes the note's."""
 
     edge: Edge
@@ -276,29 +281,31 @@ def event_times(
 
 def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
     """`versions` (any rows, any order) in version order per row, each name's line of a row
-    ended under its own name alone, as a reader of both names is served the row at `now`.
-    A kept version and the shared one beside it hold one memory id, each name's versions a
-    line of their own. Walking a row's versions in order, a version that ends its name's
-    line (a delete, or a status no read serves, such as a same-key supersession's or a
-    move's) while the row's newest version under the other name is alive at its stamp is
-    replaced by a copy of that alive version: the copy keeps the ending version's number,
-    stamp and actor, which date and name the change, and stands for the alive version
-    (`text_of`), whose text, hash, number, writer and stamp it serves. From then on the row
-    holds that text, as a reader of both names is served it. A person's delete of their
-    kept version leaves them the shared one, a delete or a supersession of the shared one
-    leaves the kept one beside it, and the tombstone a keyed write leaves under the other
-    name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. A dependent that stood behind
-    the ended line's text hears the row's text change to the alive one's at that version.
-    A version written under the ended name later starts its line again, and one that ends
-    its line while no other name's line is alive is kept: it ends the row, naming its
-    successor if it has one.
+    ended under its own name alone, as the rule reads the row for a reader of both names
+    at `now`. A kept version and the shared one beside it hold one memory id, each name's
+    versions a line of their own. Walking a row's versions in order, a version that ends
+    its name's line (a delete, or a status no read serves, such as a same-key
+    supersession's or a move's) while the row's newest version under the other name is
+    alive at its stamp is replaced by a copy of that alive version: the copy keeps the
+    ending version's number, stamp and actor, which date and name the change, and stands
+    for the alive version (`text_of`), whose text, hash, number, writer and stamp it
+    serves. From then on the row holds that text, as a reader of both names is served it.
+    A person's delete of their kept version leaves them the shared one, a delete or a
+    supersession of the shared one leaves the kept one beside it, and the tombstone a
+    keyed write leaves under the other name (`labels.SUPERSEDED_TRACE`) leaves the row it
+    wrote. A dependent that stood behind the ended line's text hears the row's text change
+    to the alive one's at that version. A version written under the ended name later
+    starts its line again, and one that ends its line while no other name's line is alive
+    is kept: it ends the row, naming its successor if it has one.
 
     A stated end or expiry writes no version, so its passing ends a line where no version
     lands (`_lapses`): where the version the row serves reaches one, before the next
     version's stamp or by `now`, while the other name's newest version is alive then, a
-    copy of that alive version follows it, numbered and stamped at the end, by no actor.
-    One that passes while no other name's line is alive ends the row there, as the
-    version's own end."""
+    copy of that alive version follows it, numbered and stamped at the end, by no actor
+    (`Version.lapse`). That is the rule's own liveness, as search's live window drops a
+    version past its stated end or expiry; `memory.get` drops one past its expiry alone
+    and keeps serving one past its stated end. One that passes while no other name's line
+    is alive ends the row there, as the version's own end."""
     out: list[Version] = []
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
@@ -365,7 +372,9 @@ def _lapses(
         if landing is not None and number >= landing.version:
             break
         h = max(others, key=lambda h: h.version)
-        served = replace(h, version=number, stamped_at=at, actor="", moved_from=None, text_of=h)
+        served = replace(
+            h, version=number, stamped_at=at, actor="", moved_from=None, text_of=h, lapse=True
+        )
         out.append(served)
     return out
 

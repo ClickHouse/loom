@@ -373,8 +373,9 @@ async def _judge(
     at_key: dict[str, list[RowRef]] = {}
     for r in dependents:
         at_key.setdefault(r.memory_key, []).append(r)
+    live = {r[1:] for r in _live_rows(namespace, at_key, states, now)}
     return {
-        ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, now))
+        ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, live))
         for ref in asked
     }
 
@@ -561,29 +562,35 @@ def _other_rows(refs: Sequence[RowRef], states: _States) -> list[RowRef]:
 
 class _OwnClaim(NamedTuple):
     """A row's states across moves, the run of them that holds its current claim, newest
-    first, and when its own state run began: setting the row aside, or its refutation,
-    starts one, which settles its notes (EPOCH with none)."""
+    first, when its own state run began: setting the row aside, or its refutation,
+    starts one, which settles its notes (EPOCH with none), and the version its line
+    serves, a lapse copy included, which says whether the row is live."""
 
     states: list[Version]
     run: list[Version]
     own_start: datetime
+    served: Version
 
 
 def _own_claim(
     ref: RowRef, states: _States, same: SameClaims, cut: set[KeyId], lagging: set[KeyId]
 ) -> _OwnClaim | None:
     """What the row `ref` says now and since when, or None when its history cannot be read
-    whole."""
+    whole. The row's versions are read without a lapse copy (`Version.lapse`): a stated
+    end or expiry that passed on one name's line is no one's act, so the claim and its
+    state run are dated by the versions its writers stored, and the passing of time
+    settles no note."""
     identity = ref[1:]
     mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
     if not mine or identity in lagging:
         return None
-    own = lineage(max(mine, key=lambda vs: vs[-1].version), states)
+    newest = max(mine, key=lambda vs: max(v.version for v in vs if not v.lapse))
+    own = [v for v in lineage(newest, states) if not v.lapse]
     run = content_run(own, same, dependent=True, cut=identity in cut)
     if run is None:
         return None
     started = state_run_start(own)
-    return _OwnClaim(own, run, started.stamped_at if started else EPOCH)
+    return _OwnClaim(own, run, started.stamped_at if started else EPOCH, newest[-1])
 
 
 def _row_notes(
@@ -601,7 +608,7 @@ def _row_notes(
     claim = _own_claim(ref, states, same, cut, lagging)
     if claim is None:
         return _UNKNOWN
-    own, run, own_start = claim
+    own, run, own_start, _ = claim
     lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:
@@ -717,7 +724,10 @@ def _answer(ask: Ask, own: _History, theirs: _History, now: datetime) -> Answer 
     """One ask on the histories of its row's and its upstream's namespaces, without the
     successor of a superseded upstream."""
     claim = _own_claim(ask.row, own.states, own.same, own.cut, own.lagging)
-    if claim is None or not alive(head := claim.states[-1], now) or head.state or head.event:
+    if claim is None or not alive(claim.served, now):
+        return None
+    head = claim.states[-1]
+    if head.state or head.event:
         return None
     states = rows_at(ask.upstream.memory_key, theirs.states).get(ask.upstream_id)
     if not states or theirs.lagging & {ask.upstream[1:], states[-1].identity}:
@@ -770,17 +780,19 @@ async def _with_live_successors(
 
 
 def _others(
-    ref: RowRef, at_key: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
+    ref: RowRef, at_key: Sequence[RowRef], found: Mapping[RowRef, RowNotes], live: set[KeyId]
 ) -> dict[tuple[str, str], int]:
-    """Per edge, the live rows of `at_key`, the rows at `ref`'s key, that someone other
-    than the caller wrote and whose note on that edge is open."""
+    """Per edge, the rows of `at_key`, the rows at `ref`'s key, whose identity and key are
+    `live` (the version their line serves is alive, `_live_rows`), that someone other than
+    the caller wrote (the writer of their claim's text) and whose note on that edge is
+    open."""
     counts: Counter[tuple[str, str]] = Counter()
     for other in at_key:
         notes = found[other].notes
-        if other == ref or not notes:
+        if other == ref or not notes or other[1:] not in live:
             continue
         head = notes[0].dependent
-        if alive(head, now) and others_writer(text_source(head).actor):
+        if others_writer(text_source(head).actor):
             counts.update({(n.edge.to_key, n.edge.relation) for n in notes})
     return dict(counts)
 

@@ -29,6 +29,7 @@ import pytest
 from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app import decision_targets, upstream, upstream_settle
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.upstream import Edge, Successor, standing_lines
@@ -72,7 +73,8 @@ NOW = START + timedelta(days=1)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, status, label_set_id, reach_removed, tags,"
-    " superseded_by, tombstoned_at, source_trace, actor, valid_to, duplicate_of"
+    " superseded_by, tombstoned_at, source_trace, actor, valid_to, duplicate_of, expires_at,"
+    " on_expire"
 )
 
 
@@ -94,12 +96,15 @@ def _row(
     actor: str = "",
     valid_to: int | None = None,
     duplicate_of: str = "",
+    expires_at: int | None = None,
+    on_expire: str = "",
 ) -> str:
     """A version of `key`, in the shadow under the kept set unless `label_set` says, a
     delete when `deleted`, superseded when `superseded_by` names the row and moved when
-    `duplicate_of` does, written by `actor` and ending at the time of the version stamp
-    `valid_to`. A delete carries its status beside its time: `LocalCH` answers a time as
-    its text, which the ladder reads as no time, and `KeptCH` as the time."""
+    `duplicate_of` does, written by `actor`, ending at the time of the version stamp
+    `valid_to` and expiring at that of `expires_at`, which the sweep handles as
+    `on_expire` says. A delete carries its status beside its time: `LocalCH` answers a
+    time as its text, which the ladder reads as no time, and `KeptCH` as the time."""
     if label_set is None:
         label_set = KEPT_SET if namespace == SHADOW else 0
     at = _text(version)
@@ -113,12 +118,12 @@ def _row(
         else "active"
     )
     gone = f"'{at}'" if deleted else "NULL"
-    ends = "NULL" if valid_to is None else f"'{_text(valid_to)}'"
+    ends, expires = ("NULL" if t is None else f"'{_text(t)}'" for t in (valid_to, expires_at))
     return (
         f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', '{memory_id}',"
         f" '{memory_type}', '{value}', '{value.lower() * 64}', {version}, '{at}',"
         f" '{status}', {label_set}, {list(removed)}, {list(tags)}, '{superseded_by}',"
-        f" {gone}, '{trace}', '{actor}', {ends}, '{duplicate_of}')"
+        f" {gone}, '{trace}', '{actor}', {ends}, '{duplicate_of}', {expires}, '{on_expire}')"
     )
 
 
@@ -913,20 +918,21 @@ def _quarter_past(hour: int) -> datetime:
     return START + timedelta(hours=hour, minutes=15)
 
 
-# Stated ends, half past the hour of a version's write.
+# Stated ends and expiries, half past the hour of a version's write.
 END1, END2, END3 = (_stamp(_half_past(h)) for h in (1, 2, 3))
-# A row's versions under both names, a name's newest of which reaches its stated end,
-# which writes no version; when the dependent's edge into the key was written; each
-# version of the row as the rule runs it, a copy of the other name's alive version put
-# where the end passed, numbered and stamped at it; whether the row is live now; and what a
-# reader of both names resting on the row since the edge hears, served as in `_TURNS`.
-# Bob's kept version, newer than Alice's shared one, ends after the edge rested on it
-# ("kept_newer_ends"); Alice's shared version, newer than the kept one beside it, ends
-# ("shared_newer_ends"); the kept version ends and Carol deletes the shared one later
-# ("then_shared_deleted"), or the shared one ends later ("then_shared_ends"); the shared
-# version ended before the kept one does ("shared_ended_first"); or the edge rests on the
-# row after the kept version ended and before Carol deletes the shared one
-# ("rested_after_the_end").
+# A row's versions under both names, a name's newest of which reaches its stated end or
+# its expiry, which writes no version; when the dependent's edge into the key was written;
+# each version of the row as the rule runs it, a copy of the other name's alive version
+# put where the end passed, numbered and stamped at it; whether the row is live now; and
+# what a reader of both names resting on the row since the edge hears, served as in
+# `_TURNS`. Bob's kept version, newer than Alice's shared one, ends after the edge rested
+# on it ("kept_newer_ends"), expires there ("kept_newer_expires"), or reaches an expiry
+# the sweep demotes, which serves its text again and ends nothing ("kept_newer_demotes");
+# Alice's shared version, newer than the kept one beside it, ends ("shared_newer_ends");
+# the kept version ends and Carol deletes the shared one later ("then_shared_deleted"),
+# or the shared one ends later ("then_shared_ends"); the shared version ended before the
+# kept one does ("shared_ended_first"); or the edge rests on the row after the kept
+# version ended and before Carol deletes the shared one ("rested_after_the_end").
 _LAPSES: dict[
     str,
     tuple[tuple[str, ...], datetime, list[tuple[str, int]], bool, tuple[str, list[_Served]]],
@@ -937,6 +943,20 @@ _LAPSES: dict[
         [(NS, V1), (SHADOW, V2), (NS, END2)],
         True,
         ("changed", [("revised", END2, None, V2, V2, BOB, V1)]),
+    ),
+    "kept_newer_expires": (
+        (_shared(V1, "A"), _kept_by_bob(V2, "K", expires_at=END2)),
+        _quarter_past(2),
+        [(NS, V1), (SHADOW, V2), (NS, END2)],
+        True,
+        ("changed", [("revised", END2, None, V2, V2, BOB, V1)]),
+    ),
+    "kept_newer_demotes": (
+        (_shared(V1, "A"), _kept_by_bob(V2, "K", expires_at=END2, on_expire="demote")),
+        _quarter_past(2),
+        [(NS, V1), (SHADOW, V2)],
+        True,
+        ("unchanged", []),
     ),
     "shared_newer_ends": (
         (_shared(V1, "A"), _kept_by_bob(V2, "K"), _shared(V3, "B", valid_to=END3)),
@@ -980,14 +1000,16 @@ _LAPSES: dict[
 async def test_a_name_s_line_that_reaches_its_stated_end_hands_the_row_to_the_other_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, lapse: str
 ) -> None:
-    """A stated end writes no version, and `memory.get` serves a reader of both names the
-    other name's alive version once it passes on one name's newest. Fails when the end
-    ends the row there: the row reads as lapsed while the other line is alive, a dependent
-    that stood behind the ended text hears it expire, one whose row is gone later hears
-    the expiry dated at the end of a line that did not leave last, and one that rested on
-    the row after the end hears nothing of the delete that took it. The row's text goes
-    back to the alive line's where the end passed (`revised`, by nobody), and the row
-    leaves when, and as, its last line leaves."""
+    """A stated end or expiry writes no version, and once it passes on one name's newest
+    version the rule reads the row as the other name's alive version, as search's live
+    window drops a version past either (`memory.get` drops one past its expiry alone). An
+    expiry the sweep demotes ends nothing. Fails when the end ends the row there: the row
+    reads as lapsed while the other line is alive, a dependent that stood behind the ended
+    text hears it expire, one whose row is gone later hears the expiry dated at the end of
+    a line that did not leave last, and one that rested on the row after the end hears
+    nothing of the delete that took it. The row's text goes back to the alive line's where
+    the end passed (`revised`, by nobody), and the row leaves when, and as, its last line
+    leaves."""
     _both(monkeypatch)
     history, written, standing, live, heard = _LAPSES[lapse]
     dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
@@ -1208,3 +1230,63 @@ async def test_a_dependent_whose_newer_kept_line_is_deleted_stands_behind_its_te
     if changed == V4:
         restated = [await upstream_settle._restates(ORG, NS, notes[_DEP_REF], s) for s in "DE"]
         assert restated == [True, False]
+
+
+# The dependent's shared version and its holder's kept version beside it, the newer, whose
+# stated end passes after `KEY` changed: the two say different texts ("text"), or one text,
+# of which the shared version alone is refuted ("state"); and since when the row stood
+# behind its claim, its kept version's write or its first.
+_DEP_ENDS = {
+    "text": (("D", ()), ("E", ()), V1),
+    "state": (("D", _REFUTED), ("D", ()), V0),
+}
+
+
+@pytest.mark.parametrize("held", sorted(_DEP_ENDS))
+async def test_a_dependent_whose_kept_version_reaches_its_end_stands_where_its_writers_left_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, held: str
+) -> None:
+    """Alice's shared version of the dependent and Bob's kept version beside it, the newer,
+    rest on `KEY`, which changed at V2; the kept version's stated end passes later, while
+    the shared one is alive, so the row stays live. Carol's row at the dependent's key
+    rests on `KEY` too. Fails when the end restarts the dependent's claim, which then reads
+    as saying the shared text, or holding the shared version's refuted state, from the end
+    on: nobody wrote or attested anything there, yet the change at V2 reads as settled for
+    a write, a search hit, Carol's count of other writers' open notes and a still-changed
+    check. Fails too when the row is read as gone where its claim's newest version ended:
+    its notes are then left out of Carol's count and the check answers nothing. The
+    passing of an end revises no belief, so the dependent's claim and its state run are
+    dated by its stored versions alone, and the row is live while its line serves an
+    alive version."""
+    _both(monkeypatch)
+    (shared, shared_tags), (kept, kept_tags), stood = _DEP_ENDS[held]
+    dep = partial(_row, key=DEP, agent="d", memory_id=DEP_ID, memory_type="hypothesis")
+    history = (
+        dep(NS, V0, shared, tags=shared_tags, actor=ALICE),
+        dep(SHADOW, V1, kept, tags=kept_tags, actor=BOB, valid_to=END2),
+        _row(NS, V0, "C", key=DEP, agent="c", memory_id=OTHER_ID, actor=CAROL),
+        _row(NS, V0, "A"),
+        _row(NS, V2, "B"),
+    )
+    _on(monkeypatch, _kept(tmp_path, *history), [Edge(DEP, KEY, "depends_on", _half_past(0))])
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    # A slice long enough for clickhouse-local's statements.
+    monkeypatch.setattr(upstream, "notes_for_rows", partial(upstream.notes_for_rows, slice_s=120.0))
+    hit = {"namespace": NS, "agent": "d", "user_id": "-", "session_id": "-", "memory_key": DEP}
+    flags = await upstream.row_flags(ORG, [hit], op="memory.search")
+    carol = upstream.RowRef(NS, "c", "-", "-", DEP)
+    monkeypatch.setattr(upstream, "others_writer", lambda actor: "" if actor == CAROL else actor)
+    counted = await upstream.notes_for_rows(
+        ORG, [carol], scope=WHOLE_NAMESPACE, with_others=True, op="memory.get"
+    )
+    ask = upstream.Ask(
+        _DEP_REF, upstream.RowRef(NS, "a", "-", "-", KEY), SHARED_ID, V0, _half_past(0)
+    )
+    answer = (await upstream.still_changed(ORG, [ask], scope=WHOLE_NAMESPACE)).get(ask)
+    checked = answer and (answer.stood, answer.change and answer.change.kind)
+    assert (_changes(notes), flags, counted[carol].others, checked) == (
+        ("changed", ["revised"]),
+        [("changed", UpstreamFlag(key=KEY, change="revised", changed_at=_version_at(V2)))],
+        {(KEY, "depends_on"): 1},
+        (_version_at(stood), "revised"),
+    )

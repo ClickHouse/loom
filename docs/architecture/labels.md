@@ -1193,18 +1193,26 @@ The other labelled tables follow the same placement:
   as it is, naming its successor, so a re-point and an edge into the key follow a
   supersession or a move. A stated end or expiry writes no version, so the rule ends a
   line where one passes on the version the row serves, up to the time it judges
-  (`upstream.standing_lines`): while the other name's newest version is alive there, a
-  copy of that version follows, numbered and stamped at the end and written by nobody, as
-  `memory.get` serves it to a reader of both names from then on. A dependent that stood
-  behind the ended text hears `revised` there with no `changed_by`, a write reads the key
-  as live (`upstream_settle.key_rows`, `decision_targets.key_states`), so a re-point keeps
-  the old edge while the other line holds the row, and the row leaves when, and as, its
-  last line leaves: a delete or an end of the other line dates the departure, and the
-  expiry sweep's anonymize marker a reader of both names is then served reads as
-  `expired`, dated by the marker. An end that passes while no other name's line is alive
-  ends the row there. A reader of one name reads that line alone, so an end on a version
-  it may not read changes nothing it hears, counts or sends. A same-key supersession can end
-  the shared version's line beside a live kept one: a write reads the live rows of its key
+  (`upstream.standing_lines`), by its own liveness (`upstream.live`), which drops a
+  version past its `valid_to`, as search's live window (`reads.CURRENT_ROWS`) does, or
+  past an `expires_at` the sweep does not demote; `memory.get` drops a version past its
+  `expires_at` alone and keeps serving one past its `valid_to`. While the other name's
+  newest version is alive there, a copy of that version follows, numbered and stamped at
+  the end and written by nobody (`Version.lapse`). A dependent that stood behind the ended
+  text hears `revised` there, and a change a copy makes names no `changed_by`: `revised`,
+  or `refuted`, `set_aside` or `reinstated` whose run starts or ends at the copy. A write
+  reads the key as live (`upstream_settle.key_rows`, `decision_targets.key_states`), so a
+  re-point keeps the old edge while the other line holds the row, and the row leaves
+  when, and as, its last line leaves: a delete or an end of the other line dates the
+  departure, and the expiry sweep's anonymize marker a reader of both names is then
+  served reads as `expired`, dated by the marker. An end that passes while no other
+  name's line is alive ends the row there. The passing of an end is no one's act, so a
+  dependent's own claim is read without its copies (`upstream._own_claim`): an end on
+  the dependent's own line moves neither when it last stood behind its claim nor when
+  its state run started, and settles no note on its edges, while the row reads as live
+  by the version its line serves. A reader of one name reads that line alone, so an end
+  on a version it may not read changes nothing it hears, counts or sends. A same-key
+  supersession can end the shared version's line beside a live kept one: a write reads the live rows of its key
   under the name it lands in alone (`key_supersession.live_rows`), so it supersedes the
   shared version and leaves the kept one live, which `memory.get` still serves its person.
   The worklist's change read, which picks the keys the ladder then judges, reads by the

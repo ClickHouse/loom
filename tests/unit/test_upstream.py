@@ -223,13 +223,14 @@ def test_an_end_on_a_name_s_newest_version_hands_the_row_to_the_other_alive_line
     kept = v(-20, "h2", namespace=KEPT_NAME, valid_to=at(10), actor="human:bob")
     (row,) = lines(NOW, shared, kept).values()
     copy = row[-1]
-    assert (copy.namespace, copy.version, copy.stamped_at, copy.actor, copy.text_of) == (
-        SHARED_NAME,
-        stamp(at(10)),
-        at(10),
-        "",
-        shared,
-    )
+    assert (
+        copy.namespace,
+        copy.version,
+        copy.stamped_at,
+        copy.actor,
+        copy.text_of,
+        copy.lapse,
+    ) == (SHARED_NAME, stamp(at(10)), at(10), "", shared, True)
     found = changes(EDGE, at(0), {"up": row}, SameClaims(), NOW)
     assert kinds(found) == [("revised", at(10))]
     assert found and found[0].changed_by == "" and version_ref(found[0].row) == version_ref(shared)
