@@ -5,7 +5,9 @@
 403 and an MCP role refusal carry it alike; a caller the gate keeps out of the namespace
 gets the refusal as an op without one answers it, which tells nothing about the
 namespace. `knowledge.links.audit` names the dashboard tab where admins label samples, and
-its MCP refusal carries the same words and the page that shows an extractor's state."""
+its MCP refusal carries the same words and the page that shows an extractor's state.
+`knowledge.vector_search_report` is checked on no namespace, so every caller its role gate
+refuses, a platform admin included, is told where every org's report is read."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from tests.unit.ch_fake import RecordingCH
 
 DECIDE = OPERATIONS_BY_NAME["entity.decide"]
 AUDIT = OPERATIONS_BY_NAME["knowledge.links.audit"]
+REPORT = OPERATIONS_BY_NAME["knowledge.vector_search_report"]
 POINTER = "Graph view, select the name, then Identity"
 
 
@@ -93,3 +96,23 @@ async def test_a_writer_or_viewer_is_told_where_admins_audit_links() -> None:
         f"{tab}, or the CLI's `loom call` with this operation. Each extractor's serving state "
         "shows under Library → Sources → a source's details → Content."
     ) in hidden["instead"]
+
+
+@pytest.mark.parametrize("role", [Role.PLATFORM_ADMIN, Role.VIEWER])
+async def test_a_caller_of_an_org_level_op_is_told_where_every_orgs_report_is_read(
+    role: Role,
+) -> None:
+    caller = AuthInfo(
+        subject="ops@acme.io",
+        org="acme",
+        namespaces=("*",),
+        roles=(role,),
+        is_service_account=False,
+    )
+    target = gates.authz_target(REPORT, org=None, namespace=None, auth=caller)
+    assert target.namespace is None
+    with pytest.raises(PermissionError) as refused:
+        await gates.authorize(REPORT, caller, target, transport="http")
+    said = str(refused.value)
+    assert said.endswith(f" {REPORT.refused_instead}"), said
+    assert "ORG_ADMIN" in said and "/v1/admin/vector_search.report" in said

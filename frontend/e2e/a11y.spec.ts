@@ -498,7 +498,7 @@ for (const width of [1400, 375]) {
   // costs and that saving ends the bot's tokens.
   test(`the bot's Keeps contexts apart confirm at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await installApi(page);
+    await installApi(page, { platformAdmin: true });
     await page.route("**/v1/admin/bots.list", (route) =>
       route.fulfill({
         json: {
@@ -715,7 +715,7 @@ test.describe("a health warning on a 375 px touch screen", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 
   test("the banner's headline opens its problems, is a whole target, and holds its dismiss", async ({ page }) => {
-    await installApi(page, { memoryRows: 8 });
+    await installApi(page, { memoryRows: 8, platformAdmin: true });
     await page.route("**/v1/health", (r) => r.fulfill({ json: HEALTH_WARNING }));
     await page.goto("/memories");
     const banner = page.getByTestId("problems-banner");
@@ -2184,8 +2184,9 @@ for (const width of [1400, 375]) {
     };
 
     test("Index methods with a current org's rows and another org's", async ({ page }) => {
-      await installApi(page);
-      await page.route("**/v1/knowledge.vector_search_report", (route) =>
+      // Every org's report is a platform admin's read, on its own route.
+      await installApi(page, { platformAdmin: true });
+      await page.route("**/v1/admin/vector_search.report", (route) =>
         route.fulfill({
           json: {
             entries: [
@@ -2200,6 +2201,7 @@ for (const width of [1400, 375]) {
         }),
       );
       await page.goto("/admin/health?tab=indexmethods");
+      await page.getByRole("button", { name: "Every organization" }).click();
       const table = page.getByRole("table", { name: "Index methods" });
       await expect(table.getByRole("link", { name: `Open the Vector search settings of ${NAMESPACE}` })).toHaveCount(2);
       await expect(table.getByText("Switch to acme to change it")).toBeVisible();

@@ -20,7 +20,11 @@ from server import boot
 from server.core import boot_copies, mode_steps, pg, pg_model_calls
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
-from server.identity.api.models_model_calls import OrgModelCallsInput, OrgSetModelCallsInput
+from server.identity.api.models_model_calls import (
+    ModelCallsLockInput,
+    OrgModelCallsInput,
+    OrgSetModelCallsInput,
+)
 from server.identity.app import model_calls
 from server.identity.store import model_calls as repo
 from server.llm import customer
@@ -148,8 +152,8 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
     )
 
     # Still off: the time it was switched off stays.
-    again = await model_calls.handle_org_set_model_calls(
-        OrgSetModelCallsInput(org="acme", enabled=False, reason="still off", locked=True)
+    again = await model_calls.set_locked(
+        ModelCallsLockInput(org="acme", enabled=False, reason="still off", locked=True), "admin"
     )
     assert again.updated_at == out.updated_at and again.locked is True
     assert db.rows["acme"]["reason"] == "still off"

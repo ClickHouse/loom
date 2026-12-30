@@ -88,10 +88,10 @@ class World:
         self.readers: dict[str, Reader] = {s: Reader([AUDIT]) for s in sections}
         plan = plan_of(sections)
 
-        async def admit_org(info: Any, org: str, doing: str) -> None:
+        async def admit_org(info: Any, org: str, doing: str, *, platform: bool) -> None:
             return None
 
-        async def prepare(info: Any, input: Any, *, now: Any) -> Any:
+        async def prepare(input: Any, *, now: Any) -> Any:
             return plan
 
         async def take(name: str, *, ttl_s: float, raise_busy: bool) -> Any:
@@ -344,9 +344,9 @@ async def test_the_pack_reads_under_the_tenant_key_of_its_org(
     keys: list[str] = []
     prepared = routes.pack.prepare
 
-    async def prepare(info: Any, input: Any, *, now: Any) -> Any:
+    async def prepare(input: Any, *, now: Any) -> Any:
         keys.append(tenant_pool.current_key())  # its estimates are pooled reads
-        return await prepared(info, input, now=now)
+        return await prepared(input, now=now)
 
     monkeypatch.setattr(routes.pack, "prepare", prepare)
 

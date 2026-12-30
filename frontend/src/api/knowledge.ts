@@ -2076,12 +2076,13 @@ export interface VectorSearchReport {
 
 /** The vector scopes past their method's report share, or whose graph is not helping
  *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
- *  read. */
+ *  read, on a route of its own. */
 export async function vectorSearchReport(
   body: { org: string | null; page_size: number; cursor?: string | null },
   opts: RequestOpts = {},
 ): Promise<VectorSearchReport> {
-  return post<VectorSearchReport>("/v1/knowledge.vector_search_report", body, opts.signal);
+  const route = body.org === null ? "/v1/admin/vector_search.report" : "/v1/knowledge.vector_search_report";
+  return post<VectorSearchReport>(route, body, opts.signal);
 }
 
 /** A namespace's coded copy of its document vectors, which its searches read. */

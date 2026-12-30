@@ -662,6 +662,7 @@ def test_the_journal_files() -> None:
         "527_org_public_grants.sql",
         "528_knowledge_source_card_acl_columns.sql",
         "529_content_org_lists.sql",
+        "530_org_owner_claim_opens_at.sql",
     ]
 
 

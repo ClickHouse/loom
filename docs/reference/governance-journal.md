@@ -320,7 +320,7 @@ person it served.
 | `budget.op` | latency budget raised | — | a platform admin raises it again (`/v1/admin/budget.set`) | no |
 | `code_repo_audience` | repository audience widened | — | a maintainer sets its audience grants again (`code.repo.set_access`), an org admin for `public`; an operator entry's grants are stored again at the next start while `LOOM_CONFIG_GENERATION` is above the restored row's | no |
 | `code_repo_groups` | repository group widened | — | an org admin sets the group again (`code.repo_group.set`) | no |
-| `code_repos` | repository opened | Repositories → Access | a repository admin sets its access again (`code.repo.set_access`), or adds it again (`code.repo.add`); a platform admin makes it org-readable again (`code.repo.update`) | no |
+| `code_repos` | repository opened | Repositories → Access | a repository admin sets its access again (`code.repo.set_access`), or adds it again (`code.repo.add`); an org admin makes it org-readable again (`code.repo.update`) | no |
 | `collections` | collection restored, or attached under a parent that widens its reach | Documents | a collection admin moves it again (`collection.move`) or restores it (`collection.create`) | no |
 | `content.embedding` | org embedding budget raised | — | a platform admin raises it again (`/v1/admin/content_embedding.set`) | no |
 | `delegation_consents` | consent to a bot given or widened | — | the person accepts the bot's next consent link (`delegation.grant`) | yes |
