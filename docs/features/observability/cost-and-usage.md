@@ -247,17 +247,22 @@ window and the deployment's traffic. A query log of 10.3 million rows in 30 days
 about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
 over a short window, and a long one past the statement timeout answers 504.
 
-The measures' reads, and the source names of a summary by `source`, are the request's
-private work, since each reads rows past the caller's scope. Index memory reads every
-build unit of the org and the names of those that hold a graph. Storage reads the parts of
-every org on the replica, and the org's rows of each table whose sort key does not put
-`namespace` after `org`. Compute reads every statement of the window. The source names
-read every registration of the org. Their statements count in no `ch` or `pg` part of
-`Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the call's ledger row. They
-carry `cost.summary` alone in `log_comment`, with no request id, so no summary's compute
-counts them. The call's `app` and `handler` times still include them. The ledger read
-stays counted: its tables are sorted by `(org, namespace, ...)`, so a scope that lists
-namespaces reads their key ranges alone.
+The measures' reads, the source names of a summary by `source`, and the grouped read of a
+summary by `idp_group` with the memberships it joins are the request's private work, since
+each reads rows past the caller's scope. Index memory reads every build unit of the org and
+the names of those that hold a graph. Storage reads the parts of every org on the replica,
+and the org's rows of each table whose sort key does not put `namespace` after `org`.
+Compute reads every statement of the window. The source names read every registration of
+the org, and the grouped read every membership of the org. Their statements count in no
+`ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
+call's ledger row. They carry `cost.summary` alone in `log_comment`, with no request id, so
+no summary's compute counts them. The call's `app` and `handler` times still include them.
+The ledger read stays counted: by `idp_group`, the read of the totals, which reads the same
+ledger rows without the memberships. The ledger tables are sorted by
+`(org, namespace, ...)`, so ClickHouse skips the granules that cannot hold a namespace of
+the scope, for a scope that lists namespaces and for an org admin's, which names the
+namespaces it leaves out. The granule at each end of a namespace's key range can also hold
+rows of the namespace next to it, and the read counts those rows.
 
 What the measures leave out:
 
@@ -277,12 +282,12 @@ What the measures leave out:
   that spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
   or the first word of the query tag for work under `ch.op_named` (the op for an audit
-  page's reads, a summary's measure and source-name reads, a derived shadow's document
-  heads read by address inside a request and a write's reads of the memories it cites,
-  `labels.sets_by_id` for a label set read by id)) and statements already rotated out of
-  `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
-  reused for calls of the same operation in the org counts the statements of all of them
-  in each of their rows.
+  page's reads, a summary's measure, source-name and grouped `idp_group` reads, a derived
+  shadow's document heads read by address inside a request and a write's reads of the
+  memories it cites, `labels.sets_by_id` for a label set read by id)) and statements
+  already rotated out of `system.query_log` count nothing. A request id a caller chose
+  (`X-Request-Id`) and reused for calls of the same operation in the org counts the
+  statements of all of them in each of their rows.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
