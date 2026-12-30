@@ -3924,19 +3924,24 @@ tombstoned one included.
   caller is not served is written over as none: the write settles, is judged, inherits
   and answers as over no document, and under the claim the head is removed unserved
   before the row is stored. Its revision still numbers the write's, as the side tables
-  of a document are keyed by revision, and a legal hold on its source tags still refuses
-  a write that changes them. A removal that cannot finish refuses the write, which
-  stores nothing: a row stored above a hidden document that stays would leave its open
-  marks and live edges at the address, served to the new document's readers. A hold
-  that covers the hidden document, by its address or a source tag the write keeps,
-  refuses it 422 `row_key_held`, the answer for a hidden kept version at the address: it
-  says that a version the caller does not read holds the address, which the write's
-  revision number already tells, and names no hold. Holds that cannot be read refuse it
-  503 `HOLDS_UNREADABLE`, worded as the write's own hold check words it, and a head that
+  of a document are keyed by revision. A write that cannot remove that head stores
+  nothing: a row stored above a hidden document that stays would leave its open marks
+  and live edges at the address, served to the new document's readers. A legal hold
+  that covers the hidden document, by its address or its source tags, refuses the write
+  422 `row_key_held`. So does a hold on a source tag the write drops from a head there
+  the caller is not served, live or deleted, and a hidden kept version at the address:
+  one answer for every version at the address the caller does not read and the write
+  may not land on or remove, so the answer never says which, nor names a hold. The
+  write reads the target's holds for every live head there the caller is not served
+  before it is judged against a kept version (`_refuse_held_unserved`, beside
+  `labels.refuse_over_other_side`) and before it embeds anything, so a hold and a kept
+  version refuse it after the same statements; the removal under the claim checks the
+  holds again, for one placed since. Holds that cannot be read refuse it 503
+  `HOLDS_UNREADABLE`, worded as the write's own hold check words it, and a head that
   moved since the claim's read, or one ClickHouse does not hold, answers 409 as the
   write's commit would (a `conflict` for a write that sends `expected_revision`). A
   hidden document an erasure took meanwhile is gone with its marks and edges, and the
-  write lands.
+  write lands above its tombstone.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

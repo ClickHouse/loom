@@ -695,15 +695,51 @@ async def _holds_kept(
     replaces at its address, under the holds of its target: a document stored in a shadow
     is held as one of the target's. A document the request's label scope does not admit
     (`seen` is not `stored`, `_seen`) is replaced too, so its tags are kept as well, and
-    the refusal is worded as for a caller who reads no hold: it names nothing of that
-    document."""
-    await legal_holds.assert_tags_kept(
-        body.org,
-        body.namespace,
-        {body.source_uri: (stored, body.tags)},
-        caller_is_admin=None if seen is stored else False,
-        holds_of=naming.target_of(body.namespace),
-    )
+    the refusal is 422 `row_key_held` (`_row_key_held`), which names no hold."""
+    try:
+        await legal_holds.assert_tags_kept(
+            body.org,
+            body.namespace,
+            {body.source_uri: (stored, body.tags)},
+            caller_is_admin=None if seen is stored else False,
+            holds_of=naming.target_of(body.namespace),
+        )
+    except LegalHoldError:
+        if seen is stored:
+            raise
+        raise _row_key_held() from None
+
+
+def _row_key_held() -> ValidationError:
+    """422 `row_key_held`: the address holds a version of the document that the caller
+    does not read and the write may not land on or remove, as for a hidden kept version
+    (`labels.refuse_over_other_side`). One answer for every such version, held or kept,
+    so it names nothing of which."""
+    return ValidationError(write_labels.DOCUMENT_ROW_KEY_HELD_TEXT, reason="row_key_held")
+
+
+async def _held_by_target(org: str, doc: DocumentRow) -> bool:
+    """Whether a hold of the target of `doc`'s namespace covers `doc`, by its address or
+    its own source tags: the target's holds cover a document under either name.
+    HoldsUnreadable when they cannot be read."""
+    held = await legal_holds.held_set(org, naming.target_of(doc.namespace))
+    return bool(held.covers(source_names_of(doc.tags), doc.source_uri))
+
+
+async def _refuse_held_unserved(org: str, doc: DocumentRow) -> None:
+    """Refuse a write over `doc`, the live document at its address under the name the
+    write lands in, which the caller is not served, when a hold keeps it: the write
+    would remove it first (`commit_text`), which the hold refuses. Read for every such
+    document before `labels.refuse_over_other_side` and before the write embeds, so a
+    hold answers as a hidden kept version does (`_row_key_held`), after the same
+    statements; under the claim the removal checks again, for a hold placed since. 503
+    HOLDS_UNREADABLE when the holds cannot be read."""
+    try:
+        held = await _held_by_target(org, doc)
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("retag")) from e
+    if held:
+        raise _row_key_held()
 
 
 def _original_names(
@@ -1878,19 +1914,18 @@ async def _head_after_removing_unserved(
     erasure of the document since left (`_remove_unserved`: the erasure took it, its marks
     and edges with it). A removal that cannot finish refuses the write, which stores
     nothing: a row above a document that stays would leave that document's open marks and
-    edges under it, served to readers who cannot read the document. A hold on it is 422
-    `row_key_held`, as for a hidden kept version: the answer names no hold, which the
-    caller could not learn of a document it is not served. Holds that cannot be read are
-    503 HOLDS_UNREADABLE as the write's own hold check words it, and a head moved since
-    the claim's read, or one ClickHouse does not hold, HeadMoved (409) as raised."""
+    edges under it, served to readers who cannot read the document. A hold placed on it
+    since the write's read (`_refuse_held_unserved`) is 422 `row_key_held`, the one answer
+    for every version at the address the caller does not read and the write may not land
+    on. Holds that cannot be read are 503 HOLDS_UNREADABLE as the write's own hold check
+    words it, and a head moved since the claim's read, or one ClickHouse does not hold,
+    HeadMoved (409) as raised."""
     # not served: the row a write's version and revision go above; the write serves no text
     with own_write_reads():
         try:
             await _remove_unserved(org, head)
         except LegalHoldError:
-            raise ValidationError(
-                write_labels.DOCUMENT_ROW_KEY_HELD_TEXT, reason="row_key_held"
-            ) from None
+            raise _row_key_held() from None
         except HoldsUnreadableError as e:
             raise HoldsUnreadableError(unreadable_message("retag")) from e
         return await documents_repo.get_one(org, ns, uri, include_superseded=True)
@@ -2520,14 +2555,16 @@ async def _labelled(
     (`_judge_removed`), so a write stored apart from a protected or mirrored document is
     refused as a write over it is, but a kept write removes none and no write removes a
     kept document (`Pair.others`), and a write that would land on the other side of the
-    address under its own name is refused (`labels.refuse_over_other_side`); a label that
-    names a namespace addresses the body to the target's derived shadow (`_apart`, which
-    refuses `replaces`), and the label's columns go on the body (`_label_columns`), with
-    the documents judged here (`_replaced`): the write stores no weaker class than a
-    copied class one of them names for the same text, and text one of them holds under
-    no class Loom knows stays copied (`_stored_class`). They are read before the
-    address's claim, so a write under the other name between that read and the claim is
-    not among them and its class sets no floor."""
+    address under its own name is refused (`labels.refuse_over_other_side`), as is one
+    over a live document there the caller is not served that a hold keeps, after the same
+    statements (`_refuse_held_unserved`); a label that names a namespace addresses the
+    body to the target's derived shadow (`_apart`, which refuses `replaces`), and the
+    label's columns go on the body (`_label_columns`), with the documents judged here
+    (`_replaced`): the write stores no weaker class than a copied class one of them names
+    for the same text, and text one of them holds under no class Loom knows stays copied
+    (`_stored_class`). They are read before the address's claim, so a write under the
+    other name between that read and the claim is not among them and its class sets no
+    floor."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
@@ -2535,6 +2572,8 @@ async def _labelled(
     store_in = write_labels.store_namespace(input.namespace, label)
     # A kept document leaves the shared one as it was, and no document removes a kept one.
     head = next((d for d in pair.live if d.namespace == store_in), None)
+    if head is not None and not pair.admitted((head,)):
+        await _refuse_held_unserved(input.org, head)
     write_labels.refuse_over_other_side(pair, head, label, document=True)
     elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
     served = pair.admitted(elsewhere)
@@ -3111,10 +3150,10 @@ async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
     target's holds cover a document under either name."""
     target = naming.target_of(doc.namespace)
     try:
-        held = await legal_holds.held_set(org, target)
+        held = await _held_by_target(org, doc)
     except HoldsUnreadable as e:
         raise HoldsUnreadableError(unreadable_message("delete")) from e
-    if held.covers(source_names_of(doc.tags), doc.source_uri):
+    if held:
         raise LegalHoldError(
             "A namespace admin has preserved this document, so it can't be deleted or moved now.",
             namespace=target,

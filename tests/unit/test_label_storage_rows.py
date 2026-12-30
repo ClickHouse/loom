@@ -513,6 +513,39 @@ async def test_a_held_document_the_caller_is_not_served_keeps_its_source_tags(
     assert checked == [(stored, None if own else False)]
 
 
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_held_tag_dropped_from_a_document_the_caller_is_not_served_answers_row_key_held(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """Fails when a write that drops a held source tag of a document its label scope does
+    not admit answers 423 `LEGAL_HOLD`, which says a hold keeps a document there: it
+    answers 422 `row_key_held`, the one answer for a version at the address the caller
+    does not read and the write may not land on, held or kept. The refusal over a
+    document the caller is served stays the hold's."""
+    from server.core.errors import LegalHoldError, LoomServerError
+    from server.knowledge.app import legal_holds
+
+    refusal = LegalHoldError("held", namespace="c", source_uri="a.md", held=["a.md"])
+
+    async def held(*_: Any, **__: Any) -> None:
+        raise refusal
+
+    monkeypatch.setattr(legal_holds, "assert_tags_kept", held)
+    body = KnowledgeUpsertInput(org="acme", namespace="c~derived", source_uri="a.md", content="t")
+    stored = SimpleNamespace(label_set_id=OTHER.label_set_id, tags=["source:crm"])
+    with pytest.raises(LoomServerError) as raised:
+        await knowledge_writes._holds_kept(body, stored, stored if own else None)
+    if own:
+        assert raised.value is refusal
+    else:
+        assert isinstance(raised.value, ValidationError)
+        assert raised.value.to_detail() == {
+            "code": "VALIDATION_FAILED",
+            "message": labels.DOCUMENT_ROW_KEY_HELD_TEXT,
+            "reason": "row_key_held",
+        }
+
+
 async def test_an_upsert_over_a_document_it_is_not_served_counts_none_of_its_chunks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
