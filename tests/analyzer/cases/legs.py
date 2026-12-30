@@ -412,6 +412,12 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
     user = "alice" if c["user_id"] else None
+    # A read bounded to a user is bounded to a session and a session set here too.
+    sessions: dict[str, Any] = (
+        {"session_id": "s1", "session_ids": ["s1", "s2"]}
+        if c["user_id"]
+        else {"session_id": None, "session_ids": []}
+    )
     await fetch_session_summaries(
         ch,
         org=ORG,
@@ -442,6 +448,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        **sessions,
     )
     await fetch_temporal_diff(
         ch,
@@ -455,6 +462,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        **sessions,
     )
 
 

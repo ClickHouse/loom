@@ -231,6 +231,9 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 to_observation=to_observation,
                 run_id=str(getattr(input, "run_id", "") or ""),
                 tag_filter=hard_tag_filter(input),
+                # The operands bind inside the read's session bound, as the facts do.
+                session_id=input.session_id,
+                session_ids=list(input.session_ids or []),
             )
         except Exception as e:  # noqa: BLE001 — the hits answer without the date difference
             degradations.partial("memory.search", "temporal_diff_dropped", e)

@@ -199,7 +199,9 @@ async def test_side_leg_bounds_namespaces_and_keeps_scope_and_order(monkeypatch,
     from server.memory.app import retrieval
 
     calls = _Calls()
-    ctx = _ctx(session_id="session", session_ids=["session"])
+    # An entity summary stores no session, so its leg opens only for a read bounded to none.
+    bound = {} if leg == "entities" else {"session_id": "session", "session_ids": ["session"]}
+    ctx = _ctx(**bound)
     client = object()
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(side_legs, "get_client", lambda: client)
@@ -208,7 +210,7 @@ async def test_side_leg_bounds_namespaces_and_keeps_scope_and_order(monkeypatch,
         assert actual_client is client
         assert (kwargs["org"], kwargs["agent"], kwargs["user_id"]) == ("o", "a", "u")
         assert kwargs["query_vec"] == ctx.query_vec
-        if leg == "sessions":
+        if bound:
             assert kwargs["session_id"] == "session" and kwargs["session_ids"] == ["session"]
         await calls.run(kwargs["namespace"])
         return [_hit(kwargs["namespace"])]

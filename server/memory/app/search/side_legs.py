@@ -85,16 +85,19 @@ def _launch_entity_boost(
     ctx: SearchContext,
 ) -> asyncio.Task[dict[tuple[str, str], float]] | None:
     """Phase 15a: launch the entity-store ANN boost read (None without query
-    entities); joined inside the vector legs."""
+    entities, or on a read bounded to a session or a session set); joined inside the
+    vector legs."""
     input = ctx.input
     actual_work = ctx.actual_work
     embedder = ctx.embedder
     # Entity-store ANN read, launched concurrently with the main vector
     # legs (depends only on query entities + namespaces). Catches semantic
     # entity matches (query "lab" → memory entity "laboratory") that the
-    # entity_filter hasAny() path misses.
+    # entity_filter hasAny() path misses. An entity vector names its memory's key and
+    # stores no session its statement could test, so the leg does not open for a read
+    # bounded to a session or a session set.
     _entity_boost_task: asyncio.Task[dict[tuple[str, str], float]] | None = None
-    if ctx.effective_entity_filter:
+    if ctx.effective_entity_filter and input.session_id is None and not input.session_ids:
         actual_work["entity_ann_queries"] = len(ctx.effective_entity_filter)
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + len(
             ctx.effective_entity_filter
@@ -163,7 +166,8 @@ def _launch_summary_leg(ctx: SearchContext) -> asyncio.Task[Any]:
 
 async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
     """Phase 15c: launch the pre-built entity-summary leg (flag-gated, never
-    on a run-scoped read); None when it does not open."""
+    on a read scoped to a run, a session or a session set); None when it does not
+    open."""
     from server.memory.app.retrieval import fetch_entity_summaries
 
     input = ctx.input
@@ -187,13 +191,17 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
     # Entity summaries are namespace-wide aggregates no run wrote, so a run-scoped read does
     # not open that leg at all; nor does `reviewed_only` or an entity type, which serve
     # memory rows alone, a hard tag filter, which a summary of rows of any tags cannot keep,
-    # or a pack (`_serve_line`), as a summary names none of the rows it restates.
+    # a pack (`_serve_line`), as a summary names none of the rows it restates, or a read
+    # bounded to a session or a session set: a summary restates rows of every session and
+    # stores no session its statement could test.
     if (
         input.run_id is None
         and not input.reviewed_only
         and not type_check.asked(input)
         and hard_tag_filter(input) is None
         and input._serve_line is None
+        and input.session_id is None
+        and not input.session_ids
     ):
         from server.memory.app.retrieval import summary_entities_present
 
@@ -253,7 +261,8 @@ def _launch_observation_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
     # An observation is no memory row: `reviewed_only` and an entity type serve none, nor
     # does a pack (the one search with a `_serve_line`), as it carries no stage or tags the
     # pack could judge; the row it quotes still ranks in the fact leg. A hard tag filter
-    # rides its statement (`tag_filter`).
+    # rides its statement (`tag_filter`), and so do the read's user, session and session
+    # set, spelled as on the fact leg: the row it quotes is inside those bounds.
     if (
         _stated_value_update
         and not input.reviewed_only
@@ -269,6 +278,8 @@ def _launch_observation_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
                     namespace=ns,
                     agent=input.agent,
                     user_id=input.user_id,
+                    session_id=input.session_id,
+                    session_ids=list(input.session_ids or []),
                     query_vec=ctx.query_vec,
                     embedding_model=embedder.model_name,
                     entity_filter=entities_for(ctx, ns),
