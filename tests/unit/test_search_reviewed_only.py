@@ -526,7 +526,7 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
 
     # The heads the request may read, under its label condition (`reads.guidance_heads`).
     async def authority_heads(
-        org: str, keys: Any, columns: tuple[str, ...]
+        org: str, keys: Any, columns: tuple[str, ...], **_: Any
     ) -> dict[IdentityKey, Any]:
         asked.append(columns)
         return {k: heads[k] for k in keys}
