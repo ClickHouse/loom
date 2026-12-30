@@ -74,7 +74,7 @@ from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
 from server.code.domain.index.remote import stored_reference
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import PastTimeUnsupportedError
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.read_envelope import fanout_coverage
@@ -1090,25 +1090,36 @@ class SkillAsServed(NamedTuple):
 
 
 async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[str]:
-    """Of `names`, the namespace's skills a read of one finds for the caller, by the access
-    and removal rules of a read of a skill at a past time (`revisions_as_served`): each
-    with an act stored, none of which the request's label scope hides (`repo.acts_of`),
-    and for a caller below writer only while it serves a revision, as `skill.get` answers
-    it; none while an erasure may be removing the namespace's rows (`past_reads.fenced`).
-    A skill left out answers as one never saved. One statement reads the acts of them
-    all, sequentially as a read of a skill is, and one the erasure ledger, from the
-    oldest act of a skill found."""
+    """Of `names`, the namespace's skills a read of one finds for the caller, by the
+    rule of a read of a skill's revisions (`revisions_as_served`): each with an act
+    stored, none of which the request's label scope hides (`repo.acts_of`), and for a
+    caller below writer a revision served now; none while an erasure that may be
+    removing the namespace's rows is unfinished, or finished since 60 seconds before the
+    oldest act of a skill kept (`past_reads.fenced`,
+    `ledger_reads.LEDGER_CLOCK_MARGIN_S`). A skill that is hidden, never saved, or
+    withdrawn from a reader below writer answers alike, its acts outside the fence's
+    start too. A writer is answered a skill whose every revision was deleted, as a read
+    of its revisions answers it. Its callers are run.reliance and run.list's served key,
+    whose package may not import the skills store.
+
+    The acts of every skill named are read sequentially, as a read of a skill is, in one
+    statement for each slice of the names a parameter holds (`query_all_sliced`), and the
+    erasure ledger once after them. The ledger is read whatever the acts held, so whether
+    it runs follows `names` alone, never which skills the scope hides."""
+    if not names:
+        return set()
     readable, writable, _ = await reach(org, [namespace])
-    if not readable or not names:
+    if not readable:
         return set()
     with sequential_reads():
         acts = await repo.acts_of(org, namespace, sorted(names))
     writer = bool(writable)
     found = {name for name, rows in acts.items() if writer or fold(rows).served}
-    if not found:
+    at = [as_aware_utc(row["at"]) for name in found for row in acts[name]]
+    # After the rows were read: an erasure registered meanwhile is seen.
+    if await past_reads.fenced(org, namespace, min(at, default=utc_now())):
         return set()
-    oldest = min(as_aware_utc(row["at"]) for name in found for row in acts[name])
-    return set() if await past_reads.fenced(org, namespace, oldest) else found
+    return found
 
 
 async def revisions_as_served(

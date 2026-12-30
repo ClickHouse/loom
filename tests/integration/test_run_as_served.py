@@ -1286,10 +1286,12 @@ _SKILL_COLUMNS = ["ts", "org", "namespace", "kind", "item_key", "version", "cont
 
 
 async def _skills_served(
-    space: Space, ch: Any, receipts: list[tuple[str, int, str]], *, token: str
+    space: Space, ch: Any, receipts: list[tuple[str, int, str]], *, token: str, listed: int
 ) -> dict[str, dict[str, Any]]:
     """The answer with content, by skill name, of a run opened in the space with
-    `receipts` (skill name, revision number, content hash) under it, read as `token`."""
+    `receipts` (skill name, revision number, content hash) under it, read as `token`,
+    once it lists `listed` skills: a skill a read of its revisions finds nothing of for
+    `token` is not listed."""
     _receipts_kept(ch, space.org, space.ns)
     run = str(space.ok("run.begin", space.token("sa:writer"), agent="w", goal="read")["run_id"])
     ch.insert(
@@ -1301,11 +1303,11 @@ async def _skills_served(
         column_names=[*_SKILL_COLUMNS, "run_id"],
     )
 
-    async def listed() -> dict[str, Any]:
+    async def answered() -> dict[str, Any]:
         got = space.ok("run.reliance", token, run_id=run, include_content=True)
-        return got if len(got["items"]) >= len({name for name, _, _ in receipts}) else {}
+        return got if len(got["items"]) >= listed else {}
 
-    answer = await eventually(listed, description=f"the skills of {run} are listed")
+    answer = await eventually(answered, description=f"the skills of {run} are listed")
     assert {item["kind"] for item in answer["items"]} == {"skill"}
     return {**_by_key(answer), "": answer}
 
@@ -1313,7 +1315,9 @@ async def _skills_served(
 async def test_skill_as_served(control_plane_url: str, ch_client: Any) -> None:
     """A run read two revisions of a skill, one of another by its number alone, and one
     of a skill the namespace does not hold: each revision returns the body its rows
-    hold, by the hash the read held or by its number, with what the skill serves now."""
+    hold, by the hash the read held or by its number, with what the skill serves now. The
+    skill the namespace does not hold is not listed, as one the run never read, so the
+    answer names no gap."""
     space = Space(control_plane_url, "ras-skills")
     writer = space.token("sa:writer")
     edited, steady = _Skill(space, ch_client), _Skill(space, ch_client)
@@ -1331,6 +1335,7 @@ async def test_skill_as_served(control_plane_url: str, ch_client: Any) -> None:
             (missing, 1, ""),
         ],
         token=writer,
+        listed=2,
     )
 
     newest, first = items[edited.name]["revisions"]
@@ -1346,22 +1351,18 @@ async def test_skill_as_served(control_plane_url: str, ch_client: Any) -> None:
     assert by_number["match"] == "version" and "each quarter" in by_number["served"]["value"]
     # Today's text is given only beside a revision that is no longer the served one.
     assert items[steady.name]["now"]["value"] is None
-    [none] = items[missing]["revisions"]
-    assert (none["match"], none["served"]) == ("none", None)
-    assert items[missing]["now"]["found"] is False
+    assert missing not in items
     coverage = items[""]["coverage"]
     assert {k["kind"]: k["level"] for k in coverage["kinds"]}["skills"] == "exact"
-    assert [(g["kind"], g["reason"], g["count"]) for g in coverage["gaps"]] == [
-        ("skills", "not_recorded", 1)
-    ]
+    assert coverage["gaps"] == []
 
 
 async def test_skill_revision_deleted_since_is_not_served(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """The revision a run was served was deleted since. Fails when its body is returned,
-    before or after its text rows are gone, or when a viewer receives the body of a
-    revision of a skill archived since."""
+    before or after its text rows are gone, or when a viewer is listed a skill archived
+    since, which serves a reader below writer nothing, or receives its body."""
     from tests.integration._skills import folder, manifest_sha
 
     space = Space(control_plane_url, "ras-skills")
@@ -1381,7 +1382,7 @@ async def test_skill_revision_deleted_since_is_not_served(
     archived.act("archive", 0, _hours_ago(3))
     receipts = [(s.name, 1, s.sha[1]) for s in (kept, removed, archived)]
 
-    items = await _skills_served(space, ch_client, receipts, token=writer)
+    items = await _skills_served(space, ch_client, receipts, token=writer, listed=3)
     for skill in (kept, removed):
         [revision] = items[skill.name]["revisions"]
         assert (revision["match"], revision["served"]) == ("none", None)
@@ -1396,10 +1397,11 @@ async def test_skill_revision_deleted_since_is_not_served(
     assert retired["served"]["since"] == "deleted"
     assert items[archived.name]["now"]["found"] is False
 
-    seen = await _skills_served(space, ch_client, receipts, token=viewer)
+    seen = await _skills_served(space, ch_client, receipts, token=viewer, listed=2)
     assert "retired runbook" not in json.dumps(seen)
     assert "withdrawn runbook" not in json.dumps(seen)
-    for skill in (kept, removed, archived):
+    assert archived.name not in seen
+    for skill in (kept, removed):
         assert [(r["match"], r["served"]) for r in seen[skill.name]["revisions"]] == [
             ("none", None)
         ]

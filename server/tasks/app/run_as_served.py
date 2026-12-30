@@ -577,9 +577,9 @@ def reliance_coverage(
     old as the run's start: its receipts may never have been kept. `unread` when the
     memory items, documents and skills and the report's keys were not judged against the
     caller's labels and none is listed: a gap of the receipts (`access_unchecked`;
-    `degraded` names `stored_keys_unread`). An answer with no served item, or with
-    reported items the record does not hold, lists `not_recorded`, so it is never
-    complete. With `content`, the kinds read and what they left out."""
+    `degraded` names `stored_keys_unread`). An answer with no served item, or with reported
+    items the record does not hold, lists `not_recorded`, so it is never complete. With
+    `content`, the kinds read and what they left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))

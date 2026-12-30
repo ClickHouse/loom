@@ -29306,20 +29306,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_key_holders.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1123. **`run.reliance` lists a document or a skill only while a read of it finds it for
-      the caller** (no migration, no setting, no wire field). N judges each document and
-      skill a run's receipts name by the rule a read of it takes: a document while a head,
-      a deleted one included, under the namespace or a derived shadow the caller reads is
-      one its label scope admits (`source_claims.served_heads`), and a skill while an act is
-      stored for it, the scope hides none of its acts and, below writer, it serves a
-      revision, none while an erasure may be removing the namespace's rows
-      (`skills.stored_names`). One left out
-      answers as one the receipts never named. N's receipt read takes up to 5,000 items
-      whenever its wait for Postgres passed, and no document or skill after a failed wait or
-      past that bound, when `degraded` names `stored_keys_unread` and the coverage's gap of
-      the receipts `access_unchecked`. N-1 lists every document and skill the receipts name, so while
-      both builds serve, a reader can be listed on N-1 a document or a skill that N leaves
-      out, until N-1 stops serving. Nothing is stored, and a rollback has nothing to undo.
+1123. **`run.reliance` lists a document or a skill only while a read of it finds it for the
+      caller** (no migration, no setting, no wire field). N judges each document and skill a
+      run's receipts name by the rule a read of it takes: a document while a head, a deleted
+      one included, under the namespace or a derived shadow the caller reads is one its
+      label scope admits (`source_claims.served_heads`), and a skill by the rule of a read
+      of its revisions (`skills.stored_names`): an act stored, none hidden by the scope, for
+      a caller below writer a revision served now, and no erasure that may be removing the
+      namespace's rows unfinished or finished since 60 seconds before the oldest act of a
+      skill kept. One left out answers as one the receipts never named. N's receipt read
+      takes up to 5,000 items whenever its wait for Postgres passed, and no document or
+      skill after a failed wait or past that bound, when `degraded` names
+      `stored_keys_unread` and the coverage's gap of the receipts `access_unchecked`. N-1
+      lists every document and skill the receipts name, so while both builds serve, a reader
+      can be listed on N-1 a document or a skill that N leaves out, until N-1 stops serving.
+      Nothing is stored, and a rollback has nothing to undo.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 

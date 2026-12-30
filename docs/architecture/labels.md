@@ -3090,39 +3090,57 @@ its row stores (`memories_used` with the version beside each, `misled`, `likely_
 the same rule. A receipt records the key and the revision an answer carried, whoever read
 it, and names no row the reader can be shown to read, so each key is judged as a hit that
 names none, in its item's namespace: the run's own and each other namespace the call names,
-each under its own scope. The documents and skills the receipts name are judged by the rule
-a read of each takes, in their namespace, whatever the scope. A document is listed while a
-read of it serves the caller a head, a deleted one included: of the newest row under the
-namespace and under each derived shadow the scope reads, the newest the scope admits
-(`source_claims.served_heads`, the head `knowledge.get` and a read of its passages at a
-past time take). A document whose newest row the label condition leaves out, such as one
-that carries a removal entry the caller does not hold, answers as missing, as every document
-read answers it (`documents.label_hidden`), and so does one no row holds now, since nothing
-tells whether the rows removed were labelled. A skill is listed while an act is stored for
-it, the scope hides none of its acts and, for a caller below writer, it serves a revision,
-as `skill.get` reads it, and none while an erasure may be removing the namespace's rows
-(`skills.stored_names`). A catch-up position names the scope its
-reader asked for and no stored row, and code carries no label, so it is listed as recorded.
-An item or a key not served answers as one the receipts and the report never named: its
-item, its report entry with the version beside it, its `misled` and `likely_used` marks and
-its `not_recorded` item are left out, and a request id whose every receipt under the call's
-`keys` and without them is of such an item answers `found: false`, as one that holds no
-receipt. With `keys`, only the report's entries of those keys are judged, as only their
-items are listed. The request takes each namespace's label scope first, on the request, then
-waits for Postgres once for every namespace and its shadow, as `run.list` does, within what
-is left of `run.reliance`'s judged latency budget, for every run it finds and every request
-id. The receipt read takes a memory item only in a namespace whose scope hides no row
-(`receipted_items`' `memory_in`), so a memory item of any other namespace holds no place in
-the read's bound or the answer's cut, and once the wait failed it takes no memory item,
-document or skill (its `kinds`). It takes up to 5,000 items (`STORED_KEYS_JUDGED_MAX`); the
-cut of 500 items follows the judgment, so the items listed and `truncated` follow the items
-the caller is served alone. The judgment makes one read of each kind of item in each
-namespace with keys of that kind, side by side, eight at a time, within what is left of the
-budget, at least 100 ms. The receipt reads and the judgment are private work, since the
-bytes they read include those of the items left out, and whether the read of a kind runs
-follows the receipts alone. When the wait fails, the judgment runs past its time, its key
-read answers more rows than its keys' ceiling, or the receipts and the report name more than
-5,000 keys, no memory item, document, skill or report key is listed, `degraded` names
+each under its own scope. The documents and skills the receipts name are judged in their
+namespace, whatever the scope. A document is listed while the scope admits a head of it, a
+deleted one included: of the newest row under the namespace and under each derived shadow
+the scope reads, the newest the scope admits (`source_claims.served_heads`, the head a read
+of its passages at a past time takes). A document whose newest row the label condition
+leaves out, such as one that carries a removal entry the caller does not hold, answers as
+missing, as every document read answers it (`documents.label_hidden`), and so does one no
+row holds now, since nothing tells whether the rows removed were labelled. A deleted
+document stays listed, though `knowledge.get` of the present serves no deleted head: the run
+read it. The withholding of the copies of a source whose connection nobody verified within
+the bound (`copy_freshness`) is not applied: an address of a withheld copy tells of no row
+the scope hides. A skill is listed by the rule of a read of its revisions
+(`skills.stored_names`, as `skills.revisions_as_served` reads them): while an act is stored
+for it, the scope hides none of its acts (`skills.acts_of`) and, for a caller below writer,
+a revision is served now. A skill whose every revision was deleted stays listed to a writer,
+as a deleted document does. No skill of a namespace is listed while an erasure that may be
+removing its rows is unfinished, or finished since 60 seconds before the oldest act of a
+skill kept (`past_reads.fenced`); the acts of a skill left out do not move that start. A
+catch-up position names the scope its reader asked for and no stored row, and code carries
+no label, so it is listed as recorded. The judgment notes no row it reads
+(`audit_label.unnoted`): a receipt names an item and the answer serves none of its rows, so
+the request's ledger row keeps its arguments whatever the list holds; with
+`include_content`, the read of a document's passages notes the heads it serves
+(`past_time.passages_as_served`). An item or a key not served answers as one the receipts
+and the report never named: its item, its report entry with the version beside it, its
+`misled` and `likely_used` marks and its `not_recorded` item are left out, and a request id
+whose every receipt under the call's `keys` and without them is of such an item answers
+`found: false`, as one that holds no receipt. With `keys`, only the report's entries of
+those keys are judged, as only their items are listed. The request takes each namespace's
+label scope first, on the request, then waits for Postgres once for every namespace and its
+shadow, as `run.list` does, within what is left of `run.reliance`'s judged latency budget,
+for every run it finds and every request id. The receipt read takes a memory item only in a
+namespace whose scope hides no row (`receipted_items`' `memory_in`), so a memory item of any
+other namespace holds no place in the read's bound or the answer's cut, and once the wait
+failed it takes no memory item, document or skill (its `kinds`). It takes up to 5,000 items
+(`STORED_KEYS_JUDGED_MAX`); the cut of 500 items follows the judgment, so the items listed
+and `truncated` follow the items the caller is served alone. The judgment makes one read of
+each kind of item in each namespace with keys of that kind, side by side, eight at a time,
+within what is left of the budget, at least 100 ms. A memory read is the judgment of
+`run.get`; a document read is one ClickHouse statement for each name the scope reads, the
+namespace and each derived shadow, and under the Postgres authority also a read of
+Postgres's heads, a read of the purge records of a head still owed above ClickHouse's row
+(`document_removals.purges`), and one confirming read, with sequential consistency, of the
+heads owed, purged or published with no ClickHouse row at their version; a skill read is one
+statement for each slice of the names a parameter holds (`query_all_sliced`) and one of the
+erasure ledger, which runs whatever the acts held, after the caller's writer check on the
+request's gate. The receipt reads and the judgment are private work, since the bytes they
+read include those of the items left out, and whether the read of a kind runs follows the
+receipts alone. When the wait fails, the judgment runs past its time, its key read answers
+more rows than its keys' ceiling, or the receipts and the report name more than 5,000 keys,
+no memory item, document, skill or report key is listed, `degraded` names
 `stored_keys_unread` and the answer's coverage names the gap `access_unchecked` of the
 receipts, so it is never complete; the catch-up positions are still listed. A receipt read
 that answers more than 5,000 items is read again without memory items, documents and skills,

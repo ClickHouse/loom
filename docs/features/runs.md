@@ -1772,14 +1772,20 @@ answers without the session's reads while a rolling upgrade lasts
   ([labels](../architecture/labels.md)). A key left out answers as if the run was never
   served it and never reported it, takes no place in the 500 items, and a request whose
   every receipt is of such a key answers `found: false`.
-- **A document or a skill your labels hide.** A document is listed only while a read of it
-  would serve you its newest row, under the namespace or a derived shadow you read, a
-  deleted one included, as `knowledge.get` does; one whose newest row your labels leave out,
-  and one no row holds now, are not. A skill is listed only while one of its acts is stored
-  and your labels hide none of them, and below writer only while it serves a revision, as
-  `skill.get` reads it, and none while an erasure of the namespace is unfinished. Such an
-  item answers as if the run was never served it, as a hidden memory key does. A catch-up position names the scope
-  its reader asked for and no stored row, and is listed as recorded.
+- **A document or a skill a read of it would not find for you.** A document is listed only
+  while you read its newest row, under the namespace or a derived shadow you read, a
+  deleted one included; one whose newest row your labels leave out, and one no row holds
+  now, are not. A deleted document stays listed, though `knowledge.get` serves no deleted
+  head: the run read it. A copy of a source whose connection nobody verified within the
+  bound stays listed too, though reads withhold it until its worker's next clean turn: its
+  address tells of no row your labels hide. A skill is listed by the rule of a read of its
+  revisions: while one of its acts is stored, your labels hide none of them and, below
+  writer, a revision is served now. A skill whose every revision was deleted stays listed
+  to a writer, as a deleted document does. No skill of a namespace is listed while an
+  erasure that may be removing its rows is unfinished, or finished since a minute before
+  the oldest act of a skill listed. Such an item answers as if the run was never served
+  it, as a hidden memory key does. A catch-up position names the scope its reader asked
+  for and no stored row, and is listed as recorded.
 - **Every memory item, document, skill and reported key, when they could not be judged.**
   Under the Postgres memory authority the call first waits for ClickHouse once. When that
   wait fails, the judgment does not end within the op's latency budget or reads more rows
@@ -1919,9 +1925,9 @@ user or a session; a demoted copy stands for nothing. Only the namespace's own r
 listed: a run of another namespace that read a copy stored here is not. A document or a
 skill is judged as `run.reliance` judges it: a document while you are served a head stored
 at its address, under the namespace or its derived shadow, a deleted one included; a skill
-while you read every act on it, and below writer only while it serves a revision, none
-while an erasure of the namespace is unfinished. An item you are not served lists no run,
-with the same `total`, `coverage` and `degraded` as one no run read.
+by the rule of a read of its revisions ([what is not listed](#what-is-not-listed)). An
+item you are not served lists no run, with the same `total`, `coverage` and `degraded` as
+one no run read.
 
 The judgment runs within what is left of the op's latency budget (at least 100 ms), and for
 a memory key or a document after the request's wait for Postgres; a skill's waits for

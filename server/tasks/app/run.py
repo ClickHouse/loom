@@ -597,7 +597,7 @@ async def _stored_keys_published(
     barrier's read. When it fails, with Postgres down or its pool busy too, or runs past
     that, `degraded` names `stored_keys_unread`: run.list's fold then reads every run's
     lists as empty, its served key lists no run and its page serves none of the lists, and
-    run.reliance lists no memory item and no reported key."""
+    run.reliance lists no memory item, document, skill or reported key."""
     every = [name for namespace in namespaces for name in (namespace, shadow_of(namespace))]
     left = _judged_left(op)
     cap = left - _STORED_KEYS_WAIT_RESERVE_S
@@ -804,27 +804,24 @@ async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> 
 async def _documents_read(org: str, namespace: str, uris: Collection[str]) -> set[str]:
     """Of `uris`, the documents of `namespace` a read of one serves the caller: each with a
     head, a deleted one included, that the request's label scope admits under the
-    namespace or a derived shadow it reads (`source_claims.served_heads`), the head
-    `knowledge.get` and a read of its passages at a past time take. A document whose newest
-    row the label condition leaves out answers as missing, and so does one no row holds
-    now: nothing tells whether the rows removed were labelled. Private work: which reads
-    run, and what they read, follow the addresses named and the rows hidden."""
-    if not uris:
-        return set()
-    with private_work(logs_after=True), op_named():
+    namespace or a derived shadow it reads (`source_claims.served_heads`), the head a
+    read of its passages at a past time takes. A document whose newest row the label
+    condition leaves out answers as missing, and so does one no row holds now: nothing
+    tells whether the rows removed were labelled. No head is noted (`audit_label.unnoted`):
+    a receipt names a document and the answer serves none of its rows, so the request's
+    ledger row keeps its arguments, as for a memory item or a skill. Private work: which
+    reads run, and what they read, follow the addresses named and the rows hidden."""
+    with private_work(logs_after=True), op_named(), audit_label.unnoted():
         heads = await source_claims.served_heads(org, namespace, sorted(uris), own_write=False)
     return set(heads)
 
 
 async def _skills_read(org: str, namespace: str, names: Collection[str]) -> set[str]:
-    """Of `names`, the skills of `namespace` a read of one finds for the caller: each with
-    an act stored, none of which the request's label scope hides, and below writer only
-    while it serves a revision, none under an unfinished erasure (`skills.stored_names`).
-    Private work, as `_documents_read`."""
+    """Of `names`, the skills of `namespace` a read of one finds for the caller, by the
+    rule of a read of its revisions (`skills.stored_names`). Private work, as
+    `_documents_read`."""
     from server.identity.app import skills  # it imports this module
 
-    if not names:
-        return set()
     with private_work(logs_after=True), op_named():
         return await skills.stored_names(org, namespace, names)
 
@@ -2932,9 +2929,11 @@ async def _served_receipts(
     `STORED_KEYS_JUDGED_MAX` items and the cut follows the judgment, so an item left out
     holds no place in it. After a failed wait for Postgres (not `published`), past that
     bound, and when the judgment answers unread, no item of a judged kind and no stored
-    key is listed, and they answer unread (`degraded` names `stored_keys_unread`): the
-    items are read without them, so the other items listed and `truncated` follow none
-    of them. The reads are private work: the bytes they read include those of the items
+    key is listed, and they answer unread (`degraded` names `stored_keys_unread`), so the
+    other items listed and `truncated` follow none of them: after a failed wait the one
+    read takes catch-up positions alone, a read past the bound of items is followed by
+    one that does, and when the judgment answers unread its read is kept less those
+    items. The reads are private work: the bytes they read include those of the items
     left out."""
     ns = input.namespace
     read = partial(

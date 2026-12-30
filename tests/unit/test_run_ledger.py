@@ -122,16 +122,29 @@ REMOVED = "acl:secret"
 
 
 def _items_stored(
-    monkeypatch: pytest.MonkeyPatch, hidden: AbstractSet[str] = frozenset()
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: AbstractSet[str] = frozenset(),
+    *,
+    deleted_docs: AbstractSet[str] = frozenset(),
+    absent: AbstractSet[str] = frozenset(),
+    withdrawn: AbstractSet[str] = frozenset(),
+    fenced: bool = False,
+    writer: bool = True,
+    fenced_from: list[Any] | None = None,
 ) -> list[str]:
     """Each document address and skill name a read of `run.reliance`'s receipts judges is
-    stored, one row under the namespace it is named in, the rows of `hidden` with the
-    removal entry `REMOVED`: the documents' head read (`documents.head_reach`) and the
-    skills' act read (`skills.acts_of`, whose rule leaves out a skill with an act the
-    request's label scope hides), each skill saved and published. The caller reads every
-    namespace below writer, and no erasure fences a skill. Each read counts one statement
-    on the request, as the client counts each statement's summary. The name of each read
-    made is kept."""
+    stored under the namespace it is named in, but those of `absent`, which no row holds:
+    a document as one head of version 1 (`documents.head_reach`), and a skill as a save
+    and a publish of revision 1 (`skills.acts_of`, whose rule leaves out a skill with an
+    act the request's label scope hides). The rows of `hidden` carry the removal entry
+    `REMOVED`; a document of `deleted_docs` has a deleted head, which the read answers
+    only when asked for deleted heads; a skill of `withdrawn` was archived after its
+    publish, so it serves nothing now, and its acts are an hour older than the others'.
+    The caller reads every namespace and writes to each when `writer` (`skills.reach`),
+    and the erasure ledger's fence (`past_reads.fenced`) answers `fenced`, the oldest act
+    time it is read from appended to `fenced_from`. Each read counts one statement on the
+    request, as the client counts each statement's summary. The name of each read made is
+    kept."""
     from server.core import label_scope, request_work
     from server.core.naming import is_shadow
     from server.identity.app import past_reads, skills
@@ -148,41 +161,56 @@ def _items_stored(
         removed = [REMOVED] if key in hidden else []
         return {"namespace": namespace, "label_set_id": 0, "reach_removed": removed}
 
-    async def head_reach(org: str, namespace: str, source_uris: Any, **_: Any) -> Any:
+    async def head_reach(
+        org: str, namespace: str, source_uris: Any, *, deleted: bool = False, **_: Any
+    ) -> Any:
         note("head_reach")
         if is_shadow(namespace):
             return {}
-        return {
-            uri: {"source_uri": uri, "version": 1, "superseded_at": None, "revision": 1}
+        heads = {
+            uri: {
+                "source_uri": uri,
+                "version": 1,
+                "superseded_at": T0 if uri in deleted_docs else None,
+                "revision": 1,
+            }
             | row(namespace, uri)
             for uri in source_uris
+            if uri not in absent
         }
+        return {u: h for u, h in heads.items() if deleted or h["superseded_at"] is None}
+
+    def acts(namespace: str, name: str) -> list[dict[str, Any]]:
+        done = [("save", 1), ("publish", 2), *([("archive", 3)] if name in withdrawn else [])]
+        at = T0 - timedelta(hours=1) if name in withdrawn else T0
+        return [
+            {"name": name, "seq": seq, "act": act, "revision": 1, "content_sha256": "h", "at": at}
+            | row(namespace, name)
+            for act, seq in done
+        ]
 
     async def acts_of(org: str, namespace: str, names: Any, **_: Any) -> Any:
         note("acts_of")
         label = await label_scope.scope(org, [namespace])
-        acts = [
-            {"name": n, "seq": seq, "act": act, "revision": 1, "content_sha256": "a" * 64}
-            | {"at": T0}
-            | row(namespace, n)
-            for n in names
-            for seq, act in ((1, "save"), (2, "publish"))
-        ]
+        rows = [act for n in names if n not in absent for act in acts(namespace, n)]
         out: dict[str, list[dict[str, Any]]] = {}
-        for act in skills_repo._readable(acts, label):
+        for act in skills_repo._readable(rows, label):
             out.setdefault(act["name"], []).append(act)
         return out
 
-    async def reach(org: str, namespaces: Any, **_: Any) -> Any:
-        return list(namespaces), set(), set()
+    async def fence(org: str, namespace: str, oldest: Any) -> bool:
+        note("fenced")
+        if fenced_from is not None:
+            fenced_from.append(oldest)
+        return fenced
 
-    async def fenced(*_: Any, **__: Any) -> bool:
-        return False
+    async def reach(org: str, namespaces: Any, **_: Any) -> Any:
+        return list(namespaces), set(namespaces) if writer else set(), set()
 
     monkeypatch.setattr(documents, "head_reach", head_reach)
     monkeypatch.setattr(skills_repo, "acts_of", acts_of)
+    monkeypatch.setattr(past_reads, "fenced", fence)
     monkeypatch.setattr(skills, "reach", reach)
-    monkeypatch.setattr(past_reads, "fenced", fenced)
     return made
 
 
