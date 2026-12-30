@@ -1365,12 +1365,13 @@ version it was written over, and the rollback's audit row names who rolled back
 - In the shadow, the call writes a key only over the live row it read: it deletes a key
   created after `as_of`, or one that goes out of the caller's reads, and sets a key back to
   its version at `as_of`. A live row written since, whatever its label, is left and counts
-  under `skipped_already_gone`, `sample` and `held` do not name the key, and no required
-  suite, blacklist pattern or deletion check before the first write judges the key by it.
-  A live row written while the call writes refuses the rest of the call with 503
-  `ADMISSION_CONTENDED`, on ClickHouse as under the Postgres authority, and the batches
-  already written stay; under the Postgres authority a delete then, under a live version
-  the call sets back, leaves that key instead.
+  under `skipped_already_gone`; `sample` and `held` do not name the key; and no required
+  suite, blacklist pattern or deletion check judges the key by it. A live row written
+  while the call writes its batch is left the same way: the batch reads its live rows
+  again and leaves that key. Only when a batch's live rows keep changing past
+  `LOOM_PG_ADMISSION_ROUNDS` reads does the call stop with 503 `ADMISSION_CONTENDED`: the
+  batches before it stay, the audit row records what was written with
+  `completed: false`, and the same rollback can be sent again.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
@@ -1397,9 +1398,9 @@ version it was written over, and the rollback's audit row names who rolled back
   version at `as_of` is a delete the caller reads is written as a delete of its live row,
   under that row's label, so the caller is listed nothing of a key it was not told of. A
   key that a required suite holds, that a blacklist pattern or a deletion refuses, or
-  whose live row only a person may change is left as it is, and so is a batch whose write
-  fails; the call answers and audits the same, and a key that comes into the caller's
-  reads is counted as planned. These writes
+  whose live row only a person may change is left as it is, and a write that fails leaves
+  the rest of its page, the keys it did not write, as they are; the call answers and
+  audits the same, and a key that comes into the caller's reads is counted as planned. These writes
   leave an audit row of their own, with `apart: true`, that counts the keys written,
   those a check `left` and those whose live row turned protected since
   (`skipped_protected`), says whether the pass read every key and wrote every page it

@@ -2177,36 +2177,184 @@ async def test_the_pass_leaves_uncounted_a_key_whose_head_was_written_since_its_
     assert [e["label_set_id"] for e in applied.labels or []] == [3]
 
 
-@_SINCE
-@pytest.mark.parametrize("action", ["reinstate", "remove"])
-async def test_a_shadow_head_written_between_the_applys_read_and_its_write_refuses_the_batch(
-    monkeypatch: pytest.MonkeyPatch, since: Any, action: str
-) -> None:
-    """The call's apply of a key of the shadow to reinstate or to remove, whose head is
-    written, under a label the caller does not read or under its own, after the apply read
-    it and before the write's fenced check. Fails when ClickHouse writes over that head
-    rather than refusing the batch with 503 `ADMISSION_CONTENDED`, as the Postgres commit
-    refuses a head moved since its read."""
-    from server.memory.store.pg_memory import AdmissionContendedError
-
-    world = _Applied(monkeypatch)
-    world.versions["raced", 200] = _row(_SHADOW, "raced", 200, "raced then", _MINE)
-    world.heads["raced"] = _row(_SHADOW, "raced", 300, "raced now", _MINE)
+def _two_keys(world: Any, action: str) -> Any:
+    """A plan of the shadow that moves `raced` and then `later` (`action`), each over a head
+    of the caller's at version 300 and back to a version then at 200."""
     plan = svc.RollbackPlan()
     moves = plan.reinstate if action == "reinstate" else plan.remove
-    moves.append(svc.RollbackAction("a", "-", "-", "raced", action, 300, 200))
+    for key in ("raced", "later"):
+        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
+        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", _MINE)
+        moves.append(svc.RollbackAction("a", "-", "-", key, action, 300, 200))
+    return plan
+
+
+@_SINCE
+@pytest.mark.parametrize("apart", [False, True], ids=["call", "pass"])
+@pytest.mark.parametrize("action", ["reinstate", "remove"])
+async def test_a_shadow_head_written_between_the_applys_read_and_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch, since: Any, apart: bool, action: str
+) -> None:
+    """The apply, of the call or of the pass, of two batches of the shadow to reinstate or
+    to remove: the first key's head is written, under a label the caller does not read or
+    under its own, after the batch read it and before the write's fenced check. Fails when
+    ClickHouse writes over that head, when the batch or the batches after it fail rather
+    than reading the heads again, which leaves that key, or when the key is not counted as
+    written since."""
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
+    plan = _two_keys(world, action)
     read = store.memory_rows_by_identity_keys
 
     async def _raced(keys: list, **k: object) -> dict:
-        # The apply's read, then a write of the key before the write's fenced check.
+        # The batch's read, then a write of the key before the write's fenced check.
         found = await read(keys, **k)
         world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced since", since)
         return found
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
-    with pytest.raises(AdmissionContendedError):
+    applied = await world.apply(plan, apart=apart)
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    if action == "reinstate":
+        assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+    else:
+        assert applied.removed == 1
+
+
+async def test_a_delete_the_commit_refuses_a_live_copy_over_is_left_after_a_second_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call's apply of the shadow's reinstates, whose commit refuses the batch with
+    `SourceDeletedError`, as the Postgres commit does for a live row over a head deleted
+    since its read: the first key's head is a delete written since. Fails when the batch
+    is not read again, when that key is written, or when it is not counted as written
+    since while the other key is written."""
+    from server.memory.store.pg_memory import SourceDeletedError
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+
+    async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        if len(commits) == 1:
+            gone = _row(_SHADOW, "raced", 301, "raced now", _MINE)
+            world.heads["raced"] = gone.model_copy(update={"tombstoned_at": _GONE})
+            raise SourceDeletedError("the memory was deleted while it was read")
+        world.inserted.extend(rows)
+        on_commit()
+        await landed()
+        return len(rows)
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    applied = await world.apply(plan, apart=False)
+    assert commits == [["raced", "later"], ["later"]]
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+
+
+@pytest.mark.parametrize("moved", [True, False], ids=["moved", "unmoved"])
+@pytest.mark.parametrize("refusal", ["suite", "review"])
+async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_again(
+    monkeypatch: pytest.MonkeyPatch, moved: bool, refusal: str
+) -> None:
+    """The call's apply of the shadow's reinstates, whose commit's admission refuses the
+    batch (a required suite, the review rule), as it judges the heads it reads under its
+    fences. With the first key's head written since the batch read it, under a label the
+    caller does not read and with another text, the refusal may be of that head: fails when
+    it reaches the caller rather than the batch reading its heads again, which leaves that
+    key. With no head moved, fails when the refusal does not reach the caller."""
+    from server.core.errors import AuthInsufficientError
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+    error = (
+        ChecksRequiredError([])
+        if refusal == "suite"
+        else AuthInsufficientError("review", reason="review_required")
+    )
+
+    async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        if len(commits) == 1:
+            if moved:
+                world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced other", _THEIRS)
+            raise error
+        world.inserted.extend(rows)
+        on_commit()
+        await landed()
+        return len(rows)
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    if not moved:
+        with pytest.raises(type(error)):
+            await world.apply(plan, apart=False)
+        assert (commits, world.inserted) == ([["raced", "later"]], [])
+        return
+    applied = await world.apply(plan, apart=False)
+    assert commits == [["raced", "later"], ["later"]]
+    assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+
+
+async def test_a_batch_refused_at_every_round_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call's apply of a batch of the shadow whose commit is refused with
+    `AdmissionContendedError` at every read. Fails when it is read again more than
+    LOOM_PG_ADMISSION_ROUNDS times past the first, writes anything, or answers other than
+    503 `ADMISSION_CONTENDED` with a retry hint."""
+    from server.memory.store.pg_memory import AdmissionContendedError
+    from server.settings import settings
+
+    world = _Applied(monkeypatch)
+    plan = _two_keys(world, "reinstate")
+    commits: list[list[str]] = []
+
+    async def _commit(rows: list, read: list, **_k: object) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        raise AdmissionContendedError("the write policy changed while it was checked")
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    with pytest.raises(AdmissionContendedError) as refused:
         await world.apply(plan, apart=False)
+    assert len(commits) == 1 + settings.pg_admission_rounds
     assert world.inserted == []
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "ADMISSION_CONTENDED")
+    assert refused.value.extra["retry_after_s"] == 1
+
+
+async def test_the_namespaces_own_batches_write_without_the_exact_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The apply of a key to reinstate in the namespace and in its shadow. Fails when the
+    namespace's batch is written with the exact head check, which only the shadow's take,
+    or the shadow's without it."""
+    world = _Applied(monkeypatch)
+    commit = store.insert_versions_over_heads
+    exact: dict[str, bool] = {}
+
+    async def _commit(rows: list, read: list, **k: Any) -> int:
+        exact[rows[0]["namespace"]] = k["exact"]
+        return await commit(rows, read, **k)
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    for name in (_NS, _SHADOW):
+        world.versions["k", 200] = _row(name, "k", 200, "k then", None if name == _NS else _MINE)
+        world.heads["k"] = _row(name, "k", 300, "k now", None if name == _NS else _MINE)
+        plan = svc.RollbackPlan(
+            reinstate=[svc.RollbackAction("a", "-", "-", "k", "reinstate", 300, 200)]
+        )
+        await memory_rollback.apply_rollback(
+            "o",
+            name,
+            plan,
+            applied_at=datetime(2026, 2, 1),
+            ch=world.ch,
+            applied=memory_rollback.Applied(),
+            checked=memory_rollback.Checked({}, 0),
+        )
+    assert exact == {_NS: False, _SHADOW: True}
+    assert [r["namespace"] for r in world.inserted] == [_NS, _SHADOW]
 
 
 async def test_the_pass_audits_a_key_protected_since_its_read_under_its_labels(
