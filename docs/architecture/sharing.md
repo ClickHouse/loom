@@ -1252,11 +1252,12 @@ path do too:
   holds no known grant there: a delegated token's creator, a flat token on a namespace
   it holds no grant on, a service account that inherits. It takes in every principal's
   grants there, and under ClickHouse-only the rest of their granules;
-- the account registry's reads of a subject's accounts and aliases
-  (`server.auth.aliases`), for the spellings the gate ties to a subject, the login handle
-  an address folds onto, the spellings a join or an inheriting service account's creator
-  holds grants under, and the alias holders a grant listing folds: under ClickHouse-only
-  they read every account of the org, and its aliases;
+- every read of a subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
+  `aliases.account_handles` and `alias_rows.admitted`), whatever reads it: the spellings
+  the gate ties to a subject, the login handle an address folds onto, the spellings a
+  join, an inheriting service account's creator or a revocation reaches, and the alias
+  holders a grant listing folds, among others. Under ClickHouse-only each reads every
+  account of the org, or every alias;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`);
