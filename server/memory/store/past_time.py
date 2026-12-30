@@ -27,7 +27,7 @@ statements above, which do read with `FINAL`.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -933,16 +933,14 @@ async def ledger_and_sizes(
     # With no probe the one statement is the ledger alone.
     for uids in list(chunks(sorted({probe.key[2] for probe in probes}))) or [[]]:
         sql, params = _LEDGER_LEG_SQL, ledger
-        counted: AbstractContextManager[None] = nullcontext()
         if uids:
             leg, binds = refusal_store.read_sizes_leg(probes, uids)
             if (binds["org"], binds["names"]) != (org, key_names(namespace)):
                 raise ValueError("a read's refusal probes are of the namespace it reads")
             sql, params = f"{sql} UNION ALL {leg}", ledger | binds
-            # What the leg reads depends on the refusals of both names, as the rest of
-            # the probe's does.
-            counted = refusal_store.uncounted_reads()
-        with sequential_reads(), counted:
+        # What a refusal leg reads depends on the refusals of both names, as the rest of
+        # the probe's does, so a statement with one runs uncounted.
+        with sequential_reads(), refusal_store.uncounted_reads() if uids else nullcontext():
             rows = await ch.query_all(sql, params)
         for r in rows:
             scope, kind = (str(r["scope_type"]), str(r["scope_value"])), str(r["kind"])

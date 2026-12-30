@@ -2113,9 +2113,9 @@ at the export. It leaves behind a document that carries removals
 `knowledge.upsert`, which stores none, and a document of a derived shadow
 (`documents_labelled`). It carries the deletion refusals of each namespace but not of its
 shadow, where `memory.delete` or an erasure records the refusal of a labelled memory's
-value, which keeps that value from being written there or in the namespace again. So when the shadow of a
-namespace whose content the export carries holds such a refusal, the export refuses
-before it writes anything and names each such namespace
+value, which keeps that value from being written there or in the namespace again. So when
+the shadow of a namespace whose content the export carries holds such a refusal, the
+export refuses before it writes anything and names each such namespace
 (`instance_export.refuse_shadow_refusals`, which reads the Postgres table under the
 Postgres memory authority). On import an entry or a removal that names a namespace the plan
 lands, at the exported incarnation, names that landing at the destination's incarnation
@@ -4882,10 +4882,12 @@ refusals bind every write there. Not refusing would let a writer of the namespac
 deleted text again under the other name, for readers the deletion meant to keep it from.
 What the reads cost tells no more: how many statements follow a check's first read, and
 what each reads, depend on the refusals both names hold, so every refusal read runs as
-private work under its op (`refusals.uncounted_reads`). The request's `Server-Timing`, its
-ledger row and its logs leave them out whatever the scopes hold, while
-`system.query_log` still groups them under the op. The check's wall time still grows with
-what the scopes hold, as it does for refusals under one name.
+private work under its op (`refusals.uncounted_reads`), its pooled Postgres connection
+taken inside. The request's `Server-Timing`, its ledger row and its pool waits leave them
+out whatever the scopes hold, and `system.query_log` still groups them under the op. A
+record logged during a refusal read, such as a statement's deadline or retry warning, is
+logged once the read returns, as for any other statement. The check's wall time still
+grows with what the scopes hold, as it does for refusals under one name.
 
 The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second

@@ -209,6 +209,43 @@ async def test_a_postgres_write_tries_the_refusal_lock_of_both_names(stored: str
         assert refusals._scope("namespace", "o", name) in tried
 
 
+class _Advisory:
+    """One Postgres server's advisory locks as two connections see them: a lock taken
+    exclusively (`pg_advisory_xact_lock`) fails every try of it shared."""
+
+    def __init__(self) -> None:
+        self.exclusive: set[str] = set()
+
+    def connection(self) -> Any:
+        locks = self
+
+        class _Conn:
+            async def execute(self, sql: str, *args: Any) -> None:
+                if "pg_advisory_xact_lock(" in sql:
+                    locks.exclusive.add(args[0])
+
+            async def fetchval(self, sql: str, names: list[str]) -> bool:
+                assert sql == refusals._TRY_SHARED
+                return not locks.exclusive & set(names)
+
+        return _Conn()
+
+
+@pytest.mark.parametrize(("cut", "written"), ACROSS, ids=ACROSS_IDS)
+async def test_a_user_erasure_page_holding_one_name_refuses_a_write_under_the_other(
+    cut: str, written: str
+) -> None:
+    """A user erasure page whose cut holds one name of a key refuses a write of another
+    user stored under the other name, as the page's refusals bind it: the write's try of
+    that name's namespace lock fails, before it sends anything."""
+    locks = _Advisory()
+    page = locks.connection()
+    await refusals.lock_erasure(page, "o", "erased")
+    await refusals.lock_namespaces(page, "o", [cut])
+    with pytest.raises(refusals.RefusalLocked):
+        await refusals.lock_postgres(locks.connection(), [_row(written, KEPT, user="u")])
+
+
 # ---- the Postgres check ------------------------------------------------------------------
 
 
@@ -292,41 +329,57 @@ async def test_a_restore_marks_a_text_deleted_under_the_other_name(
     assert store.bound and all(names == naming.key_names(N) for names in store.bound)
 
 
-class _Counted(_HeldUnder):
-    """`_HeldUnder` that keeps, for each statement, whether the request counts it: whether
-    it ran outside private work, and whether it would leave `system.query_log` its op."""
+class _Metered(_HeldUnder):
+    """`_HeldUnder` that meters each statement as the store clients do: a ClickHouse
+    statement is sent with `statement_settings`' log comment and folds its summary into
+    the bound request's work (`note_ch_summary`), a Postgres one is counted there
+    (`note_pg_statement`). Keeps each ClickHouse statement's log comment."""
 
     def __init__(self, name: str, *values: Any) -> None:
         super().__init__(name, *values)
-        self.counted: list[tuple[bool, bool]] = []
-
-    def _note(self) -> None:
-        self.counted.append((request_work.current() is not None, ch_module._op_named_var.get()))
+        self.comments: list[str] = []
+        self.sent_pg = 0
 
     async def fetch(self, sql: str, *args: Any) -> Any:
-        self._note()
+        self.sent_pg += 1
+        request_work.note_pg_statement(1.0)
         return await super().fetch(sql, *args)
 
     async def query_all(self, sql: str, params: Any = None) -> Any:
-        self._note()
+        self.comments.append(str(ch_module.statement_settings(sql).get("log_comment") or ""))
+        request_work.note_ch_summary({"read_rows": 4, "read_bytes": 512, "elapsed_ns": 10**6})
         return await super().query_all(sql, params)
 
 
-async def _each_read(store: _Counted, native: bool) -> None:
+async def _each_read(store: _Metered, native: bool) -> None:
     """Every read of the policy a write or a read of the past sends, on one store: the
     write's check of a text the shadow refuses and of one it does not, the batched match
-    of a page, and a listing's restore marks."""
+    of a page, a listing's restore marks and a read of one key's values."""
     check = refusals.check_postgres if native else refusals.check_clickhouse
     with pytest.raises(ValidationError):
         await check(store, [_row(N, SAID)])
     await check(store, [_row(N, KEPT)])
     probes = [refusals.read_probe(("o", N, "u"), [SAID, KEPT], erasure_only=False)]
     if native:
-        await refusals._matched_many_postgres(store, probes)
+        await refusals.refused_values_many(probes)
     else:
         sizes = await refusals._read_sizes(store, probes)
         await refusals.refused_sized(store, list(zip(probes, sizes, strict=True)))
     await refusals.refused_whole_texts(store, "o", N, [("u", DELETED)])
+    await refusals.refused_values(store, ("o", N, "u"), [SAID], erasure_only=False)
+
+
+def _authority(monkeypatch: pytest.MonkeyPatch, store: Any, native: bool) -> None:
+    """Serve the Postgres reads from `store` when `native`, else ClickHouse's. Taking the
+    pooled connection notes its wait in the bound request's work, as the pool does."""
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[Any]:
+        request_work.note_pg_wait(1.0)
+        yield store
+
+    monkeypatch.setattr(refusals.pg, "enabled", lambda: native)
+    monkeypatch.setattr(refusals.pg, "connection", connection)
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
@@ -337,18 +390,57 @@ async def test_a_refusal_read_leaves_no_part_in_the_requests_counted_work(
     refusals the shadow holds, which a writer or a reader of `n` may not read. Fails when
     one of its statements is counted in the request's work (`Server-Timing`, its ledger
     row), where its rows read and their count would tell such a caller whether the shadow
-    holds a refusal; each still names its op in `system.query_log`."""
-    store = _Counted(SHADOW, DELETED)
-
-    @asynccontextmanager
-    async def connection() -> AsyncIterator[_Counted]:
-        yield store
-
-    monkeypatch.setattr(refusals.pg, "enabled", lambda: native)
-    monkeypatch.setattr(refusals.pg, "connection", connection)
-    with request_work.bind(request_work.RequestWork()):
+    holds a refusal, when the wait for its pooled Postgres connection is, or when it is
+    sent without its op or with the request id in `system.query_log`."""
+    store = _Metered(SHADOW, DELETED)
+    _authority(monkeypatch, store, native)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), ch_module.query_tag("memory.set r-1"):
         await _each_read(store, native)
-    assert store.counted and set(store.counted) == {(False, True)}
+    assert (store.sent_pg > 0) is native and (bool(store.comments) is not native)
+    assert bag.ch_statements == 0 and bag.ch_read_bytes == 0
+    assert bag.pg_statements == 0 and bag.pg_wait_ms == 0
+    assert set(store.comments) <= {"memory.set"}
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_record_logged_inside_a_refusal_read_is_logged_once_it_returns(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], native: bool
+) -> None:
+    """A statement's deadline or retry warning raised inside a refusal read is the
+    operator's, as for any statement: fails when it is dropped, or logged twice."""
+    import logging
+
+    from server.core import logging_config
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    store = _HeldUnder(SHADOW, DELETED)
+    sent, fetch = store.query_all, store.fetch
+    warned: list[str] = []
+
+    def warn(store_name: str) -> None:
+        # The first statement of the read passes its deadline.
+        if not warned:
+            warned.append(store_name)
+            logging.getLogger(f"server.core.{store_name}").warning("statement passed its deadline")
+
+    async def warned_query(sql: str, params: Any = None) -> Any:
+        warn("ch")
+        return await sent(sql, params)
+
+    async def warned_fetch(sql: str, *args: Any) -> Any:
+        warn("pg")
+        return await fetch(sql, *args)
+
+    monkeypatch.setattr(store, "query_all", warned_query)
+    monkeypatch.setattr(store, "fetch", warned_fetch)
+    _authority(monkeypatch, store, native)
+    assert not await refusals.refused_values(store, ("o", N, "u"), [KEPT], erasure_only=False)
+    assert capsys.readouterr().out.count("statement passed its deadline") == 1
 
 
 async def test_a_read_of_the_past_reads_its_refusal_sizes_uncounted() -> None:
@@ -356,18 +448,21 @@ async def test_a_read_of_the_past_reads_its_refusal_sizes_uncounted() -> None:
     uncounted, as the rest of the probe does, and counted when it folds none in."""
     from server.memory.store import past_time as past_store
 
-    sent: list[tuple[bool, bool]] = []
+    sent: list[bool] = []
 
     class _Ledger:
         async def query_all(self, sql: str, params: Any = None) -> list[Any]:
-            sent.append(("memory_refusals" in sql, request_work.current() is not None))
+            sent.append("memory_refusals" in sql)
+            request_work.note_ch_summary({"read_rows": 4, "read_bytes": 512, "elapsed_ns": 1})
             return []
 
     probes = [refusals.read_probe(("o", N, "u"), [SAID], erasure_only=False)]
-    with request_work.bind(request_work.RequestWork()):
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
         await past_store.ledger_and_sizes("o", N, 0, 0, probes, ch=_Ledger())
+        assert bag.ch_statements == 0
         await past_store.ledger_and_sizes("o", N, 0, 0, [], ch=_Ledger())
-    assert sent == [(True, False), (False, True)]
+    assert sent == [True, False] and bag.ch_statements == 1
 
 
 # ---- each write path that checks a row ---------------------------------------------------

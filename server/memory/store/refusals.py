@@ -135,9 +135,11 @@ def uncounted_reads() -> Iterator[None]:
     """Refusal reads as private work under their op (`ch.op_named`). What they read, and
     how many statements follow the first, depend on the refusals of both names of a key
     (`naming.key_names`), the derived shadow's among them, which their caller may not
-    read. So the request's counted work (`Server-Timing`, its ledger row) and its logs
-    leave them out, whatever the scopes hold; `system.query_log` still names their op."""
-    with private_work(), op_named():
+    read. So the request's counted work (`Server-Timing`, its ledger row, its pool waits)
+    leaves them out, whatever the scopes hold, and `system.query_log` still names their
+    op. A record logged inside, such as a statement's deadline or retry warning, is logged
+    once the reads end (`logs_after`), as it would be for any other statement."""
+    with private_work(logs_after=True), op_named():
         yield
 
 
@@ -1187,6 +1189,7 @@ async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> N
     await check_rows(ch, [content_policy_row(row, value) for value in values])
 
 
+@_uncounted
 async def refused_values(
     ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
 ) -> bool:
@@ -1750,6 +1753,7 @@ async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list
     return [at in found for at in range(len(probes))]
 
 
+@_uncounted
 async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
     """For each of `probes`, all of one namespace under either of its names, whether the
     Postgres refusal policy of its key matches any of its values: `refused_values` for
