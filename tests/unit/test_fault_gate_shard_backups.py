@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,11 +19,15 @@ from scripts.gates.testsupport.fault_gate.faults import Runner
 from scripts.gates.testsupport.fault_gate.oracle import Report
 from scripts.gates.testsupport.fault_gate.shard_backups import ShardBackups, judge
 from scripts.gates.testsupport.fault_gate.workload import Workload
+from server.core import content_backups as backups
 from server.core import content_directory
 from server.knowledge.app import content_backups
 from server.knowledge.store import content_backups as store
 from server.settings import settings
 
+FIRST, SECOND = (
+    backups.backup_name(datetime(2030, 1, 1, hour, tzinfo=UTC), full=hour == 1) for hour in (1, 4)
+)
 HEALTHY = [ShardBackups(s, complete=True) for s in SHARDS]
 
 
@@ -61,26 +66,38 @@ class _Store:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.complete_after = {1: 0, 2: 0}  # shard -> its reads before a backup is complete
         self.failed: dict[int, list[dict[str, str]]] = {1: [], 2: []}
+        self.first = False  # each shard lists the complete backup of an earlier look too
         self.error: Exception | None = None
         self.reads = {1: 0, 2: 0}
         self.looks = 0
+        self.turned_away: list[content_backups.Result] = []  # what the first looks answer
+        self.every: list[int] = []  # content_backup_hours at each look
         monkeypatch.setattr(settings, "content_backup_destination", "http://s3:5000/bucket")
+        monkeypatch.setattr(settings, "content_backup_hours", 24)
         monkeypatch.setattr(settings, "cell_number", 1)
         monkeypatch.setattr(shard_backups, "_POLL_S", 0.0)
         monkeypatch.setattr(content_backups, "run", self.run)
         monkeypatch.setattr(store, "listed", self.listed)
         monkeypatch.setattr(content_directory, "writer_client", self.client)
 
-    async def run(self) -> None:
+    async def run(self) -> content_backups.Result:
         self.looks += 1
+        self.every.append(settings.content_backup_hours)
+        return self.turned_away.pop(0) if self.turned_away else content_backups.Result()
 
     async def listed(self, _dest: Any, path: str) -> list[Any]:
-        assert self.looks == 1, "a shard is read once the look that starts its backup is done"
+        assert self.looks and not self.turned_away, (
+            "a shard is read once the look that starts its backup is done"
+        )
         shard = int(path.rsplit("/", 1)[1])
         if self.error is not None and shard == 2:
             raise self.error
         self.reads[shard] += 1
-        return [SimpleNamespace(complete=self.reads[shard] > self.complete_after[shard])]
+        done = self.reads[shard] > self.complete_after[shard]
+        return [
+            SimpleNamespace(name=FIRST, complete=self.first),
+            SimpleNamespace(name=SECOND, complete=done),
+        ]
 
     async def client(self, shard: int) -> Any:
         async def query_all(_sql: str, params: Mapping[str, str]) -> list[dict[str, str]]:
@@ -90,8 +107,8 @@ class _Store:
         return SimpleNamespace(query_all=query_all)
 
 
-async def _look() -> dict[str, ShardBackups]:
-    found = await shard_backups.look({"pooled-1": 1, "pooled-2": 2})
+async def _look(over: Mapping[str, str] | None = None) -> dict[str, ShardBackups]:
+    found = await shard_backups.look({"pooled-1": 1, "pooled-2": 2}, over or {})
     return {f.shard: f for f in shard_backups.loaded(json.loads(json.dumps(found)))}
 
 
@@ -99,7 +116,7 @@ async def test_a_running_backup_is_waited_for(monkeypatch: pytest.MonkeyPatch) -
     world = _Store(monkeypatch)
     world.complete_after[2] = 3
     found = await _look()
-    assert found["pooled-2"] == ShardBackups("pooled-2", complete=True)
+    assert found["pooled-2"] == ShardBackups("pooled-2", complete=True, newest=SECOND)
     assert world.reads == {1: 1, 2: 4}
 
 
@@ -108,7 +125,7 @@ async def test_a_failed_backup_ends_the_wait(monkeypatch: pytest.MonkeyPatch) ->
     world.complete_after[2] = 10**9
     world.failed[2] = [{"name": "S3('b1')", "status": "BACKUP_FAILED", "why": "Code: 499"}]
     found = await _look()
-    assert found["pooled-1"] == ShardBackups("pooled-1", complete=True)
+    assert found["pooled-1"] == ShardBackups("pooled-1", complete=True, newest=SECOND)
     assert found["pooled-2"].failed == ("S3('b1') BACKUP_FAILED: Code: 499",)
     assert not found["pooled-2"].complete
 
@@ -131,6 +148,43 @@ async def test_a_store_the_servers_keys_do_not_open_is_not_read(
     assert found["pooled-2"].unread == "PermissionError: 403"
 
 
+async def test_a_backup_an_earlier_look_found_does_not_count_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the second oracle passes on the first one's backup, or waits for one that
+    `content_backup_hours` does not make due."""
+    world = _Store(monkeypatch)
+    world.first = True
+    world.complete_after[1] = 10**9
+    monkeypatch.setattr(shard_backups, "WAIT_S", 0.05)
+    first = await _look()
+    assert (first["pooled-1"].complete, first["pooled-1"].newest) == (True, FIRST)
+    found = await _look({"pooled-1": FIRST, "pooled-2": FIRST})
+    assert found["pooled-1"] == ShardBackups("pooled-1", newest=FIRST)
+    assert found["pooled-2"] == ShardBackups("pooled-2", complete=True, newest=SECOND)
+    assert world.every == [24, 0]
+
+
+def test_no_interval_makes_a_shard_with_a_fresh_backup_due() -> None:
+    """The schedule the second look relies on (`content_backups.plan`)."""
+    now = datetime(2030, 1, 1, 1, 1, tzinfo=UTC)
+    fresh = [cast(backups.Backup, backups.parse(FIRST, complete=True))]
+    window = timedelta(days=7)
+    assert backups.plan(fresh, (), now, every=timedelta(hours=24), window=window).take is None
+    assert backups.plan(fresh, (), now, every=timedelta(0), window=window).take
+
+
+@pytest.mark.parametrize("why", ["busy", "waiting"])
+async def test_a_look_turned_away_from_a_shard_is_taken_again(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Fails when a shard whose backup the look did not start is read as missing one."""
+    world = _Store(monkeypatch)
+    world.turned_away = [content_backups.Result(**{why: 1})]
+    assert (await _look())["pooled-2"].complete
+    assert world.looks == 2
+
+
 @pytest.mark.parametrize("healthy", [True, False])
 async def test_the_gates_oracle_fails_on_a_failed_backup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, healthy: bool
@@ -145,13 +199,15 @@ async def test_the_gates_oracle_fails_on_a_failed_backup(
         "markers": 0,
     }
     failed = [] if healthy else ["b1 BACKUP_FAILED: Code: 499"]
-    backups = [{"shard": s, "complete": True, "failed": [], "unread": ""} for s in SHARDS]
-    backups[1]["failed"] = failed
+    answer = [
+        {"shard": s, "complete": True, "failed": [], "unread": "", "newest": FIRST} for s in SHARDS
+    ]
+    answer[1]["failed"] = failed
     asked: list[tuple[str, Any]] = []
 
     def child(command: str, payload: dict[str, Any]) -> Any:
-        asked.append((command, payload.get("shards")))
-        return {"snapshot": empty, "backups": backups}[command]
+        asked.append((command, json.loads(json.dumps(payload)).get("over")))
+        return {"snapshot": empty, "backups": answer}[command]
 
     d = ContentDeployment("unit", tmp_path)
     d.shard_ports = {s: 9000 + n for n, s in enumerate(SHARDS)}
@@ -165,8 +221,11 @@ async def test_the_gates_oracle_fails_on_a_failed_backup(
     monkeypatch.setattr(load, "readback", readback)
     runner = Runner(d, load, 7)
     await runner.oracle()
+    await runner.oracle()
     await load.client.close()
-    assert ("backups", d.shard_ports) in asked
+    # The second oracle names the backups the first one found.
+    over = [o for command, o in asked if command == "backups"]
+    assert over == [{}, dict.fromkeys(SHARDS, FIRST)]
     violations = runner.report["oracles"][0]["violations"]
     if healthy:
         assert violations == [] and runner.exit_code() == 0

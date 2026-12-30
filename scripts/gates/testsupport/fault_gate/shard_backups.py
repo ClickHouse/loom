@@ -1,9 +1,13 @@
 """I5 on content shards: each shard has a complete backup at the run's store, and no backup
 to it failed.
 
-A failed backup shows only in the workers' logs: `back_up` reports it and the server goes on
-serving. `look` runs in a child under the deployment's settings (child.py `backups`), so it
-lists the store with the servers' keys, while each shard writes its backups with its own
+A failed backup stops no request: `back_up` logs it and notes it on the worker's pass, whose
+outcome and metric show it, and `loom doctor` fails once a shard has had no complete backup
+for two intervals. The gate reads each shard and the store itself. Its second oracle has every
+shard take a new backup, so the one the first oracle found does not pass it.
+
+`look` runs in a child under the deployment's settings (child.py `backups`), so it lists the
+store with the servers' keys, while each shard writes its backups with its own
 (dev/clickhouse-shard/backups.xml). `judge` is pure.
 """
 
@@ -12,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Final
 
 from scripts.gates.testsupport.fault_gate.oracle import Report
@@ -32,19 +36,26 @@ _FAILED: Final = (
 
 @dataclass(frozen=True)
 class ShardBackups:
-    """What `look` found of one shard's backups: whether one is complete, each that failed,
-    and the error of a read of them that failed."""
+    """What `look` found of one shard's backups: whether one it asks for is complete, each
+    that failed, the error of a read of them that failed, and the newest complete one."""
 
     shard: str
     complete: bool = False
     failed: tuple[str, ...] = ()
     unread: str = ""
+    newest: str = ""
 
 
 def loaded(rows: Iterable[Mapping[str, Any]]) -> list[ShardBackups]:
     """The child's JSON answer (`look`)."""
     return [
-        ShardBackups(str(r["shard"]), bool(r["complete"]), tuple(r["failed"]), str(r["unread"]))
+        ShardBackups(
+            shard=str(r["shard"]),
+            complete=bool(r["complete"]),
+            failed=tuple(r["failed"]),
+            unread=str(r["unread"]),
+            newest=str(r["newest"]),
+        )
         for r in rows
     ]
 
@@ -68,19 +79,30 @@ def judge(shards: Iterable[str], found: Iterable[ShardBackups], report: Report) 
             report.add("I5", shard_ref(shard), "none is complete")
 
 
-async def look(shards: Mapping[str, int]) -> list[dict[str, Any]]:
-    """Each of `shards` (container name -> shard id) as `ShardBackups`, after one look of the
+async def look(shards: Mapping[str, int], over: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each of `shards` (container name -> shard id) as `ShardBackups`, after a look of the
     `content_backups` worker, which starts the backup a shard is due: the workers' own hourly
-    look may not have come yet. A shard is read until a backup of it is complete, or one
-    failed, or `WAIT_S` passed."""
+    look may not have come yet. `over`: each shard's newest backup at the look before this
+    one, which does not count again, so every shard is due one now, whatever
+    `content_backup_hours` says. The worker looks again while another process looks at a
+    shard or a due backup waits for the others on its service. A shard is read until a backup
+    that counts is complete, or one failed, or `WAIT_S` passed."""
     from server.knowledge.app import content_backups
+    from server.settings import settings
 
-    await content_backups.run()
+    if over:
+        settings.content_backup_hours = 0  # this child's alone: it runs one command
     until = time.monotonic() + WAIT_S
-    return list(await asyncio.gather(*(_read(name, s, until) for name, s in shards.items())))
+    while True:
+        result = await content_backups.run()
+        if not (result.busy or result.waiting) or time.monotonic() >= until:
+            break
+        await asyncio.sleep(_POLL_S)
+    reads = (_read(name, s, over.get(name, ""), until) for name, s in shards.items())
+    return list(await asyncio.gather(*reads))
 
 
-async def _read(name: str, shard: int, until: float) -> dict[str, Any]:
+async def _read(name: str, shard: int, over: str, until: float) -> dict[str, Any]:
     from server.core import content_backups as backups
     from server.core import content_directory
     from server.knowledge.store import content_backups as store
@@ -88,13 +110,15 @@ async def _read(name: str, shard: int, until: float) -> dict[str, Any]:
 
     dest = backups.destination(settings.content_backup_destination)
     path = backups.shard_path(settings.cell_number, shard)
-    found: dict[str, Any] = {"shard": name, "complete": False, "failed": [], "unread": ""}
+    found = asdict(ShardBackups(name))
     try:
         client = await content_directory.writer_client(shard)
         while True:
             listed = await store.listed(dest, path)
             rows = await client.query_all(_FAILED, {"under": f"{dest.url}/"})
-            found["complete"] = any(b.complete for b in listed)
+            # A backup's name starts with the time it started, so names sort by it.
+            found["newest"] = max((b.name for b in listed if b.complete), default="")
+            found["complete"] = found["newest"] > over
             found["failed"] = [f"{r['name']} {r['status']}: {r['why']}" for r in rows]
             if found["complete"] or found["failed"] or time.monotonic() >= until:
                 return found

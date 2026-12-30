@@ -1235,6 +1235,8 @@ class ContentDeployment(PostgresDeployment):
         super().__init__(run_id, out)
         self.shard_ports: dict[str, int] = {}
         self.backup_destination = ""
+        # Each shard's newest complete backup at the last oracle: the next one needs another.
+        self._backed_up: dict[str, str] = {}
         # The search statements I4 has judged, and when the shards were last read.
         self._judged: set[str] = set()
         self._read_at = 0
@@ -1351,8 +1353,10 @@ class ContentDeployment(PostgresDeployment):
         return query_id
 
     def judge_backups(self, report: Report) -> None:
-        found = self.child("backups", {"shards": self.shard_ports})
-        shard_backups.judge(SHARDS, shard_backups.loaded(found), report)
+        payload = {"shards": self.shard_ports, "over": self._backed_up}
+        found = shard_backups.loaded(self.child("backups", payload))
+        self._backed_up |= {f.shard: f.newest for f in found if f.newest}
+        shard_backups.judge(SHARDS, found, report)
 
     def plant_failed_backup(self) -> str:
         shard = SHARDS[1]

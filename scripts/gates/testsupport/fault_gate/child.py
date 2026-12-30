@@ -1124,7 +1124,7 @@ async def backups(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     try:
         shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
-        return await shard_backups.look(shards)
+        return await shard_backups.look(shards, payload["over"])
     finally:
         await ch.disconnect_content_shard_clients()
         await pg.close_pool()

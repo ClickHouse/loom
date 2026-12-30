@@ -1919,10 +1919,13 @@ The gate passes on zero violations of these checks:
   records it, and a cold read inside it is reported, not gated.
 - **Every content shard is backed up** (`content` only). Each shard has a complete backup at
   the run's S3 store, and no backup to that store failed since the shard started. A
-  deployment whose keys to the store stopped working serves on, and only its workers' logs
-  say so. The gate runs one look of the `content_backups` worker, which starts the backup a
-  shard is due, then reads each shard until a backup is complete, one failed or 300 s
-  passed. It lists the store with the servers' settings and reads the failures from the
+  deployment whose keys to the store stopped working serves on: the worker logs the failure
+  and notes it on its pass, whose outcome and metric show it, and `loom doctor` fails once a
+  shard has had no complete backup for two intervals
+  ([backups](content-shards.md#backups)). The gate runs a look of the `content_backups`
+  worker, which starts the backup a shard is due, then reads each shard until a backup is
+  complete, one failed or 300 s passed. The second oracle makes every shard due and counts
+  only a backup newer than the one the first oracle found. It lists the store with the servers' settings and reads the failures from the
   shard's `system.backups`; a shard or a store it cannot read fails the check too
   (`scripts/gates/testsupport/fault_gate/shard_backups.py`).
 - A statement released under a workers-lease term that ended changes no row, and no guarded
