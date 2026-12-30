@@ -2598,6 +2598,23 @@ _WRITER_LABELS_SQL = """
                  input_namespaces, row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
+# The same per memory, for the `(namespace, memory_id, memory_key)` bound a search's trace
+# row names a hit's row by: at most two rows per memory, label set and state.
+_ID_LABELS_SQL = """
+        SELECT namespace, toString(memory_id) AS mid, memory_key, label_set_id, reach_removed,
+               input_namespaces,
+               if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
+                   AS row_actor,
+               max(version) AS newest, max(tombstoned_at) AS deleted_at
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND /*label*/
+          AND (namespace, memory_id, memory_key) IN {ids:Array(Tuple(String, UUID, String))}
+          /*scope*/
+        GROUP BY namespace, mid, memory_key, label_set_id, reach_removed, input_namespaces,
+                 row_actor, isNull(tombstoned_at)
+        LIMIT {lim:UInt32}
+        """
 # The rows read for one slice of keys, at most two per label set and state of each. More
 # than these raise, since a row left out could hide a key the caller reads, or show one it
 # does not.
@@ -2616,20 +2633,27 @@ class WriterKey(NamedTuple):
 class HiddenKeys(NamedTuple):
     """Of some keys, those a live row holds (`live`), those the request reads none of the
     rows it judges them by (`hidden`, `_judged`), and of each other key a row holds, the
-    rows it reads of those, with their namespace and label columns (`read`)."""
+    rows it reads of those, with their namespace and label columns (`read`). `whole` names
+    each (namespace, key) a row is stored at, live or deleted, with whether the request
+    reads every row of the key there: what a key judged by its name alone is served by
+    (`key_holders.trace_hits_read`)."""
 
     hidden: set[str]
     live: set[str]
     read: Mapping[str, list[dict[str, Any]]] = MappingProxyType({})
+    whole: Mapping[tuple[str, str], bool] = MappingProxyType({})
 
 
 class _Judged(NamedTuple):
     """Whether a live row holds a key, or a writer's key, the rows it is judged by
-    (`label_scope.judged_rows`), and whether the request's label scope admits each."""
+    (`label_scope.judged_rows`), whether the request's label scope admits each, and for
+    each namespace a row of it is stored in, whether the scope admits every row there,
+    live or deleted (`whole`)."""
 
     live: bool
     rows: list[dict[str, Any]]
     admitted: list[bool]
+    whole: Mapping[str, bool] = MappingProxyType({})
 
 
 async def hidden_keys(
@@ -2641,7 +2665,8 @@ async def hidden_keys(
     deleted row stays hidden from a caller who could not read it. A key no row holds is not
     hidden: a typed link can name a session's digest, or a key never written. Of each other
     key, the rows the scope admits (`read`), which a run's record takes for a link that
-    names the key. Reads as `_judged`."""
+    names the key, and of each name it is stored under, whether the scope admits every
+    row there (`whole`). Reads as `_judged`."""
     if not keys:
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
@@ -2661,7 +2686,47 @@ async def hidden_keys(
         for k, j in judged.items()
         if any(j.admitted)
     }
-    return HiddenKeys(judged.keys() - read.keys(), {k for k, j in judged.items() if j.live}, read)
+    whole = {(ns, k): every for k, j in judged.items() for ns, every in j.whole.items()}
+    return HiddenKeys(
+        judged.keys() - read.keys(), {k for k, j in judged.items() if j.live}, read, whole
+    )
+
+
+async def rows_read(
+    org: str,
+    namespace: str,
+    rows: Collection[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str, str]]:
+    """Of `rows`, each a memory named by the namespace it is stored in (the namespace or
+    its derived shadow), its id and its key, those whose row the request's label scope
+    reads, live or deleted, and every other row of that id at the key there, if any. A
+    row no memory holds there now is not read, nor is one named by no id or by an id that
+    is no UUID. Reads as `_judged`."""
+    asked: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+    for ns, memory_id, key in rows:
+        try:
+            asked[(ns, str(UUID(memory_id)), key)] = (ns, memory_id, key)
+        except ValueError:
+            continue
+    if not asked:
+        return set()
+    params: dict[str, Any] = {"org": org, "ids": sorted(asked)}
+    judged = await _judged(
+        org,
+        namespace,
+        _ID_LABELS_SQL,
+        params,
+        "ids",
+        _id_row,
+        ch=ch,
+        step="rows_read",
+        scope=WHOLE_NAMESPACE,
+    )
+    # Every row of the memory at the key there, live or deleted: one under any identity
+    # but the row's own is not the hit's, and is read only when that is read too.
+    return {asked[r] for r, j in judged.items() if r in asked and all(j.whole.values())}
 
 
 async def keys_held_in_scope(
@@ -2727,13 +2792,16 @@ async def withheld_writer_keys(
 
 
 class ReadChunk(NamedTuple):
-    """A live chunk a request reads, at the (session, index) its id names, with the memory
-    key at its writer it was cut from (`parent`, whose key is '' for a chunk cut from no
-    memory row)."""
+    """A chunk stored at the (session, index) its id names, live or deleted, with the
+    memory key at its writer it was cut from (`parent`, whose key is '' for a chunk cut
+    from no memory row), the namespace it is stored in, and whether the request's label
+    scope reads it (`read`)."""
 
     session_id: str
     chunk_index: int
     parent: WriterKey
+    namespace: str = ""
+    read: bool = True
 
 
 async def read_chunks(
@@ -2744,28 +2812,34 @@ async def read_chunks(
     ch: _CHClient | None = None,
 ) -> list[ReadChunk]:
     """Of `chunks`, (session id, chunk index) pairs as chunk ids name them
-    (`search_types.split_chunk_key`), each live chunk of the namespace or of its derived
-    shadow the request's label scope reads, under the condition a search's chunk leg
-    renders for the chunk table (its own-row term finds a chunk's writer on the memory row
-    it was cut from), once for each writer and memory key it was cut from. A pair no such
-    chunk holds is absent. Bound a slice at a time, as a decision read: what it leaves out
-    is not served. The request's read scope is not tested, as in `_judged`."""
+    (`search_types.split_chunk_key`), each chunk of the namespace or of its derived
+    shadow, live or deleted, once for each namespace, writer and memory key it was cut
+    from, and whether the request's label scope reads it under the condition a search's
+    chunk leg renders for the chunk table (its own-row term finds a chunk's writer on the
+    memory row it was cut from): such chunks the scope reads and those it does not answer
+    as two. A pair no chunk holds is absent. Bound a slice at a time, as a decision read:
+    a slice past `_KEY_LABELS_MAX` rows raises. The request's read scope is not tested,
+    as in `_judged`."""
     if not chunks:
         return []
-    params: dict[str, Any] = {"org": org, "chunks": sorted(set(chunks))}
+    params: dict[str, Any] = {
+        "org": org,
+        "chunks": sorted(set(chunks)),
+        "names": key_names(namespace),
+    }
     in_label = await label_scope.where(
         params, org=org, targets=[namespace], table="loom.memory_chunks"
     )
-    # One row per pair, writer and memory key it was cut from, no user answered as '-'.
+    # One row per pair, namespace, writer, memory key it was cut from and whether the scope
+    # reads it, no user answered as '-'.
     sql = f"""
-        SELECT session_id, chunk_index, agent, if(user_id = '', '-', user_id) AS uid,
-               parent_memory_key
+        SELECT namespace, session_id, chunk_index, agent, if(user_id = '', '-', user_id) AS uid,
+               parent_memory_key, ({in_label}) AS readable
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND {in_label}
+          AND namespace IN {{names:Array(String)}}
           AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
-          AND tombstoned_at IS NULL
-        GROUP BY session_id, chunk_index, agent, uid, parent_memory_key
+        GROUP BY namespace, session_id, chunk_index, agent, uid, parent_memory_key, readable
         LIMIT {{lim:UInt32}}
         """
     with query_step_tag("read_chunks"), decision_reads():
@@ -2777,6 +2851,8 @@ async def read_chunks(
             str(r["session_id"]),
             int(r["chunk_index"]),
             WriterKey(str(r["agent"]), str(r["uid"]), str(r["parent_memory_key"] or "")),
+            str(r["namespace"]),
+            bool(r["readable"]),
         )
         for r in rows
     ]
@@ -2784,31 +2860,40 @@ async def read_chunks(
 
 async def read_entity_summaries(
     org: str, namespace: str, entities: Collection[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """Of `entities`, those with a live summary in the namespace or its derived shadow that
-    the request's label scope reads, under the condition a search's entity summary leg
-    renders (`fetch_entity_summaries`: a summary carries the removals of the rows it was
-    built from), under any agent, user or embedding model. Bound a slice at a time, as a
-    decision read: an entity it leaves out is not served. The request's read scope is not
-    tested, as in `_judged`."""
+) -> dict[tuple[str, str], bool]:
+    """Of `entities`, each (namespace, entity) the namespace or its derived shadow holds a
+    summary of, live or deleted, under any agent, user or embedding model, and whether the
+    request's label scope reads every such summary there, under the condition a search's
+    entity summary leg renders (`fetch_entity_summaries`: a summary carries the removals of
+    the rows it was built from). An entity no summary is held of is absent. Bound a slice
+    at a time, as a decision read: a slice past `_KEY_LABELS_MAX` rows raises. The
+    request's read scope is not tested, as in `_judged`."""
     if not entities:
-        return set()
-    params: dict[str, Any] = {"org": org, "entities": sorted(set(entities))}
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "entities": sorted(set(entities)),
+        "names": key_names(namespace),
+    }
     in_label = await label_scope.where(params, org=org, targets=[namespace])
     sql = f"""
-        SELECT DISTINCT entity
+        SELECT namespace, entity, ({in_label}) AS readable
         FROM loom.entity_summaries FINAL
         WHERE org = {{org:String}}
-          AND {in_label}
+          AND namespace IN {{names:Array(String)}}
           AND entity IN {{entities:Array(String)}}
-          AND tombstoned_at IS NULL
+        GROUP BY namespace, entity, readable
         LIMIT {{lim:UInt32}}
         """
     with query_step_tag("read_entity_summaries"), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(), sql, params, "entities", ceiling=_KEY_LABELS_MAX
         )
-    return {str(r["entity"]) for r in rows}
+    out: dict[tuple[str, str], bool] = {}
+    for r in rows:
+        held = (str(r["namespace"]), str(r["entity"]))
+        out[held] = out.get(held, True) and bool(r["readable"])
+    return out
 
 
 def _key(row: dict[str, Any]) -> str:
@@ -2817,6 +2902,10 @@ def _key(row: dict[str, Any]) -> str:
 
 def _writer_key(row: dict[str, Any]) -> WriterKey:
     return WriterKey(str(row["agent"]), str(row["uid"]), str(row["memory_key"]))
+
+
+def _id_row(row: dict[str, Any]) -> tuple[str, str, str]:
+    return str(row["namespace"]), str(row["mid"]), str(row["memory_key"])
 
 
 async def _judged[K](
@@ -2865,10 +2954,16 @@ async def _judged[K](
     out: dict[K, _Judged] = {}
     for k, of in held.items():
         judged = label_scope.judged_rows(of, deleted_column="deleted_at", version_column="newest")
+        whole: dict[str, bool] = {}
+        for r in of:
+            ns = str(r["namespace"])
+            admitted = label_scope.admits(r, label, table="loom.memory")
+            whole[ns] = whole.get(ns, True) and admitted
         out[k] = _Judged(
             judged[0]["deleted_at"] is None,
             judged,
             [label_scope.admits(r, label, table="loom.memory") for r in judged],
+            whole,
         )
     return out
 

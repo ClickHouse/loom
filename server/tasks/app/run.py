@@ -31,7 +31,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.core import audit_label, label_scope, org_registry, turn_labels
-from server.core.background import gather_or_cancel
+from server.core.background import gather_pair_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -60,6 +60,7 @@ from server.memory.domain import labels
 from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
+from server.memory.domain.search_types import TraceHit
 from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -509,26 +510,27 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
 async def _recalled(
     ch: Any, org: str, ns: str, run: RunLedgerRow, *, also: Collection[str] = ()
 ) -> tuple[list[str] | None, set[str]]:
-    """The keys memory.search returned under `run` that the caller is served
-    (`_served_recalled`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
+    """The keys memory.search returned under `run` of which the caller is served a hit
+    (`_served_hits`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
     of telemetry is not zero recalls); and those of `also` served, judged with the first
-    page of the trace's keys. The log is read a page at a time in key order, each page
+    page of the trace's hits. The log is read a page at a time in key order, each page
     judged before the cut (`key_holders.run_keys_served`), so a key left out takes no place
     in it, and from `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with
     the run's id earlier than that, before its `run.begin`, is not counted."""
     if not settings.search_trace_log_enabled:
         return None, await _served_recalled(org, ns, also)
     started = run.get("started_at")
-    return await key_holders.run_keys_served(
+    served = await key_holders.run_keys_served(
         org,
         ns,
         str(run["run_id"]),
         runs_store.DERIVED_LIMIT,
         since=to_naive_utc(started) - _TRACE_CLOCK_MARGIN if started else None,
-        judge=partial(_served_recalled, org, ns),
+        judge=partial(_served_hits, org, ns),
         also=also,
         ch=ch,
     )
+    return served.keys, served.also
 
 
 def _recalled_count(recalled: list[str] | None) -> int:
@@ -537,30 +539,37 @@ def _recalled_count(recalled: list[str] | None) -> int:
 
 
 async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> set[str]:
-    """Of recalled `keys`, stripped, those the caller is served: a key whose rows, chunks,
-    digests or summaries the caller's label scope reads now (`key_holders.keys_read`), and
-    a per-item decision's key (`decision_schema.is_item_key`) only while the namespace
-    holds a live row at it the caller reads (`keys_held`), since such a decision is in the
-    namespace's mirror, served only to the people its item's list admits. A trace row
-    lists every key its search served, whoever searched, a client's list what its session
-    was served, and a label may have lapsed since. One judgment of every key; no key, no
-    read."""
-    asked = {k.strip() for k in keys if k.strip()}
+    """Of recalled `keys`, stripped, those the caller is served, each judged as a hit
+    that names no row (`_served_hits`)."""
+    asked = {TraceHit(k.strip()) for k in keys if k.strip()}
+    return {h.memory_key for h in await _served_hits(org, namespace, asked)}
+
+
+async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> set[TraceHit]:
+    """Of recalled `hits`, those the caller is served: a hit whose row the caller's label
+    scope reads now, or, for one the trace names no row for, every row, chunk, digest or
+    summary its key could mean (`key_holders.trace_hits_read`), and a per-item decision's
+    key (`decision_schema.is_item_key`) only while the namespace holds a live row at it the
+    caller reads (`keys_held`), since such a decision is in the namespace's mirror, served
+    only to the people its item's list admits. A trace row lists every key its search
+    served, whoever searched, a client's list what its session was served, and a label may
+    have lapsed since. One judgment of every hit; no hit, no read."""
+    asked = {h for h in hits if h.memory_key}
     if not asked:
         return set()
-    items = sorted(k for k in asked if is_item_key(k))
+    items = sorted({h.memory_key for h in asked if is_item_key(h.memory_key)})
     if not items:
-        return await key_holders.keys_read(org, namespace, asked)
+        return await key_holders.trace_hits_read(org, namespace, asked)
     # The scope is taken here, where its notes reach the request. The item check then runs
-    # as private work, as `keys_read`'s reads do: whether it runs follows the keys a search
-    # listed, whoever searched, so it would tell of a key hidden from the caller.
+    # as private work, as `trace_hits_read`'s reads do: whether it runs follows the keys a
+    # search listed, whoever searched, so it would tell of a key hidden from the caller.
     await label_scope.scope(org, [namespace])
     with private_work():
-        served, held = await gather_or_cancel(
-            key_holders.keys_read(org, namespace, asked),
+        served, held = await gather_pair_or_cancel(
+            key_holders.trace_hits_read(org, namespace, asked),
             key_holders.keys_held(org, namespace, items),
         )
-    return served - (set(items) - held)
+    return {h for h in served if not is_item_key(h.memory_key) or h.memory_key in held}
 
 
 def _stored_recalled(runs: list[RunRow]) -> set[str]:

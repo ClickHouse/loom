@@ -1,7 +1,7 @@
 """Which memory keys a namespace holds now, for a caller that serves a key only while
-the namespace holds a row at it, and which keys a search hit names a request is served
-(`keys_read`), for a read that lists the keys a search served, a page at a time when it
-reads them by run (`run_keys_served`)."""
+the namespace holds a row at it, and which hits a search's trace row lists a request is
+served (`trace_hits_read`), for a read that lists the keys a search served, a page at a
+time when it reads them by run (`run_keys_served`)."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
-from server.memory.domain.search_types import split_chunk_key
-from server.memory.store.reads import HiddenKeys, WriterKey
+from server.memory.domain.search_types import TraceHit, split_chunk_key
+from server.memory.store.reads import HiddenKeys, ReadChunk, WriterKey
 
 # The keys of the hits a search computes from the rows it read, which name no row
 # (`search.evidence`).
@@ -31,7 +31,7 @@ COMPUTED_KEYS: Final = frozenset({"derived_aggregate", "temporal_diff"})
 OBSERVATION_PREFIX: Final = "observation:"
 # An entity summary hit's key: the prefix, then the entity (`fetch_entity_summaries`).
 ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
-# The keys one read of a run's trace rows takes (`run_keys_served`).
+# The hits one read of a run's trace rows takes (`run_keys_served`).
 TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
 
 
@@ -86,77 +86,160 @@ async def chunk_parents(
     return ChunkParents(judged, withheld)
 
 
-async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]:
-    """Of `keys`, as a search's hits name them, those the request's label scope serves:
+def _row_key(key: str) -> str:
+    """The key of the memory row a hit at `key` reads: the key itself, or the key a
+    current-state hit quotes; '' for a hit no memory row stands behind (a chunk, an entity
+    summary, a computed hit)."""
+    if key.startswith(OBSERVATION_PREFIX):
+        return key.removeprefix(OBSERVATION_PREFIX)
+    if key.startswith(("chunk:", ENTITY_SUMMARY_PREFIX)) or key in COMPUTED_KEYS:
+        return ""
+    return key
 
-    - a memory key while it reads a row there in the namespace or its derived shadow
-      (`HiddenKeys.read`: a live row, else the newest deleted one);
-    - `observation:<key>` while it reads a row at the key, the row the hit quotes;
-    - `summary:<session>` while no row at the key is hidden from it and it is served the
-      session's latest digest or reads a live row at the key (`link_ends.unserved_of`);
-    - `entity_summary:<entity>` while it reads a live summary of the entity
-      (`read_entity_summaries`);
-    - a chunk's id, `chunk:<session>:<index>`, while it reads a live chunk there
-      (`read_chunks`) that follows the row it was cut from (`ChunkParents.follows`), as
-      an evidence export judges a chunk;
+
+class _Names(NamedTuple):
+    """What the reads of `trace_hits_read` found of the hits judged by their names."""
+
+    chunks: list[ReadChunk]
+    parents: ChunkParents
+    digests: set[str]
+    summaries: dict[tuple[str, str], bool]
+
+    @property
+    def keys(self) -> HiddenKeys:
+        return self.parents.keys
+
+    def whole(self, key: str, names: Sequence[str]) -> bool:
+        """Whether a row is stored at `key` under `names`, live or deleted, and the request
+        reads every such row."""
+        held = [self.keys.whole[(n, key)] for n in names if (n, key) in self.keys.whole]
+        return bool(held) and all(held)
+
+    def chunk(self, session_id: str, index: int | None, names: Sequence[str]) -> bool:
+        """Whether a chunk is stored at the pair under `names`, live or deleted, and the
+        request reads every such chunk and each follows the row it was cut from."""
+        at = [
+            c
+            for c in self.chunks
+            if (c.session_id, c.chunk_index) == (session_id, index) and c.namespace in names
+        ]
+        return bool(at) and all(c.read and self.parents.follows(c.parent) for c in at)
+
+    def summary(self, entity: str, names: Sequence[str]) -> bool:
+        """Whether a summary of `entity` is stored under `names`, live or deleted, and the
+        request reads every such summary."""
+        held = [self.summaries[(n, entity)] for n in names if (n, entity) in self.summaries]
+        return bool(held) and all(held)
+
+    def digest(self, key: str, names: Sequence[str]) -> bool:
+        """Whether a session digest's key is served: the request reads every row stored at
+        the key under `names`, if any, and is served the session's latest digest or a live
+        row holds the key, since a `summary:` key names a digest only when none does."""
+        rows = [self.keys.whole[(n, key)] for n in names if (n, key) in self.keys.whole]
+        return all(rows) and (key not in self.digests or key in self.keys.live)
+
+
+async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) -> set[TraceHit]:
+    """Of `hits`, as a search's trace row lists them, each a key with the row it came from
+    where the trace names one (`TraceHit`), those the request's label scope serves:
+
+    - a hit from a row of a namespace other than `namespace` and its derived shadow is
+      not served;
+    - a hit whose row the trace names by its id, of a memory key or of a current-state
+      hit's key (`observation:<key>`, the row it quotes), while the scope reads that row
+      (`reads.rows_read`: its live row, else its newest deleted one), whatever it reads of
+      the other rows at the key;
+    - any other hit by every row its name could mean, under the namespace the trace names
+      for it, else under the namespace and its shadow, live or deleted: a memory key, or
+      the key a current-state hit quotes, while a row is stored at it and the scope reads
+      every such row (`HiddenKeys.whole`); a chunk's id, `chunk:<session>:<index>`, while
+      a chunk is stored there and the scope reads every such chunk (`read_chunks`) and
+      each follows the row it was cut from (`ChunkParents.follows`), as an evidence export
+      judges a chunk; `entity_summary:<entity>` while a summary of the entity is stored
+      and the scope reads every one (`read_entity_summaries`); `summary:<session>` while
+      the scope reads every row stored at the key and is served the session's latest
+      digest or a live row holds the key (`link_ends.withheld_digests`);
     - a computed hit's key (`COMPUTED_KEYS`), which names no row, unless the rows a key of
       that name holds are hidden from it.
 
-    A key is judged by its name, not by the row its hit was read from: one at which the
-    request reads any row is served. It fails closed: a key no row holds now is not
-    served, since nothing tells whether the row retention or an erasure removed was
-    labelled, nor is any key once a read fails. Under the Postgres authority the reads
-    start once ClickHouse holds every revision committed in the namespace and its shadow,
-    or fail (`published_reads`). A session's digest is proved over the whole namespace
-    (`WHOLE_NAMESPACE`): every op that lists the keys refuses a request bound below it, and
-    run.complete names none. The chunks are read first, then the rest side by side,
-    as private work (`diagnostics.private_work`): which reads run, and what they read,
-    follow the kinds of key listed and the rows hidden from the request, so none of it
-    reaches the request's `Server-Timing`. The label scope is taken before, where its
-    notes reach the request. No key, no statement."""
-    asked = {k for k in keys if k}
-    if not asked:
+    It fails closed: a hit no row holds now is not served, since nothing tells whether
+    the row retention or an erasure removed was labelled, nor is any hit once a read
+    fails. Under the Postgres authority the reads start once ClickHouse holds every
+    revision committed in the namespace and its shadow, or fail (`published_reads`). A
+    session's digest is proved over the whole namespace (`WHOLE_NAMESPACE`): every op that
+    lists the keys refuses a request bound below it, and run.complete names none. The
+    chunks are read first, then the rest side by side, as private work
+    (`diagnostics.private_work`): which reads run, and what they read, follow the kinds of
+    key listed, the rows named and the rows hidden from the request, so none of it reaches
+    the request's `Server-Timing`. The label scope is taken before, where its notes reach
+    the request. No hit, no statement."""
+    shadow = naming.shadow_of(namespace)
+    ours = {h for h in hits if h.memory_key and h.namespace in ("", namespace, shadow)}
+    if not ours:
         return set()
-    chunk_at = {k: split_chunk_key(k) for k in asked if k.startswith("chunk:")}
-    observed = {
-        k: k.removeprefix(OBSERVATION_PREFIX) for k in asked if k.startswith(OBSERVATION_PREFIX)
-    }
+    by_row = {h for h in ours if h.memory_id and h.namespace and _row_key(h.memory_key)}
+    by_name = ours - by_row
+    keys = {h.memory_key for h in by_name}
+    chunk_at = {k: split_chunk_key(k) for k in keys if k.startswith("chunk:")}
     entity_of = {
         k: k.removeprefix(ENTITY_SUMMARY_PREFIX)
-        for k in asked
+        for k in keys
         if k.startswith(ENTITY_SUMMARY_PREFIX)
     }
-    named = asked - chunk_at.keys() - observed.keys() - entity_of.keys()
+    rows = {k: _row_key(k) for k in keys - chunk_at.keys() - entity_of.keys()}
+    named = {k for k in rows.values() if k}
+    # A computed hit's key is judged by the rows a key of its name holds.
+    judged_keys = named | (COMPUTED_KEYS & keys)
     pairs = {(sid, idx) for sid, idx in chunk_at.values() if idx is not None}
     # The scope is taken here, where its notes reach the request; the reads use it.
     await label_scope.scope(org, [namespace])
-    shadow = naming.shadow_of(namespace)
     with private_work():
         async with pg_validation.published_reads(org, [namespace, shadow]):
             found = await memory_repo.read_chunks(org, namespace, pairs)
             # `gather_or_cancel` takes awaitables of one type: the results are typed here.
             reads: tuple[Awaitable[Any], ...] = (
-                chunk_parents(
-                    org, namespace, {c.parent for c in found}, named | set(observed.values())
-                ),
+                chunk_parents(org, namespace, {c.parent for c in found}, judged_keys),
                 link_ends.withheld_digests(org, namespace, named, scope=WHOLE_NAMESPACE),
                 memory_repo.read_entity_summaries(org, namespace, set(entity_of.values())),
+                memory_repo.rows_read(
+                    org,
+                    namespace,
+                    {(h.namespace, h.memory_id, _row_key(h.memory_key)) for h in by_row},
+                ),
             )
             parents: ChunkParents
             digests: set[str]
-            summarised: set[str]
-            parents, digests, summarised = await gather_or_cancel(*reads)
-    judged = parents.keys
-    unserved = link_ends.unserved_of(judged, digests)
-    chunks = {(c.session_id, c.chunk_index) for c in found if parents.follows(c.parent)}
-    digest_keys = {k for k in named if k.startswith(DIGEST_KEY_PREFIX)}
-    served = {k for k in named - digest_keys - COMPUTED_KEYS if k in judged.read}
-    served |= digest_keys - unserved
-    served |= (named & COMPUTED_KEYS) - judged.hidden
-    served |= {k for k, at in observed.items() if at in judged.read}
-    served |= {k for k, entity in entity_of.items() if entity in summarised}
-    served |= {k for k, pair in chunk_at.items() if pair in chunks}
+            summaries: dict[tuple[str, str], bool]
+            read_rows: set[tuple[str, str, str]]
+            parents, digests, summaries, read_rows = await gather_or_cancel(*reads)
+    judged = _Names(found, parents, digests, summaries)
+    served = {h for h in by_row if (h.namespace, h.memory_id, _row_key(h.memory_key)) in read_rows}
+    for h in by_name:
+        names = (h.namespace,) if h.namespace else (namespace, shadow)
+        key = h.memory_key
+        if key in chunk_at:
+            ok = judged.chunk(*chunk_at[key], names)
+        elif key in entity_of:
+            ok = judged.summary(entity_of[key], names)
+        elif key in COMPUTED_KEYS:
+            ok = key not in judged.keys.hidden
+        elif key.startswith(DIGEST_KEY_PREFIX):
+            ok = judged.digest(key, names)
+        else:
+            ok = judged.whole(rows[key], names)
+        if ok:
+            served.add(h)
     return served
+
+
+class RunKeys(NamedTuple):
+    """What a run's trace serves a request (`run_keys_served`): its keys in key order, the
+    keys of `also` served, and each hit of those keys served, a key with the row it came
+    from (`TraceHit`)."""
+
+    keys: list[str]
+    also: set[str]
+    hits: list[TraceHit]
 
 
 async def run_keys_served(
@@ -166,34 +249,44 @@ async def run_keys_served(
     cut: int,
     *,
     since: datetime | None = None,
-    judge: Callable[[set[str]], Awaitable[AbstractSet[str]]] | None = None,
+    judge: Callable[[set[TraceHit]], Awaitable[AbstractSet[TraceHit]]] | None = None,
     also: Collection[str] = (),
     ch: Any = None,
-) -> tuple[list[str], set[str]]:
-    """The distinct keys memory.search returned under `run_id` in `namespace` that `judge`
-    serves (default `keys_read`), in key order, at most `cut`, and the keys of `also` it
-    serves, judged with the first page. The trace log is read `TRACE_KEYS_PAGE` keys a
-    page (`run_trace_keys`), each page judged before the next is read, until `cut` keys
-    are served or a page comes back short, so a key left out takes no place in the cut,
-    and no bound but the keys' own decides which served keys are read. A page past the
-    first is read only because hidden keys left the cut short, so it and its judgment are
-    private work. `since`, a time before the run began, lets each read skip the rows
-    logged before it; with none, each page reads every row the namespace's log keeps."""
-    judged_by = judge or partial(keys_read, org, namespace)
-    served: list[str] = []
-    pending = {k for k in also if k}
+) -> RunKeys:
+    """The distinct keys memory.search returned under `run_id` in `namespace` of which
+    `judge` serves a hit (default `trace_hits_read`), in key order, at most `cut`, those
+    hits, and the keys of `also` it serves, each judged as a hit that names no row, with
+    the first page. The trace log is read `TRACE_KEYS_PAGE` hits a page (`run_trace_keys`),
+    each a key with the row it came from, each page judged before the next is read, until
+    `cut` keys are served or a page comes back short, so a key left out takes no place in
+    the cut, and no bound but the keys' own decides which served keys are read. A page
+    past the first is read only because hidden hits left the cut short, so it and its
+    judgment are private work. `since`, a time before the run began, lets each read skip
+    the rows logged before it; with none, each page reads every row the namespace's log
+    keeps."""
+    judged_by = judge or partial(trace_hits_read, org, namespace)
+    keys: list[str] = []
+    hits: list[TraceHit] = []
+    pending = {TraceHit(k) for k in also if k}
     held: set[str] = set()
-    after = ""
+    after = TraceHit("")
     while True:
-        with private_work() if after else nullcontext():
+        with private_work() if after.memory_key else nullcontext():
             page = await memory_repo.run_trace_keys(
                 org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
             )
             if page or pending:
                 judged = await judged_by(set(page) | pending)
-                held |= pending & set(judged)
+                held |= {h.memory_key for h in pending if h in judged}
                 pending = set()
-                served += [k for k in page if k in judged]
-        if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
-            return served[:cut], held
+                for h in page:
+                    if h not in judged:
+                        continue
+                    hits.append(h)
+                    # A page is in key order, and so is each page after it.
+                    if not keys or keys[-1] != h.memory_key:
+                        keys.append(h.memory_key)
+        if len(keys) >= cut or len(page) < TRACE_KEYS_PAGE:
+            kept = keys[:cut]
+            return RunKeys(kept, held, [h for h in hits if h.memory_key in set(kept)])
         after = page[-1]

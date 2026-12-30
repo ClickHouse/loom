@@ -22,7 +22,7 @@ CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (373)
+-- Tables (374)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -8652,7 +8652,10 @@ CREATE TABLE IF NOT EXISTS loom.search_trace_log
     `loop_lag_ms` Float32 DEFAULT 0,
     `operation` LowCardinality(String) DEFAULT '',
     `actor` String DEFAULT '',
-    `source_class` LowCardinality(String) DEFAULT ''
+    `source_class` LowCardinality(String) DEFAULT '',
+    `returned_rows` Array(Tuple(
+        namespace String,
+        memory_id String)) DEFAULT []
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

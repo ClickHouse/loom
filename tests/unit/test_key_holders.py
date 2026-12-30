@@ -1,5 +1,5 @@
-"""`keys_held`: which memory keys a namespace holds a live row at now; `keys_read`: which
-keys a search hit names the request is served."""
+"""`keys_held`: which memory keys a namespace holds a live row at now; `trace_hits_read`:
+which hits a search's trace row lists the request is served."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from server.core.naming import shadow_of
 from server.memory.app import key_holders
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
+from server.memory.domain.search_types import TraceHit
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ORG, NS = "o", "ns"
@@ -188,10 +189,10 @@ def test_the_holder_read_waits_for_published_reads(monkeypatch: pytest.MonkeyPat
 def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_its_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
-    its derived shadow committed under the Postgres authority, where a key moved behind a
-    label is still read as plain, or serves a key once the wait fails. A key no row holds
-    is not served."""
+    """Fails when `trace_hits_read` judges hits before ClickHouse holds what the namespace
+    and its derived shadow committed under the Postgres authority, where a key moved
+    behind a label is still read as plain, or serves a hit once the wait fails. A key no
+    row holds is not served, and a hit whose row the trace names is judged by that row."""
     trail: list[Any] = []
     behind = False
 
@@ -205,14 +206,24 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
 
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
         trail.append(("read", sorted(keys)))
-        return memory_repo.HiddenKeys(set(), {"k"}, {"k": [{"memory_key": "k"}]})
+        read = {"k": [{"memory_key": "k"}]}
+        return memory_repo.HiddenKeys(set(), {"k"}, read, {(NS, "k"): True})
+
+    async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
+        trail.append(("rows", sorted(rows)))
+        return set(rows)
 
     monkeypatch.setattr(pg_validation, "published_reads", published)
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
-    assert asyncio.run(key_holders.keys_read(ORG, NS, ["k", "gone", ""])) == {"k"}
-    assert trail == [("wait", ORG, [NS, shadow_of(NS)], (), {}), ("read", ["gone", "k"]), "left"]
+    monkeypatch.setattr(memory_repo, "rows_read", rows_read)
+    named = TraceHit("k2", shadow_of(NS), "id-2")
+    hits = {TraceHit("k"), TraceHit("gone"), TraceHit(""), named}
+    assert asyncio.run(key_holders.trace_hits_read(ORG, NS, hits)) == {TraceHit("k"), named}
+    wait = ("wait", ORG, [NS, shadow_of(NS)], (), {})
+    reads = [("read", ["gone", "k"]), ("rows", [(shadow_of(NS), "id-2", "k2")])]
+    assert trail[0] == wait and sorted(trail[1:3]) == reads and trail[3:] == ["left"]
     behind = True
     with pytest.raises(ProjectionBehindError):
-        asyncio.run(key_holders.keys_read(ORG, NS, ["k"]))
-    assert asyncio.run(key_holders.keys_read(ORG, NS, ["", ""])) == set()
+        asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k")}))
+    assert asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit(""), TraceHit("")})) == set()
     assert len([t for t in trail if t[0] == "read"]) == 1
