@@ -879,8 +879,8 @@ def test_a_pytest_step_whose_directory_is_the_repository_root_is_read(
     assert _unheld(tmp_path, {}) == _refusal(_CHECK, _ADD_TO_PUSH)
 
 
-# One filter in each form: a flow list on one line, a block list whose first entry carries a
-# comment, and a flow list over several lines.
+# Three filters of one workflow, each in a form of its own: a flow list on one line, a block
+# list whose first entry carries a comment, and a flow list over several lines.
 _FORMS = """\
 on:
   pull_request:
@@ -903,14 +903,41 @@ jobs:
 """
 
 
-def test_a_line_to_add_is_written_in_the_form_of_its_own_filter(tmp_path: Path) -> None:
-    _tree(tmp_path, {**_SUITE, _CHECK: _FORMS})
-    assert _unheld(tmp_path, {}) == _refusal(
-        _CHECK,
-        'on.pull_request.paths: add `"tests/helper.py"`',
-        _ADD_TO_PUSH,
-        'on.pull_request_target.paths: add `"tests/helper.py",`',
-    )
+def _block_in(quote: str) -> str:
+    """`_STEP` with each entry of its filter, a block list, in the quote."""
+    entries = (f"{quote}{entry}{quote}" for entry in _BUT_HELPER)
+    return _one_step(_on("push", *entries), _PYTEST)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "adds"),
+    [
+        pytest.param(
+            _FORMS,
+            (
+                'on.pull_request.paths: add `"tests/helper.py"`',
+                _ADD_TO_PUSH,
+                'on.pull_request_target.paths: add `"tests/helper.py",`',
+            ),
+            id="two flow lists and an unquoted block list, each in its own form",
+        ),
+        pytest.param(
+            _block_in('"'),
+            ('on.push.paths: add `- "tests/helper.py"`',),
+            id="a block list in double quotes",
+        ),
+        pytest.param(
+            _block_in("'"),
+            ("on.push.paths: add `- 'tests/helper.py'`",),
+            id="a block list in single quotes",
+        ),
+    ],
+)
+def test_a_line_to_add_is_written_in_the_form_of_its_own_filter(
+    tmp_path: Path, workflow: str, adds: tuple[str, ...]
+) -> None:
+    _tree(tmp_path, {**_SUITE, _CHECK: workflow})
+    assert _unheld(tmp_path, {}) == _refusal(_CHECK, *adds)
 
 
 # An input of `workflow_dispatch` named as the trigger written below it.
