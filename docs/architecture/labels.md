@@ -1118,38 +1118,40 @@ The other labelled tables follow the same placement:
   does not read (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a
   key's versions: in the versions, the bounds, the reduction, the search's as-of set, the
   change statements, the ladder a run's items are read as served by, the holder a read
-  with the `*` agent or a widened read takes, the heads the history lacks and the start of
-  retained history. Such a reader gets the answer a namespace that never held the kept
-  version gives: it is no head, delete, bound, change, `high` version, ladder rung, holder
-  or start of history. The statements depend
-  on the kept sets the scope holds, not on whether a key has a kept version. Its holder
-  reads the newer of it and the shared version. Every other hidden version stays among
-  the key's versions, hides the key where it decides and labels it `high` when it is. A
-  kept set the loader did not reach (a shadow read short, a set stored since the copy was
-  loaded) is not left out, and its version is judged as any hidden one is. A request that
-  reads every kept set of the shadow, reads no set of it, or whose shadow holds none sends
-  the statements it sent without the term; the sets are bound in as many parameters as
-  they take (`ch_params.none_of`). The change feed judges the two versions a change
-  compares and counts only the versions the condition admits. The upstream ladder ends a
-  key's list above its first hidden version, which then reads as cut, and selects and
-  judges the label columns only while the condition reads them. Under the Postgres
-  authority the heads the ladder is checked against are read by the names alone and judged
-  by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
-  hidden reads as cut with no version, never as lagging, even while the history holds only
-  an older, readable version. A statement that only names keys or versions, or reads a
-  fact of a key's whole history (its newest version, whether any version is `high`), reads
-  the names alone, and the text of a version is read again under the whole condition.
-  The upstream notes and the marks of a replaced decision read a served shadow row under
-  the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
-  shadow holds none of its label sets and reads every row of it, and the row's edges are
-  stored under the target. Each row is still answered under the name it was served from,
-  with the marks of its own text, so a kept version and the shared one at its key are
-  marked apart. They are dated together: a kept version stored under the identity of the
-  shared one keeps its `memory_id`, so the confirmation reads both as one memory's
-  versions, and a mark is dated by the newest of them the caller may read; a newer one it
-  may not read cuts the history there, and the memory takes no mark. The list of replaced
-  decisions a process keeps for every reader of a namespace holds the target's decisions
-  alone, so a decision stored in the shadow marks no memory.
+  with the `*` agent or a widened read takes, the heads the history lacks, the start of
+  retained history and the keys the fence of a user erasure drops for a version a
+  consolidation wrote, as the read by key judges that fence over the versions it read.
+  Such a reader gets the answer a namespace that never held the kept version gives: it is
+  no head, delete, bound, change, `high` version, ladder rung, holder, start of history or
+  fenced key. The statements depend on the kept sets the scope holds, not on whether a key
+  has a kept version. The kept version's holder reads the newer of it and the shared
+  version. Every other hidden version stays among the key's versions, hides the key where
+  it decides and labels it `high` when it is. A kept set the loader did not reach (a
+  shadow read short, a set stored since the copy was loaded) is not left out, and its
+  version is judged as any hidden one is. A request that reads every kept set of the
+  shadow, reads no set of it, or whose shadow holds none sends the statements it sent
+  without the term; the sets are bound in as many parameters as they take
+  (`ch_params.none_of`). The change feed judges the two versions a change compares and
+  counts only the versions the condition admits. The upstream ladder ends a key's list
+  above its first hidden version, which then reads as cut, and selects and judges the
+  label columns only while the condition reads them. Under the Postgres authority the
+  heads the ladder is checked against are read by the names alone and judged by their
+  label fields (`upstream_reads.pg_head_versions`): an identity whose head is hidden reads
+  as cut with no version, never as lagging, even while the history holds only an older,
+  readable version. A statement that only names keys or versions, or reads a fact of a
+  key's whole history (its newest version, whether any version is `high`), reads the names
+  alone, and the text of a version is read again under the whole condition. The upstream
+  notes and the marks of a replaced decision read a served shadow row under the shadow's
+  target (`upstream.RowRef.under_target`): a condition whose target is the shadow holds
+  none of its label sets and reads every row of it, and the row's edges are stored under
+  the target. Each row is still answered under the name it was served from, with the marks
+  of its own text, so a kept version and the shared one at its key are marked apart. They
+  are dated together: a kept version stored under the identity of the shared one keeps its
+  `memory_id`, so the confirmation reads both as one memory's versions, and a mark is
+  dated by the newest of them the caller may read; a newer one it may not read cuts the
+  history there, and the memory takes no mark. The list of replaced decisions a process
+  keeps for every reader of a namespace holds the target's decisions alone, so a decision
+  stored in the shadow marks no memory.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
