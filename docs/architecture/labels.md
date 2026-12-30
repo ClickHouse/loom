@@ -1060,50 +1060,57 @@ The org-wide read of an id's holders takes every namespace's heads of the id, a 
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
 addressed by id through, and `past_time.namespaces_of_id`, which a read by id at a past
-time looks in; an id that is no UUID, which no head carries, reads nothing. It builds the label scope of each namespace found holding the id, a derived
-shadow's target's among them, and the reach checks of the holders follow, so inside a
-request the lookup runs apart from it (`id_namespace._apart_read`,
-`id_namespace._holders_verdicts`). Its statements count in none of the request's figures
-(`ch.uncounted_in_request`), both under either authority. It reads and fills copies of
-the request's memos and of those bound to its principal, which every lookup of the request
-shares (`request_work.memos_apart`, `context.request_memos_apart`), so a gate check, an
-item load, an item's collection or the publication requests that a holder's scope read
-makes no later read of the request skip a statement, and the item rows those scopes load
-are charged to the copies' `LABEL_ITEM_ROWS_LOADED_MAX`. It notes no shadow its scopes let
-in on the run's record (`request_work.uncollected`), and nothing its scopes count or leave
-out reaches the answer's per-item entry (`per_item_scope.bound` with `carries` False),
-while the collection limits their item checks read stay in a copy of the request's
-(`limits_apart`), so the read that serves the row reads them again, and a read that
-failed there fails nothing after it. What the scopes' builds note stays in the lookup too:
-no handler check, no platform grant, no audience cut, no mirror mark and no degraded read
+time looks in; an id that is no UUID, which no head carries, reads nothing. It builds the
+label scope of each namespace found holding the id, a derived shadow's target's among
+them, and the reach checks of the holders follow, so inside a request the lookup runs
+apart from it (`id_namespace._apart_read`, `id_namespace._holders_verdicts`). Its
+statements count in none of the request's figures (`ch.uncounted_in_request`), both under
+either authority. It reads and fills copies of the request's memos and of those bound to
+its principal, which every lookup of the request shares (`request_work.memos_apart`,
+`context.request_memos_apart`), so a gate check, an item load, an item's collection or the
+publication requests that a holder's scope read makes no later read of the request skip a
+statement, and the item rows those scopes load are charged to the copies'
+`LABEL_ITEM_ROWS_LOADED_MAX`. It notes no shadow its scopes let in on the run's record
+(`request_work.uncollected`), and nothing its scopes count or leave out reaches the
+answer's per-item entry (`per_item_scope.bound` with `carries` False), while the
+collection limits their item checks read stay in a copy of the request's (`limits_apart`),
+so the read that serves the row reads them again, and a read that failed there fails
+nothing after it. What the scopes' builds note stays in the lookup too: no handler check,
+no platform grant, no audience cut, no mirror mark and no degraded read
 (`request_work.handler_checks_unnoted`, `request_work.platform_access_held`,
 `reach.noted_apart`, `request_work.mirror_marks_unnoted`, a `degradations.scoped` list
 that is dropped), and a check they could not verify is heard by neither the request nor
-its caller (`fail_closed.noting_unverified` with `apart`). Where the lookup left out a live
-head of a namespace the caller reaches with the op's role, and that namespace's scope
-could not verify a check or read its label state, its items or its removals, the miss may
-be the server's, so the request is marked answered unverified
-(`id_namespace._note_reached_unverified`), as a scope the request built would mark it: the
-reach check and the namespace's own scope are taken apart too, so a head the lookup left
-out of a namespace the caller does not reach marks nothing, even where one scope judged
-both heads. The scope of the holder the caller reaches is built again, counted, by the
-read that serves its row. The reach checks
-of the holders keep on the request what they note of the caller's handler checks, platform
-grants and audience, and one that answered as refused because a read it needed failed
-marks the request answered unverified once they end
+its caller (`fail_closed.noting_unverified` with `apart`): the scopes are those of holders
+the caller may not reach, and a mark would follow them. So a live head such a check left
+out answers as no head, unmarked, in a namespace the caller reaches with the op's role
+too: a miss caused by a check that could not verify on the caller's own holder answers as
+a plain miss, and `namespaces_for_ids` raises no flag for it. Nothing is served, so the
+lookup fails closed, and the caller loses only the hint that a retry may find the row. The
+scope of the holder the caller reaches is built again, counted, by the read that serves
+its row. The reach checks of the holders keep on the request what they note of the
+caller's handler checks, platform grants and audience, and one that answered as refused
+because a read it needed failed marks the request answered unverified once they end
 (`fail_closed.noting_unverified_private`): the check of a namespace the caller holds no
 grant in reads its grant rows, which the check of one it reaches does not. A namespace an
 in-process caller of an op by id names comes from no such lookup, and its check counts
 (`id_namespace.namespace_named`). So a `memory.get_by_id` keeps its figures, its answer
 and its run's record the same with and without either row, and a miss whose only holder is
 a shadow the caller cannot reach records what a miss of an id no namespace holds records.
-The org-wide scope the lookup reads under follows the caller alone, and so do the open
-publication requests naming the caller, which the scopes built inside read where they read
-the rows those requests let in (`namespace_labels.scopes_read_requested`: a request whose
-per-item scope serves admitted items and rows, as the transports bind an op of no census
-class, a write by id among them). So both are read counted before the lookup, the requests
-only there (`id_namespace._lookup_scope`): a gate check the scope's build could not
-verify, or requests that could not be read, mark the request answered unverified
+Two residuals remain. The lookup judges every head held in a shadow under one scope of
+their targets (`reads._org_wide`), so where that scope's build fails a read that is not
+kept (the label sets or an item set) or the item rows it loads pass
+`LABEL_ITEM_ROWS_LOADED_MAX`, a head of the caller's holder that a scope of its target
+alone would keep can be left out beside a hidden one, and the call answers a miss. And the
+lookup's work, the scope builds of every holder and the reach check of each holder it
+finds, a copy the caller cannot reach among them, takes time that `app` and `handler` in
+`Server-Timing` show, though it counts in none of the store figures. The org-wide scope
+the lookup reads under follows the caller alone, and so do the open publication requests
+naming the caller, which the scopes built inside read where they read the rows those
+requests let in (`namespace_labels.scopes_read_requested`: a request whose per-item scope
+serves admitted items and rows, as the transports bind an op of no census class, a write
+by id among them). So both are read counted before the lookup, the requests only there
+(`id_namespace._lookup_scope`): a gate check the scope's build could not verify, or
+requests that could not be read, mark the request answered unverified
 (`fail_closed.note_answered_unverified`) whatever the id's holders are. A caller named in
 no open request reads none (`namespace_labels.open_requests_for`); one named in some pays,
 once a request and whatever the id's holders, the statement that lists them and, for each,

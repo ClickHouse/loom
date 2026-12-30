@@ -29454,10 +29454,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       place, whose writer check notes a handler check and, under a platform grant, a
       `namespace.platform_access` row, where N-1 read them only when a scope the lookup
       built or a later read did. So a failed read marks the answer the server's on N where
-      N-1 may answer it whole. N marks it the server's too where the lookup left out a head
-      of a namespace the caller reaches whose scope could not verify a check, as N-1 does,
-      and leaves it unmarked where each scope that could not is one of a namespace the
-      caller does not reach, which N-1 marks. N reads no head of an id that is no UUID.
+      N-1 may answer it whole. A gate or item check that a scope the lookup built could not
+      verify marks no answer on N, whichever holder's scope it was, where N-1 marks the
+      answer the server's, a hidden holder's scope included: on N a miss whose head such a
+      check left out in a namespace the caller reaches answers as a plain miss, which N-1
+      marks. N reads no head of an id that is no UUID.
       While both builds serve, what N-1 reports and records for such a request still
       follows a version at the key or a holder of the id that the caller is not served. A
       rollback needs no step.
