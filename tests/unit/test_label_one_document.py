@@ -851,7 +851,7 @@ async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_firs
     store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
 
-    async def remove_unserved(org: str, doc: DocumentRow) -> None:
+    async def remove_unserved(org: str, doc: DocumentRow, **_: Any) -> None:
         removed.append(doc)
         gone = {"version": doc.version + 1, "superseded_at": SET_AT}
         store.documents[doc.source_uri] = doc.model_copy(update=gone)
