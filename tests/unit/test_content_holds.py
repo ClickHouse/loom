@@ -241,39 +241,59 @@ async def test_the_release_leg_reaches_content_shards_under_the_postgres_authori
     assert ran == ["holds", "waits"] and (done.holds, done.waits, done.left) == (1, 2, False)
 
 
-async def test_a_content_release_that_fails_is_noted_and_left_for_a_later_pass(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failing", ["holds", "waits"])
+async def test_a_content_release_step_that_fails_is_noted_and_adds_no_work_left(
+    monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
+    """Fails when a failure that stops a step counts as work the pass left, which marks the
+    pass behind for as long as the failure lasts: the failure is noted, and `left` is what
+    the steps before it set, a page of holds let go with more to read here."""
     noted: list[str] = []
 
     async def release_holds(result: content_holds.Released, stop_at: float) -> None:
-        raise ConnectionError("postgres is gone")
+        if failing == "holds":
+            raise ConnectionError("postgres is gone")
+        result.left = True
+
+    async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
+        raise ConnectionError("the directory is gone")
 
     monkeypatch.setattr(content_holds, "release_holds", release_holds)
+    monkeypatch.setattr(content_erasure, "finish_waits", finish_waits)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
     done = await source_governance._content_holds_leg(stop_at=1e18)
-    assert done.left and noted == ["content legal holds"]
+    assert done.left == (failing == "waits") and noted == ["content legal holds"]
 
 
-async def test_a_hold_let_go_on_a_namespace_being_moved_waits_for_a_later_pass(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("state", ["moving", "restoring", "dropping"])
+async def test_a_hold_let_go_on_a_namespace_that_is_not_active_keeps_its_key_and_is_no_work_left(
+    monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    moving = Entry(**{**TEAM.__dict__, "state": "moving"})
+    """Fails when a hold whose namespace is being moved, restored or dropped counts as work
+    the pass left, which marks the pass behind for as long as the namespace stays so: the
+    hold keeps its key, its rule runs on nothing, and `left` stays unset."""
+    waiting = Entry(**{**TEAM.__dict__, "state": state})
 
     async def covered(org: str, owner: str) -> list[Entry]:
-        return [moving]
+        return [waiting]
 
     @contextlib.asynccontextmanager
     async def transaction() -> AsyncIterator[Any]:
-        raise AssertionError("no key is deleted while a namespace it covered is moving")
+        raise AssertionError("no key is deleted while a namespace it covered is not active")
+        yield
+
+    @contextlib.asynccontextmanager
+    async def operation_leases(*_args: Any, **_kw: Any) -> AsyncIterator[Any]:
+        raise AssertionError("no rule runs on a namespace that is not active")
         yield
 
     monkeypatch.setattr(content_holds, "_covered", covered)
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
     result = content_holds.Released()
     await content_holds._let_go("acme", "team", 1, result)
-    assert result.left and result.holds == 0
+    assert (result.left, result.holds, result.erased) == (False, 0, 0) and not result.any()
 
 
 class _LetGo:
