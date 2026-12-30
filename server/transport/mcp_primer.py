@@ -1136,13 +1136,12 @@ def _coding_instructions(
     if compact:
         lead = "\n\nUse Loom first for unchanged indexed code and tests. "
         if tool["code.context_pack"]:
-            lead += (
-                f"For tours use {tool['code.context_pack']}({{}}) once. "
-                "Cite indexed source. Check gaps and local changes. "
-            )
+            lead += f"For tours use {tool['code.context_pack']}({{}}) once. "
         follow = (
-            "Batch reads. Check `code_state`. Discover via ToolSearch. "
-            "Use local tools for edits, tests, Git, unindexed paths or on request."
+            "Reuse `structuredContent`. Batch only missing lines "
+            "and omit `token_budget` for ranges. "
+            "Check `code_state`. Use ToolSearch. "
+            "Work locally for edits, tests, Git, unindexed paths or on request."
         )
     else:
         lead = "\n\nUse Loom first to search and read unchanged indexed source, including tests. "
