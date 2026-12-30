@@ -645,8 +645,13 @@ hidden value:
   such as a title or a tag masks only whole spellings. Spellings that overlap in a text
   read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
   and the text is counted under the class of each that does not lie inside another. A
-  person value also matches its handle, an address its key. When the item's values are
-  more than one read takes, its texts read `masked` whole;
+  person value also matches its handle, an address its key. Each spelling is looked for as
+  stored, with every run of whitespace read as one space, as a heading spells it, and in
+  the form a [citation check](../features/knowledge.md#checking-a-quote) compares text in,
+  as the passage around a quote spells it; a form shorter than three characters is not
+  looked for, and a text that holds a form longer than 1,024 characters reads `masked`
+  whole. When the item's values are more than one read takes, its texts read `masked`
+  whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -839,11 +844,12 @@ key holds the subject, the pinned end user and each party the call runs through
 
 Limits, each served as it stands:
 
-- a value the text words otherwise than the stored value, a value shorter than three
-  characters, holding a line break or of the type datetime, duration or boolean (its cell
-  is masked, its spellings in text are not), a person's handle or an address's key shorter
-  than three characters (the whole value is masked in text, the handle or key alone is
-  not), and a live leg's item hit, which names no field;
+- a value the text words otherwise than the stored value, its form with single spaces and
+  its compared form (the two forms are not looked for in a live row or an entity record),
+  a value shorter than three characters, holding a line break or of the type datetime,
+  duration or boolean (its cell is masked, its spellings in text are not), a person's
+  handle or an address's key shorter than three characters (the whole value is masked in
+  text, the handle or key alone is not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item
