@@ -69,12 +69,12 @@ the hold is already gone.
 
 Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
 a retirement, a sync turn's retirements, a source's thread retention and its rolling purges
-and stamps, the attribution opt-out, a person's erasure, its preview and its purge of the
-decisions just mined from a held document, `speaker_saga.after_mined`) also counts the
-`source:<name>` tags of the head committed in Postgres at the address, published to
-ClickHouse or not, live or deleted (`legal_holds.held_documents`,
-`legal_holds.assert_not_held`): such a read takes a document as held when either head
-carries a held source's tag.
+and stamps, the retired-version purge, the attribution opt-out, a person's erasure, its
+preview and its purge of the decisions just mined from a held document,
+`speaker_saga.after_mined`) also counts the `source:<name>` tags of the head committed in
+Postgres at the address, published to ClickHouse or not, live or deleted
+(`legal_holds.held_documents`, `legal_holds.assert_not_held`): such a read takes a document
+as held when either head carries a held source's tag.
 
 A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
@@ -261,8 +261,10 @@ Three purges delete rows that no tombstone guards, so each reads the active hold
 namespaces it is about to purge (`namespaces_with_active_holds`, one keyed read) and runs
 today's statement where none is active:
 
-- The retired-version purge leaves every retired version of a held address: its
-  statement gains `NOT IN` the held documents in a namespace with an active hold.
+- The retired-version purge leaves every retired version of a held address: in a
+  namespace with an active hold it reads which of a batch's purgeable addresses a hold
+  covers, by address (`legal_holds.held_documents`), after it reads what may go and
+  before it deletes.
 - The old-tombstone purge keeps the parses, anchors and open marks of a held deleted
   document. `loom.document_mark_events` still leaves by its partition TTL, which a hold
   can't stop; it holds no document text.
@@ -369,9 +371,10 @@ page it judges and each purge call of at most 500 addresses. A hold placed after
 seen by the next one: the window is one page of at most 20 documents, one page of at most
 500 records or one purge call of at most 500 addresses.
 
-When the holds can't be read, the org's namespaces of that batch purge nothing and the
-pass notes a failure. The old-tombstone purge and blob GC read them again at their next
-pass; the retired-version purge walks past them and reads them again at its next sweep.
+When the holds can't be read, the org's namespaces of that batch purge nothing and the pass
+notes a failure; a held namespace whose read by address fails purges nothing of that batch
+either. The old-tombstone purge and blob GC read them again at their next pass; the
+retired-version purge walks past them and reads them again at its next sweep.
 The privacy purge of documents raises before the delete of an original it could not
 check and before it reaches `loom.documents`, so it answers no address of the slice done
 and its caller runs the slice again.
