@@ -747,9 +747,11 @@ The review queue and the trust fields offer neither on such a decision, open or 
 (`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
 `owner_inactive` for it, since `decision.review` corrects no decision stored there: the
 queue lists that kind, and the worklist's owner count counts it, from the namespace's own
-rows alone (`decision_owners.open_owned_sql`). `memory.get`, which serves a person their
-kept version of a decision when it is newer than the shared one, offers and refuses no
-review action on it. A caller that acts on the namespace's own rows reads
+rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's edges,
+active record, re-derivations and proposals under the namespace's key, whichever name
+holds its row, as `decision.review` and the queue do. `memory.get`, which serves a person
+their kept version of a decision when it is newer than the shared one, offers and refuses
+no review action on it, and names no kind or pending revision on it. A caller that acts on the namespace's own rows reads
 them alone with `own_heads_by_ids`, under the scope's targets (`without_shadows`), so no
 shadow row is read or noted: the conflict mark, which flags no shadow row, a decision
 report, which reads none of the shadow's heads, the link suggestions and the kinds an

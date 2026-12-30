@@ -236,7 +236,9 @@ def reads(monkeypatch):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
     async def active_decision_records(org, ns, keys):
-        return [r for r in state.active if r.memory_key in keys]
+        # Kept under NS alone, as a decision's records are kept under its namespace
+        # whichever name holds its row: a read under another name finds none.
+        return [r for r in state.active if ns == NS and r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
@@ -249,7 +251,9 @@ def reads(monkeypatch):
         }
 
     async def pending_of(org, ns, keys):
-        return {k: list(v) for k, v in state.pending.items() if k in keys}
+        # Each proposal under the namespace its key names: a read under another finds none.
+        found = {k: [p for p in v if p.key[0] == ns] for k, v in state.pending.items() if k in keys}
+        return {k: held for k, held in found.items() if held}
 
     async def pending_rederivations(org, keys, **kw):
         state.rederiving_calls += 1
@@ -258,7 +262,7 @@ def reads(monkeypatch):
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The active decision records, which `active` scripts: by default none is found.
+    # The active decision records, which `active` scripts under NS: by default none.
     monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
     monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
