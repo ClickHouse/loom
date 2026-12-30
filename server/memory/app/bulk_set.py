@@ -2235,10 +2235,8 @@ async def _bulk_phases(
             state.memory_rows,
             [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
         )
-    if state.unpublished is not None:
-        raise state.unpublished
     _bulk_clock.finish()
-    return _bulk_output(input, state, plan, _bulk_work)
+    return pg_lease.answered(_bulk_output(input, state, plan, _bulk_work), state.unpublished)
 
 
 # A stored row whose value the chunk step cuts, that value, and what the step does with it.

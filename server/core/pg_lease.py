@@ -38,6 +38,10 @@ class PublicationPending(LoomServerError):
 
     code = "PUBLICATION_PENDING"
     status_code = 503
+    # What the function that raised this would have returned, for a caller in the process
+    # that has steps of its own to run before it answers; None when it is not known. Never
+    # sent (`to_detail`).
+    answer: Any = None
 
     def __init__(self, **extra: Any) -> None:
         super().__init__(
@@ -56,6 +60,14 @@ class PublicationPending(LoomServerError):
             error_summary(cause),
         )
         return cls(**extra)
+
+
+def answered[T](answer: T, unpublished: PublicationPending | None) -> T:
+    """`answer`, or, for a write not yet published, its refusal raised with the answer."""
+    if unpublished is None:
+        return answer
+    unpublished.answer = answer
+    raise unpublished
 
 
 def lease_deadline(lease_seconds: float, started: float) -> float:

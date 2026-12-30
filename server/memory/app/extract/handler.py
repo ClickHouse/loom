@@ -363,8 +363,9 @@ async def _set_record_from_messages(
     [private] = await private_echo.repeated(input.org, input.namespace, [text])
     bulk_out: MemoryBulkSetOutput | None = None
     apart: frozenset[str] = frozenset()
+    unpublished: pg_lease.PublicationPending | None = None
     if kept and not private:
-        bulk_out, apart = await write_extracted(bulk_input, attributed=attributed)
+        bulk_out, apart, unpublished = await write_extracted(bulk_input, attributed=attributed)
     results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
     # locked key, a label refused) gets no evidence, typed record or count: the message did
@@ -374,8 +375,9 @@ async def _set_record_from_messages(
     evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     own_keys = [r.memory_key for r in written if r.memory_key not in apart]
     try:
+        read, by_id = _links_to_make(written, own_keys, published=unpublished is None)
         belief_source_links = await _link_written_memories_to_evidence(
-            input, own_keys, evidence_ids, apart_links=apart_links
+            input, read, evidence_ids, known_links=by_id, apart_links=apart_links
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link failed (non-fatal): %s", e)
@@ -418,7 +420,7 @@ async def _set_record_from_messages(
                     "record_schema_fields": sorted(str(k) for k in (record_schema or {}).keys())
                 },
             )
-    _account_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs))
+    _end_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs), unpublished)
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
@@ -543,18 +545,20 @@ async def _project_extraction(
     waiting = set(state.proposed)
     served_memory_keys = [] if state.propose else [k for k in parents if k not in waiting]
 
+    read, by_id = _links_to_make(written, own_keys, published=state.unpublished is None)
+
     async def _project_evidence_links() -> int:
         try:
             with traced("extract.evidence_link", written=len(written)):
                 return int(
                     await _link_written_memories_to_evidence(
                         input,
-                        own_keys,
+                        read,
                         evidence_ids,
                         evidence_ids_by_memory_key=evidence_ids_by_memory_key,
                         evidence_refs_by_memory_key=evidence_refs_by_memory_key,
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
-                        known_links=[(k, mid) for k, mid, _ in state.adopted_links],
+                        known_links=[*by_id, *((k, mid) for k, mid, _ in state.adopted_links)],
                         apart_links=apart_links,
                     )
                     or 0
@@ -928,7 +932,7 @@ async def _set_from_messages(
 
     _ing_clock.finish()
 
-    _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
+    _end_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs), state.unpublished)
     return MemorySetFromMessagesOutput(
         written=written,
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
@@ -1157,6 +1161,18 @@ def _apart_links(
     ]
 
 
+def _links_to_make(
+    written: Iterable[_BulkSetResult], keys: list[str], *, published: bool
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Of `keys`, those whose memory id the evidence link reads in ClickHouse, and the
+    `(memory_key, memory_id)` of those it links as they are: the rows of a batch not yet
+    published, which that read would not find."""
+    if published:
+        return keys, []
+    stored = {r.memory_key: r.memory_id for r in written if r.version > 0 and r.memory_id}
+    return [k for k in keys if k not in stored], [(k, stored[k]) for k in keys if k in stored]
+
+
 def _kept_user(withheld: Withheld | None) -> str:
     """The user a result row's answer keeps it for (`withheld.kept_in`); '' for none."""
     return withheld.kept_in.user_id if withheld is not None and withheld.kept_in else ""
@@ -1250,6 +1266,20 @@ def _extract_cache_fields(state: Any) -> dict[str, Any]:
         "llm_cache_hits": int(getattr(state, "llm_cache_hits", 0) or 0),
         "llm_cache_misses": int(getattr(state, "llm_cache_misses", 0) or 0),
     }
+
+
+def _end_build(
+    tokens_in: int,
+    tokens_out: int,
+    written: int,
+    messages: int,
+    unpublished: pg_lease.PublicationPending | None,
+) -> None:
+    """Account the build, then raise the refusal of a batch committed but not yet
+    published: all that follows its write is done."""
+    _account_build(tokens_in, tokens_out, written, messages)
+    if unpublished is not None:
+        raise unpublished
 
 
 def _account_build(tokens_in: int, tokens_out: int, written: int, messages: int) -> None:

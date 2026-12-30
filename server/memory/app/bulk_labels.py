@@ -41,6 +41,7 @@ from server.core.errors import (
     PerItemLabelOverLimitError,
     ValidationError,
 )
+from server.core.pg_lease import PublicationPending, answered
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -107,27 +108,38 @@ async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetO
 
 async def write_extracted(
     input: MemoryBulkSetInput, *, attributed: bool
-) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
-    """The bulk write of an extraction (`memory.set_from_messages`), and the keys of the
-    rows it stores apart from the target, in its derived shadow. One that per-item reads
+) -> tuple[MemoryBulkSetOutput, frozenset[str], PublicationPending | None]:
+    """The bulk write of an extraction (`memory.set_from_messages`), the keys of the rows
+    it stores apart from the target, in its derived shadow, and the refusal its caller
+    answers, once the rest of the call is written, when the batch is committed but not yet
+    published. One that per-item reads
     attribute (`attributed`) has each entry settled by them (`write_labelled`): labelled
     with their items, kept in their person's own scope or withheld for their writer. So
     does one with a key whose live version only a write alone handles (`_written_alone`),
     which the batch path would leave live beside a second version. Any other takes the
-    batch path, which stores none apart."""
-    if attributed:
-        out, found = await write_labelled(input, op=MEMORY_SET_FROM_MESSAGES)
-    else:
-        pairs = await _key_versions(input)
-        if not any(map(_written_alone, pairs.values())):
-            return await bulk_set.handle_memory_bulk_set(input), frozenset()
+    batch path, which stores none apart. A refusal that does not know its results is raised."""
+    pairs = None if attributed else await _key_versions(input)
+    try:
+        if pairs is not None and not any(map(_written_alone, pairs.values())):
+            return await bulk_set.handle_memory_bulk_set(input), frozenset(), None
         out, found = await write_labelled(input, op=MEMORY_SET_FROM_MESSAGES, pairs=pairs)
-    apart = frozenset(
+    except PublicationPending as e:
+        if e.answer is None:
+            raise
+        if isinstance(e.answer, MemoryBulkSetOutput):
+            return e.answer, frozenset(), e
+        out, found = e.answer
+        return out, _stored_apart(input, found), e
+    return out, _stored_apart(input, found), None
+
+
+def _stored_apart(input: MemoryBulkSetInput, found: Sequence[LabelSet | None]) -> frozenset[str]:
+    """The keys of the entries whose label (`found`, one an entry) stores them apart."""
+    return frozenset(
         e.memory_key
         for e, label in zip(input.entries, found, strict=True)
         if label is not None and label.stored_apart
     )
-    return out, apart
 
 
 async def _key_versions(input: MemoryBulkSetInput) -> dict[str, Pair[dict[str, Any]]]:
@@ -159,7 +171,10 @@ async def write_labelled(
     entries' labels and the settle of each entry written alone over the version it revises
     share one read of the call's evidence, readers and item sets (`labels.one_call`). An
     entry refused before a write counts `rejected` on `loom.memory.writes`, as memory.set
-    counts the refusal of its label; the batch path and a write alone count their own."""
+    counts the refusal of its label; the batch path and a write alone count their own.
+    A batch committed but not yet published still has its other entries written alone, since
+    its caller is told not to repeat the call; its PublicationPending is raised after them,
+    with what this returns as its `answer` unless a write alone failed."""
     with labels.one_call():
         ctx = labels.WriteContext.current(
             input.org,
@@ -207,24 +222,23 @@ async def write_labelled(
                 )
                 update = labels.reply_fields(_label(found[i]), stored=False)
                 results[i] = refused.model_copy(update=update)
-        out = MemoryBulkSetOutput(written=[])
         for i in plain:  # recorded by the batch's audit row
             input.entries[i]._label = _label(found[i])
-        if plain:
-            out = await bulk_set.handle_memory_bulk_set(
-                input.model_copy(update={"entries": [input.entries[i] for i in plain]}),
-                dry_run=dry_run,
-                reinforce=reinforce,
-                **batch,
-            )
-            for i, r in zip(plain, out.written, strict=True):
-                # A batch entry stored a row when it answers a version, but on a dry run.
-                stored = bool(r.version) and not dry_run
-                if stored:
-                    labels.count_stored(op, _label(found[i]))
-                results[i] = r.model_copy(update=labels.row_fields(_label(found[i]), stored=stored))
+        out, unpublished = await _write_plain(
+            input, plain, dry_run=dry_run, reinforce=reinforce, **batch
+        )
+        for i, r in zip(plain, out.written, strict=True):
+            # A batch entry stored a row when it answers a version, but on a dry run.
+            stored = bool(r.version) and not dry_run
+            if stored:
+                labels.count_stored(op, _label(found[i]))
+            results[i] = r.model_copy(update=labels.row_fields(_label(found[i]), stored=stored))
         skipped = _call_options_skipped(input)
-        done = await _write_keys(ctx, {i: (body, _label(found[i])) for i, body in bodies.items()})
+        done = await _write_keys(
+            ctx,
+            {i: (body, _label(found[i])) for i, body in bodies.items()},
+            unpublished=unpublished,
+        )
         listed = MemoryBulkSetOutput(written=[])  # the lists of the entries written alone
         for i in bodies:
             results[i] = _answer_alone(
@@ -247,7 +261,24 @@ async def write_labelled(
             e.labels is not None and isinstance(f, LabelSet)
             for e, f in zip(input.entries, found, strict=True)
         )
-        return out, [f if isinstance(f, LabelSet) else None for f in found]
+        return answered((out, [f if isinstance(f, LabelSet) else None for f in found]), unpublished)
+
+
+async def _write_plain(
+    input: MemoryBulkSetInput, plain: list[int], **options: Any
+) -> tuple[MemoryBulkSetOutput, PublicationPending | None]:
+    """The batch write of the entries at `plain`, none for an empty list, and its refusal
+    when it is committed but not yet published and its results are known."""
+    if not plain:
+        return MemoryBulkSetOutput(written=[]), None
+    batch = input.model_copy(update={"entries": [input.entries[i] for i in plain]})
+    try:
+        return await bulk_set.handle_memory_bulk_set(batch, **options), None
+    except PublicationPending as e:
+        if e.answer is None:
+            raise
+        out, e.answer = e.answer, None
+        return out, e
 
 
 def _merge_lists(out: MemoryBulkSetOutput, alone: MemoryBulkSetOutput, keys: list[str]) -> None:
@@ -341,13 +372,17 @@ type _Done = _BulkSetResult | MemorySetOutput | HTTPException | LoomServerError
 
 
 async def _write_keys(
-    ctx: labels.WriteContext, labelled: Mapping[int, tuple[MemorySetInput, LabelSet]]
+    ctx: labels.WriteContext,
+    labelled: Mapping[int, tuple[MemorySetInput, LabelSet]],
+    *,
+    unpublished: PublicationPending | None = None,
 ) -> dict[int, _Done]:
     """What each write alone of `labelled` (entry index -> its body and label) came to
     (`_write_alone`): the entries of one key one after another in request order, so the
     later one is written over the earlier, and `labels.ALONE_AT_ONCE` keys at once. A 5xx
     fails the call once every other key's writes have ended; the later entries of its key
-    are not written."""
+    are not written. After a batch committed but not yet published (`unpublished`) the call
+    fails with that refusal: the caller is told that the batch committed."""
     by_key: dict[str, list[int]] = {}
     for i, (body, _) in labelled.items():
         by_key.setdefault(body.memory_key, []).append(i)
@@ -361,6 +396,8 @@ async def _write_keys(
     )
     done: dict[int, _Done] = {}
     for indices, got in zip(keys, ended, strict=True):
+        if isinstance(got, Exception) and unpublished is not None:
+            raise unpublished from got
         if isinstance(got, BaseException):
             raise got
         done.update(zip(indices, got, strict=True))

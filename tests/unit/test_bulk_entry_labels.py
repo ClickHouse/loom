@@ -1053,7 +1053,7 @@ async def test_an_extractions_fact_written_alone_keeps_the_batchs_marks(item_rea
     text, which a person's own call would otherwise store as verified by that person."""
     bulk = _input({"memory_key": "fact", "value": "one"})
     bulk._states_scope = bulk._extracted = True
-    out, apart = await bulk_labels.write_extracted(bulk, attributed=True)
+    out, apart, _ = await bulk_labels.write_extracted(bulk, attributed=True)
     (body,) = item_read.alone
     assert (body._states_scope, body._extracted) == (True, True)
     assert body._audited_as == "memory.set_from_messages"
@@ -1065,7 +1065,7 @@ async def test_every_fact_of_an_attributed_extraction_is_stored_apart(item_read:
     path, which stores it for every reader of the target, or `write_extracted` leaves a row
     it stores apart unnamed: every fact carries the request's items, so each is written
     alone, with the item set its label stores."""
-    out, apart = await bulk_labels.write_extracted(
+    out, apart, _ = await bulk_labels.write_extracted(
         _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
         attributed=True,
     )
@@ -1082,7 +1082,7 @@ async def test_an_extraction_its_items_refuse_writes_no_fact(item_read: Calls) -
     written, or is answered as anything but that refusal: every fact carries the same
     items, so every one is refused and nothing is stored apart."""
     item_read.outcome = "refused"
-    out, apart = await bulk_labels.write_extracted(
+    out, apart, _ = await bulk_labels.write_extracted(
         _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
         attributed=True,
     )
@@ -1165,7 +1165,7 @@ async def test_an_unattributed_extraction_writes_a_fact_over_a_shadow_version_al
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(labels, "_item_reads", no_item_reads)
     item_read.heads = {"one": [_head("c~derived", 3, ("r1#0",))]}
-    out, apart = await bulk_labels.write_extracted(
+    out, apart, _ = await bulk_labels.write_extracted(
         _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
         attributed=False,
     )
@@ -1192,7 +1192,7 @@ async def test_an_unattributed_extraction_held_for_review_or_with_auth_off_reads
     monkeypatch.setattr(labels, "key_pairs", unread)
     bulk = _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"})
     bulk._propose = held
-    out, apart = await bulk_labels.write_extracted(bulk, attributed=False)
+    out, apart, _ = await bulk_labels.write_extracted(bulk, attributed=False)
     assert item_read.batched == [["one", "two"]] and item_read.alone == []
     assert apart == frozenset() and [r.version for r in out.written] == [1, 1]
 
@@ -1207,7 +1207,7 @@ async def test_a_replayed_extraction_writes_a_fact_over_a_shadow_version_alone_u
     the other facts still go to the batch."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     computed.heads = {"one": [_head("c~derived", 3, ("r1#0",), hidden=True)]}
-    out, apart = await bulk_labels.write_extracted(
+    out, apart, _ = await bulk_labels.write_extracted(
         _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
         attributed=False,
     )
