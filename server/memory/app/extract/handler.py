@@ -385,8 +385,9 @@ async def _set_record_from_messages(
             input,
             projection="memory_belief_sources",
             error=e,
-            memory_keys=own_keys,  # a retry reads the rows of its keys under the target
-            payload=_link_retry(evidence_ids, by_id),
+            # The retry links these keys' rows under the call's identity.
+            memory_keys=own_keys,
+            payload=_link_retry(input, evidence_ids, by_id),
         )
     # The typed record follows the row: none for an unchanged entry (version 0), and none
     # for a row stored apart, which `memory_records`, keyed by namespace alone, would serve
@@ -570,8 +571,8 @@ async def _project_extraction(
                 input,
                 projection="memory_belief_sources",
                 error=e,
-                memory_keys=own_keys,
-                payload=_link_retry(evidence_ids, by_id),
+                memory_keys=own_keys,  # linked again under the call's identity alone
+                payload=_link_retry(input, evidence_ids, by_id),
             )
             return 0
 
@@ -593,7 +594,11 @@ async def _project_extraction(
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_chunks write failed (non-fatal): %s", e)
-            payload: dict[str, Any] = {"message_count": len(msgs)}
+            # The retry stores the chunks under this session (`_failure_session`).
+            payload: dict[str, Any] = {
+                "message_count": len(msgs),
+                "session_id": turns.input.session_id,
+            }
             if turns.apart:
                 # The shadow holds other captures' turns of the session under other labels:
                 # the retry chunks this call's turns alone, by their ids.
@@ -1188,11 +1193,14 @@ def _links_to_make(
     return [k for k in keys if k not in stored], [(k, stored[k]) for k in keys if k in stored]
 
 
-def _link_retry(evidence_ids: list[str], by_id: list[tuple[str, str]]) -> dict[str, Any]:
-    """The payload of a failed evidence link: its evidence and, for rows not yet published,
-    their ids, which the retry waits for."""
+def _link_retry(
+    input: Any, evidence_ids: list[str], by_id: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """The payload of a failed evidence link: its evidence, the call's session, named since a
+    session id may hold the `:` that separates the source name, and, for rows not yet
+    published, their ids, which the retry waits for."""
     waiting = {"memory_ids": [mid for _, mid in by_id]} if by_id else {}
-    return {"evidence_ids": evidence_ids, **waiting}
+    return {"evidence_ids": evidence_ids, "session_id": input.session_id, **waiting}
 
 
 def _kept_user(withheld: Withheld | None) -> str:

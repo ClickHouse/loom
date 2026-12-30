@@ -168,6 +168,26 @@ async def test_another_namespace_is_served(store: _Store) -> None:
     assert await _served([_hit(namespace="team")]) == []
 
 
+async def test_a_ref_hides_its_key_under_either_name_of_the_namespace(
+    store: _Store, drops: list[Any]
+) -> None:
+    """A ref stays under the name its key was synced in, and a labelled write moves the key
+    between a namespace and its derived shadow with its id: a ref under either name hides
+    the key's row under the other, at the hash it holds, on the search pool and in
+    memory.for_file. Fails when the hide matches a row by the name it is stored under."""
+    shadow = f"{NS}~derived"
+    store.refs = [_ref(), _ref("labelled", namespace=shadow)]
+    _from()
+    assert await _served([_hit(namespace=shadow), _hit("labelled"), _hit("other")]) == ["other"]
+    row = {"agent": "a", "user_id": "-", "session_id": "-", "content_sha256": SHA}
+    rows = [
+        row | {"namespace": shadow, "memory_key": KEY},
+        row | {"namespace": NS, "memory_key": "labelled"},
+    ]
+    kept, dropped = hide.drop_stated_rows(rows, await hide.present_refs(ORG, op="memory.for_file"))
+    assert (kept, dropped) == ([], 2)
+
+
 async def test_claude_md_line_not_hidden_for_codex(store: _Store) -> None:
     """A standalone CLAUDE.md is loaded by Claude Code alone."""
     store.refs = [_ref(loaded_by=("claude-code",))]

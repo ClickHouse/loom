@@ -185,8 +185,9 @@ class _BulkWriteState:
 
     # Whether the entries are counted (`bulk_set._bulk_record_write_metrics`).
     counted: bool = False
-    # Whether the memory rows are in, whatever then fails: committed under Postgres, inserted
-    # on ClickHouse (`bulk_set._bulk_set_once`).
+    # Whether the batch's insert step is past its rows, whatever then fails: committed under
+    # Postgres, inserted on ClickHouse, or done with no row to insert. A pass that raises
+    # then counts its entries by their results (`bulk_set._bulk_set_once`).
     landed: bool = False
     # False: a restatement, merge or identity duplicate records no `evidence` event.
     reinforce: bool = True

@@ -89,7 +89,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
-from server.core.diagnostics import private_work
+from server.core.ch import uncounted_in_request
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -134,6 +134,7 @@ from server.memory.api.models_labels import (
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import (
+    SUPERSEDED_TRACE,
     Evidence,
     LabelSet,
     Outcome,
@@ -1780,26 +1781,34 @@ async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: s
     return None if handle.lower() == user_id.lower() else handle
 
 
+def over_other_side(pair: Pair[Any], head: Any, *, kept: bool) -> bool:
+    """Whether a keyed write's row, a kept one when `kept`, would land on the live `head`
+    of `pair` under its name and identity, one row key, and rewrite a version it does not
+    revise: a kept row over the shared version, and any row over a kept version other
+    than the request's own (`pair.kept`), or over its own one when the row is not kept
+    and the request is served, or compared against, the shared version (`pair.served`).
+    A request's own kept version takes its kept revision and the labelled one of a
+    request served it. A deleted `head` is none: a memory row's deletion is its
+    `tombstoned_at`, a document's its `superseded_at`."""
+    if head is None or any(
+        rules.column(head, deleted) is not None for deleted in ("tombstoned_at", "superseded_at")
+    ):
+        return False
+    if pair.kept_version(head):
+        return not (head is pair.kept and (kept or head is pair.served))
+    return kept
+
+
 def refuse_over_other_side(
     pair: Pair[Any], head: Any, label: LabelSet | None, *, document: bool = False
 ) -> None:
-    """Refuse a keyed write whose row would land on the live `head` under its name and
-    identity, one row key, when that would rewrite a version it does not revise: a kept
-    row over the shared version, and any row over a kept version other than the request's
-    own (`pair.kept`), or over its own one when its row is not kept and the request is
-    served, or compared against, the shared version (`pair.served`). A request's own kept
-    version takes its kept revision and the labelled one of a request served it. Nothing
-    is stored, and each version stays as it was. The refusal is 422 `kept_beside_shared`,
-    or `row_key_held` when the request does not read `head` (`Pair.admitted`): that one
-    confirms a version it does not read holds the row key, and names nothing else of it.
-    `document` words it for a document's address."""
-    if head is None or rules.column(head, "tombstoned_at") is not None:
-        return
-    kept = is_kept(label)
-    if pair.kept_version(head):
-        if head is pair.kept and (kept or head is pair.served):
-            return
-    elif not kept:
+    """Refuse a keyed write of `label` whose row would rewrite the live `head`, a version
+    it does not revise (`over_other_side`). Nothing is stored, and each version stays as
+    it was. The refusal is 422 `kept_beside_shared`, or `row_key_held` when the request
+    does not read `head` (`Pair.admitted`): that one confirms a version it does not read
+    holds the row key, and names nothing else of it. `document` words it for a
+    document's address."""
+    if not over_other_side(pair, head, kept=is_kept(label)):
         return
     if not pair.admitted((head,)):
         text = DOCUMENT_ROW_KEY_HELD_TEXT if document else ROW_KEY_HELD_TEXT
@@ -2256,14 +2265,15 @@ async def _cited_items(org: str, rows: Sequence[Mapping[str, Any]]) -> tuple[Ite
 async def _cited_rows(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
     """The key, version and label columns of the live heads at `keys` in `namespace`'s
     derived shadow, under any identity the request's scope reads and under any label
-    (`memory_repo.label_rows_by_keys`), read as private work: a hidden head there must add
-    to no count the writer is served. No rows for a reserved namespace, which has no
-    shadow. Raises what the read raises, past its bound of rows too."""
+    (`memory_repo.label_rows_by_keys`), read uncounted in the request
+    (`ch.uncounted_in_request`): a hidden head there must add to no count the writer is
+    served. No rows for a reserved namespace, which has no shadow. Raises what the read
+    raises, past its bound of rows too."""
     if naming.is_reserved_name(namespace):
         return []
     import server.memory.store as memory_repo
 
-    with private_work():
+    with uncounted_in_request():
         return await memory_repo.label_rows_by_keys(
             org, naming.shadow_of(namespace), keys, scope=request_scope()
         )
@@ -2291,9 +2301,10 @@ async def _items(
     the scope that checks the items of the label sets its heads carry in the namespace's
     derived shadow alone, those its loaded copy lacks read by id
     (`namespace_labels.citing`), as a document is (`document_reads.readable_heads`): the
-    key, version and label columns of the heads there are read each time, as private
-    work, and once more after the heads, so a head stored between the two reads refuses
-    the write rather than read as missing under a scope that did not check its set.
+    key, version and label columns of the heads there are read each time, uncounted inside
+    a request and counted outside one, in a worker pass or the CLI (`_cited_rows`), and
+    once more after the heads, so a head stored between the two reads refuses the write
+    rather than read as missing under a scope that did not check its set.
     Raises `LabelStateUnavailable` when its reach on the namespace could not be verified,
     when that scope could not be read whole, when the items could not be read, or when a
     cited head changed so, and `LabelSetsPastBound` when cited sets whose entries the
@@ -2620,11 +2631,13 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     its id in `org` (`namespace_labels.sets_by_id`, one statement per such shadow), which
     the caller names, since a head may carry no org and an unread scope names none, and
     added to `kept` when its entries hold a kept entry (`label_scope.holds_kept`), so
-    `rules.on_kept_side` answers for every head as the head's own entries do. A failed
-    read refuses the call (503 `label_state_unavailable`), with nothing written: a head is
-    neither removed in passing nor taken for a kept one, and so does a call that names no
-    org. A shadow read whole takes no statement. Every pair reader calls it before
-    `rules.pair_of`."""
+    `rules.on_kept_side` answers for every head as the head's own entries do. Inside a
+    request the reads run uncounted in it (`ch.uncounted_in_request`): a head the request
+    is not served may carry such a set, and must add nothing to the request's counted
+    work. A failed read refuses the call (503 `label_state_unavailable`), with nothing
+    written: a head is neither removed in passing nor taken for a kept one, and so does a
+    call that names no org. A shadow read whole takes no statement. Every pair reader
+    calls it before `rules.pair_of`."""
     unknown = _unknown_sets(scope, heads)
     if not unknown:
         return scope
@@ -2633,7 +2646,8 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     more: dict[str, set[int]] = {}
     for shadow, ids in unknown.items():
         try:
-            found = await namespace_labels.sets_by_id(org, shadow, ids)
+            with uncounted_in_request():
+                found = await namespace_labels.sets_by_id(org, shadow, ids)
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e
         more[shadow] = {i for i in ids if label_scope.holds_kept(found.get(i, ()))}
@@ -2807,11 +2821,6 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair
-
-
-# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
-# under the other name (`supersede_other_name`).
-SUPERSEDED_TRACE: Final = "superseded:label"
 
 
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:

@@ -3,14 +3,18 @@
 `experiment.record` sets the status of each hypothesis it supports or refutes, naming
 the experiment, and its writer reads it at once; a later experiment's assessment wins. A
 `refutes` link sets it only from an experiment, the same link again assesses nothing anew,
-nor does the same result recorded by another writer or at a moved experiment's key, and
-one from a planned experiment counts once the experiment is recorded done. Deleting,
-clearing, retiring or retyping the experiment opens the hypothesis again, and recording a
-deleted one again answers the status it sets; moving it keeps the status under the new key, and a
-moved refuted hypothesis stays refuted. Erasing the experiment's writer opens it again.
-Another writer's row of the key, a row `newest_wins` retired, a restored row and a copy in
-another namespace read the evidence of their namespace. A team experiment never labels a
-user's or a session's hypothesis, and a user's labels a team one.
+nor does the same result recorded by another writer or at a moved experiment's key. A
+planned experiment takes no outcome, and an outcome edge from one counts once the
+experiment is recorded done. Two token subjects that record one experiment each hold their
+own row of its outcome link: one subject's changed outcome removes that subject's row of
+the old outcome alone, the other's row still holds it, and the other's unchanged resend
+writes nothing. Deleting, clearing, retiring or retyping the experiment opens the
+hypothesis again, and recording a deleted one again answers the status it sets; moving it
+keeps the status under the new key, and a moved refuted hypothesis stays refuted. Erasing
+the experiment's writer opens it again. Another writer's row of the key, a row
+`newest_wins` retired, a restored row and a copy in another namespace read the evidence of
+their namespace. A team experiment never labels a user's or a session's hypothesis, and a
+user's labels a team one.
 
 Runs against a real Control Plane (LOOM_BASE_URL), under either storage authority.
 """
@@ -206,6 +210,51 @@ async def test_another_writer_recording_the_same_result_assesses_nothing_anew(
     out = await ns.experiment(tests=tests, result="p99 95 ms", agent="b")
     assert out["edges_written"] == 1
     assert await ns.state() == ("refuted", EXP)
+
+
+async def test_another_subjects_changed_outcome_leaves_this_subjects_row(
+    ns: _Caller, mint_test_token: Any
+) -> None:
+    # Two token subjects record one experiment key, each as a writer of its own, so each
+    # holds its own row of the refutes link. Ana's changed outcome removes ana's row alone:
+    # ben's row, and ben's outcome, stay.
+    for subject in ("ana-writer", "ben-writer"):
+        ns.tokens[subject] = mint_test_token(
+            org=ns.org, namespaces=[ns.namespace], roles=["writer"], subject=subject
+        )
+    await ns.hypothesis()
+    refutes = [{"key": HYP, "outcome": "refutes"}]
+    out = await ns.experiment(who="ana-writer", agent="a", tests=refutes, result="p99 80 ms")
+    assert out["edges_written"] == 1
+    out = await ns.experiment(who="ben-writer", agent="b", tests=refutes, result="p99 95 ms")
+    assert out["edges_written"] == 1
+    assert await ns.state() == ("refuted", EXP)
+    supports = [{"key": HYP, "outcome": "supports"}]
+    out = await ns.experiment(who="ana-writer", agent="a", tests=supports, result="p99 40 ms")
+    assert out["edges_written"] == 1
+    assert await ns.state() == ("supported", EXP)
+    # Ben's unchanged resend reads its own row: nothing new to write.
+    out = await ns.experiment(who="ben-writer", agent="b", tests=refutes, result="p99 95 ms")
+    assert out["edges_written"] == 0 and out["status_set"] == []
+
+    # Ana's refutes row is gone: of the two links, ana holds a live row of supports alone.
+    async def _ana_holds_supports_alone() -> bool:
+        got = await ns.call("memory.export_evidence", who="ana-writer", kind="edges", own=True)
+        held = [(e["from_key"], e["to_key"], e["relation"]) for e in got["edges"]]
+        return held == [(EXP, HYP, "supports")]
+
+    await eventually(_ana_holds_supports_alone, description="ana's own links to be supports")
+    # Ben's row still holds the refutes link: ana's removal of it leaves one other author.
+    removed = await ns.call(
+        "memory.link",
+        who="ana-writer",
+        from_key=EXP,
+        to_key=HYP,
+        relation="refutes",
+        tombstone=True,
+    )
+    assert removed["other_authors"] == 1
+    assert await ns.state() == ("supported", EXP)
 
 
 async def test_a_moved_experiment_recorded_with_the_same_result_assesses_nothing_anew(

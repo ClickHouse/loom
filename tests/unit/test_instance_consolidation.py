@@ -2682,6 +2682,34 @@ async def test_the_export_counts_the_answer_labels_it_leaves_behind(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_counts_live_turns_in_a_namespace_and_its_derived_shadow() -> None:
+    """The plan reports a shadow's turns under its target, separate from ordinary turns."""
+    from server.cli import instance_export as exp
+
+    setup = _left_behind_tables() + [
+        "INSERT INTO loom.conversations "
+        "(org, namespace, agent, thread_id, msg_id, role, content, tombstoned_at) VALUES "
+        "('o', 'n', 'a', 't', '1', 'user', 'ordinary', NULL), "
+        "('o', 'n~derived', 'a', 't', '2', 'user', 'labelled', NULL), "
+        "('o', 'n~derived', 'a', 't', '3', 'user', 'removed', now()), "
+        "('o', 'other~derived', 'a', 't', '4', 'user', 'other', NULL), "
+        "('elsewhere', 'n~derived', 'a', 't', '5', 'user', 'another org', NULL)"
+    ]
+
+    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, str, str, int]]:
+        left = await exp._left_behind(_Counting(*setup), ["o"], only)
+        return [
+            (r["kind"], r["org"], r["namespace"], r["n"])
+            for r in left["rows"]
+            if r["kind"].startswith("conversations")
+        ]
+
+    own = [("conversations", "o", "n", 1), ("conversations_with_items", "o", "n", 1)]
+    assert await counted({"o": ["n"]}) == own
+    assert await counted(None) == [*own, ("conversations_with_items", "o", "other", 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_export_counts_the_live_documents_of_the_selected_derived_shadows() -> None:
     """A derived shadow's documents are counted under its target's name, the live ones only:
     of every shadow of the org, or with `--namespace` of the exported namespaces' shadows

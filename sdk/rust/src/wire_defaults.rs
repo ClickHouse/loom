@@ -24375,6 +24375,12 @@ fn default_org_set_inherited_ontology_output_dry_run() -> bool {
 fn default_org_set_inherited_ontology_output_reach() -> Option<Reach> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_person_remove_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_person_remove_output_memories_written_left_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_policy_check_output_judged() -> bool {
     serde_json::from_str("true").expect("schema default")
 }

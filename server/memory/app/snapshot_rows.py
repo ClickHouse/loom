@@ -727,7 +727,7 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
     how many were tombstoned."""
     from server.memory.app.handlers import tombstone_unannounced
-    from server.memory.app.labels import SUPERSEDED_TRACE
+    from server.memory.domain.labels import SUPERSEDED_TRACE
 
     newest: dict[tuple[str, str, KeyInNamespace], Mapping[str, Any]] = {}
     for r in rows:

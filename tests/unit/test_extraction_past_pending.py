@@ -387,7 +387,11 @@ async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
 
     async def heads(_org: str, namespace: str, ids: list[str], **_: Any) -> dict[str, Any]:
         assert namespace == "n"
-        return {i: SimpleNamespace(agent="a", memory_key=f"k-{i}") for i in ids if i in live}
+        return {
+            i: SimpleNamespace(agent="a", memory_key=f"k-{i}", user_id="-", session_id="s1")
+            for i in ids
+            if i in live
+        }
 
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", link)
     monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads)
@@ -405,13 +409,41 @@ async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
         memory_keys=["k-m1", "k-m2"],
         error_type="RuntimeError",
         error_message="insert failed",
-        payload={"evidence_ids": ["ev-1"], "memory_ids": ["m1", "m2"]},
+        payload={"evidence_ids": ["ev-1"], "session_id": "s1", "memory_ids": ["m1", "m2"]},
     )
     rows = [{"memory_key": f"k-{m}", "memory_id": m} for m in published]
     ch = SimpleNamespace(query_all=AsyncMock(return_value=rows))
     ended = await projection_failures._retry(failure, ch=ch)
     assert (ended.resolved, ended.abandoned) == (resolved, False)
     assert linked == [(f"k-{m}", m) for m in links]
+
+
+@pytest.mark.parametrize(("user", "session"), [("-", "s1"), ("-", "s2"), ("u2", "s1")])
+async def test_a_failed_link_waits_only_for_a_row_of_its_captures_user_and_session(
+    monkeypatch: pytest.MonkeyPatch, user: str, session: str
+) -> None:
+    """Fails when the repair waits for a head it would never link, one of another user or
+    session, or does not wait for the capture's own."""
+    head = SimpleNamespace(agent="a", memory_key="k", user_id=user, session_id=session)
+    monkeypatch.setattr(
+        "server.memory.store.heads_by_ids_for_write", AsyncMock(return_value={"m1": head})
+    )
+    failure = SimpleNamespace(
+        org="o",
+        namespace="n",
+        agent="a",
+        projection="memory_belief_sources",
+        memory_keys=["k"],
+        source_resource_id="r",
+        payload={"evidence_ids": ["ev-1"], "session_id": "s1", "memory_ids": ["m1"]},
+    )
+    ch = SimpleNamespace(query_all=AsyncMock(return_value=[]))
+    retry = projection_failures._retry_belief_sources(cast(Any, failure), ch=ch)
+    if (user, session) == ("-", "s1"):
+        with pytest.raises(ValueError, match="no live memories found"):
+            await retry
+    else:
+        assert await retry == ""
 
 
 @pytest.mark.parametrize("owed", [True, False])
