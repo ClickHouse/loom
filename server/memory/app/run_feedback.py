@@ -142,7 +142,10 @@ async def record_report(
         )
     }
     before = await usage_credit.reported_kinds(
-        run.org, run.namespace, run.run_id, [str(r["memory_id"]) for r in rows.values()], ch=ch
+        run.org,
+        run.run_id,
+        [(str(r["namespace"]), str(r["memory_id"]), bool(r["kept"])) for r in rows.values()],
+        ch=ch,
     )
     keys: dict[str, list[str]] = {kind: [] for kind in REPORT_KINDS}
     credited: list[dict[str, Any]] = []
@@ -151,8 +154,8 @@ async def record_report(
         row = rows.get(key)
         if row is None:
             continue
-        memory_id = str(row["memory_id"])
-        counted = before.get(memory_id, set())
+        memory_id, stored = str(row["memory_id"]), str(row["namespace"])
+        counted = before.get((stored, memory_id), set())
         kind = next(k for k in REPORT_KINDS if k == named or k in counted or key in held[k])
         if key in held[kind] or (kind == USED_EVENT and len(keys[kind]) >= room):
             continue
@@ -163,10 +166,12 @@ async def record_report(
             credited.append(row)
         try:
             for event_type, count in due:
+                # Under the name the row is stored in, a labelled row's derived shadow, so a
+                # kept version's label is told apart from the shared row's of its id.
                 await memory_repo.record_usage_event(
                     memory_id=memory_id,
                     org=run.org,
-                    namespace=run.namespace,
+                    namespace=stored,
                     event_type=event_type,
                     event_count=count,
                     agent=run.agent,
@@ -285,14 +290,16 @@ async def retract_credit(
             ch=ch,
         )
         more, groups = len(groups) > limit, groups[:limit]
-        rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
+        rows = usage_credit.compensating_rows(org, groups, now=naive_utc_now())
         if not dry_run:
             await usage_credit.insert_compensation(
                 rows, token=usage_credit.compensation_token(org, namespace, groups), ch=ch
             )
 
     def memories(*kinds: str) -> int:
-        # A group below zero is an over-cancel put back, not a credit retracted.
+        # A group below zero is an over-cancel put back, not a credit retracted. A memory
+        # with labels under both names (a build before stored-name credits wrote the
+        # namespace's) is one memory.
         return len({str(g["mid"]) for g in groups if g["event_type"] in kinds and g["net"] > 0})
 
     return CreditRetraction(
