@@ -28136,21 +28136,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `_removed`). When a `memory.link` re-point finds no live row left at the old key and
       every replacement rested on, N writes each author's live row of the old edge, under
       that author with its fields and declaration, at every key that replaced the upstream
-      but the dependent's own, one second before the edge's newest live row there, unless
-      the author holds a position there: a live row, the call's copy of the edge's newest
-      row included, or a removal newer than its row at the old key. N then tombstones
-      every author's row at the old key, each tombstone dated one second after the row it
-      removes. N-1 tombstones them too, dated at the call, but writes only the edge's
-      newest row, at the successor the call names, so a re-point N-1 serves leaves the
-      other authors' rows live nowhere, as before; such an author links the edge to the
-      replacement again to hold it. A tombstone N-1's re-point dated at the call is newer
-      than every row its author wrote before that call, so a later re-point back to that
-      key on N reads it as that author's removal there, as before: it moves no row of that
-      author to that key and removes the author's row at the key it leaves, as N-1 would.
-      Each build reads the rows the other writes as any author's rows of the edge, and the
-      edge's newest live row at each replacement, whose write time the notes read, is the
-      same on both, so the answer and the notes do not change with the build that served
-      the re-point. A rollback needs no step. `tests/unit/test_upstream_notes.py` and
+      but the dependent's own, unless the author holds a position there (`_holds`), dated
+      one second before the edge's newest live row there or, when later, one second after
+      its author's older removal there. N then tombstones every author's row at the old
+      key, each tombstone dated one second after the row it removes. N-1 tombstones them
+      too, dated at the call, but writes only the edge's newest row, at the successor the
+      call names, so a re-point N-1 serves leaves the other authors' rows live nowhere, as
+      before; such an author links the edge to the replacement again to hold it. A
+      tombstone N-1's re-point dated at the call is newer than every row its author wrote
+      before that call, so a later re-point back to that key on N reads it as that
+      author's removal there, as before: it moves no row of that author to that key and
+      removes the author's row at the key it leaves, as N-1 would. Each build reads the
+      rows the other writes as any author's rows of the edge, and the answer does not
+      change with the build that served the re-point. The edge's newest live row at each
+      replacement, whose write time the notes read, is the same on both unless N dates a
+      moved row after it, past its author's older removal there: N's moved row is then the
+      edge's, and its date settles the notes on the changes there before it, which N-1,
+      moving no such row, leaves open. A rollback needs no step.
+      `tests/unit/test_upstream_notes.py` and
       `tests/integration/test_memory_link_settle.py` check N's side; the mixed-version
       gate does not check this rule.
 

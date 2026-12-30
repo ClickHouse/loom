@@ -20,13 +20,13 @@ edge live. A re-point (`successor_key`) first copies the edge's newest live row 
 replacement the caller named, unless the dependent rests on it already. Only when no live
 row remains at the old key and the dependent rests on every replacement does the edge leave
 the old key: each author's live row of it is written at every replacement but the
-dependent's own key where that author holds no position, and every author's row at the old
-key is removed, whoever declared it, each by a tombstone dated one second after the row it
-removes. An author holds a position at a replacement with a live row there, the copy
-included, or with a removal there newer than its row at the old key; a removal a re-point
-dated after the author's row there is older than the row that re-point moved away. Else
-the re-point re-affirms the old edge. The plan lists the edge rows in that order, and the
-handler writes them.
+dependent's own key where that author holds no position (`_holds`), at a date `_carried`
+picks, and every author's row at the old key is removed, whoever declared it, each by a
+tombstone dated one second after the row it removes (`_removed`). A later re-point away
+from the replacement judges an author's removal against the author's row it leaves, whose
+date need not be the author's last word, and can remove that row without moving it
+(`_carried`, `_removed`). Else the re-point re-affirms the old edge. The plan lists the
+edge rows in that order, and the handler writes them.
 """
 
 from __future__ import annotations
@@ -387,9 +387,8 @@ async def _repoint(
     """The edge moved to the successor the caller named: written there first, unless the
     dependent rests on it already; then, when no live row remains at the old key and every
     replacement is rested on, each author's live row of the old edge written at every
-    replacement where its author holds no position (`_carried`) and every author's row
-    removed from the old key, each by a tombstone dated one second after it (`_removed`),
-    else the old edge re-affirmed."""
+    replacement where its author holds no position (`_holds`, `_carried`) and every
+    author's row removed from the old key (`_removed`), else the old edge re-affirmed."""
     to_key, relation = row["to_key"], row["relation"]
     successors = await live_successors(
         row["org"], row["namespace"], to_rows.replaced, scope=request_scope(), now=now
@@ -427,25 +426,37 @@ def _carried(
     row: dict[str, Any],
     key: str,
 ) -> list[dict[str, Any]]:
-    """The live author rows `old` of the edge leaving the old key, each written at the
-    replacement `key` under its author with its fields and declaration, except an author
-    holding a position among `there` (the call's copy and the rows stored at `key`): a
-    live row, or a removal newer than its row at the old key, its word since, which a moved
-    row never overrides. A removal older than that row is an earlier word the row replaced,
-    such as the tombstone a re-point away from `key` dated after the author's row there
-    (`_removed`). Each lands one second before the newest live row among `there`, which the
-    dependent rests on, so that row, whose write time the notes read, stays the edge's
-    (`operator_edges.collapse`): a moved row settles nothing."""
+    """The live author rows `old` of the edge leaving the old key whose authors hold no
+    position among `there`, the call's copy and the rows stored at the replacement `key`
+    (`_holds`), each written at `key` under its author with its fields and declaration.
+    Each is dated one second before the newest live row among `there`, which then stays
+    the edge's (`operator_edges.collapse`) and keeps its notes open, or, when later, one
+    second after its author's newest row among `there`, a removal not newer than its row
+    at the old key, so the moved row outranks it. The edge's write time then moves to that
+    date, at most one second past the author's row at the old key, and settles the notes
+    on the changes at `key` before it, as `memory.move` does.
+
+    Residual: a later re-point away from `key` judges the author's removal at the key it
+    moves to against the moved row's date, not the author's row at the old key (`_holds`).
+    Where the moved row is dated before that row, a removal dated between the two holds
+    the author there, and the moved row is removed and moved nowhere; where it is dated
+    after, a removal dated between the two is overridden."""
     moved = [r for r in old if not any(_holds(t, r) for t in there)]
     if not moved:
         return []
-    at = max(r["created_at"] for r in there if r["tombstoned_at"] is None) - _SECOND
-    return [{**_copied(r, row, key), "created_at": at} for r in moved]
+    below = max(t["created_at"] for t in there if t["tombstoned_at"] is None) - _SECOND
+    carried = []
+    for r in moved:
+        own = [t["created_at"] + _SECOND for t in there if t["author"] == r["author"]]
+        carried.append({**_copied(r, row, key), "created_at": max([below, *own])})
+    return carried
 
 
 def _holds(there: dict[str, Any], old: dict[str, Any]) -> bool:
-    """Whether the row `there` at a replacement is the position of the author of `old`, its
-    live row at the old key: a live row, or a removal written after `old`."""
+    """Whether the row `there` at a replacement is a position of the author of `old`, its
+    live row at the old key, which a re-point never overrides with a moved row: a live
+    row, the call's copy included, or a removal written after `old`, the author's word
+    since. A removal written before `old` is an earlier word `old` replaced."""
     if there["author"] != old["author"]:
         return False
     return there["tombstoned_at"] is None or there["created_at"] > old["created_at"]
@@ -454,9 +465,10 @@ def _holds(there: dict[str, Any], old: dict[str, Any]) -> bool:
 def _removed(old: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """The tombstone of the author row `old` at the old key, dated one second after it
     rather than at the call, so a later re-point back to that key reads it as older than
-    the row this one moves away (`_holds`). That moved row is dated below the replacement's
-    newest live row; where that row is older than `old`, the tombstone is the newer one and
-    a re-point back leaves the author's row out."""
+    the author's row there, and moves that row back, when that row is dated after `old`
+    (`_holds`). Residual: an author whose row at the replacement is dated not after `old`,
+    a row moved there at an earlier date (`_carried`) or its own older row, is held by
+    this tombstone, and a re-point back removes that row without moving it."""
     at = old["created_at"] + _SECOND
     return {
         **_copied(old, row, old["to_key"], tombstone=True),

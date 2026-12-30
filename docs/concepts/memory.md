@@ -1489,10 +1489,10 @@ A note is settled per edge or per row:
   change is watched. While another writer's row at the old key is live, or the upstream
   was also replaced at a key the edge does not rest on yet, the old edge stays, re-affirmed
   (`kept_old_edge`). Otherwise the edge leaves the old key: each author's live row there
-  is written under that author at every key that replaced the upstream, unless the author
-  holds a live row of the edge at that key or removed the edge there after writing its
-  row at the old key, and every author's row at the old key is removed, a moved one or
-  not.
+  is written under that author at every key that replaced the upstream except the
+  dependent's own, unless the author holds a live row of the edge at that key or removed
+  the edge there after writing its row at the old key, and every author's row at the old
+  key is removed, a moved one or not.
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
