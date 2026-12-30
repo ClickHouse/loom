@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.core import label_scope
+from server.core.naming import key_names
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
@@ -635,8 +636,8 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
-# A hypothesis version the ladder reads, and the request may read (no removal), so
-# `ladder_versions` reads the kind versions' states with its second statement.
+# A hypothesis version the ladder reads, and the request may read (`readable`, no
+# removal), so `ladder_versions` reads the kind versions' states with its second statement.
 _LADDER_ROWS = rows_by_substring(
     {
         "AS aside": [
@@ -644,6 +645,7 @@ _LADDER_ROWS = rows_by_substring(
                 "namespace": NS,
                 "reach_removed": [],
                 "label_set_id": 0,
+                "readable": 1,
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",
@@ -1737,7 +1739,7 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
-    await change_requests.purge_keys(ORG, NS, [("a", "-", "-", "k")], ch=ch)
+    await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
 # One open change, so the page below it renders.

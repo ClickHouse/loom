@@ -2840,6 +2840,7 @@ CREATE TABLE IF NOT EXISTS loom.decision_reviews
     `reason` String DEFAULT '',
     `note` String DEFAULT '',
     `withdraws` String DEFAULT '',
+    `reviewed_version` UInt64 DEFAULT 0,
     INDEX idx_at_minmax at TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree

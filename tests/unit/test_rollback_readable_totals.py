@@ -479,7 +479,11 @@ class _World:
             newest_sha256=str(rows[-1].content_sha256),
             newest_status=rows[-1].status,
         )
-        seen = Head(head.version, head.tombstoned_at, None, head.created_at) if read else None
+        seen = (
+            Head(head.version, head.tombstoned_at, None, head.created_at, head.status)
+            if read
+            else None
+        )
         if head_verdict(seen, bounds, None, datetime.now(UTC)) != "serve":
             return []
         return [

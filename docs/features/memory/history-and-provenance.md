@@ -1008,9 +1008,17 @@ details before trying again.
   This is the one way to mark a mined decision wrong: `memory.reject` of a decision the
   extractor mined answers 422 `use_decision_review`.
 - `action=withdraw` takes back the caller's own confirmation (the text stays as it is) or
-  own mark, which reopens the decision (`reopened: true`). A namespace admin's withdraw
-  also reopens a decision another person marked wrong, or one no record says who
-  rejected; its record holds `fields: ["as_admin"]` and the answer `as_admin: true`.
+  own mark, which reopens the decision (`reopened: true`); a mark still standing on an
+  active decision, as a person's edit after it leaves it, is taken back with nothing
+  reopened. A namespace admin's withdraw also reopens a decision another person marked
+  wrong, or one no record says who rejected; its record holds `fields: ["as_admin"]` and
+  the answer `as_admin: true`. An admin's withdraw takes back a mark the admin reads, and
+  no withdraw reopens a decision while a mark the caller cannot read stands, which keeps
+  it `rejected`. The same withdraw sent again answers as it did the first time, `reopened`
+  included, and its audit row records the same: it reads whether the version its record
+  was made on was `rejected`, under the Postgres memory authority in the journal while
+  that version's publication is owed. A version its history no longer holds, or one the
+  caller's labels no longer let them read, answers no reopen.
 
 A mark or a reopen moves only the edges that name no privacy cause: an edge an erasure or
 a retention keep stamped stays as it is, and the cascade still removes the decision.
@@ -1050,13 +1058,21 @@ for, as the queue names it), `proposed_revision` and
 sentence names the caller's own verified email, so a person signed in under another
 address knows to link it; no refusal names anyone else's email, and the op's own error
 messages name none. `caller_participant` says whether the caller is on the participant
-list, and `caller_review` the action of their standing review (`confirm`, `correct`, or
-on a rejected decision `reject`). The meeting's emails are read for this even when the
-meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
-that could not decide the actions offers none and names `decision_trust: item_facts_unread`
-or `roles_unread` in `degraded`. The actions are decided on the source that speaks for the
-decision, so a failed read of a later document its quote names offers none and names
-`decision_trust: item_facts_unread`.
+list, and `caller_review` the action of their standing review, the one their withdraw
+takes back (`confirm` or `correct`, or `reject`: on a rejected decision, and on an active
+one where their mark stands and no confirmation of theirs does). The meeting's emails are
+read for this even when the meeting lives in a namespace the caller cannot read; nothing
+else of it is served. A read that could not decide the actions offers none and names
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`. A decision a labelled
+write stored in the namespace's derived shadow offers neither `correct` nor `accept`, and
+no refusal of either, and its `review_kinds` never name `owner_inactive`:
+`decision.review` rewrites a decision only beside its record in the namespace itself, so a
+correction or an accept of it answers 404 with nothing written. A person's own kept
+version of a decision, which `memory.get` serves them when it is newer than the shared
+one, offers and refuses no action and names no `review_kinds` or `proposed_revision`:
+`decision.review` acts on the shared version. The actions are decided on the source that
+speaks for the decision, so a failed read of a later document its quote names offers none
+and names `decision_trust: item_facts_unread`.
 
 Every review but a correction's dry run runs under the decision's review lease and
 decides on the head it reads there: two reviews of one decision are ordered, and a review
@@ -1205,24 +1221,39 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                                                 | What happens                                                                                                                                                                                                               |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
-| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
-| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
+| Where                                                                 | What happens                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
+| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                                         |
+| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                                               |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                                         |
+| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a version this or an earlier redaction scrubbed is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
-the version: `memory.record.history` of that record returns nothing, and
-`records_deleted` counts the records (0 for any other memory, and on a repeat). The
-redacted version row stays as the marker. A record that states the redacted text is
-deleted whichever version of the key it was written with, the live head's aside. The
+the version: `memory.record.history` of that record returns nothing. `records_deleted`
+counts the deleted records the caller's labels admit, as a record read judges them: by
+the removal entries each record carries, and by those of its writer's newest memory row at
+the key. A record they hide is deleted all the same. It is 0 for any other memory. A later
+call, a repeat included, also deletes and counts the records an earlier call kept for the
+live head of that time. The redacted version row stays as the marker. A record and the row
+its record op writes with it are stored in the namespace itself: a write of a decision's
+or another kind's row under a label apart from the namespace is refused
+(`label_too_wide`). A `memory.move`, a copy (`memory.copy_to`, `memory.cross_promote`, a
+copy rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite)
+can still store such a row in the derived shadow, where it pairs with no record. A record
+goes with the version it was written with among the key's versions under the target,
+found by its stamp and the text it states, once that version is redacted, by this call or
+an earlier one, and is not of the live head's run of copies. The record of a version no
+redaction scrubbed stays even when it states the redacted text. A record that could be
+either of two versions with its text, an earlier one and a later one, goes only once both
+are redacted. A record whose text no version under the target holds, written beside a
+version stored in the derived shadow, goes only with a redaction of that version. A version stored in the derived shadow keeps no
+record, so the count does not depend on one the caller is not served. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
 holds the record with the changes its source stated. A decision's lineage edges stay:
-their quotes are the source document's words, which the decision cascade empties once
-the document is removed for privacy, and so does an erasure of the document's writer or
+their quotes are the source document's words, which the decision cascade empties once the
+document is removed for privacy, and so does an erasure of the document's writer or
 namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
@@ -1266,27 +1297,37 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
-- Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
+- Both lock modes refuse it, on the memory's own key, under the target or its derived
+  shadow, and on any profile key it reaches.
 - It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
   a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
   [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
   cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
   ranked rows the window leaves out: a memory's key is listed also when those rows hold
   only a chunk of its long value, its current-state observation, a session digest that
-  compressed it, a derived aggregate that lists a fact derived from it, or a session
-  passage whose extraction served that memory first. No answer is cached from an entity
-  summary, which restates memories and carries none of their keys. A precedent lists the
-  key when a hit of its window had the memory's key, and none is stored for a window that
-  holds an entity summary, or a hit that quotes a memory under another key (a chunk with a
-  parent memory, a digest of memories it names, an observation, a derived aggregate) while
-  no hit of the window has that memory's key. For a profile key it reaches, the deletion is
-  org-wide: every user's profile has the same key, so it clears every cached answer and
-  precedent in the org whose window held that key, in every namespace. `cache_rows_deleted`
-  and `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone
-  (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
-  from its memory): a row of another namespace that listed the key is deleted and not
-  counted.
-- The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
+  compressed it, a derived aggregate that lists a fact derived from it, the note on code
+  that moved, changed or went
+  ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)) where a
+  line of it names the memory, or a session passage whose extraction served that memory
+  first. No answer is cached from an entity summary, which restates memories and carries
+  none of their keys. A precedent lists the key when a hit of its window had the memory's
+  key, and none is stored for a window that holds an entity summary, or a hit that quotes
+  or names a memory under another key (a chunk with a parent memory, a digest of memories
+  it names, an observation, a derived aggregate, the note on code that moved, changed or
+  went) while no hit of the window has that memory's key. For a profile key it reaches, the
+  deletion is org-wide: every user's profile has the same key, so it clears every cached
+  answer and precedent in the org whose window held that key, in every namespace.
+  `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of the memory's
+  own namespace alone (the `memory.ask` answers and precedents asked there and the
+  `code.ask` answers written from its memory): a row of another namespace that listed the
+  key is deleted and not counted.
+- The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
+  in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
+  refusal answers `redacted=false`, not 403.
+- A version whose label the caller does not read is scrubbed all the same, and answered
+  `redacted=false`, as for a version that does not exist, whatever refuses or fails on
+  the way, a policy that denies `memory.redact` included. Its answer carries no
+  degradation note, and no `memory.redacted` webhook announces it.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.
 - It runs a synchronous `ALTER TABLE … UPDATE` on the two memory tables (and on
