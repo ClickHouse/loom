@@ -2140,24 +2140,28 @@ A read at stored addresses builds its scope for the targets of the names it bind
 (`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a
 document set's members, a listing's rows and their chunk counts (`list_rows_at`), the
 addresses a decision sample admits its items at (`documents.admitted_at`, which
-`decision_strata` takes), a grep's hit texts (`document_grep.grep_texts`), and the chunks
-of a page read again at their keys and the keys a search proves
-(`source_candidates.chunks`, `chunk_keys`). A scope built for a shadow's own name holds
-none of its label sets, since the loader reads none for a reserved name, and its plain
-filter admits every row of the shadow. The stored names bind the addresses and the chunk
-retirements alone, so a row rewritten under a set the reader does not hold after the legs
-admitted it, or one whose set the reader lost since its page was parked, answers as
-missing, and a request whose label sets could not be read is served no shadow row.
+`decision_strata` takes), a grep's hit texts (`document_grep.grep_texts`), the chunks of a
+page read again at their keys and the keys a search proves (`source_candidates.chunks`,
+`chunk_keys`), and the memory heads read at their identities, such as those a code
+answer's path hint, a code read's lessons and an instructions plan read
+(`code_links.path_hint_heads`, `heads_by_identity`, `served_heads`). A scope built for a
+shadow's own name holds none of its label sets, since the loader reads none for a reserved
+name, and its plain filter admits every row of the shadow. The stored names bind the
+addresses and the chunk retirements alone, so a row rewritten under a set the reader does
+not hold after the legs admitted it, or one whose set the reader lost since its page was
+parked, answers as missing, and a request whose label sets could not be read is served no
+shadow row.
 
 The derived-from listing (`document_links.gone_sources`), the parse reports
-(`document_parses.parse_coverage`, `over_budget` and the reads through `_current_of_live`,
+(`document_parses.parse_coverage`, `over_budget` and the reads through `current_of_live`,
 such as `warned` and `identical_bodies`) and the near-duplicate rule's check-off list
 (`near_duplicates._checked_out`, which reads a document's own switch under the label
-condition) match a link, a parse record or a check-off flag to its own document by
-namespace and address, never by address alone: the target and its shadow can each hold a
-document at one address, and the reader may read only one of them. The same-text read
-counts the documents holding a text by address: the target's and its shadow's at one
-address count once.
+condition and its frontmatter in a record current for a document that condition keeps)
+match a link, a parse record or a check-off flag to its own document by namespace and
+address, never by address alone: the target and its shadow can each hold a document at one
+address, and the reader may read only one of them. The same-text read counts the documents
+holding a text by address: the target's and its shadow's at one address count once and
+take one place.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

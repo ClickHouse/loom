@@ -518,7 +518,7 @@ async def _scoped(
     return names, label_scope.key_sql(scope, params, alias=alias)
 
 
-def _current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
+def current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
     """CURRENT_SQL as a semi-join on `p`, the records current for the live documents
     `names` (the label scope's condition) keeps, or for the one at `source_uri` (with
     `checked`, only those the content checks measure: `check_off` unset): two key-prefix
@@ -618,7 +618,7 @@ async def warned(
         SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
-          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri, names)}
+          AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
         ORDER BY p.source_uri
         LIMIT {{limit:UInt32}}
@@ -670,7 +670,7 @@ def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
         FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
               WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
-                AND {_current_of_live(source_uri, names)}) AS p
+                AND {current_of_live(source_uri, names)}) AS p
         ARRAY JOIN p.md_links AS l, arrayEnumerate(p.md_links) AS i
         WHERE {where}"""
 
@@ -888,15 +888,16 @@ async def identical_bodies(
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
-               arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
-                                    groupArray((p.source_uri, tupleElement(s, 'key')))),
+               arraySlice(arrayDistinct(arraySort(
+                              x -> (tupleElement(x, 1) != {{uri:String}}, x),
+                              groupArray((p.source_uri, tupleElement(s, 'key'))))),
                           1, {{places:UInt32}}) AS places
         FROM {TABLE} AS p FINAL
         ARRAY JOIN p.sections AS s
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
           AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {_current_of_live("", names, checked=True)}{own}
+          AND {current_of_live("", names, checked=True)}{own}
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body

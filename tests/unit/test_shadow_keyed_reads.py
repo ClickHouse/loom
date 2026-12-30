@@ -1,4 +1,4 @@
-"""A read at a document's stored address judges a row of a derived shadow
+"""A read at a document's or a memory's stored address judges a row of a derived shadow
 (`naming.shadow_of`) under the label scope of the shadow's target, and a side table read
 beside the documents matches them by namespace and address, run as real SQL on
 clickhouse-local.
@@ -13,17 +13,18 @@ parked, must answer as missing.
 A defect these fail on: a keyed read that takes the stored shadow name as its scope's
 target, so it serves a hidden row's title, link, tags, chunk count, chunk text or grep text
 (`documents.page_documents`, `set_members`, `list_rows_at`, `admitted_at`,
-`source_candidates.chunks`, `document_grep.grep_texts`); a derived-from listing or a parse
-report that matches a link or a parse record to a live document by its address alone, so a
-hidden document's edges, record, warnings or section headings show under a readable
-document of the other name at the same address, or an address live under both names counts
-twice (`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`,
-`warned`, a hashless record current by version included), or a same-text read that counts
-a hidden document's record (`identical_bodies`); a near-duplicate
+`source_candidates.chunks`, `document_grep.grep_texts`), or a memory head
+(`code_links.heads_by_identity`, `served_heads`); a derived-from listing or a parse report
+that matches a link or a parse record to a live document by its address alone, so a hidden
+document's edges, record, warnings or section headings show under a readable document of
+the other name at the same address, or an address live under both names counts twice
+(`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`, `warned`,
+a hashless record current by version included), or a same-text read that counts a hidden
+document's record or lists one address's place twice (`identical_bodies`); a near-duplicate
 rule that keeps a readable document out by the check-off switch or frontmatter of a
-document of the other name at its address, or by the switch of a version the reader does
-not read (`near_duplicates.section_counts`); and a keyed read that serves shadow rows when
-the label sets could not be read.
+document of the other name at its address, or by the switch or the frontmatter record of a
+version the reader does not read (`near_duplicates.section_counts`); and a keyed read that
+serves shadow rows when the label sets could not be read.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import pytest
 from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import is_reserved_name, shadow_of
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.check_rules import BYTES_SINCE_PARSE_VERSION as BYTES
 from server.knowledge.domain.check_rules import LINKS_SINCE_PARSE_VERSION as LINKS
 from server.knowledge.store import (
@@ -48,6 +50,7 @@ from server.knowledge.store import (
     source_candidates,
 )
 from server.knowledge.store.document_grep import GrepKey
+from server.memory.store import code_links
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -354,8 +357,10 @@ async def test_the_near_duplicate_rule_keeps_out_only_documents_the_reader_reads
     kept out of the checks, and a record at `z.md` kept out by its frontmatter under the
     shadow, keep the readable target documents at those addresses in the rule. A readable
     target document kept out by its switch (`y.md`) or its record (`w.md`) stays out. The
-    switch is read under the label condition: the shadow's `c.md`, rewritten under a set the
-    reader does not hold with the switch on, keeps its readable first version's chunk in."""
+    switch and the record are read under the label condition: the shadow's `c.md`, rewritten
+    under a set the reader does not hold with the switch on, keeps its readable first
+    version's chunk in, and so does `f.md`, rewritten under that set with a record current
+    for the hidden version that keeps it out by its frontmatter."""
     ch = KeptCH(
         tmp_path,
         *(ddl(t) for t in ("documents", "document_parses", "chunks", "chunk_supersessions")),
@@ -369,16 +374,20 @@ async def test_the_near_duplicate_rule_keeps_out_only_documents_the_reader_reads
     await ch.execute(_doc("c.md"))
     await ch.execute(_chunk("c.md"))
     await ch.execute(_doc("c.md", label=OTHER, version=2, check_off=1))
+    await ch.execute(_doc("f.md", sha="f1"))
+    await ch.execute(_chunk("f.md"))
+    await ch.execute(_doc("f.md", label=OTHER, version=2, sha="f2"))
+    await _parse(ch, SHADOW, "f.md", sha="f2", fm_check=0)
     counts = await near_duplicates.section_counts(ORG, NS, model=MODEL, ch=ch)
-    assert [c["source_uri"] for c in counts] == ["c.md", "x.md", "z.md"]
+    assert [c["source_uri"] for c in counts] == ["c.md", "f.md", "x.md", "z.md"]
 
 
 async def test_the_same_text_read_counts_readable_documents_by_address(
     kept: KeptCH, asked: list[tuple[str, ...] | None]
 ) -> None:
     """`same.md` is live and readable under both names and both records hold one section
-    text, which counts once: one address. `other.md` holds it too, so two documents share
-    it. The hidden shadow document at `x.md`, whose record holds it as well, adds neither a
+    text, which counts once and takes one place: one address. `other.md` holds it too, so
+    two documents share it. The hidden shadow document at `x.md`, whose record holds it as well, adds neither a
     document nor a place."""
     await kept.execute(_doc("same.md", ns=NS, sha="s"))
     await _parse(kept, NS, "same.md", sha="s", big=True)
@@ -392,5 +401,30 @@ async def test_the_same_text_read_counts_readable_documents_by_address(
     bodies, cut = await document_parses.identical_bodies(ORG, NS, min_chars=5, ch=kept)
     assert not cut
     assert [(b["body_sha256"], b["documents"], b["places"]) for b in bodies] == [
-        ("h", 2, [("other.md", "k1"), ("same.md", "k1"), ("same.md", "k1")])
+        ("h", 2, [("other.md", "k1"), ("same.md", "k1")])
     ]
+
+
+def _memory(key: str, mid: str, label: int) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, value, status, label_set_id, version) VALUES"
+        f" ('{ORG}', '{SHADOW}', 'a', '-', '-', '{key}', '{mid}', '\"text of {key}\"',"
+        f" 'active', {label}, 1)"
+    )
+
+
+async def test_a_memory_head_read_by_its_shadow_identity_is_read_under_its_targets_scope(
+    asked: list[tuple[str, ...] | None],
+) -> None:
+    """The heads a code read's lessons and an instructions plan read by a shadow memory's
+    identity, and the served heads read by an identity, keep a head of the shadow only
+    under a label set the reader holds."""
+    held, hidden = "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"
+    ch = LocalCH(ddl("memory"), _memory("k1", held, SET), _memory("k2", hidden, OTHER))
+    linked = [(SHADOW, "a", "-", "-", "k1", held), (SHADOW, "a", "-", "-", "k2", hidden)]
+    heads = await code_links.heads_by_identity(ORG, linked, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    assert [h["memory_key"] for h in heads] == ["k1"]
+    idents = [ident[:5] for ident in linked]
+    served = await code_links.served_heads(ORG, idents, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    assert [h["memory_key"] for h in served] == ["k1"]
