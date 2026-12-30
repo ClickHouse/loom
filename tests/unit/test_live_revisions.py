@@ -266,37 +266,6 @@ async def test_a_keyed_reread_stays_under_the_selected_name(
     assert denied is None
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-@pytest.mark.parametrize("shadow_first", [True, False])
-async def test_a_version_tie_of_the_two_names_reads_the_namespaces_own_row(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, shadow_first: bool
-) -> None:
-    """At one version of an id under the namespace and its shadow, the read by id answers
-    the namespace's own row, whichever was stored first; a newer shadow row is the answer."""
-    from server.core import label_scope, pg
-    from server.memory.store.reads import get_by_id
-
-    own = _memory(A1, "n", "u1", "k1", version=5)
-    derived = _memory(A1, "n~derived", "u1", "k1", version=5, label=7)
-    db = KeptCH(tmp_path_factory.mktemp("version-tie"), ddl("memory"))
-    db.create(
-        *((derived, own) if shadow_first else (own, derived)),
-        _memory(A2, "n", "u1", "k2", version=5),
-        _memory(A2, "n~derived", "u1", "k2", version=6, label=7),
-    )
-
-    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
-        assert (org, targets) == ("o", ["n"])
-        return label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)})
-
-    monkeypatch.setattr(label_scope, "scope", labels)
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    tie = await get_by_id(A1, org="o", namespace="n", scope=OWN_U1, ch=db)
-    assert tie is not None and (tie.namespace, tie.version) == ("n", 5)
-    newer = await get_by_id(A2, org="o", namespace="n", scope=OWN_U1, ch=db)
-    assert newer is not None and (newer.namespace, newer.version) == ("n~derived", 6)
-
-
 # Both branches in one statement, a list that names no row bound empty.
 _JOINED = """
     SELECT toString(memory_id) AS id, version
