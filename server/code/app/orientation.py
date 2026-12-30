@@ -167,11 +167,13 @@ async def _publishing(repo: CodeRepo, org: str, ns: str) -> bool:
     from server.code.app.stable_head import indexed_state
 
     state = await indexed_state(repo, org, ns)
-    if (state.get(CURSOR_KEY) or {}).get("value"):
+    # A first backfill writes files before it saves its first cursor.
+    head = (state.get("git_head") or {}).get("value")
+    if not head or (state.get(CURSOR_KEY) or {}).get("value"):
         return True
     marker = str((state.get(SLICE_KEY) or {}).get("value") or "")
     base, dots, _ = marker.partition("..")
-    return bool(dots) and base == (state.get("git_head") or {}).get("value")
+    return bool(dots) and base == head
 
 
 async def reading_list(

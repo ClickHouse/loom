@@ -8,6 +8,7 @@ import pytest
 
 from server.code.app.context import _build_map_text
 from server.code.domain.extract.treesitter import file_symbol_id
+from server.core.ttl_cache import TtlCache
 from tests.unit.test_code_map import _Repo
 
 
@@ -391,7 +392,7 @@ def test_a_call_path_keeps_the_factory_that_supplies_the_receiver() -> None:
     from server.code.domain import orientation as tour
 
     path = "src/index.ts"
-    symbols = [
+    symbols: list[dict[str, Any]] = [
         dict(
             path=path,
             name=name,
@@ -451,7 +452,7 @@ async def test_limited_pack_reserves_space_for_revision_and_call_path(
     monkeypatch.setattr(context, "CodeRepo", lambda: project)
     monkeypatch.setattr(context, "_with_repo_docs", no_docs)
     monkeypatch.setattr(context, "schedule_code_trace", lambda **kw: None)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900, name="code.map", maxsize=10))
+    monkeypatch.setattr(context, "_MAP_CACHE", TtlCache(900, name="code.map", maxsize=10))
     answer = await context.handle_code_context_pack(
         CodeContextPackInput(org="o", namespace="code-chan", token_budget=180)
     )
@@ -464,7 +465,7 @@ async def test_limited_pack_reserves_space_for_revision_and_call_path(
 def test_import_walk_keeps_shared_implementations_among_many_small_importers() -> None:
     from server.code.domain import orientation as tour
 
-    edges = [
+    edges: list[dict[str, Any]] = [
         dict(path=f"src/{parent}.ts", to_qualified_name=f"src/{target}.ts", confidence=1.0)
         for parent, target in (
             ("a", "options"),
@@ -506,7 +507,7 @@ def test_tour_keeps_modules_behind_an_entry_factory() -> None:
     paths = [root, factory, *stubs, work]
     imports = [dict(path=root, to_qualified_name=p, confidence=1.0) for p in paths[1:-1]]
     imports.append(dict(path=factory, to_qualified_name=work, confidence=1.0))
-    symbols = [
+    symbols: list[dict[str, Any]] = [
         dict(name=name, path=p, symbol_id=name, qualified_name=name, start_line=1, end_line=16)
         for name, p in (("make", factory), ("execute", work))
     ]
@@ -572,7 +573,7 @@ def test_a_tested_method_keeps_its_place_when_call_targets_are_known() -> None:
     from server.code.domain import orientation as tour
 
     root, impl = "src/main.ts", "src/worker.ts"
-    rows = [
+    rows: list[dict[str, Any]] = [
         dict(
             name=name, symbol_id=name, path=path, qualified_name=name, start_line=n, end_line=n + 4
         )
@@ -608,7 +609,7 @@ def test_tour_keeps_awaited_siblings_in_source_order_across_a_deeper_branch() ->
     from server.code.domain import orientation as tour
 
     path = "src/start.ts"
-    rows = [
+    rows: list[dict[str, Any]] = [
         dict(
             path=path,
             name=name,
@@ -698,7 +699,7 @@ def test_factory_method_does_not_link_to_a_local_function_by_name_alone() -> Non
         start_line=42,
         end_line=50,
     )
-    rows = [wrapper, start]
+    rows: list[dict[str, Any]] = [wrapper, start]
     site = dict(from_symbol_id="run", to_symbol_id="start", path=path, line=35)
     source = {n: f"await prepare{n}()" for n in range(2, 30)}
     source[35] = "const job = makeWorker().start()"
@@ -778,7 +779,7 @@ def test_full_tour_leads_with_the_public_chain_without_repeating_it() -> None:
     from server.code.domain import orientation as tour
 
     paths = ["src/index.ts", "src/store.ts", "src/log.ts"]
-    rows = [
+    rows: list[dict[str, Any]] = [
         dict(path=path, symbol_id=name, qualified_name=name, name=name, start_line=1, end_line=6)
         for path, name in zip(paths, ["save", "insert", "record"], strict=True)
     ]
@@ -859,3 +860,32 @@ async def test_examples_check_all_candidates_within_the_store_limit() -> None:
     repo = Imports()
     found = await _examples(repo, "o", "code-chan", [repo.impl], {})  # type: ignore[arg-type]
     assert [item["path"] for item in found] == [repo.test]
+
+
+@pytest.mark.usefixtures("_graph_only")
+@pytest.mark.parametrize("state", [{}, {"git_head": {"value": ""}}])
+async def test_first_backfill_waits_for_a_published_head(state: dict[str, Any]) -> None:
+    from server.code.app.context import _MAP_CACHE, _render_map
+    from server.observability import degradations
+
+    state = state.copy()
+
+    class FirstPass(_Project):
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return state
+
+    repo = FirstPass()
+    repo.head = ""
+    _MAP_CACHE.clear()
+    try:
+        with degradations.scoped():
+            result = await _render_map(repo, "o", "code-chan", "", 0)  # type: ignore[arg-type]
+            assert repo.impl not in result.text
+            assert repo.reads == 0
+            assert any("tour_index_updating" in note for note in degradations.current())
+        state["backfill_cursor:index"] = {"value": "10"}
+        with degradations.scoped():
+            await _render_map(repo, "o", "code-chan", "", 0)  # type: ignore[arg-type]
+            assert any("tour_index_updating" in note for note in degradations.current())
+    finally:
+        _MAP_CACHE.clear()
