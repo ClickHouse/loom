@@ -443,7 +443,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "conversation.list_saved_messages": ("sdk_method",),
-    "conversation.save_message": ("sdk_method",),
+    "conversation.save_message": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "conversation.saved_status": ("sdk_method",),
     "conversation.search": (
         "sdk_method",
@@ -2243,6 +2246,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.claim": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "task.complete": (

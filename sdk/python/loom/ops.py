@@ -7475,7 +7475,7 @@ OPS: dict[str, OpSpec] = {
         "org.delete",
         "OrgDeleteInput",
         "OrgDeleteBody",
-        "Org",
+        "OrgDeleteOutput",
         True,
         "platform_admin",
         "experimental",
@@ -7548,7 +7548,7 @@ OPS: dict[str, OpSpec] = {
         "org.get",
         "OrgGetInput",
         "OrgGetBody",
-        "Org",
+        "OrgGetOutput",
         True,
         "platform_admin",
         "experimental",
@@ -20170,6 +20170,7 @@ class CuratorStatusOutput(TypedDict, total=False):
 class CuratorLastPass(TypedDict, total=False):
     "The namespace's newest scheduled pass, from its row of the run ledger."
 
+    maintenance: NotRequired[dict[str, int]]
     run_id: Required[str]
     started_at: Required[str]
     status: Required[str]
@@ -41856,7 +41857,24 @@ class ProposalPolicy(TypedDict, total=False):
     min_passes: NotRequired[int]
     max_fails: NotRequired[int]
     reject_after_fails: NotRequired[int]
+    maintenance: NotRequired[Optional["CuratorMaintenance"]]
     promotion: NotRequired[Optional["TeamPromotion"]]
+
+
+class CuratorMaintenance(TypedDict, total=False):
+    "A shared namespace's bounded rule for the scheduled Curator pass."
+
+    mode: NotRequired[Literal["paused", "preview", "apply"]]
+    key_prefix: Required[str]
+    actions: Required[
+        list[Literal["episodic", "preference", "direct", "reject_preferences", "pin", "rotate"]]
+    ]
+    max_changes: NotRequired[int]
+    expiry_days: NotRequired[int]
+    pin_sessions: NotRequired[int]
+    pin_days: NotRequired[int]
+    pin_cap: NotRequired[int]
+    convert_days: NotRequired[int]
 
 
 class TeamPromotion(TypedDict, total=False):
@@ -47757,6 +47775,9 @@ class OrgClaimed(TypedDict, total=False):
     suspended_at: NotRequired[Optional[str]]
     deleting_at: NotRequired[Optional[str]]
     deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
     owner_claim: Required[str]
     claim_url: Required[str]
     emailed: NotRequired[bool]
@@ -47766,15 +47787,17 @@ class OrgDeleteInput(TypedDict, total=False):
     name: Required[str]
     immediate: NotRequired[bool]
     reason: NotRequired[str]
+    reissue_receipt: NotRequired[bool]
 
 
 class OrgDeleteBody(TypedDict, total=False):
     name: Required[str]
     immediate: NotRequired[bool]
     reason: NotRequired[str]
+    reissue_receipt: NotRequired[bool]
 
 
-class Org(TypedDict, total=False):
+class OrgDeleteOutput(TypedDict, total=False):
     name: Required[str]
     state: Required[str]
     display_name: Required[str]
@@ -47790,6 +47813,18 @@ class Org(TypedDict, total=False):
     suspended_at: NotRequired[Optional[str]]
     deleting_at: NotRequired[Optional[str]]
     deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
+    receipt: Required[str]
+    receipt_url: Required[str]
+    emailed: NotRequired[bool]
+    legal_holds: Required[Optional[list["OrgLegalHold"]]]
+
+
+class OrgLegalHold(TypedDict, total=False):
+    namespace: Required[str]
+    hold_id: Required[str]
 
 
 class OrgDomainAddInput(TypedDict, total=False):
@@ -47911,6 +47946,47 @@ class OrgGetBody(TypedDict, total=False):
     name: Required[str]
 
 
+class OrgGetOutput(TypedDict, total=False):
+    "What org.get answers: the row and where its deletion is."
+
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
+    deleting_at: NotRequired[Optional[str]]
+    deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
+    deletion: Required[Optional["OrgDeletion"]]
+
+
+class OrgDeletion(TypedDict, total=False):
+    "Where an org's deletion is: what its receipt link answers, and org.get to a platform"
+
+    org: Required[str]
+    state: Required[str]
+    delete_after: Required[Optional[str]]
+    deleting_at: Required[Optional[str]]
+    deleted_at: Required[Optional[str]]
+    step: Required[Optional[str]]
+    wait_ends_at: Required[Optional[str]]
+    unreadable_at: Required[Optional[str]]
+    backups_expire_at: Required[Optional[str]]
+    counts: Required[Optional[dict[str, int]]]
+    final_sums: Required[Optional[dict[str, dict[str, int]]]]
+    verified_at: Required[Optional[str]]
+
+
 class OrgIdentitySourceInput(TypedDict, total=False):
     "Read the org's identity source and its last complete identity turn."
 
@@ -48023,6 +48099,27 @@ class OrgListOutput(TypedDict, total=False):
     orgs: Required[list["Org"]]
     next_cursor: Required[str]
     unregistered: NotRequired[list[str]]
+
+
+class Org(TypedDict, total=False):
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
+    deleting_at: NotRequired[Optional[str]]
+    deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
 
 
 class OrgListOntologyInput(TypedDict, total=False):

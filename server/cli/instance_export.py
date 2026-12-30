@@ -1419,9 +1419,13 @@ async def _left_behind(
         synced = _RESYNCED
     # Under the Postgres authority these kinds are counted in Postgres.
     moved = _PG_LEFT_BEHIND if heads else {}
+    # A labelled turn lives under the derived shadow. A namespace selection
+    # must report these turns too, even though another mirror cannot read them.
+    turns = f"({scope} OR ({_shadow_scope(only)}))" if only is not None and not heads else scope
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live.replace(_RESYNCED, synced)} "
+        f"WHERE {turns if kind == 'conversations' else scope} "
+        f"AND {live.replace(_RESYNCED, synced)} "
         "GROUP BY org, namespace"
         for kind, table, live in _left_behind_legs(scope, _shadow_scope(only), heads=heads)
         if kind not in moved
@@ -1434,6 +1438,10 @@ async def _left_behind(
     rows = await ch.query_all(
         legs, params={**p, "shadows": shadows, "retention": retention}, **joined
     )
+    for row in rows:
+        if row["kind"] == "conversations" and row["namespace"].endswith(SHADOW_SUFFIX):
+            row["kind"] = "conversations_with_items"
+            row["namespace"] = row["namespace"].removesuffix(SHADOW_SUFFIX)
     rows += await _skills(ch, scope, p)
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)
@@ -1516,6 +1524,7 @@ async def export(
     out: Path,
     with_memory_history: bool = False,
     with_activity: bool = False,
+    with_mirrored_turns: bool = False,
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
@@ -1524,7 +1533,9 @@ async def export(
             raise TransferRefused(f"{quoted(org)}: {reason}")
     if with_memory_history and (pg.enabled() or settings.storage != "clickhouse"):
         raise TransferRefused("--with-memory-history requires ClickHouse alone")
-    if with_activity and (pg.enabled() or settings.storage != "clickhouse"):
+    if (with_activity or with_mirrored_turns) and (
+        pg.enabled() or settings.storage != "clickhouse"
+    ):
         raise TransferRefused("--with-activity requires ClickHouse alone")
     with sequential_reads():
         return await _export(
@@ -1533,7 +1544,8 @@ async def export(
             namespaces=namespaces,
             out=out,
             with_memory_history=with_memory_history,
-            with_activity=with_activity,
+            with_activity=with_activity or with_mirrored_turns,
+            with_mirrored_turns=with_mirrored_turns,
         )
 
 
@@ -1545,6 +1557,7 @@ async def _export(
     out: Path,
     with_memory_history: bool = False,
     with_activity: bool = False,
+    with_mirrored_turns: bool = False,
 ) -> dict[str, Any]:
     from server.core import pg
 
@@ -1588,7 +1601,10 @@ async def _export(
     await refuse_unpublished_documents(content)
     await _refuse_owed_deletions(ch, content)
     async with BundleWriter(
-        out, with_memory_history=with_memory_history, with_activity=with_activity
+        out,
+        with_memory_history=with_memory_history,
+        with_activity=with_activity,
+        with_mirrored_turns=with_mirrored_turns,
     ) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
@@ -1599,15 +1615,15 @@ async def _export(
         users, actors, with_items = await _memories(w, ch, content, counts)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
-        # No grant of a subject the source revoked lands, and an account it revoked lands with
-        # no password (`instance_import._grants`, `_land`).
-        keys = _revocation_keys(rows, grants, users, actors | writers)
-        _write(w, "revoked", await revocations(ch, keys))
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
         if with_activity:
             from server.cli import instance_activity
 
-            await instance_activity.export_activity(w, ch, content, left)
+            await instance_activity.export_activity(w, ch, content, left, users, actors)
+        # No grant of a subject the source revoked lands, and an account it revoked lands with
+        # no password (`instance_import._grants`, `_land`).
+        keys = _revocation_keys(rows, grants, users, actors | writers)
+        _write(w, "revoked", await revocations(ch, keys))
         if with_items:
             left["rows"] = sorted(
                 [*left["rows"], *with_items], key=lambda r: (r["kind"], r["org"], r["namespace"])
