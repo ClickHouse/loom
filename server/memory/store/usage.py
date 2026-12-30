@@ -14,6 +14,7 @@ import itertools
 import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -545,28 +546,48 @@ async def _newest_admitted_ids(
     label: LabelScope,
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` under the reader's label condition `label`, rendered as its point
-    lookup renders it: the newest live row of each key, in each name the condition reads,
-    among the rows it admits; the caller keeps the names asked. With no target asked the
-    condition reads the readable shadows alone, and with no shadow asked the targets' own
-    rows alone, so the pick scans no name it was not asked for."""
+    lookup renders it: the newest live row of each key among the rows it admits, in the
+    names asked alone. The condition is narrowed to the targets asked, over their own rows
+    (`without_shadows`), and to the targets whose shadows were asked, over those shadows'
+    readable rows (`shadows_only`), so a pick over names of several namespaces scans no
+    name it was not asked for."""
+    asked = {ns for ns, _k in pairs}
+    own = _among(label, {ns for ns in asked if not naming.is_shadow(ns)})
+    shadowed = _among(label, {naming.target_of(ns) for ns in asked if naming.is_shadow(ns)})
     params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in pairs})}
-    in_shadow = [naming.is_shadow(ns) for ns, _k in pairs]
-    if not any(in_shadow):
-        label = label_scope.without_shadows(label)
-    names = label_scope.namespaces_sql(
-        label, params, table="loom.memory", shadows_only=all(in_shadow)
-    )
+    terms = []
+    if own:
+        own_rows = label_scope.without_shadows(replace(label, targets=own))
+        terms.append(label_scope.namespaces_sql(own_rows, params, table="loom.memory", prefix="lt"))
+    if shadowed:
+        terms.append(
+            label_scope.namespaces_sql(
+                replace(label, targets=shadowed),
+                params,
+                table="loom.memory",
+                prefix="lh",
+                shadows_only=True,
+            )
+        )
+    if not terms:
+        return []
     return await ch.query_all(
         f"""
         SELECT argMax(toString(memory_id), updated_at) AS memory_id, namespace, memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names}
+        WHERE org = {{org:String}} AND ({" OR ".join(terms)})
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL{scope_and(scope, params)}
         GROUP BY namespace, memory_key
         """,
         params=params,
     )
+
+
+def _among(label: LabelScope, targets: set[str]) -> tuple[str, ...]:
+    """`targets` that `label` covers, sorted: a narrowed condition never reads a target its
+    scope was not loaded over."""
+    return tuple(sorted(t for t in targets if label.targets is None or t in label.targets))
 
 
 async def live_memories_by_key(

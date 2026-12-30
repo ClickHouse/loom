@@ -4,9 +4,10 @@ One row per key an agent read op returned, on the newest live row of the key ins
 the reader's scope and label condition (`usage.newest_key_ids`); the SummingMergeTree
 folds them into one row per (memory, agent, day). Apart from `loom.memory_usage_events`,
 whose recall credits rank: no retrieval ranks on this table and the usage fold never
-reads it. The namespace worklist orders the rows that wait for a decision by it
-(`by_key_sql`). A read of the table counts the rows of the memory heads the request's
-label condition admits, after FINAL.
+reads it. The namespace worklist orders the rows that wait for a decision by it, and
+memory.health counts a key's reads in its silent window by it (`by_key_sql`). A read of
+the table counts the rows of the memory heads the request's label condition admits, after
+FINAL.
 """
 
 from __future__ import annotations

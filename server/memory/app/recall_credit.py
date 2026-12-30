@@ -179,8 +179,11 @@ async def reader_label(org: str, names: Iterable[str]) -> LabelScope | None:
     caller (auth off), which has no reader to hide a row from and picks among every live
     row. The scope is loaded with nothing noted as served (`request_work.uncollected`):
     the pick runs in the background after the reply, beside the run's record of what the
-    read served, and serves no row. A label state that cannot be read raises, and the
-    credit is not written."""
+    read served, and serves no row. A grant that cannot be read raises, and no credit or
+    served row is written. Removals or label sets that cannot be read narrow the condition
+    instead (`LabelScope.summary_unread`, `shadows_unread`): the pick runs under it, so a
+    credit still lands on a copy it admits, and none lands for a key whose copies it
+    leaves out."""
     from server.auth.context import current_auth
 
     if current_auth() is None:

@@ -119,7 +119,7 @@ def labelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     the request does not read; one copy of a set it reads and one of a set it does not;
     one of `OWN_SET` that `ME` wrote; and one of the version a publication request names.
     The request reads `READ_SET`."""
-    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"), ddl("memory_usage_totals"))
     today = naive_utc_now().date().isoformat()
 
     def memory(
@@ -279,6 +279,27 @@ def test_a_read_lands_on_a_copy_its_readers_labels_admit(
     assert _labelled_by_agent(db, "n") == expected
 
 
+def test_a_labelled_pick_over_two_namespaces_lands_in_each_name_asked(tmp_path: Path) -> None:
+    """Fails when the pick under a reader's label condition, asked for a target of one
+    namespace and the shadow of another, misses either name or lands outside the copies
+    the condition admits: target `m`'s own row, and S2, the copy of the set it reads."""
+    from server.memory.store import usage
+
+    db = _two_copies(tmp_path)
+    db.create(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, value, version, updated_at) VALUES ('o', 'm', 'a', '-', '-', 'k', '{M2}',"
+        " 'v', 1, '2026-01-01 00:00:00')"
+    )
+    label = LabelScope(targets=("m", "n"), shadows={shadow_of("n"): (HIDDEN_SET,)})
+    pick = usage.newest_key_ids("o", {"m": ["k"], shadow_of("n"): ["k"]}, label=label, ch=db)  # type: ignore[arg-type]
+    rows = asyncio.run(pick)
+    assert sorted((r["namespace"], r["memory_id"]) for r in rows) == [
+        ("m", M2),
+        (shadow_of("n"), S2),
+    ]
+
+
 # When the usage events of the next case are written.
 CREDITED_AT = datetime(2026, 3, 1, 12, 0, 0)
 
@@ -362,6 +383,31 @@ def _health_rows(db: KeptCH, since: date, monkeypatch: pytest.MonkeyPatch) -> li
 
     monkeypatch.setattr(health, "get_client", lambda: db)
     return asyncio.run(health._live_rows(MemoryHealthInput(org="o", namespace="n"), since))
+
+
+def test_health_counts_the_reads_and_credits_of_the_copies_its_labels_admit(
+    labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.health joins the usage or the served reads to a row by its id
+    alone: the hidden kept copy that shares the target row's id would lend that row its
+    recall credit and its reads. Fails too when it leaves out a row the point lookup
+    serves the request: its writer's own row, and the version a publication request
+    names."""
+    labelled.create(
+        "INSERT INTO loom.memory_usage_totals (org, namespace, memory_id, recall_count,"
+        f" last_recalled_at) VALUES ('o', '{shadow_of('n')}', '{M1}', 5, '2026-01-02 00:00:00')"
+    )
+    since = naive_utc_now().date() - timedelta(days=30)
+
+    def figures() -> list[tuple[str, int, int]]:
+        rows = _health_rows(labelled, since, monkeypatch)
+        return sorted(
+            (str(r["memory_id"]), int(r["served_count"]), int(r["recall_count"])) for r in rows
+        )
+
+    assert figures() == [(M1, 3, 0), (S1, 3, 0)]
+    _reading(monkeypatch, READ_SET, own_and_asked=True)
+    assert figures() == [(M1, 12, 0), (S1, 12, 0), (S3, 12, 0), (S4, 12, 0)]
 
 
 def test_health_counts_served_rows_inside_the_silent_window_only(

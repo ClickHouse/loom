@@ -161,6 +161,29 @@ def test_a_read_with_a_caller_records_under_the_callers_label(
     ]
 
 
+def test_a_read_whose_label_state_cannot_be_read_records_nothing(
+    written: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the served row of a read with a caller is written once the loader raises
+    (a grant it cannot read): with no condition the pick would land on the newest copy of
+    the key whatever its label. The read still answers."""
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.operations.base import Role
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("grants unread")
+
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    reader = AuthInfo(
+        subject="reader", org="o", namespaces=("*",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    out = SimpleNamespace(results=[_hit("a", ns="n~derived")], reinforcement=None)
+    assert _run(_wrapped(served_reads.ask_keys, out), _search_input(), auth=reader) is out
+    assert written == []
+
+
 def test_a_search_without_usage_records_nothing(written: list[dict[str, Any]]) -> None:
     untouched = SimpleNamespace(results=[_hit("a")], reinforcement=None)
     _run(_wrapped(served_reads.search_keys, untouched), _search_input(auto_touch=False))

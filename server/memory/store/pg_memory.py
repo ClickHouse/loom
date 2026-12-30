@@ -5483,11 +5483,18 @@ async def newest_live_ids(
     wanted = sorted({p for p in pairs if not pg.unstorable(p)})
     if not wanted or pg.unstorable(org):
         return []  # no head holds what Postgres cannot store
+    if label is None:
+        return await _newest_heads(org, wanted, scope)
+    return await _newest_admitted_heads(org, wanted, scope, label)
+
+
+async def _newest_heads(
+    org: str, wanted: list[tuple[str, str]], scope: Any
+) -> list[dict[str, Any]]:
+    """`newest_live_ids` with no label condition, for the usage fold's acted credit and a
+    request with no caller (auth off): the newest live head of each pair."""
     args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
     in_scope = pg_scope_and(scope, args)
-    if label is not None:
-        bind = label_scope.binder(args)
-        in_scope += " AND " + label_scope.pg_namespaces(label, bind, table="loom.memory")
     sql = f"""
         SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
         FROM unnest($2::text[], $3::text[]) AS k(ns, key)
@@ -5495,6 +5502,29 @@ async def newest_live_ids(
             SELECT memory_id FROM loom.memory_current
             WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
               AND row->>'tombstoned_at' IS NULL{in_scope}
+            ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
+            LIMIT 1
+        ) AS h
+        """
+    return [dict(r) for r in await pg.fetch(sql, *args)]
+
+
+async def _newest_admitted_heads(
+    org: str, wanted: list[tuple[str, str]], scope: Any, label: LabelScope
+) -> list[dict[str, Any]]:
+    """`newest_live_ids` under the reader's label condition `label`, rendered as its point
+    lookup renders it: the newest live head of each pair among those the condition
+    admits."""
+    args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
+    in_scope = pg_scope_and(scope, args)
+    admitted = label_scope.pg_namespaces(label, label_scope.binder(args), table="loom.memory")
+    sql = f"""
+        SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
+        FROM unnest($2::text[], $3::text[]) AS k(ns, key)
+        CROSS JOIN LATERAL (
+            SELECT memory_id FROM loom.memory_current
+            WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
+              AND row->>'tombstoned_at' IS NULL{in_scope} AND {admitted}
             ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
             LIMIT 1
         ) AS h

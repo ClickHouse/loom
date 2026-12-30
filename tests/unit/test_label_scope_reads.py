@@ -106,7 +106,8 @@ _USAGE_LEDGER = (
     "picks the row a usage ledger write credits for keys already served, for the usage "
     "fold's acted credit, which a worker writes, and for a request with no caller (auth "
     "off): neither has a reader to hide a row from. A request with a caller picks under its "
-    "own condition (`_newest_admitted_ids`). It returns ids, never row content"
+    "own condition (`usage._newest_admitted_ids`, `pg_memory._newest_admitted_heads`). It "
+    "returns ids, never row content"
 )
 _SERVED_HEADS = (
     "reads the heads of rows a serving read already admitted, to check the revision that "
@@ -938,6 +939,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
+    "server.memory.store.pg_memory:_newest_heads": _USAGE_LEDGER,
     "server.core.label_scope:_own_sql": (
         "the label condition's own-row term of a table of search documents: it names the "
         "memory rows the reader wrote under the term's own sets, by key, and serves no row"
