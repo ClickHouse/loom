@@ -306,18 +306,20 @@ def _scope_of(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
 
 
 @contextlib.contextmanager
-def _read_as(monkeypatch: pytest.MonkeyPatch, person: str) -> Iterator[None]:
-    """Auth is required, and the request's token reads as `person`."""
-    monkeypatch.setattr(type(write_labels.settings), "auth_actually_required", lambda _: True)
-    monkeypatch.setattr(write_labels.run_reads, "person_read_as", lambda auth: person)
-    auth = AuthInfo(
-        subject=f"human:{person}", org=ORG, namespaces=(NS,), roles=(), is_service_account=False
-    )
-    token = current_auth_var.set(auth)
-    try:
-        yield
-    finally:
-        current_auth_var.reset(token)
+def _read_as(person: str) -> Iterator[None]:
+    """Auth is required, and the request's token reads as `person`, inside the block
+    alone: its patches and token are undone on leaving it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(type(write_labels.settings), "auth_actually_required", lambda _: True)
+        patch.setattr(write_labels.run_reads, "person_read_as", lambda auth: person)
+        auth = AuthInfo(
+            subject=f"human:{person}", org=ORG, namespaces=(NS,), roles=(), is_service_account=False
+        )
+        token = current_auth_var.set(auth)
+        try:
+            yield
+        finally:
+            current_auth_var.reset(token)
 
 
 @pytest.mark.parametrize("kind", list(_LANDS))
@@ -351,7 +353,7 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)
     with contextlib.ExitStack() as held:
         if kept_by:
-            held.enter_context(_read_as(monkeypatch, CALLER))
+            held.enter_context(_read_as(CALLER))
         held.enter_context(per_item_scope.bound(PerItemScope(Items.ADMITTED, mode)))
         out = await _delete(expected_revision=expected_revision)
     if kind in _SERVED and expected_revision:
@@ -777,14 +779,16 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
 
 
+@pytest.mark.parametrize("loaded", [True, False], ids=["set loaded", "set read by id"])
 async def test_a_write_leaves_a_persons_kept_version_stored_since_it_read_the_address(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, loaded: bool
 ) -> None:
     """Another writer stores a person's kept version at the address between this write's
     read of it and its claim; one there at that read refuses the write (422
     `row_key_held`). Fails when the write removes the kept version unannounced, as it
     removes another label's document, or lands over it: it answers 409 (HeadMoved), whose
-    retry reads the address again, and the kept version stays."""
+    retry reads the address again, and the kept version stays. A set the scope's loader
+    did not read is read by its id once."""
     from tests.unit.document_store_fake import DocumentWrites
 
     store = DocumentWrites(monkeypatch)
@@ -810,13 +814,21 @@ async def test_a_write_leaves_a_persons_kept_version_stored_since_it_read_the_ad
             "input_namespaces": [label_scope.kept_entry(ANOTHER)],
         }
     )
-    # The caller reads the target and no set of its shadow, whose sets its loader read.
+    # The caller reads the target and no set of its shadow, whose sets its loader read
+    # when `loaded`.
     scope = label_scope.LabelScope(
         targets=(NS,),
         shadows={},
-        loaded={SHADOW: frozenset({KEPT})},
-        kept={SHADOW: frozenset({KEPT})},
+        loaded={SHADOW: frozenset({KEPT})} if loaded else {},
+        kept={SHADOW: frozenset({KEPT})} if loaded else {},
     )
+    reads: list[tuple[str, str, set[int]]] = []
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        reads.append((org, shadow, set(ids)))
+        return {KEPT: (label_scope.kept_entry(ANOTHER),)}
+
+    monkeypatch.setattr(write_labels.namespace_labels, "sets_by_id", sets_by_id)
     take = source_claims.holding_source
 
     @asynccontextmanager
@@ -829,6 +841,120 @@ async def test_a_write_leaves_a_persons_kept_version_stored_since_it_read_the_ad
     with pytest.raises(HeadMoved):
         await writes.handle_knowledge_upsert(body("the second text"), scope=scope)
     assert (removed, store.documents[URI]) == ([], kept)
+    assert reads == ([] if loaded else [(ORG, SHADOW, {KEPT})])
+
+
+def _columns(label: int, entries: list[str]) -> dict[str, Any]:
+    """A write's label columns (`labels.label_columns`) of the set `label` of `entries`."""
+    return {
+        "input_namespaces": entries,
+        "label_set_id": label,
+        "reach_removed": [],
+        "derived_from_run": "",
+    }
+
+
+# A head another writer stores at the address between a write's read of it and its claim,
+# by case: whether the write is the caller's kept one, the head's label set and the
+# person whose kept entry it carries, whether the target holds a newer version the caller
+# is served, the write's guard, and whether the write is refused.
+_MOVED: dict[str, tuple[bool, int, str, bool, int | None, bool]] = {
+    "kept write, shared version read": (True, LABELLED, "", False, None, True),
+    "kept write, shared version not read": (True, OTHER, "", False, None, True),
+    "another's kept": (False, KEPT, ANOTHER, False, None, True),
+    "another's kept, guarded": (False, KEPT, ANOTHER, False, 0, True),
+    "own kept, newer target version": (False, KEPT, CALLER, True, None, True),
+    "own kept": (False, KEPT, CALLER, False, None, False),
+    "own kept, kept write": (True, KEPT, CALLER, False, None, False),
+}
+
+
+@pytest.mark.parametrize("case", list(_MOVED))
+async def test_a_write_under_its_claim_refuses_a_head_its_read_would_refuse(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A head stored at the address since the write read it is judged under the claim as
+    the write's read of the address judges one (`labels.refuse_over_other_side`), under
+    auth as the caller and the per-item mode `admitted`. Fails when a kept write lands
+    over or removes a shared version, served or not, so that version stops being served
+    to everyone but the caller; when a write removes or lands over another person's kept
+    version (guarded, it would settle as over none, not as a conflict); or when a write
+    that is not kept rewrites the caller's own kept version while the caller is served the
+    target's newer version. Each of those answers 409 (HeadMoved), whose retry's read of
+    the address refuses it, and the head stays. Fails too when a write lands over none of
+    the caller's own kept version it is served and no newer version beside it: it lands
+    above it with the next revision and its own label."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    kept_write, label, kept_by, newer, guard, refused = _MOVED[case]
+    store = DocumentWrites(monkeypatch)
+    removed: list[DocumentRow] = []
+
+    async def remove_unserved(org: str, doc: DocumentRow) -> None:
+        removed.append(doc)
+
+    monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
+    entries = [label_scope.kept_entry(kept_by)] if kept_by else []
+    landed = _doc(SHADOW, 3).model_copy(update={"label_set_id": label, "input_namespaces": entries})
+    target = _doc(NS, 4) if newer else None
+    read = documents_repo.get_one
+
+    async def by_name(org: str, namespace: str, uri: str, **kw: Any) -> DocumentRow | None:
+        # The store keys a document by its address alone: the target's is held apart.
+        return target if namespace == NS else await read(org, namespace, uri, **kw)
+
+    monkeypatch.setattr(documents_repo, "get_one", by_name)
+    take = source_claims.holding_source
+
+    @asynccontextmanager
+    async def holding(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        store.documents[URI] = landed  # stored once the write read the address
+        async with take(org, namespace, uri, **kw):
+            yield
+
+    monkeypatch.setattr(source_claims, "holding_source", holding)
+    # The caller reads the target, LABELLED and KEPT, a person's kept set, and its loader
+    # read every set of the shadow.
+    scope = label_scope.LabelScope(
+        targets=(NS,),
+        shadows={SHADOW: (LABELLED, KEPT)},
+        loaded={SHADOW: frozenset({LABELLED, OTHER, KEPT})},
+        kept={SHADOW: frozenset({KEPT})},
+    )
+    body = KnowledgeUpsertInput(
+        org=ORG,
+        namespace=SHADOW,
+        source_uri=URI,
+        content="new text",
+        title="T",
+        expected_revision=guard,
+    )
+    columns = (
+        _columns(KEPT, [label_scope.kept_entry(CALLER)])
+        if kept_write
+        else _columns(LABELLED, ["notes"])
+    )
+    body._label_columns = columns
+    with _read_as(CALLER), per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        if refused:
+            with pytest.raises(HeadMoved):
+                await writes.handle_knowledge_upsert(body, scope=scope)
+        else:
+            out = await writes.handle_knowledge_upsert(body, scope=scope)
+    stored = store.documents[URI]
+    if refused:
+        assert (removed, stored) == ([], landed)
+        return
+    assert (out.outcome, out.revision, removed) == ("published", landed.revision + 1, [])
+    assert (stored.doc_id, stored.revision, stored.content) == (
+        out.doc_id,
+        out.revision,
+        "new text",
+    )
+    assert (stored.label_set_id, stored.input_namespaces) == (
+        columns["label_set_id"],
+        columns["input_namespaces"],
+    )
 
 
 async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(

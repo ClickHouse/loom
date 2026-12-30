@@ -1871,20 +1871,44 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
     return now if now is not None and now.actor == moved_from.actor else None
 
 
-async def _refuse_over_kept(
-    head: DocumentRow | None, seen: DocumentRow | None, scope: LabelScope | None
-) -> None:
-    """HeadMoved (409) when `head`, the live document a write read under its claim and its
-    request is not served (`seen` None, `_seen`), is a person's kept version
-    (`label_rules.on_kept_side`, its label set read by id when the scope's loader did not
-    read it, `write_labels.with_capped_kept`): one stored since the write read the address.
-    No write removes one in passing, and the retry's read of the address refuses the
-    write (422 `row_key_held`)."""
-    if seen is not None or head is None or not _live_id(head) or scope is None:
-        return
-    current = await write_labels.with_capped_kept(head.org, scope, [head])
-    if label_rules.on_kept_side(head, current):
+async def _seen_under_claim(
+    body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
+) -> DocumentRow | None:
+    """`_seen` of `head`, the row at the address a write of `body` read under its claim,
+    from one split of the address under `scope` (`write_labels.pair_versions`, which reads
+    by its id a label set the loader did not read, once), after the refusal of a hold
+    placed since (`_holds_kept`). A live `head` stored since the write read the address
+    that its read would have refused (`labels.over_other_side`, as `_labelled` refuses
+    before the claim) refuses it HeadMoved (409): a person's kept version the request is
+    not served, any version but the caller's own kept one under a kept write, and the
+    caller's own kept version under a write that is not kept while the request is served
+    a newer version under the other name (`_claim_rows`). No write removes or rewrites
+    such a version in passing; the retry's read of the address refuses the write (422
+    `row_key_held` or `kept_beside_shared`)."""
+    if head is None or scope is None:
+        await _holds_kept(body, head, head)
+        return head
+    kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
+    pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
+    seen = head if pair.admitted((head,)) else None
+    await _holds_kept(body, head, seen)
+    if _live_id(head) and write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
+    return seen
+
+
+async def _claim_rows(body: KnowledgeAddInput, head: DocumentRow, kept: bool) -> list[DocumentRow]:
+    """`head` and, for a write of `body` that is not `kept` over a live kept version
+    (`label_rules.holds_kept`), the live document under the other name of the address:
+    the write revises the caller's own kept version only when the request is served
+    that one, not a newer version there (`labels.over_other_side`)."""
+    if kept or not _live_id(head) or not label_rules.holds_kept(head):
+        return [head]
+    target, shadow = naming.key_names(body.namespace)
+    other = target if body.namespace == shadow else shadow
+    # not served: the version a write's kept head is compared against
+    found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
+    return [head] if found is None else [head, found]
 
 
 async def _head_after_removing_unserved(
@@ -1943,21 +1967,22 @@ async def commit_text(
     holds now (`_moved_settings`) and names it as the document it is built from, and
     takes none when it is no longer a live document of the same writer. A live head
     keeps its own, and nothing is read. A head the request is not served under its label
-    scope (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live
-    one is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps
-    stays), and the row lands above what the address then holds, its revision numbered
-    past it. A person's kept version there, stored since the address was read, is never
-    removed in passing: the write is HeadMoved (409), and its retry's read of the address
-    refuses it (422 `row_key_held`, `labels.refuse_over_other_side`)."""
+    scope (`p.scope`) is decided over as none (`_seen_under_claim`); once the write is
+    decided, a live one is removed under the claim, unannounced (`_remove_unserved`: one a
+    hold keeps stays), and the row lands above what the address then holds, its revision
+    numbered past it. A head stored since the address was read that the write's read
+    would have refused (`labels.over_other_side`) is never removed or rewritten in
+    passing: a person's kept version the request is not served, a shared version under a
+    kept write, the caller's own kept version beside a newer version it is served. The
+    write is HeadMoved (409), and its retry's read of the address refuses it (422
+    `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`)."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
     # `head` is the address's row, which the version goes above; `seen` the one the
-    # write decides over (`_seen`).
+    # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
-    seen = await _seen(head, p.scope)
-    await _holds_kept(body, head, seen)  # a hold placed since
-    await _refuse_over_kept(head, seen, p.scope)
+    seen = await _seen_under_claim(body, head, p.scope)
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -3184,8 +3209,12 @@ def _delete_answer(
 
 
 def _nothing_served() -> KnowledgeDeleteOutput:
-    """`knowledge.delete`'s answer at an address where the caller is served no document
-    and a hidden one holds the chunks: as for a deleted document with none."""
+    """`knowledge.delete`'s answer where the caller is served no document to delete, as
+    for a deleted document with no chunks: a hidden document under the name the delete
+    addresses holds the address's chunks, which are no orphans; or the head `_delete`
+    read is one the caller is not served (`_delete` answers None), stored since the
+    address was read under both names, whether the caller was served a document there or
+    none."""
     return _delete_answer(None, deleted=False, chunks=0)
 
 

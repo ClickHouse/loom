@@ -3717,10 +3717,13 @@ tombstoned one included.
   none: the write settles, is judged, inherits and answers as over no document, and under
   the claim the head is removed unserved before the row is stored. Its revision still
   numbers the write's, as the side tables of a document are keyed by revision, and a legal
-  hold on its source tags still refuses a write that changes them. A person's kept version
-  there, stored since the write read the address, is never removed in passing: the write is
-  refused 409, and its retry's read of the address refuses it as any write over another
-  person's kept version is refused (422 `row_key_held`).
+  hold on its source tags still refuses a write that changes them. A head stored there since
+  the write read the address is judged under the claim as that read judges a head
+  (`labels.over_other_side`), and one it refuses is never removed or written over in
+  passing: a person's kept version the caller is not served, a shared version under a kept
+  write, and the caller's own kept version under a write that is not kept while the caller
+  is served a newer version under the other name. The write is refused 409, and its retry's
+  read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
