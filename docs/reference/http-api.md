@@ -589,8 +589,13 @@ Loom omits the database details from `Server-Timing` if the request:
 - reads the document `knowledge.get` serves at an address (as `knowledge.get`,
   `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` and
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
+- reads document heads at addresses and judges their labels after the read (as
+  `stewardship.assign`, `stewardship.review`, `knowledge.schema_checks.run`, the suites,
+  `knowledge.source.held` and the drafts `knowledge.get` and `knowledge.list` serve do)
+  under such a label scope;
 - or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
-  document, at all, a write's read of a key's head or versions included
+  document or head, at all, a write's read of a key's head or versions, a write's read of
+  the documents it cites and a links read's head read included
   ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a

@@ -1227,6 +1227,25 @@ name, so a granule at the edge of the target's rows can hold rows of a derived s
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
 
+The reads that take a target's document heads by address, counted, and judge their labels
+after the read decide the same way, each by the request's scope of the target before its
+first statement: `documents.label_split` (the document targets of `stewardship.assign`
+and `stewardship.review`, through `document_reads.document_heads_split`, which reads every
+head first through `document_reads.served_heads`, and `note_documents`),
+`documents.label_hidden` (the drafts `knowledge.get` and `knowledge.list` serve, and
+through `document_reads.document_heads` the documents a schema check and a suite pin
+read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
+`document_state.stored_at`, which holds before its scan of the namespace's addresses) and
+`documents.known_uris`; `documents.revision_heads` judges a target's heads through
+`label_hidden`. Each holds for a list of no address too, and `label_hidden` whether or not
+the condition leaves a row of the namespace out: its caller reads the target's rows at
+those addresses, counted, and may pass what that read found. A write's read of the
+documents it cites (`document_reads.readable_heads`) judges them by a scope built from
+what it found, and a links read's head read (`item_links_read.head_rows`) is judged by
+its caller: each holds the figures back in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`), and one inside a links read run uncounted holds
+nothing back.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -4789,8 +4808,10 @@ tombstoned one included.
   shadow head. A row the caller's labels hide there adds nothing to those counts, and
   neither does a row it is served; only the request's time grows with the statements a
   hidden head takes. The target's read counts, and takes its head at an address whatever
-  label columns it carries, so `served_document`, `served_heads` and `served_documents`
-  hold the request's store figures back by the scope and the org
+  label columns it carries, so `served_document`, `served_heads`, `served_documents`,
+  `label_split`, `readable_heads`, `head_rows` and the other reads that judge a target's
+  heads after the read hold the request's store figures back by the scope and the org, or
+  by the org alone where no scope is taken before the read
   ([reading labelled rows](#reading-labelled-rows)).
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
