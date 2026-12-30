@@ -576,9 +576,12 @@ async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.cli import instance_activity as activity
+    from server.cli import instance_mirrored
+    from server.core.label_scope import ItemRef
 
     params = {"org": ORG, "ns": NS}
-    await ch.query_all(activity._TURNS, {**params, "days": 0})
+    await ch.query_all(activity._TURNS, {**params, "days": 0, "shadow": False})
+    await instance_mirrored._proofs(ch, ORG, (ItemRef("acl-" + "a" * 24, "doc:one"),))
     await ch.query_all(activity._TODOS, params)
     await activity._inbox(
         ch,

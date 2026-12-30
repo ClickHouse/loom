@@ -4856,6 +4856,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["a.md", "b.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The heads `knowledge.get` serves decide a citation check's and a proposal source's
+    # answer, and each name's live head whether a row every reader reads may cite it.
+    "served heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        sized=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "share heads of cited documents": lambda c: documents.share_heads(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A search's facet counts admit a mirror's copies by the list each group carries, and
     # count them by the admission term that picks the copies of the admitted lists.
     "facet counts' access-list groups": _facet_mirror_lists,

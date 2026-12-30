@@ -49,12 +49,17 @@ from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.test_citation_check import (
     HEADS_SQL,
+    LABELLED,
     NS,
     ORG,
+    OTHER,
+    SHADOW,
     TEXT,
     TEXT_SQL,
     Documents,
+    _labelled,
     _postgres,
+    _shadow_scope,
 )
 from tests.unit.test_past_time_read import INSTANTS, NOW, _bounds, _head, _judge, _row
 
@@ -582,8 +587,8 @@ async def test_under_the_postgres_authority_a_newer_head_answers_for_its_documen
         ("https://example.com/headless", "resolved", ""),
     ]
     assert len(ch.statements(LINK_SQL)) == 1 and sequential == [False]
-    # The address read's heads, the candidates' links, then the confirmed candidates' heads.
-    assert [read for read, _ in postgres] == ["head_revisions", "heads", "head_revisions"]
+    # The heads served at the addresses, the candidates' links, then the candidates' heads.
+    assert [read for read, _ in postgres] == ["heads", "heads", "heads"]
 
 
 async def test_the_lookup_by_link_carries_its_row_bound(
@@ -652,8 +657,8 @@ async def test_a_document_the_label_scope_leaves_out_answers_missing(
 ) -> None:
     """A document carrying a removal the request does not hold answers as an address
     never written, cited or carrying the cited link; the lookup by link takes the label
-    condition, and the heads' label columns are read only under a scope that leaves
-    rows out."""
+    condition, and the heads are judged on the label columns the head read selects, with
+    no read of the label columns apart."""
     entry = "finance#0:default_label"
     hiding = LabelScope(targets=(NS,), unheld={NS: (entry,)})
 
@@ -663,16 +668,11 @@ async def test_a_document_the_label_scope_leaves_out_answers_missing(
     monkeypatch.setattr(label_scope, "_loader", load)
     for uri in ("guides/open.md", "guides/hidden.md", "wiki/hidden-page"):
         docs.put(uri)
-    removed = {"guides/hidden.md": [entry], "wiki/hidden-page": [entry]}
-
-    def reach(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            {"source_uri": u, "version": 10, "label_set_id": 0, "reach_removed": removed.get(u, [])}
-            for u in params["uris"]
-        ]
+    for uri in ("guides/hidden.md", "wiki/hidden-page"):
+        docs.heads[(NS, uri)]["reach_removed"] = [entry]
 
     ch = _links(
-        docs.install(monkeypatch).on(REACH_SQL, reach),
+        docs.install(monkeypatch),
         {
             "https://example.com/h": ["wiki/hidden-page"],
             "https://example.com/o": ["guides/open.md"],
@@ -693,11 +693,78 @@ async def test_a_document_the_label_scope_leaves_out_answers_missing(
     assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in lookup.sql
     assert "namespace IN {lk_n:Array(String)}" in lookup.sql and "{ns:String}" not in lookup.sql
     assert (lookup.params["ls_u0"], lookup.params["lk_n"]) == ([entry], [NS])
-    assert [s.params["uris"] for s in ch.statements(REACH_SQL)] == [
-        ["guides/open.md", "guides/hidden.md"],
+    assert [s.params["uris"] for s in ch.statements(HEADS_SQL)] == [
+        ["guides/open.md", "guides/hidden.md", "https://example.com/h", "https://example.com/o"],
         ["wiki/hidden-page"],
     ]
-    assert ch.statements(TEXT_SQL) == []
+    assert ch.statements(REACH_SQL) == [] and ch.statements(TEXT_SQL) == []
+
+
+async def test_a_labelled_document_stored_in_the_shadow_resolves(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a draft's document citations are read in the namespace alone: a document
+    a labelled write stored in the derived shadow, which `knowledge.get` serves the
+    caller, reads `missing`. It resolves at its revision, goes stale at an earlier one, and
+    a quote of it is compared on its text in the shadow."""
+    _labelled(docs)
+    _shadow_scope(monkeypatch, LABELLED)
+    ch = docs.install(monkeypatch)
+    text = f'[doc:doc, revision 2] [doc:doc, revision 1] [doc:doc | "{QUOTE}"]'
+    assert await _check(text) == [
+        ("doc", "resolved", ""),
+        ("doc", "stale", "superseded"),
+        ("doc", "resolved", ""),
+    ]
+    assert {s.params["ns"] for s in ch.statements(TEXT_SQL)} == {SHADOW}
+
+
+@pytest.mark.parametrize("readable", [LABELLED, OTHER], ids=["served", "hidden"])
+async def test_a_draft_that_reads_a_memory_records_the_shadow_documents_set(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: int
+) -> None:
+    """Fails when a draft that resolves a labelled document from the shadow and reads a
+    memory leaves the document's set off the run's record: the memory read notes its row,
+    so the record takes the sets of the noted rows alone (`run_reads`), and the document
+    must be noted with its own, the head resolved and the row a quote is compared on. A
+    document the scope hides is missing and records nothing."""
+    _labelled(docs)
+    _shadow_scope(monkeypatch, readable)
+    docs.install(monkeypatch)
+    held = MemoryGetOutput(found=True, verdict="value", since="current", value=QUOTE)
+    remembered = _memory([], {"k": held})
+
+    async def get(input: MemoryGetInput) -> MemoryGetOutput:
+        # As memory.get notes the row it serves (`read_receipts.note_row`).
+        request_work.note_served_row(NS, label_set_id=0, reach_removed=[])
+        return await remembered(input)
+
+    monkeypatch.setattr(checker, "_memory_get", get)
+    with request_work.collect_served() as served:
+        answers = await _check(f'[doc:doc, revision 2] [doc:doc | "{QUOTE}"] [memory:k@v1]')
+    if readable == LABELLED:
+        assert answers == [("doc", "resolved", "")] * 2 + [("k", "resolved", "")]
+        assert served.label_sets == {(SHADOW, LABELLED)}
+    else:
+        assert answers == [("doc", "unresolved", "missing")] * 2 + [("k", "resolved", "")]
+        assert served.label_sets == set()
+    assert served.namespaces == {NS}
+
+
+async def test_a_shadow_document_the_scope_does_not_admit_is_missing_as_an_absent_one(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document stored in the shadow under a set the caller does not read is missing, as
+    an address that holds nothing is, with the same statements in the same order."""
+    _shadow_scope(monkeypatch, OTHER)
+    ch = docs.install(monkeypatch)
+    text = f'[doc:doc, revision 2] [doc:doc | "{QUOTE}"]'
+    absent = await _check(text)
+    asked = [(s.sql, s.params) for s in ch.calls]
+    ch.calls.clear()
+    _labelled(docs)
+    assert await _check(text) == absent == [("doc", "unresolved", "missing")] * 2
+    assert [(s.sql, s.params) for s in ch.calls] == asked
 
 
 def _memory(reads: list[MemoryGetInput], answers: dict[str, MemoryGetOutput]) -> Any:
