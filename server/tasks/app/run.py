@@ -184,9 +184,15 @@ _STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
 _STORED_KEYS_MIN_S: Final = 0.1
 # What run.list's wait for Postgres leaves of its time for the barrier's read before the
 # wait and, past the wait's cap, its last pause (`wait_searchable`, at most 50 ms) and the
-# reads after it, so a wait past its cap ends on its own, recorded in
-# `loom.pg.search_wait_ms`, before the request's deadline cuts it.
-_STORED_KEYS_WAIT_RESERVE_S: Final = 0.1  # not a setting: the wait's pause and reads
+# read after it, so a wait past its cap ends on its own, recorded in
+# `loom.pg.search_wait_ms`, before the request's deadline cuts it. The cost: lag the
+# deadline alone would have waited out answers unread, the wait getting about 115 ms of
+# the default 200 ms budget where the deadline allowed about 190.
+_STORED_KEYS_WAIT_RESERVE_S: Final = 0.075  # not a setting: the wait's pause and reads
+# The least the wait is capped at, once the reserve leaves less: enough to publish a
+# delivery and read the backlog again. The cost: at `_STORED_KEYS_MIN_S` its last pause
+# can carry it past the deadline, which cuts it unrecorded.
+_STORED_KEYS_WAIT_MIN_S: Final = 0.05  # not a setting: one delivery attempt
 # The most distinct keys a run.list page's stored lists are judged by; past it they answer
 # unread. The judgment's work on the event loop grows with the keys (their encoding, the
 # rows they answer, each row's label test, each key's verdict) and runs between awaits,
@@ -563,10 +569,10 @@ async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> b
     after it run sequentially where the wait says so). It runs as private work, within
     what is left of the op's judged budget (`_judged_left`), for every such request,
     whatever the caller's labels or the page's keys: the wait is capped short of that
-    (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline cuts the barrier's read. When it
-    fails, with Postgres down or its pool busy too, or runs past that, `degraded` names
-    `stored_keys_unread`: the fold then reads every run's lists as empty and the page
-    serves none of them."""
+    (`_STORED_KEYS_WAIT_RESERVE_S`, at least `_STORED_KEYS_WAIT_MIN_S`), and the deadline
+    is the backstop, chiefly for the barrier's read. When it fails, with Postgres down or
+    its pool busy too, or runs past that, `degraded` names `stored_keys_unread`: the fold
+    then reads every run's lists as empty and the page serves none of them."""
     every = [input.namespace, shadow_of(input.namespace)]
     left = _judged_left()
     try:
@@ -574,7 +580,9 @@ async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> b
             async with asyncio.timeout(left):
                 await held.enter_async_context(
                     pg_validation.published_reads(
-                        input.org, every, cap_s=max(0.0, left - _STORED_KEYS_WAIT_RESERVE_S)
+                        input.org,
+                        every,
+                        cap_s=max(left - _STORED_KEYS_WAIT_RESERVE_S, _STORED_KEYS_WAIT_MIN_S),
                     )
                 )
     except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:

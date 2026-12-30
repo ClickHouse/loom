@@ -540,6 +540,11 @@ export const LISTS_UNREAD_TIP = "Not read for this page: open the run to see the
  *  answers and after it fails alike. */
 export const REPLAY_UNREAD_TIP =
   "Not read: the run list did not read these memories, and the run's own read has not shown them.";
+/** What a folded page whose lists the server did not read says over its rows, or in place of
+ *  its filtered empty state. The fold may have left out closed runs that used or wrote
+ *  memories (a failed wait for ClickHouse folds every run as storing none; a judgment cut
+ *  past its time folds by the stored lists), and the page cannot tell which. */
+export const FOLD_UNREAD = "Memory use was not read for this page, so closed runs may not be shown.";
 
 function runRow(r: RunRow, onOpen: (r: RunRow) => void, listsUnread: boolean): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
@@ -1127,6 +1132,9 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
       focusAfterUnfold();
     },
   };
+  // A folded page whose lists were not read says so over its rows and in place of its
+  // filtered empty state; its unfiltered empty state says it itself.
+  const foldUnread = error === null && shown !== null && hideConn && listsUnread && !(nothingShown && !searching);
   // A viewer's agent writes nothing here: no connect, and the words say who can.
   const writes = canWrite(roleHere);
   // Rows read for another search or filter are not counted as this one's matches.
@@ -1356,8 +1364,14 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
         ) : (
           <RunTable label="Runs" rows={[]} onOpen={openRun} order={order} onOrder={() => {}} loading />
         ))}
+      {foldUnread && (
+        <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+          <span>{FOLD_UNREAD}</span>
+          <Button type="secondary" label={showHidden.label} onClick={showHidden.onClick} />
+        </div>
+      )}
       {/* Said only of a read of what is asked now: a new filter's read in flight is not it. */}
-      {nothingShown && searching && (
+      {nothingShown && searching && !foldUnread && (
         <ListState
           kind="filtered"
           things={hideConn ? "runs with reported memory use or writes" : "runs"}
@@ -1377,11 +1391,11 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
           icon="list-numbered"
           {...(hideConn && runsExist !== false && listsUnread
             ? {
-                // The server did not read the runs' lists, so its fold hid every closed run:
-                // nothing tells which of them used or wrote a memory.
+                // The server did not read the runs' lists, so its fold may have hidden closed
+                // runs that used or wrote a memory (`FOLD_UNREAD`).
                 title: "Memory use not read for this page",
                 description:
-                  "The server did not read which runs used or wrote memories, so closed runs are not shown. Show hidden runs to list every run.",
+                  "The server did not read which runs used or wrote memories, so closed runs may not be shown. Show hidden runs to list every run.",
                 action: showHidden,
               }
             : hideConn && runsExist !== false

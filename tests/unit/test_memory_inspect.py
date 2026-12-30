@@ -759,7 +759,7 @@ async def test_a_row_the_authority_no_longer_serves_is_not_listed(
     fake.strict = False
     fake.install(monkeypatch, "server.identity.app.namespace_catalog")
 
-    async def published(*_: object) -> bool:
+    async def published(*_: object, **__: object) -> bool:
         return False  # ClickHouse holds every commit
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -881,7 +881,7 @@ async def test_an_unpublished_projection_reads_on_and_says_so(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def down(*_: object) -> bool:
+    async def down(*_: object, **__: object) -> bool:
         raise pg.PostgresUnavailableError()
 
     monkeypatch.setattr(pg_validation, "admit", down)

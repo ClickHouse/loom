@@ -8564,7 +8564,7 @@ async def test_a_report_waits_once_for_the_projection_and_reads_sequentially(
 
     calls: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_: object) -> bool:
         calls.append((org, list(namespaces)))
         return True
 
@@ -8583,7 +8583,7 @@ async def test_nested_reads_wait_for_each_new_namespace(monkeypatch: pytest.Monk
 
     calls: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_: object) -> bool:
         calls.append((org, list(namespaces)))
         return True
 
@@ -8607,7 +8607,7 @@ async def test_a_report_whose_caller_found_postgres_down_does_not_wait_again(
     from server.core.ch import sequential_reads_active
     from server.memory.app.search import pg_validation
 
-    async def admit(*_: object) -> bool:
+    async def admit(*_: object, **__: object) -> bool:
         raise AssertionError("no wait against a Postgres found down")
 
     monkeypatch.setattr(pg_validation, "admit", admit)
@@ -8638,7 +8638,7 @@ async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
         "busy": pg.PgPoolBusyError("busy"),
     }[unpublished]
 
-    async def admit(*_: object) -> bool:
+    async def admit(*_: object, **__: object) -> bool:
         raise error
 
     monkeypatch.setattr(pg_validation, "admit", admit)
