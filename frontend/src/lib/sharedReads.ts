@@ -77,6 +77,8 @@ export function pauseMemberships(whileChecking: () => boolean): void {
 }
 
 export const storageBlocked = new Error("Storage blocked.");
+// Another panel can lose access and evict a pending request before its reply.
+let storageFailures = 0;
 
 // A proxy session has no stored token. A blocked session read cannot confirm
 // whose permissions are cached, even if storage works again before the reply.
@@ -84,6 +86,7 @@ export function membershipToken(): string | null | undefined {
   try {
     return storedToken();
   } catch {
+    storageFailures++;
     invalidateShared("mine:");
   }
 }
@@ -96,19 +99,15 @@ export function sharedMine(org: string): Promise<MineRows> {
   // answer already held and one that all the page's panels are still waiting for.
   const sent = membershipToken();
   if (sent === undefined) return Promise.reject(storageBlocked);
-  let blocked = false;
-  const current = () => {
-    const token = membershipToken();
-    if (token === undefined) blocked = true;
-    return token === sent && ownsToken(sent);
-  };
+  const failures = storageFailures;
+  const current = () => membershipToken() === sent && ownsToken(sent);
   const request: Promise<MineRows> = shared(
     `mine:${org}`,
     30_000,
     async () => {
       const rows = await listMine(org);
       const hit = membershipEntry(org, request);
-      if (blocked) throw storageBlocked;
+      if (failures !== storageFailures) throw storageBlocked;
       if (!hit) throw new Error("Memberships changed.");
       hit.memberships = rows;
       return rows;
