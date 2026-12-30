@@ -1049,7 +1049,8 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     them: decision.review acts on the shared version alone, so an offer judged from the
     kept row's own facts and the records under its own name could offer what
     decision.review refuses, such as a confirm to a person whose confirmation of the
-    shared version stands."""
+    shared version stands. Fails too when the kept row is not served the people fields
+    of the key's active record and the lead they give, which the shared row is served."""
     _shadow_reads(monkeypatch, writes=True)
     row = _decision()
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
@@ -1065,6 +1066,8 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     assert (t.caller_participant, t.caller_review) == (False, "")
     assert (t.review_kinds, t.proposed_revision) == ([], None)
     assert t.confirmation.state == "unconfirmed"
+    assert t.lead and t.people is not None and t.people.owner is not None
+    assert t.people.owner.name == "Ann"
 
 
 @pytest.mark.asyncio
