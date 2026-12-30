@@ -26,6 +26,7 @@ import pytest
 from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
 from server.core.diagnostics import codes_only
+from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns, resolve_instants
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -1112,3 +1113,114 @@ async def test_a_read_of_named_versions_sends_the_statements_of_a_namespace_with
     without = await read((*readable, today), (today,))
     assert [verdict for verdict, _, _ in without[0]] == ["value"] * len(without[0])
     assert with_hidden == without
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_row_at_the_last_version_a_read_walks_is_left_out_as_without_it(
+    clickhouse: Any, way: str
+) -> None:
+    """About a world time, a key with one more readable version than one read walks,
+    whose lowest alone starts by then, and a hidden row at the version of the last one
+    the read walks, which starts by then too, answers and sends the statements as in the
+    namespace without the hidden row: with no version and a `cut` gap. Fails when the
+    read keeps a row with as many readable rows above it as it walks, which holds the
+    lowest version and the hidden row, or when it orders the rows of one version in no
+    set way, which can put the hidden row above the readable one: either way the hidden
+    row decides, and the key answers as one the reader may not read."""
+    cap = past_time.store.VERSIONS_PER_KEY
+    tied = _LONG_FROM + _STEP
+    readable = tuple(r for i, r in enumerate(_long(cap + 1, first_holds=True)) if i != 1)
+    twin = _readable(way, version=tied, valid_at=_LATER)
+    hidden = _hidden(way, version=tied)
+    today = _values(NS, "m", _SHARED, at=_LATER)
+    with_hidden = await _read_key(
+        clickhouse, (*readable, twin, hidden, today), (today, twin, hidden), _ASKED, _ASKED
+    )
+    without = await _read_key(clickhouse, (*readable, twin, today), (today, twin), _ASKED, _ASKED)
+    assert without[0][0] != "value" and "cut" in without[0][5]
+    assert with_hidden == without
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_list_judged_again_under_a_fence_keeps_a_hidden_row_of_the_served_version(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """While a user erasure is unfinished, a list about a world time over a key with one
+    readable version fewer than one read walks, whose lowest alone starts by then, and a
+    hidden row at that lowest version, answers and counts, with the statements the
+    request counts, as in the namespace without the hidden row. Fails when the whole row
+    of the served version takes the place of every row of its version: the hidden row
+    reads as the served one when the fence judges the key again, the key's readable
+    versions fill what one read walks, and the served version is no longer dated."""
+    _user_erasure(monkeypatch)
+    count = _CAP_SHAPES["one_short"]
+    readable = tuple(r for i, r in enumerate(_long(count, first_holds=True)) if i != 0)
+    served = _readable(way, version=_LONG_FROM)
+    hidden = _hidden(way, version=_LONG_FROM, valid_at=_LATER)
+    today = _values(NS, "m", _SHARED, at=_LATER)
+    runs = [
+        await _list(
+            clickhouse,
+            _setup(
+                *_READABLE,
+                *readable,
+                served,
+                *extra,
+                today,
+                heads=(*_READABLE, today, served, *extra),
+            ),
+            world_time=True,
+            limit=10,
+        )
+        for extra in ((hidden,), ())
+    ]
+    assert _listed(runs[1][0]) == ["a", "m", "z"]
+    assert runs[0] == runs[1]
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_read_by_key_holds_a_key_whose_readable_version_is_below_its_hidden_ones(
+    clickhouse: Any, way: str
+) -> None:
+    """About a world time, a read by key of a key whose one readable version, which
+    starts by then, is below as many hidden versions under the namespace's other name as
+    one read walks, each starting after then, answers and sends the statements as in the
+    namespace without the hidden versions: with the readable version. Fails when the
+    versions the identity is judged by count the hidden ones: its readable version is
+    left out, the identity holds nothing, and the read widens to the user's other
+    identities with a statement more and answers with no version."""
+    cap = past_time.store.VERSIONS_PER_KEY
+    held = _readable(way, version=_LONG_FROM)
+    hidden = tuple(
+        _hidden(way, version=_LONG_FROM + (i + 1) * _STEP, valid_at=_LATER) for i in range(cap)
+    )
+    today = _values(NS, "m", _SHARED, at=_LATER)
+    with_hidden = await _read_key(
+        clickhouse, (held, *hidden, today), (today, held, hidden[-1]), _ASKED, _ASKED
+    )
+    without = await _read_key(clickhouse, (held, today), (today, held), _ASKED, _ASKED)
+    assert without[0][:2] == ("value", _LONG_FROM)
+    assert with_hidden == without
+
+
+async def test_a_read_past_the_rows_one_read_returns_is_refused_as_too_broad(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by key whose versions, with the hidden ones above the lowest it walks, pass
+    the most rows one read returns is refused with the 422 of a request too broad. Fails
+    when the read returns them all, or when its overflow surfaces as a server fault."""
+    store = past_time.store
+    monkeypatch.setattr(store, "VERSION_ROWS_MAX", 3)
+    monkeypatch.setattr(
+        store, "_READABLE_VERSIONS_SQL", store._readable_per_key(store._READABLE_TEXT)
+    )
+    way = "kept-for-another"
+    held = _readable(way, version=_LONG_FROM)
+    hidden = tuple(
+        _hidden(way, version=_LONG_FROM + (i + 1) * _STEP, valid_at=_LATER) for i in range(3)
+    )
+    today = _values(NS, "m", _SHARED, at=_LATER)
+    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+        await _read_key(
+            clickhouse, (held, *hidden, today), (today, held, hidden[-1]), _ASKED, _ASKED
+        )

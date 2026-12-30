@@ -35,13 +35,15 @@ read with `FINAL`.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import batched
 from typing import Any
 
 from server.core import label_scope, pg
-from server.core.ch import decision_settings, sequential_reads
+from server.core.ch import breadth_refusal, decision_settings, sequential_reads
+from server.core.ch_errors import TOO_MANY_ROWS_OR_BYTES_CODE, error_code
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
@@ -90,83 +92,111 @@ _HEAD_BY_KEY = f"ORDER BY {_KEY_COLS}, {WILDCARD_KEY_ORDER} LIMIT 1 BY {_KEY_COL
 # The projection names the stored text by its table (`memory.value`), so the history's
 # names it by its own.
 _STORED_TEXT = "memory_versions.value"
-_FROM_HISTORY = "\n        FROM loom.memory_versions FINAL"
 _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
 ).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
+
+# The projection's columns before and after its three value columns, which each read of
+# the versions below takes in a form of its own (`_value_columns`).
+_PROJECTED = _MEMORY_FINAL_PROJECTION[: _MEMORY_FINAL_PROJECTION.index("FROM loom.memory FINAL")]
+_LEAD_COLUMNS = _PROJECTED[
+    _PROJECTED.index("SELECT") + len("SELECT") : _PROJECTED.index(SERVED_VALUE)
+]
+_REST_COLUMNS = _PROJECTED[_PROJECTED.index("confidence,") :].rstrip()
+
+
+def _value_columns(value: str, text: str, json: str) -> str:
+    """The three value columns of a read of the versions."""
+    return f"""{value} AS value,
+            {text} AS value_text,
+            {json} AS value_json,
+            """
+
+
+# The served value, the stored text and the JSON column's text of a version.
+_TEXT = (SERVED_VALUE, _STORED_TEXT, "toString(value_json)")
+_WHOLE_TEXT = _value_columns(*_TEXT)
+# No value: the rule, the fence and the item fields read no text, so a walk of many keys
+# leaves every version's text unread.
+_NO_TEXT = _value_columns("''", "''", "''")
+# For a caller that names the versions it serves: a row of `named` keeps its text and
+# every other row's three value columns are empty.
+_NAMED = (
+    "(agent, user_id, session_id, memory_key, version)"
+    " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
+)
+_NAMED_TEXT = _value_columns(*(f"if({_NAMED}, {column}, '')" for column in _TEXT))
+# Under a label scope, a version the request may not read is held for its label columns
+# alone: its three value columns are empty.
+_READABLE_TEXT = _value_columns(*(f"if(readable, {column}, '')" for column in _TEXT))
+_READABLE_NAMED_TEXT = _value_columns(
+    *(f"if(readable AND {_NAMED}, {column}, '')" for column in _TEXT)
+)
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
 # matching rows only. The namespace is read by its names alone, so a version the
 # request may not read is held too, with its label columns: the caller judges the
 # version that decides at the bound (`app.past_time.judge`), and a hidden one hides the
-# key rather than give its place to the version below it. These keep each key's newest
-# `per_key` rows, as a scope with nothing to leave out reads them (`_versions_sql`).
-_VERSIONS_FROM = (
-    _FROM_HISTORY
-    + """
+# key rather than give its place to the version below it.
+_VERSIONS_FROM = """
+        FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
           AND version <= {k:UInt64}"""
-)
-_NEWEST_PER_KEY = """
-        ORDER BY version DESC
-        LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key
-        """
-_VERSIONS_SQL = _VERSION_PROJECTION.removesuffix(_FROM_HISTORY) + _VERSIONS_FROM + _NEWEST_PER_KEY
 
-# The same versions with the three value columns empty: the rule, the fence and the
-# item fields read no text, so a walk of many keys leaves every version's text unread.
-_TEXT_COLUMNS = _VERSION_PROJECTION[
-    _VERSION_PROJECTION.index(SERVED_VALUE) : _VERSION_PROJECTION.index("confidence,")
-]
-_VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
-    _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
-)
-
-# The same versions in one read for a caller that names the versions it serves: a row
-# of `named` keeps its text and every other row's three value columns are empty.
-_NAMED = (
-    "(agent, user_id, session_id, memory_key, version)"
-    " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
-)
-_VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
-    _TEXT_COLUMNS,
-    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
-            if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
-            if({_NAMED}, toString(value_json), '') AS value_json,
-            """,
-)
-
-# How many rows of its key above each row the label condition admits, newest first and,
-# of rows that share a version, an admitted one first, as the rule walks them.
-_READABLE_ABOVE = """,
-            countIf(/*label*/) OVER (
-                PARTITION BY agent, user_id, session_id, memory_key
-                ORDER BY version DESC, /*label*/ DESC
-                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-            ) AS readable_above"""
+# not a setting: the most keys one read of the versions names; a page walks at most as
+# many at once
+WALK_KEYS_MAX = 4096
+# not a setting: the most rows one read of the versions returns under a label scope, the
+# versions the request may read of `WALK_KEYS_MAX` keys with full lists. A read past it
+# holds that many hidden versions above the lowest the walk reads, and is refused as too
+# broad rather than load them into this process.
+VERSION_ROWS_MAX = WALK_KEYS_MAX * VERSIONS_PER_KEY
 
 
-def _versions_sql(sql: str, label: LabelScope) -> str:
-    """`sql`, one of the statements of the versions above, for a read under `label`:
-    each key's versions down to its `per_key`-th one the request may read, and the
-    hidden ones above it among them. The walk's cap counts the versions its caller
-    reads, so a hidden version neither takes the place of one nor fills a key's list. A
-    hidden row that shares that last version is left out, as the rule walks it after the
-    readable one. Under a scope with nothing to leave out every row is one the request
-    may read, so `sql` keeps the newest `per_key` rows of each key as it is."""
-    if not label.reads_labels:
-        return sql
-    columns = sql.removesuffix(_VERSIONS_FROM + _NEWEST_PER_KEY)
+def _newest_per_key(text: str) -> str:
+    """Each key's newest `per_key` versions, with `text` as their value columns: under a
+    scope with nothing to leave out, every version is one the request may read."""
     return f"""
-        SELECT * EXCEPT readable_above
-        FROM ({columns}{_READABLE_ABOVE}{_VERSIONS_FROM}
+        SELECT{_LEAD_COLUMNS}{text}{_REST_COLUMNS}{_VERSIONS_FROM}
+        ORDER BY version DESC
+        LIMIT {{per_key:UInt32}} BY agent, user_id, session_id, memory_key
+        """
+
+
+def _readable_per_key(text: str) -> str:
+    """Each key's versions down to its `per_key`-th one the request may read, and the
+    hidden ones above it, with `text` as their value columns. `readable_above` counts the
+    rows of the key above each row that the label condition admits, newest first and, of
+    rows that share a version, an admitted one first, as the rule walks them: a hidden
+    version neither takes the place of one the request may read nor fills a key's list,
+    and a hidden row that shares the last version is left out. A read past
+    `VERSION_ROWS_MAX` rows fails (`TOO_MANY_ROWS_OR_BYTES_CODE`)."""
+    return f"""
+        SELECT * EXCEPT (readable, readable_above)
+        FROM (
+        SELECT{_LEAD_COLUMNS}{text}{_REST_COLUMNS},
+            /*label*/ AS readable,
+            countIf(readable) OVER (
+                PARTITION BY agent, user_id, session_id, memory_key
+                ORDER BY version DESC, readable DESC
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) AS readable_above{_VERSIONS_FROM}
         )
         WHERE readable_above < {{per_key:UInt32}}
         ORDER BY version DESC
+        SETTINGS max_result_rows = {VERSION_ROWS_MAX}, result_overflow_mode = 'throw'
         """
+
+
+_VERSIONS_SQL = _newest_per_key(_WHOLE_TEXT)
+_VERSIONS_NO_TEXT_SQL = _newest_per_key(_NO_TEXT)
+_VERSIONS_NAMED_TEXT_SQL = _newest_per_key(_NAMED_TEXT)
+_READABLE_VERSIONS_SQL = _readable_per_key(_READABLE_TEXT)
+_READABLE_VERSIONS_NO_TEXT_SQL = _readable_per_key(_NO_TEXT)
+_READABLE_VERSIONS_NAMED_TEXT_SQL = _readable_per_key(_READABLE_NAMED_TEXT)
 
 
 # Whole versions by key and version: the text of the versions a page serves, which the
@@ -329,14 +359,34 @@ async def scope_filled(
     return await label_scope.filled(sql, params, org=org, targets=[namespace])
 
 
+# How a read refused for the versions it would hold says to ask for less.
+_NARROW_KEYS = "fewer keys"
+
+
 async def _versions_filled(
-    sql: str, scope: ReadFilters, params: dict[str, Any], org: str, namespace: str
+    statements: tuple[str, str],
+    scope: ReadFilters,
+    params: dict[str, Any],
+    org: str,
+    namespace: str,
 ) -> str:
-    """`_versions_sql` of `sql` under the request's label scope of `namespace`, with the
-    caller's read scope and that scope's condition in their places."""
+    """The first of `statements` under a label scope of `namespace` with nothing to leave
+    out, the second otherwise, with the caller's read scope and that scope's condition
+    in their places."""
     label = await label_scope.scope(org, [namespace])
-    sql = _versions_sql(sql, label).replace(_SCOPE, scope_and(scope, params))
+    sql = statements[label.reads_labels].replace(_SCOPE, scope_and(scope, params))
     return label_scope.fill(sql, label, params)
+
+
+async def _refused_as_broad[T](read: Awaitable[T]) -> T:
+    """`read`, a read of the versions: one past `VERSION_ROWS_MAX` rows is the request's
+    breadth, a 422."""
+    try:
+        return await read
+    except Exception as e:
+        if error_code(e) != TOO_MANY_ROWS_OR_BYTES_CODE:
+            raise
+        raise breadth_refusal(_NARROW_KEYS) from None
 
 
 async def versions_at(
@@ -351,18 +401,26 @@ async def versions_at(
 ) -> dict[KeyId, list[MemoryRow]]:
     """Each key's versions at or below `record_ns`, newest first, down to its
     `VERSIONS_PER_KEY`-th version the request may read, with the hidden ones above it
-    (`_versions_sql`); a key with none is absent. With `text` off every row has an empty
-    value: the caller reads the text of the versions it serves with `version_rows`."""
+    and their value columns empty (`_readable_per_key`); a key with none is absent. With
+    `text` off every row has an empty value: the caller reads the text of the versions
+    it serves with `version_rows`. One statement reads at most `WALK_KEYS_MAX` keys."""
     if not ids:
         return {}
     ch = ch or _default_client()
     params = {**_base(org, ids), "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = await _versions_filled(
-        _VERSIONS_SQL if text else _VERSIONS_NO_TEXT_SQL, scope, params, org, namespace
+    statements = (
+        (_VERSIONS_SQL, _READABLE_VERSIONS_SQL)
+        if text
+        else (_VERSIONS_NO_TEXT_SQL, _READABLE_VERSIONS_NO_TEXT_SQL)
     )
+    sql = await _versions_filled(statements, scope, params, org, namespace)
     out: dict[KeyId, list[MemoryRow]] = {}
-    for r in await query_all_sliced(ch, sql, params, "ids"):
-        out.setdefault(_key_id(r), []).append(_hydrate(r))
+    for part in batched(params["ids"], WALK_KEYS_MAX):
+        rows = await _refused_as_broad(
+            query_all_sliced(ch, sql, params | {"ids": list(part)}, "ids")
+        )
+        for r in rows:
+            out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
 
 
@@ -376,28 +434,38 @@ async def versions_naming(
     ch: _CHClient | None = None,
 ) -> dict[KeyId, list[MemoryRow]]:
     """The versions at or below `record_ns` of each key `named` names a version of,
-    newest first, as `versions_at` reads them, in one read: a version of `named` is
-    whole, with its text, and every other has an empty value. A key named at version 0
-    alone has no version read whole. A key with none is absent, and a named version the
-    list does not reach is not in it."""
+    newest first, as `versions_at` reads them, in one read: a version of `named` the
+    request may read is whole, with its text, and every other has an empty value. A key
+    named at version 0 alone has no version read whole. A key with none is absent, and a
+    named version the list does not reach is not in it."""
     of_key: dict[KeyId, list[int]] = {}
     for key, version in named:
         of_key.setdefault(key, []).append(int(version))
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = await _versions_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org, namespace)
+    sql = await _versions_filled(
+        (_VERSIONS_NAMED_TEXT_SQL, _READABLE_VERSIONS_NAMED_TEXT_SQL),
+        scope,
+        params,
+        org,
+        namespace,
+    )
     out: dict[KeyId, list[MemoryRow]] = {}
     # A key travels with the versions named of it, so no slice names a key twice.
-    for keys in chunks_multi(
-        list(of_key),
-        widths=lambda key: (
-            rendered_width(key),
-            sum(rendered_width((*key, v)) for v in of_key[key]),
-        ),
-    ):
-        named_here = [(*key, v) for key in keys for v in of_key[key]]
-        for r in await ch.query_all(sql, params | {"ids": keys, "named": named_here}):
-            out.setdefault(_key_id(r), []).append(_hydrate(r))
+    for part in batched(list(of_key), WALK_KEYS_MAX):
+        for keys in chunks_multi(
+            part,
+            widths=lambda key: (
+                rendered_width(key),
+                sum(rendered_width((*key, v)) for v in of_key[key]),
+            ),
+        ):
+            named_here = [(*key, v) for key in keys for v in of_key[key]]
+            rows = await _refused_as_broad(
+                ch.query_all(sql, params | {"ids": keys, "named": named_here})
+            )
+            for r in rows:
+                out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
 
 

@@ -491,6 +491,15 @@ _MEANS_THE_ALIAS = {
         "the served value reads the text of the JSON column, which the alias is for a "
         "version the caller names; any other version is served empty, as its alias is"
     ),
+    ("server.memory.store.past_time._READABLE_VERSIONS_SQL", "value_json"): (
+        "the served value reads the text of the JSON column, which the alias is for a "
+        "version the request may read; a hidden version is served empty, as its alias is"
+    ),
+    ("server.memory.store.past_time._READABLE_VERSIONS_NAMED_TEXT_SQL", "value_json"): (
+        "the served value reads the text of the JSON column, which the alias is for a "
+        "version the caller names and may read; any other version is served empty, as "
+        "its alias is"
+    ),
 }
 
 

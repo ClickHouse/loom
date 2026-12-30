@@ -1146,8 +1146,11 @@ async def _with_text[K](
         if row is None:
             content.versions[key_id], gone = [], True
             continue
+        # A hidden version that shares the served one's number under another name keeps
+        # its own row.
         content.versions[key_id] = [
-            row if r.version == version else r for r in content.versions[key_id]
+            row if (r.version, r.namespace) == (version, row.namespace) else r
+            for r in content.versions[key_id]
         ]
         out[key] = replace(answers[key], decision=replace(answers[key].decision, row=row))
     return out, gone
@@ -1305,10 +1308,14 @@ async def read_versions(
         # version: the fence then judges it over the versions a read by key at it holds.
         # A hidden version neither fills a list nor stands above the version asked.
         label = await label_scope.scope(org, [namespace])
+        readable = {
+            key: [r.version for r in held if label_scope.admits(r, label)]
+            for key, held in versions.items()
+        }
         short: dict[int, set[KeyId]] = {}
         for key, version in asked:
-            readable = [r.version for r in versions.get(key, []) if label_scope.admits(r, label)]
-            if len(readable) >= store.VERSIONS_PER_KEY and version < max(readable):
+            of_key = readable.get(key, [])
+            if len(of_key) >= store.VERSIONS_PER_KEY and version < max(of_key):
                 short.setdefault(version, set()).add(key)
         for version, keys in short.items():
             # Every version asked of these keys is named again: one this read holds
@@ -1353,9 +1360,11 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
-# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a
-# key that the request may read, with the hidden ones above the lowest of them)
-_READ_KEYS_MAX = 4096
+# not a setting: bounds the versions one walk holds in this process: `VERSIONS_PER_KEY`
+# a key that the request may read, with the hidden ones above the lowest of them, and at
+# most `store.VERSION_ROWS_MAX` rows (1,048,576), past which the read is refused as too
+# broad
+_READ_KEYS_MAX = store.WALK_KEYS_MAX
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.
 # not a setting: bounds what one request reads of a scope whose keys it does not list
