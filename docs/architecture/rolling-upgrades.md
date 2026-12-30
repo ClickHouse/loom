@@ -28936,11 +28936,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its memos and of those bound to its principal (`request_work.memos_apart`,
       `context.request_memos_apart`), whose gate checks and item loads start from what the
       request judged and take what it judged since at each links read, so a label scope
-      they build again checks no item the request judged. A scope whose plan binds a mirror marks the request as one that read a
-      mirror when it is prepared (`source_access.prepare`), on both builds, so no row its
-      checks drop changes the mark. The rest of each request stays counted. Every read of
-      links takes this: `knowledge.get` with `links`, a search's link expansion and link
-      filters, the decision chain, a tracker's edges and item graph over Loom's store,
+      they build again checks no item the request judged before them or between them. A
+      scope whose plan binds a mirror marks the request as one that read a mirror when it
+      is prepared (`source_access.prepare`), on both builds, so no row its checks drop
+      changes the mark. The rest of each request stays counted. Every read of links takes
+      this: `knowledge.get` with `links`, a search's link expansion and link filters, the
+      decision chain, a tracker's edges and item graph over Loom's store,
       `code.bisect_candidates`, and the closing read behind `code.search`'s history route,
       `code.history`, `code.symbol_history`, `code.blame_range`, `code.pr_check` and
       `memory.ask`'s change grounding. N-1 counts those statements in the request. While
