@@ -2854,10 +2854,18 @@ a read presented it under. A receipt that names its rows sets the entries itself
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
-an export. `erasure.export` reads no shadow (every export read leaves the reserved names
-out), but it reads the label columns of the memory rows it exports, so its row carries the
-entry of each `high` row there that carries a removal. A subject whose rows carry no label
-stores no `row_labels`.
+an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+labelled copy whose state it counts, beside those the request noted of the proposals it
+wrote. The row of a preview, the owner's run or a requested run counts what its caller was
+answered. A scheduled run's row, which has no caller, counts what each copy at a
+candidate's key decided, a copy no request reads included. Its count of stopped copies
+covers those under the destination's own name. Either row's `pending` counts only the
+undecided proposals every reader of the destination reads, which carry no label
+([copy rules](copy-rules.md#answer)).
+`erasure.export` reads no shadow (every export read leaves the reserved names out), but it
+reads the label columns of the memory rows it exports, so its row carries the entry of each
+`high` row there that carries a removal. A subject whose rows carry no label stores no
+`row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
@@ -2916,21 +2924,24 @@ the label too, whether or not the assign changes the item. `knowledge.dedup_reso
 too: it judges and notes that head only when the scope admits it, and judges one the scope
 hides (`label_scope.hides`) as none, as at an empty address. A note of a row the caller is
 not served would drop the caller's audit row of the call from its own list, which would
-tell it the row exists. A row is noted under its org, its target and each of its key, id,
-URI, document id and content hash, and an audit row of that org and target takes the entry
-of each noted row one of whose identifiers is a value in its subject; the transport's row
-keeps the naming fields of an op's input as sent (`audit.input_subject`). An entry so rides
-only an audit row that names its row, or a value the row shares, which lists the audit row
-to fewer readers, never to more, and a request that touches many labelled rows hides no
-other row's audit row. The versions a keyed write or delete leaves behind without serving
-them to its caller, under the other name or hidden from it (`tombstone_unannounced`, a
-document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the
-caller's own audit row of the key or address is listed as it would be with no such version.
-A read judges inside `audit_label.unnoted` the rows it serves none of too: a search at a
-past time judges the heads of the ingestions it found under another embedding model only to
-tell whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal
-rules decide under `run.grade` are noted for none either (`run._policy_apart`): the grade
-notes only the decided rows its answer names, those its caller's label scope admits.
+tell it the row exists. A copy rule's preview, owner's run or requested run is held to the
+same rule: its row counts what a copy decided only for a copy the caller reads. A scheduled
+run has no caller, so its row counts what a labelled copy decided and carries the copy's
+entry. A row is noted under its org, its target and each of its key, id, URI, document id
+and content hash, and an audit row of that org and target takes the entry of each noted row
+one of whose identifiers is a value in its subject; the transport's row keeps the naming
+fields of an op's input as sent (`audit.input_subject`). An entry so rides only an audit
+row that names its row, or a value the row shares, which lists the audit row to fewer
+readers, never to more, and a request that touches many labelled rows hides no other row's
+audit row. The versions a keyed write or delete leaves behind without serving them to its
+caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
+`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
+own audit row of the key or address is listed as it would be with no such version. A read
+judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past time
+judges the heads of the ingestions it found under another embedding model only to tell
+whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal rules
+decide under `run.grade` are noted for none either (`run._policy_apart`): the grade notes
+only the decided rows its answer names, those its caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
@@ -5200,6 +5211,13 @@ per-item label does not carry.
 
 ### Publication requests
 
+Looking up the namespace of a memory by id checks labels without serving any
+source item (`id_namespace.checking_id`). The row and item limits of the caller
+still apply. The read that serves the row accounts for its items. Checking
+whether a caller has a row to publish also serves no documents. A request on
+a kept row and a disclosure of its source items mark their answers
+`mirrored`. A lookup that finds no subject for the call adds no such mark.
+
 The person of a kept row who cannot publish it asks the people who could
 (`server/memory/app/publish_requests.py`). The fourth fact, `can_request_publication`, is
 set on the person's own kept row when `can_disclose` is not, and the drawer offers
@@ -5217,9 +5235,11 @@ complete the disclosure: the declassify role on every item's collection, writer 
 target, a place on every item's list and on every other namespace entry of the row's label,
 with every item's source allowing disclosure (`publish_requests.holders_for`). They are
 read from the grants (`readers.people_holding`, `readers.holding`), so an org admin who
-holds no grant on a collection is not named. With no holder the call is refused 409
-`no_publisher`. A `dry_run` stores nothing and answers the holders and the row's open or
-last request to the target; only a dry run may leave `target` out, which answers the last
+holds no grant on a collection is not named. A destination with no eligible publisher
+refuses a new request and its preview with 409 `no_publisher`. The author can still
+preview a previous request to that destination. Its current `holders` list is empty.
+A `dry_run` stores nothing and answers the holders and the open or last request to the
+target. Only a dry run may leave `target` out, which answers the last
 request to any target and, while it is open, who could publish the row to its target now,
 as the drawer reads it for a row kept in a personal collection, which has no target of its
 own. A row any other caller sends is answered `found: false`, as

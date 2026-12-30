@@ -839,7 +839,7 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
 | `applied` | `int` | Proposals this call wrote. |
 | `failed` | `int` | Memories whose write failed; the next run tries them again. |
-| `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
+| `pending` | `int` | The rule's undecided proposals in the destination when the call read it: those the caller reads, or, where `source_counts` is `withheld`, those every reader reads; a run's `applied` are not among them. |
 | `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals and nothing was proposed), `refused` or `failed`. |
 | `reason` | `str \| None` | Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code for `refused` or `failed`. |
 
@@ -2591,7 +2591,7 @@ Ask the people who could publish your kept memory to publish it to a namespace y
 | `org` | `str` | required | The org. |
 | `memory_id` | `str` | required | The kept row. |
 | `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
-| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+| `dry_run` | `bool` | `False` | Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

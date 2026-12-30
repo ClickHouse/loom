@@ -8709,7 +8709,8 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     """With the authority on and Postgres refusing the barrier's read, a report with
     nowhere to say what it did not read answers that 503, before any read of ClickHouse
     (the three stand in none); a diagnostic report reads on and names `projection` in
-    `skipped`, and the audit and the validation then do not report complete coverage."""
+    `skipped`, and the audit and the validation then report neither complete coverage
+    nor a healthy namespace."""
     from server.memory.app.search import pg_validation
 
     if refuses:
@@ -8723,6 +8724,7 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     if op != "namespace.tune":
         assert pg_validation.PROJECTION in out.coverage.rules_skipped
         assert out.coverage.complete is False
+        assert out.healthy is False
 
 
 @pytest.mark.asyncio

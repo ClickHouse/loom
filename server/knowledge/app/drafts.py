@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.pg_lease import PublicationPending, answered
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
@@ -1658,7 +1659,15 @@ async def _publish_claimed(
         for r in rows
         if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
     ]
-    result = await writes.commit_text(prepared)
+    unpublished: PublicationPending | None = None
+    try:
+        result = await writes.commit_text(prepared)
+    except PublicationPending as e:
+        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
+            raise e.unapplied from e
+        if not isinstance(e.answer, writes.CommitResult):
+            raise
+        result, unpublished = e.answer, e
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head
         raise _settled(draft, result)
     assert isinstance(result, writes.CommitResult)  # a publish is never judged a draft
@@ -1673,7 +1682,8 @@ async def _publish_claimed(
         revision=result.revision,
     )
     await store.insert([row])
-    return _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    answer = _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    return answered(answer, unpublished)
 
 
 def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:
