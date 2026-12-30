@@ -791,6 +791,7 @@ though the other key's head is one it reads. With the label sets unread the scop
 no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
 there, by this op or a blacklist sweep, retires its key's records under the target, as a
 delete does.
+
 Labels decide who reads a row, so `memory.dedup_collapse` judges each duplicate by the
 stored row the caller reads. It takes the duplicates the caller may read, those of the
 derived shadow included, each stored row a pair of its own. A kept version in the shadow
@@ -804,11 +805,12 @@ label set and removals of the row it read. A relabel in place whose vector re-em
 leaves them active too; `loom reconcile-status --org <org> --namespace <name> --apply`,
 run on the name that stores the row, mirrors the row's status onto them. The mirror reads
 take every live document at the keys, those under a set the caller does not read included,
-so they run as private work (`diagnostics.private_work`, with `ch.op_named`): the request
-counts none of their statements, rows or bytes, in `Server-Timing` or in its ledger row,
-and they carry no request id, so `cost.summary` joins none of their compute to that row.
-Their `log_comment` names the op alone, so they still group under it in
-`system.query_log`. A pass reads the same whether or not such a document lies at a key.
+so they run as private work (`diagnostics.private_work`, with `ch.op_named`). The request
+counts none of their statements, rows, bytes or ClickHouse time, in `Server-Timing` or in
+its ledger row. They carry no request id, so `cost.summary` joins none of their compute to
+that row. Their `log_comment` names the op alone, so they still group under it in
+`system.query_log`. A pass answers and counts the same whether or not such a document lies
+at a key.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
