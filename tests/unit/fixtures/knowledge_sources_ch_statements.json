@@ -742,6 +742,22 @@
    }
   ]
  ],
+ "mirror_source_ids": [
+  [
+   "query_all",
+   "SELECT DISTINCT toString(source_id) AS source_id, (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) AS merged_kind FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND access IN {access:Array(String)} ORDER BY source_id, merged_kind LIMIT {lim:UInt32}",
+   "",
+   {
+    "access": [
+     "mirrored",
+     "observed"
+    ],
+    "lim": 1001,
+    "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
  "worker_restore_inventory": [
   [
    "query_all",

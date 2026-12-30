@@ -115,6 +115,7 @@ from server.knowledge.domain.sources import (
     DUPLICATE_REASON,
     GROUP_EVIDENCE,
     MINING_ENABLED_AT,
+    MIRROR_ACCESS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     NO_ACCESS_KEY,
@@ -615,6 +616,27 @@ async def names_by_id(
         params={"org": org, **bound},
     )
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def mirror_source_ids(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """`(source_id, kind)` of each source of the namespace whose copies live in its mirror
+    (`MIRROR_ACCESS`), active or retired, by id, `limit` at most: a mirror stores each copy
+    at `mirror_uri(address, source_id)`. On ClickHouse every version row is read, not
+    FINAL's latest alone, so the earlier registration of a name added again counts until a
+    merge folds it; under Postgres one row a name holds the newest. One statement on the
+    registry's sorting-key prefix (org, namespace)."""
+    access = sorted(MIRROR_ACCESS)
+    if pg.enabled():
+        return await pg_sources.mirror_source_ids(org, namespace, access, limit=limit)
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT toString(source_id) AS source_id, {MERGED_KIND} AS merged_kind "
+        f"FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        "AND access IN {access:Array(String)} ORDER BY source_id, merged_kind LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "access": access, "lim": limit},
+    )
+    return [(str(r["source_id"]), str(r["merged_kind"])) for r in rows]
 
 
 async def reads_as_rows(

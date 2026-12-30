@@ -252,6 +252,32 @@ async def test_a_day_answers_its_cap_in_documents_of_rows_in_both_forms(
     assert page.params["doc_k"] == kept
 
 
+async def test_a_cut_day_keeps_its_first_documents_whatever_the_reads_limit_cut(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the documents a day past the cap keeps depend on where the read's limit
+    fell: the read takes every sha256 before any keyed hash, so a cap taken by keyed hash
+    over what it read keeps a document of this build that sorts first among those read
+    over one the limit cut that sorts before it, and the same day answers other
+    transcripts as the read's limit moves. The day's documents in the read's order, an
+    earlier build's by sha256 and then this build's alone by keyed hash, keep the first
+    ones whole whether the read was cut or not."""
+    monkeypatch.setattr(handler, "MAX_DAY_DOCUMENTS", 2)
+    earlier = ["1" * 64, "2" * 64, "3" * 64]
+    keyed = ["0" * 63 + "1", "0" * 63 + "2"]
+    whole = [{"k": "", "h": h} for h in earlier] + [{"k": k, "h": ""} for k in keyed]
+    day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
+    answers = []
+    for read in (whole[:4], whole):  # cut at the limit of 2 * 2 hashes, and whole
+        fake = RecordingCH().on("AS h", read).on("SELECT ts", [])
+        fake.install(monkeypatch, "server.insights.app.audit")
+        answers.append(await handler.handle_audit_list(_check(namespace=NS, **day)))
+    first = {sha256_hmac(ORG, NS, h): h for h in earlier[:2]}
+    for out in answers:
+        assert out.document_hmacs == sorted(first)
+        assert out.document_sha256_of == first and out.document_sha256s == earlier[:2]
+
+
 async def test_the_answer_names_the_hashes_it_matched(
     admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -144,6 +145,20 @@ class DocumentMatch(NamedTuple):
         return not (self.hmacs or self.sha256s or self.addresses)
 
 
+def _purge_match(document: DocumentMatch) -> tuple[str, dict[str, Any]]:
+    """The term that keeps the purge rows naming one of `document`'s hashes, and its
+    parameters. A mirror's check takes each form of an address with the id of every source
+    whose copies live in a mirror, in every mirror (`audit._mirror_match`), so each list is
+    bound in as many parameters as it needs (`ch_params.one_of`)."""
+    keyed, by_key = ch_params.one_of(
+        "JSONExtractString(subject, 'address_hmac')", document.hmacs, "doc_k"
+    )
+    earlier, by_sha256 = ch_params.one_of(
+        "JSONExtractString(subject, 'address_sha256')", document.sha256s, "doc_h"
+    )
+    return f" AND ({keyed} OR {earlier})", {**by_key, **by_sha256}
+
+
 # The rows of an ontology term's history: every audited op that changes one term writes
 # its `kind` and `name` in the subject (tests/unit/test_audit_term_filter.py holds this
 # list to the registry). In one namespace its rows lie in one range of the sort key
@@ -231,6 +246,7 @@ async def list_page(
     before: tuple[datetime, str] | None = None,
     write: tuple[datetime, str] | None = None,
     document: DocumentMatch | None = None,
+    purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
     limit: int,
@@ -246,7 +262,9 @@ async def list_page(
     `write` = (ts, request_id) keeps only that one write's rows. `document` keeps only
     the DOCUMENT_EVENTS rows that name one of its values: a keyed hash in `address_hmac`,
     `address_hmacs` or `released_hmacs`, a sha256 in `address_sha256`, `address_sha256s`
-    or `released_sha256s`, an address in `source_uri` or `source_uris`. `term` = (kind,
+    or `released_sha256s`, an address in `source_uri` or `source_uris`. `purged` keeps
+    only the rows whose `address_hmac` or `address_sha256` is one of its hashes, a
+    `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
     name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
     name when given, that are no dry run. `reasons` keeps only the rows whose subject's
     `reason` is one of them."""
@@ -289,6 +307,10 @@ async def list_page(
             doc_h=list(document.sha256s),
             doc_u=list(document.addresses),
         )
+    if purged is not None:
+        match, bound = _purge_match(purged)
+        where += match
+        params.update(bound)
     if term is not None:
         kind, name = term
         where += _TERM_MATCH

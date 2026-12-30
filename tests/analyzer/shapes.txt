@@ -248,6 +248,7 @@
 075464a082b0	SELECT org, namespace, hold_no, max(version) AS v FROM loom.legal_holds GROUP BY org, namespace, hold_no HAVING argMax(state, version) = ? AND argMax(erased_at, version) IS NOT NULL AND argMax(reason,
 075469269700	SELECT hash, count() AS n, groupArraySorted(?)(memory_key) AS first_keys FROM ( SELECT content_sha256 AS hash, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:Strin
 075e261ac83c	SELECT org, namespace, agent, user_id, session_id, ? AS actor, concat(?, queue_id) AS memory_key, version, ? AS value_json, toJSONString(last_error) AS value, (namespace, agent, user_id, session_id, q
+076254ad0ded	SELECT DISTINCT toString(source_id) AS source_id, (CASE WHEN source_kind = ? THEN kind ELSE source_kind END) AS merged_kind FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:Str
 0775de50682c	SELECT max(updated_at) AS updated_at FROM loom.blacklist_version
 077652faa5b8	WITH ( SELECT max(memory_id) FROM ( SELECT memory_id FROM loom.entity_edge_rows WHERE org = {org:String} AND namespace = {ns:String} ORDER BY memory_id LIMIT {limit:UInt32} ) ) AS slice_end SELECT cou
 077e3c1cf405	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, max(e.version) AS version, argMax(e.tags, e.version) AS tags, argMax(e.source_class, e.version) A
@@ -7603,6 +7604,7 @@ e3b4b40993e4	SELECT DISTINCT org, code_namespace FROM loom.memory_code_links WHE
 e3bd59bc0111	SELECT agent, user_id, session_id, memory_key, version, cityHash64(tuple(* EXCEPT (version, updated_at, tags, confidence, entities, value, value_json, retention_days, org_retention_days, warm_days)))
 e3db6e8b97b7	SELECT count() AS n FROM loom.documents WHERE org = {org:String} AND (user_id = {uid:String} OR (has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(published_by, ?, ?))) OR has({spellings:Array
 e3dc972e0555	DELETE FROM loom.memory_exposures WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync =
+e401ee74e2c4	SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash FROM loom.audit_log WHERE org = {org:String} AND namespace IN {mirrors:Array(String)} AND event_type = {et:String} AND (JSON
 e407641b9992	SELECT DISTINCT label_set_id FROM loom.memory WHERE org = {org:String} AND namespace = {shadow:String} AND memory_type = ? AND label_set_id != ? LIMIT {sets:UInt32}
 e40847a16053	ALTER TABLE loom.memory_record_fields DELETE WHERE (org = {org:String} AND record_id IN {ids:Array(UUID)} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutation_ta
 e411a388889a	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr

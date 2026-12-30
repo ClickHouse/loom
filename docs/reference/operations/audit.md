@@ -63,7 +63,7 @@ The `knowledge.document.purged` rows of every mirror `input.namespace` has had, 
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `namespace`, `since`, `until` and `document` as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads, as audit.list's; unset, every field. |
-| `document` | `str \| None` | `None` | Only the purges of one document: its address as the mirror stores it, or a Drive or Slack link to it, hashed in each mirror; default every purge. |
+| `document` | `str \| None` | `None` | Only the purges of one document, named by a Drive or Slack link, its address, or the address a mirror stores (`<address>#<source id>`), each address taken with every mirrored source's id and hashed in each mirror; default every purge. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

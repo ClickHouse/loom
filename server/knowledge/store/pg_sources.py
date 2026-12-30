@@ -449,6 +449,25 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
     return [(str(r["namespace"]), str(r["name"])) for r in found]
 
 
+async def mirror_source_ids(
+    org: str, namespace: str, access: Sequence[str], *, limit: int
+) -> list[tuple[str, str]]:
+    """`(source_id, kind)` of each row of the namespace whose `access` is one of `access`,
+    active or retired, by id, `limit` at most."""
+    if not _held(org, namespace):
+        return []
+    found = await pg.fetch(
+        f"SELECT source_id::text AS source_id, {MERGED_KIND} AS merged_kind FROM {TABLE} "
+        "WHERE org = $1 AND namespace = $2 AND access = ANY($3::text[]) "
+        "ORDER BY source_id::text LIMIT $4",
+        org,
+        namespace,
+        list(access),
+        limit,
+    )
+    return [(str(r["source_id"]), str(r["merged_kind"])) for r in found]
+
+
 async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, str, str]]:
     ids = _names(source_ids)
     if not ids or not _held(org):

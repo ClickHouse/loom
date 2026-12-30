@@ -477,7 +477,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)
     if args.value is None:
-        lines = _by_day(args, rows, kinds, known)
+        lines = _by_day(args, rows, kinds, known.sha256_of)
     else:
         lines = _of_document(args, rows, kinds, known)
     print("\n".join(lines))
@@ -554,9 +554,12 @@ def _of_document(
 
 
 def _by_day(
-    args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, str], known: Known
+    args: argparse.Namespace,
+    rows: Sequence[Row],
+    kinds: Mapping[str, str],
+    sha256_of: Mapping[str, str],
 ) -> list[str]:
-    groups = _day_groups(rows, known.sha256_of)
+    groups = _day_groups(rows, sha256_of)
     lines: list[str] = []
     for _, started, members, known in groups:
         verdict = _verdict(members, kinds, known)

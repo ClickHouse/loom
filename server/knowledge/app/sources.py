@@ -3072,6 +3072,12 @@ async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
     return await store.slack_team_ids(org, namespace)
 
 
+async def mirror_source_ids(org: str, namespace: str, *, limit: int) -> list[tuple[str, str]]:
+    """`(source_id, kind)` of each source of the namespace whose copies live in its mirror,
+    active or retired, by id, `limit` at most (`store.mirror_source_ids`)."""
+    return await store.mirror_source_ids(org, namespace, limit=limit)
+
+
 async def document_address(org: str, namespace: str, value: str) -> str | None:
     """The address of the stored document `value` names (`document_addresses_in`); None
     when it names none."""

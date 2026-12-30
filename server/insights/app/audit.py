@@ -29,8 +29,13 @@ from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
-from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
-from server.knowledge.domain.sources import normalize_name
+from server.knowledge.domain.source_links import (
+    document_addresses,
+    is_slack_message_link,
+    link_kind,
+    web_link,
+)
+from server.knowledge.domain.sources import mirror_uri, normalize_name
 from server.memory.app.copy_rule_audit import audit_names, readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
@@ -140,6 +145,10 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
 # meetings a day at most.
 # not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
+# The sources whose ids one mirror check reads to hash a document's stored forms with: the
+# namespace's sources whose copies live in its mirror, active and retired. More is refused.
+# not a setting: bounds the keyed hashes one check computes and sends
+MAX_MIRROR_SOURCES = 1000
 
 
 async def _require_admin(org: str, namespace: str | None, field: str, refusal: str) -> str:
@@ -186,29 +195,58 @@ async def _document_check(input: AuditListInput) -> str | None:
     )
 
 
-async def _address_match(
-    org: str, namespace: str, value: str, keyed_in: Sequence[str]
-) -> audit_repo.DocumentMatch:
-    """Every address `value` may name a stored document of `namespace` by, matched by its
-    keyed hash in each namespace of `keyed_in` (a row binds the namespace it is filed
-    under), by its sha256, which rows of an earlier build hold, and by itself, each keyed
-    hash paired with its sha256."""
+async def _addresses_of(org: str, namespace: str, value: str) -> list[str]:
+    """Every address `value` may name a stored document of `namespace` by
+    (`document_addresses`), a Slack link's in each workspace the namespace's sources read."""
     slack = is_slack_message_link(value)
     teams = await sources.slack_team_ids(org, namespace) if slack else ()
-    addresses = document_addresses(value, slack_team_ids=teams)
-    sha256s = [address_sha256(a) for a in addresses]
+    return document_addresses(value, slack_team_ids=teams)
+
+
+def _match_of(
+    org: str, stored: Sequence[str], keyed_in: Sequence[str], addresses: list[str]
+) -> audit_repo.DocumentMatch:
+    """The rows naming one of the `stored` addresses: by its keyed hash in each namespace of
+    `keyed_in` (a row binds the namespace it is filed under) and by its sha256, which rows
+    of an earlier build hold, each keyed hash paired with its sha256; and by one of
+    `addresses` itself."""
+    sha256s = list(dict.fromkeys(address_sha256(a) for a in stored))
     pairs = {sha256_hmac(org, n, h): h for n in keyed_in for h in sha256s}
     return audit_repo.DocumentMatch(list(pairs), sha256s, addresses, pairs)
 
 
+async def _mirror_match(
+    org: str, namespace: str, value: str, mirrors_held: Sequence[str]
+) -> audit_repo.DocumentMatch:
+    """The purge rows of `mirrors_held` about the document `value` names. A mirror stores a
+    copy at `mirror_uri(address, source_id)`, so each address the value may name is taken
+    with the id of each source of the namespace whose copies live in a mirror, active or
+    retired (a purge can follow a retirement), of the link's kind, and the value as typed
+    too, an operator's paste of a stored address. Its cost: one registry statement, and
+    the hashes of (addresses x (ids + 1)) forms, keyed in each mirror; past
+    MAX_MIRROR_SOURCES sources the check is refused rather than answered in part."""
+    forms = await _addresses_of(org, namespace, value)
+    registered = await sources.mirror_source_ids(org, namespace, limit=MAX_MIRROR_SOURCES + 1)
+    if len(registered) > MAX_MIRROR_SOURCES:
+        raise ValidationError(
+            f"document: this namespace has had more than {MAX_MIRROR_SOURCES} sources whose"
+            " copies live in its mirrors, more than one check hashes a link with"
+        )
+    kind = link_kind(web_link(value))
+    ids = [sid for sid, of in registered if not kind or of == kind]
+    stored = [*forms, *(mirror_uri(a, sid) for sid in ids for a in forms)]
+    return _match_of(org, stored, mirrors_held, [])
+
+
 async def _document_match(input: AuditListInput, ns: str) -> audit_repo.DocumentMatch:
     """What the document check of namespace `ns`, admitted by `_document_check`, matches
-    rows on. `document` takes each address the value may name (`_address_match`). A day
+    rows on. `document` takes each address the value may name (`_addresses_of`). A day
     takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
     documents at most, with the keyed hash this computes from each sha256 among them
     (`sha256_hmac`), paired with it."""
     if input.document is not None:
-        return await _address_match(input.org, ns, input.document, (ns,))
+        addresses = await _addresses_of(input.org, ns, input.document)
+        return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
@@ -218,9 +256,13 @@ async def _document_match(input: AuditListInput, ns: str) -> audit_repo.Document
         input.org, ns, source, input.document_day, limit=2 * MAX_DAY_DOCUMENTS
     )
     pairs = {sha256_hmac(input.org, ns, h): h for h in sha256s}
-    kept = sorted({*hmacs, *pairs})[:MAX_DAY_DOCUMENTS]
+    # The day's documents in the read's order, an earlier build's by sha256 and then this
+    # build's alone by keyed hash: the cap keeps their first ones, which the read holds
+    # whole whatever its limit cut, since it reads every sha256 before any keyed hash.
+    ordered = [*pairs, *(k for k in hmacs if k not in pairs)]
+    kept = ordered[:MAX_DAY_DOCUMENTS]
     sha256_of = {k: pairs[k] for k in kept if k in pairs}
-    return audit_repo.DocumentMatch(kept, sorted(sha256_of.values()), [], sha256_of)
+    return audit_repo.DocumentMatch(sorted(kept), sorted(sha256_of.values()), [], sha256_of)
 
 
 def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
@@ -522,19 +564,24 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
     under the namespace with `mirror: true`: a platform admin's alone, with auth on, as the
     op's role says (docs/architecture/document-sources.md, Threat model). It reads none of
     the namespace's own rows, so no namespace gate decides it. With `document`, only the
-    rows about that document, hashed in each of those mirrors, as a mirror's row binds the
-    mirror it is filed under."""
+    rows about that document (`_mirror_match`); a blank one is refused, as `audit.list`
+    refuses it, and the answer names the hashes matched, none when the namespace has had
+    no mirror."""
     authz.require_platform_admin(
         "Reading the purges in a namespace's mirrors needs a platform admin."
     )
+    if input.document is not None and not input.document.strip():
+        raise ValidationError("document: give the document's address or a link to it")
     held = await _mirrors_of(input.org, input.namespace)
-    if not held:
-        return AuditListOutput(rows=[], next_cursor=None)
     document = None
     matched: dict[str, Any] = {}
     if input.document is not None:
-        document = await _address_match(input.org, input.namespace, input.document, held)
+        document = audit_repo.DocumentMatch([], [], [], {})
+        if held:
+            document = await _mirror_match(input.org, input.namespace, input.document, held)
         matched = _matched(document)
+    if not held:
+        return AuditListOutput(rows=[], next_cursor=None, **matched)
     read = partial(
         audit_repo.list_page,
         input.org,
@@ -544,7 +591,7 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
         event_type=PURGED,
         since=input.since,
         until=input.until,
-        document=document,
+        purged=document,
         ch=get_client(),
     )
     # Filled past the rows the caller is not served and sealed, as `handle_audit_list` pages.

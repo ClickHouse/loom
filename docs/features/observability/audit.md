@@ -351,7 +351,7 @@ id such as a sign-in, has an empty `request_id`.
 `erasure.abandoned` row's subject with its failure reason cut to the step and the error's
 kind, and every subject without the labels of the rows it names (`row_labels`), so a hash
 recomputed from those rows can differ from the stored one. So does one
-from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
+from a row of `audit.mirror_purges`, whose stored namespace is the mirror's name.
 `loom compliance verify-chain` checks the stored rows.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
@@ -763,11 +763,21 @@ the `knowledge.document.purged` rows of every mirror a namespace has had, each w
 `mirror` whatever a `fields` projection names. Those rows say which documents an erasure
 purged in a mirror, each by a hash of its address keyed by the root secret and bound to the
 mirror's namespace (`address_hmac`), with the erasure's id as `pass_id`. Its `document`
-field takes an address, or a Drive or Slack link, hashes it in each mirror and answers that
-document's purges alone. Any other caller, and every caller with auth off, is refused with
-the same 403 whatever the namespace. It pages as `audit.list` does, its cursor bound to the
-namespace, `document`, `since` and `until`. `audit.list` rows carry `mirror` too, always
-`false`.
+field answers one document's purges alone. A mirror stores each copy at its address followed
+by `#<source id>`, so the server takes each address a Drive or Slack link may name (or the
+value itself) with the id of every source of the namespace whose copies live in a mirror,
+active or removed, of the link's kind, and hashes each such form in each mirror; a pasted
+stored address (`<address>#<source id>`) is hashed as given too. A check costs one read of
+the source registry, a sha256 of each form and a keyed hash of each form in each mirror; a
+namespace that has had more than 1000 such sources is refused the field with 422, rather
+than answered in part. The registry keeps one source a name (on ClickHouse once its versions
+merge), so of a name added again only the newest source's id is read, and a purge of an
+earlier source's copy is found by its stored address alone. The answer names the hashes it
+matched, as `audit.list`'s check does, and a namespace that has had no mirror answers no row
+and empty hash lists. A blank `document` is refused with 422. Any other caller, and every
+caller with auth off, is refused with the same 403 whatever the namespace. It pages as
+`audit.list` does, its cursor bound to the namespace, `document`, `since` and `until`.
+`audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

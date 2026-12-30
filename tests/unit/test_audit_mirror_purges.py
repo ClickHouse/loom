@@ -12,6 +12,7 @@ own statements on clickhouse-local, over the production tables."""
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -21,7 +22,7 @@ import pytest
 from loom import cli_audit
 
 from server.auth import authz
-from server.core.errors import AuthInsufficientError, CursorInvalidError
+from server.core.errors import AuthInsufficientError, CursorInvalidError, ValidationError
 from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
@@ -30,6 +31,7 @@ from server.insights.api.models_audit import (
 from server.insights.app import audit as handler
 from server.insights.app import audit_pages
 from server.knowledge.app import hold_release
+from server.knowledge.app import sources as knowledge_sources
 from server.knowledge.app.removal_audit import (
     DEFERRED,
     PURGED,
@@ -40,6 +42,8 @@ from server.knowledge.app.removal_audit import (
     audit_removed,
 )
 from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.source_links import document_addresses, slack_link_addresses
+from server.knowledge.domain.sources import mirror_uri
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.observability import audit
@@ -53,12 +57,40 @@ from tests.unit.principals import acting_as, principal
 ORG, NS, OTHER = "acme", "legal", "ops"
 MIRROR, FORGOTTEN, OTHERS = "acl-" + "a" * 24, "acl-" + "b" * 24, "acl-" + "c" * 24
 ERASURE = "er-7f3c"
+# The namespace's sources whose copies live in a mirror, a removed one included; one whose
+# copies live in the namespace; and another namespace's.
+DRIVE_ID, RETIRED_ID, SLACK_ID, PLAIN_ID, OTHER_ID = (
+    "0b6f5a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+    "1c7a6b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c",
+    "2d8b7c50-3e4f-4071-8c1d-2e3f4a5b6c7d",
+    "3e9c8d61-4f50-4182-9d2e-3f4a5b6c7d8e",
+    "4fad9e72-5061-4293-8e3f-4a5b6c7d8e9f",
+)
+SOURCE_ROWS = [
+    {"namespace": NS, "name": "drive", "id": DRIVE_ID, "kind": "gdrive", "access": "mirrored"},
+    {
+        "namespace": NS,
+        "name": "old-drive",
+        "id": RETIRED_ID,
+        "kind": "gdrive",
+        "access": "mirrored",
+    },
+    {"namespace": NS, "name": "chat", "id": SLACK_ID, "kind": "slack", "access": "mirrored"},
+    {"namespace": NS, "name": "wiki", "id": PLAIN_ID, "kind": "gdrive", "access": "namespace"},
+    {"namespace": OTHER, "name": "drive", "id": OTHER_ID, "kind": "gdrive", "access": "mirrored"},
+]
+RETIRED = {RETIRED_ID}
+# A Drive file's link as a copy of it is stored, and the copies in the mirrors: each at
+# the file's address followed by the id of the source that kept it (`mirror_uri`).
+DRIVE_FILE = "https://drive.google.com/file/d/{}/view"
 OWN_DOC, MIRRORED, REWRITTEN, OLD_COPY = (
     "https://drive.example/own",
-    "gdrive://file-1",
-    "gdrive://file-2",
-    "gdrive://file-3",
+    mirror_uri(DRIVE_FILE.format("1AbC"), DRIVE_ID),
+    mirror_uri(DRIVE_FILE.format("2DeF"), DRIVE_ID),
+    mirror_uri(DRIVE_FILE.format("3GhI"), RETIRED_ID),
 )
+TEAM, CHANNEL = "T0123ABCD", "C0123ABCD"
+PERMALINK = f"https://acme.slack.com/archives/{CHANNEL}/p1701234567123456"
 
 PLATFORM = principal(Role.PLATFORM_ADMIN, org=ORG, namespaces=("*",), subject="sa:ops")
 BELOW = {
@@ -138,7 +170,7 @@ def test_the_op_is_a_platform_admins_and_audit_list_takes_no_mirror_purges() -> 
 class _Store:
     """A ClickHouse client that keeps the rows written to `loom.audit_log` and
     `loom.knowledge_mirrors` and answers each read on clickhouse-local over them, in the
-    production tables."""
+    production tables, beside the namespaces' source registrations (`SOURCE_ROWS`)."""
 
     def __init__(self) -> None:
         self.audit: list[dict[str, Any]] = []
@@ -160,9 +192,15 @@ class _Store:
             for r in self.audit
         ]
         mirror_rows = [{**r, "version": i + 1} for i, r in enumerate(self.mirrors)]
+        source_rows = [{**r, "org": ORG, "active": r["id"] not in RETIRED} for r in SOURCE_ROWS]
         setup = [
             ddl("audit_log"),
             ddl("knowledge_mirrors"),
+            ddl("knowledge_sources"),
+            "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind, access, "
+            "active) SELECT org, namespace, name, id, kind, access, active FROM "
+            "format(JSONEachRow, 'org String, namespace String, name String, id UUID, "
+            "kind String, access String, active Bool', {source_rows:String})",
             "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, "
             "request_id, row_hash) SELECT * FROM format(JSONEachRow, 'ts DateTime64(3), "
             "event_type String, org String, namespace String, actor String, subject String, "
@@ -175,6 +213,7 @@ class _Store:
             **(params or {}),
             "audit_rows": "\n".join(json.dumps(r) for r in audit_rows),
             "mirror_rows": "\n".join(json.dumps(r) for r in mirror_rows),
+            "source_rows": "\n".join(json.dumps(r) for r in source_rows),
         }
         return run(setup, sql, bound)
 
@@ -331,6 +370,20 @@ async def test_the_mirrors_purges_page_under_a_cursor_bound_to_the_namespace(
 ADMIN = principal(Role.ADMIN, org=ORG, namespaces=(NS,), subject="ada")
 
 
+def _hashed(forms: Sequence[str], ids: Sequence[str]) -> dict[str, str]:
+    """The keyed hash, in each mirror `NS` has had, of each form a mirror check takes:
+    `forms` as given and each with the id of each source of `ids`, with its sha256."""
+    stored = [*forms, *(mirror_uri(f, sid) for sid in ids for f in forms)]
+    return {address_hmac(ORG, m, s): address_sha256(s) for m in (MIRROR, FORGOTTEN) for s in stored}
+
+
+async def _mirror_check(document: str, **paging: Any) -> AuditListOutput:
+    with acting_as(PLATFORM):
+        return await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS, document=document, **paging)
+        )
+
+
 def _admin_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """`ADMIN` passes `audit.list`'s namespace gates and its admin check, which the `store`
     fixture refuses, as the mirrors' read asks none."""
@@ -371,12 +424,128 @@ async def test_a_document_check_matches_the_keyed_rows_of_the_namespace_and_its_
     [row] = mirrored.rows
     assert (row.namespace, row.mirror, row.event_type) == (NS, True, PURGED)
     assert json.loads(row.subject)["address_hmac"] == address_hmac(ORG, MIRROR, MIRRORED)
-    assert set(mirrored.document_hmacs or []) == {
-        address_hmac(ORG, m, MIRRORED) for m in (MIRROR, FORGOTTEN)
+    hashed = _hashed(document_addresses(MIRRORED), (DRIVE_ID, RETIRED_ID))
+    assert mirrored.document_sha256_of == hashed
+    assert sorted(mirrored.document_hmacs or []) == sorted(hashed)
+
+
+@needs_clickhouse
+async def test_a_drive_link_finds_the_purge_of_each_copy_a_mirrored_source_kept(
+    auth_on: None, store: _Store
+) -> None:
+    """Fails when a pasted Drive link does not find the purge of a copy a mirror stored at
+    the link's address followed by its source's id: the check would answer no purge for a
+    document an erasure purged, and an operator would keep it in backups. The ids are those
+    of every source of the namespace whose copies live in a mirror, of the link's kind, a
+    removed one included, since a purge can follow a removal; a source whose copies live in
+    the namespace, another kind's and another namespace's add no form."""
+    # As a person copies a link: with its query, or in the form another reader opened.
+    shared_link = DRIVE_FILE.format("1AbC") + "?usp=sharing"
+    removed_link = DRIVE_FILE.format("3GhI").replace("/view", "/edit")
+    shared, removed = await _mirror_check(shared_link), await _mirror_check(removed_link)
+    assert [json.loads(r.subject)["address_hmac"] for r in shared.rows] == [
+        address_hmac(ORG, MIRROR, MIRRORED)
+    ]
+    assert [json.loads(r.subject)["address_hmac"] for r in removed.rows] == [
+        address_hmac(ORG, FORGOTTEN, OLD_COPY)
+    ]
+    assert all((r.namespace, r.mirror) == (NS, True) for r in [*shared.rows, *removed.rows])
+    for out, link in ((shared, shared_link), (removed, removed_link)):
+        hashed = _hashed(document_addresses(link), (DRIVE_ID, RETIRED_ID))
+        assert out.document_sha256_of == hashed
+        assert sorted(out.document_hmacs or []) == sorted(hashed)
+
+
+@needs_clickhouse
+async def test_a_slack_thread_link_finds_the_purges_of_its_thread_and_day_copies(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Slack message link does not find the purges of both documents it may
+    name in a mirror, its thread and its channel day, each stored with the chat source's
+    id: an operator names a thread by a message link, as a person shares one."""
+    monkeypatch.setattr(knowledge_sources, "slack_team_ids", AsyncMock(return_value=(TEAM,)))
+    thread, day = slack_link_addresses(PERMALINK, TEAM)
+    copies = [mirror_uri(a, SLACK_ID) for a in (thread, day)]
+    await audit_removed(
+        [_purge(MIRROR, c) for c in copies], event_type=PURGED, pass_id="p_7", actor="sa:erase"
+    )
+    out = await _mirror_check(PERMALINK)
+    assert sorted(json.loads(r.subject)["address_hmac"] for r in out.rows) == sorted(
+        address_hmac(ORG, MIRROR, c) for c in copies
+    )
+    forms = document_addresses(PERMALINK, slack_team_ids=(TEAM,))
+    assert out.document_sha256_of == _hashed(forms, (SLACK_ID,))
+
+
+async def test_a_blank_document_is_refused_before_any_read(
+    auth_on: None, unread: RecordingCH
+) -> None:
+    """Fails when a blank `document` reads a store or answers: read as no filter, it would
+    answer every purge as the check, as `audit.list` refuses it for."""
+    with acting_as(PLATFORM), pytest.raises(ValidationError):
+        await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS, document="  ")
+        )
+
+
+@needs_clickhouse
+async def test_a_document_check_of_a_namespace_with_no_mirror_answers_empty_hash_lists(
+    auth_on: None, store: _Store
+) -> None:
+    """Fails when a check of a namespace that never had a mirror answers its hash fields
+    null, as a call with no check does: a client then reads a check as a listing."""
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace="never-registered", document=MIRRORED)
+        )
+    assert out == AuditListOutput(
+        rows=[], next_cursor=None, document_hmacs=[], document_sha256s=[], document_sha256_of={}
+    )
+
+
+@needs_clickhouse
+async def test_a_namespace_past_the_source_bound_is_refused_rather_than_answered_in_part(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check of a namespace that has had more mirrored sources than one check
+    hashes answers from some of them: a purge of another's copy would read as none."""
+    monkeypatch.setattr(handler, "MAX_MIRROR_SOURCES", 2)
+    with pytest.raises(ValidationError):
+        await _mirror_check(DRIVE_FILE.format("1AbC"))
+
+
+@needs_clickhouse
+async def test_a_document_checks_cursor_reads_back_only_under_its_document(
+    auth_on: None, store: _Store
+) -> None:
+    """Fails when the cursor of a check's page reads back under another document or under
+    none, where it would page another listing, or when it does not reach the check's next
+    row."""
+    await audit_removed(
+        [_purge(MIRROR, MIRRORED, older_versions=True)],
+        event_type=PURGED,
+        pass_id="p_8",
+        actor="sa:erase",
+    )
+    for i, row in enumerate(store.audit):  # one write a row, so a page of one is one row
+        row["ts"] += timedelta(seconds=i)
+        row["request_id"] = f"r{i}"
+    first = await _mirror_check(MIRRORED, limit=1)
+    assert first.next_cursor is not None and len(first.rows) == 1
+    second = await _mirror_check(MIRRORED, limit=1, cursor=first.next_cursor)
+    assert {r.request_id for r in [*first.rows, *second.rows]} == {
+        r["request_id"]
+        for r in store.audit
+        if r["namespace"] == MIRROR
+        and r["event_type"] == PURGED
+        and address_hmac(ORG, MIRROR, MIRRORED) in r["subject"]
     }
-    assert mirrored.document_sha256_of == {
-        address_hmac(ORG, m, MIRRORED): address_sha256(MIRRORED) for m in (MIRROR, FORGOTTEN)
-    }
+    with pytest.raises(CursorInvalidError):
+        await _mirror_check(REWRITTEN, limit=1, cursor=first.next_cursor)
+    with acting_as(PLATFORM), pytest.raises(CursorInvalidError):
+        await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS, limit=1, cursor=first.next_cursor)
+        )
 
 
 @needs_clickhouse

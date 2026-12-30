@@ -27919,8 +27919,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `address_sha256s` and `released_sha256s`, the last for every address an exclusion was
       sent to let back in. N's document check (`audit.list` with `document`) hashes the
       address it is given both ways on the server, the keyed hash in the namespace, and
-      matches both forms; `audit.mirror_purges` with `document` does the same with the keyed
-      hash in each of the namespace's mirrors. N's day check (`document_source` with
+      matches both forms; `audit.mirror_purges` with `document` does the same in each of the
+      namespace's mirrors, with each address taken with the id of every source of the
+      namespace whose copies live in a mirror, as a mirror stores a copy at
+      `<address>#<source id>`, and the value as given. N's day check (`document_source` with
       `document_day`) takes the hashes the day's `.removed` and `.deferred` rows hold, in
       either form, and computes the keyed hash of each sha256 among them with no other read,
       100 transcripts at most, so it reads the purge and the released hold's delete N writes

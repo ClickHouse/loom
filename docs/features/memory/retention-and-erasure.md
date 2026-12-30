@@ -2118,11 +2118,13 @@ ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A join o
 sha256 of each address finds only the rows an earlier build wrote, which hold it as
 `address_sha256`. The documents of an included mirror line live only in the mirror, so the
 namespace's rows do not name them: a platform admin reads the mirror's purge rows with
-`audit.mirror_purges`, which answers them under the namespace with `mirror: true`, and
-with `document` hashes the address in each of the namespace's mirrors
-([reading the trail](../observability/audit.md#reading-the-trail)). A mirror's row is
-keyed with the mirror's reserved name, which no answer gives, so check those documents
-with `document` rather than offline.
+`audit.mirror_purges`, which answers them under the namespace with `mirror: true`. A
+mirror stores each copy at its address followed by `#<source id>`, and its row is keyed
+with the mirror's reserved name, which no answer gives, so check those documents with the
+op's `document` rather than offline: give the Drive or Slack link, or the stored address,
+and the server takes each address it may name with the id of every source of the namespace
+whose copies live in a mirror, removed ones included, and hashes each form in each of the
+namespace's mirrors ([reading the trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
 user-erasure sentence, as `erasure.list` serves it in `user_erasure_sentence`, in its
@@ -2438,13 +2440,15 @@ A Zoom link cannot be matched. A recording source stores a transcript at its mee
 instance's API address, which no share or join link holds, and the log keeps no meeting
 id. A recording source's transcripts are checked by meeting day instead: `audit.list` with
 `document_source` and `document_day` (a UTC day, YYYY-MM-DD) answers the rows of each
-transcript of that source whose meeting started that day and that was removed or
-deferred, at most 100 transcripts, with their purge and release rows. A transcript whose
-removal or deferral row a server a release behind wrote names it by the address's sha256
-and its later rows by the keyed hash: the check computes the keyed hash from that sha256
-to join them, and answers the pairs in `document_sha256_of`. The clients print one
-sentence per transcript, headed by its meeting time
-(`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
+transcript of that source whose meeting started that day and that was removed or deferred,
+at most 100 transcripts, with their purge and release rows. On a day with more, the 100
+are the first of a list that holds those a server a release behind named by sha256, in
+sha256 order, followed by the others in keyed-hash order, and the clients say only the
+first 100 are shown. A transcript whose removal or deferral row a server a release behind
+wrote names it by the address's sha256 and its later rows by the keyed hash: the check
+computes the keyed hash from that sha256 to join them, and answers the pairs in
+`document_sha256_of`. The clients print one sentence per transcript, headed by its meeting
+time (`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
 **Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
 leaves no removal row; Source details lists it under **Excluded** with its title.
 
