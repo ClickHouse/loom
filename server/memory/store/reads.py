@@ -1623,11 +1623,11 @@ def _current(r: dict[str, Any], now: datetime) -> bool:
     )
 
 
-def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
-    """A row read at `namespace`, under the namespace it is stored in, a derived shadow's
-    with its label set: a read that serves it notes both for its run's record."""
+def _kind_head(r: dict[str, Any]) -> record_kinds.KindHead:
+    """A row read at a namespace's keys, under the namespace it is stored in, a derived
+    shadow's with its label set: a read that serves it notes both for its run's record."""
     return record_kinds.KindHead(
-        namespace=str(r.get("namespace") or namespace),
+        namespace=str(r["namespace"]),
         agent=str(r["agent"]),
         user_id=str(r["user_id"]),
         session_id=str(r["session_id"]),
@@ -1767,7 +1767,7 @@ async def _kind_heads(
     if served:
         for r in rows:
             audit_label.note({**r, "org": org})
-    return [_kind_head(namespace, r) for r in rows]
+    return [_kind_head(r) for r in rows]
 
 
 # not settings: a user's experiment keys read in one namespace, and the namespaces read

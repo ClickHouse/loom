@@ -623,9 +623,9 @@ as it selects every other column: a namespace snapshot selects them so that
 report queue reads every column of a report but its search reference; and a keyed read
 selects the row it then judges with `admits`. One read selects a label column to decide
 what it derives: the rows a hypothesis's status is derived from (`reads.kind_heads`,
-`kind_heads_for_write`) carry their `reach_removed`, since whether an experiment counts
-for a row compares the entries both carry (`record_kinds.assesses`), so the status is the
-same whoever reads it.
+`kind_heads_for_write`) carry their `reach_removed` and `label_set_id`, since whether an
+experiment counts for a row compares the name, set and entries both carry
+(`record_kinds.assesses`), so the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
@@ -784,9 +784,11 @@ flagged for review.
 A hypothesis's status is the namespace's, so its recompute reads every row at its keys and
 at its experiments' keys (`kind_heads_for_write`), and the status a write sets does not
 depend on what its caller may read. An experiment counts for a hypothesis row only when it
-carries no removal entry the row does not (`record_kinds.assesses`), so every reader of the
-row can read the experiment its status names, and the write answers only the status of
-rows its caller may read.
+is stored in the row's target or under the row's own name and label set, and carries no
+removal entry the row does not (`record_kinds.assesses`), so every reader of the row can
+read the experiment its status names, and the write answers only the status of rows its
+caller may read. The recompute reads the target alone, and `memory.chain` counts the same
+experiments for a row of the target: one under the derived shadow counts for none.
 
 The owner's proposal rules decide for the namespace too: `proposals.apply_policy` reads the
 pending rows of the graded keys and their groups with no label condition, so what a grader
@@ -2474,7 +2476,17 @@ the record would otherwise take. `memory.chain` notes each row it serves under t
 namespace it is stored in, with its label columns: a node's rows, a decision end's, the
 decision row a version is shown on, each experiment an assessment counts and the ends of
 each pending suggestion. A node's row in the derived shadow thus records its set whatever
-other namespace the chain's decision links reach. The seed's decision and a version's own
+other namespace the chain's decision links reach. A key's rows are read under both names,
+and a person's kept version keeps the shared one's `memory_id` ([kept
+versions](#kept-versions-and-sharing)): a node shows the one of the two the reader is
+served, the newer, a tie to the target's. A row's versions and kind states are read by the
+name it is stored under and its id, so each carries the row's label or a narrower one,
+since a revision carries the entries of the version it replaces. A version of the id under
+the other name is none of them, and a row that has one older than its own reads as cut
+short there, naming no writer of a claim that may have started before it. One exception
+stands: a row `governance.declassify` narrowed and left labelled keeps its older versions
+under the wider set, so a reader who holds that set may be named their writer and times
+while the record notes the row's narrower set alone. The seed's decision and a version's own
 statement and stamp are read without those columns from a decision's records and its
 writer's row, which are kept in the namespace itself and carry removals alone
 ([decisions](#decisions-and-user-corrections)), so each records that target's removal

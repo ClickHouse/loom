@@ -129,6 +129,7 @@ class Version:
     at: datetime = EPOCH
     state: Pursuit = ""
     state_cause: str = ""
+    namespace: str = ""  # the name its row is stored under, a derived shadow's for a labelled row
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
