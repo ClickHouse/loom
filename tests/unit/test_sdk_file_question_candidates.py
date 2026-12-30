@@ -265,3 +265,92 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
     first = questions.partition("?")[0]
     pair = f"{other} {first}?" if reverse else f"{first}? {other}"
     assert not await _compare(f"{observation}. {pair}")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Leaving the control module out of the search, ",
+        "Keeping the control module out, ",
+        "Setting the control module aside, ",
+        "Leaving out the control module, ",
+        "Leaving out the control module when searching, ",
+    ],
+)
+async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    query = prefix + _REPORT.replace("Our", "our")
+    deferred = index.catalog.defer_sources(
+        lambda *_: pytest.fail("an excluded file would be read"), expected_commit=_HEAD
+    )
+    assert deferred
+    assert not deferred.shortlist(query, expected_commit=_HEAD)
+    assert not index.shortlist(query, expected_commit=_HEAD)
+    assert not await _compare(
+        prefix.replace("control module", "ledger") + _QUERY.replace("A ", "a ")
+    )
+
+
+@pytest.mark.parametrize("actor", ["Ledger", "Carrier"])
+async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str) -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    question = _REPORT.replace(
+        "How is the account credit limit applied?",
+        f"How does {actor} apply the account credit limit?",
+    )
+    assert not index.shortlist(question, expected_commit=_HEAD)
+    assert not await _compare(
+        _QUERY.replace(
+            "Which payment balance is restored?",
+            f"If the bill fails, how does {actor} restore the payment balance?",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        "Our overdue invoice stops an automatic transfer and changes the display.",
+        "Our overdue invoice stops an automatic transfer with the output 'Please retry'.",
+        "Leaving out a price stops an automatic transfer on our overdue invoice.",
+    ],
+)
+async def test_a_report_can_describe_missing_input_or_displayed_text(context: str) -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    query = context + " " + _REPORT.partition(". ")[2]
+    assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+
+
+async def test_a_condition_can_describe_an_operation_that_the_subject_skips() -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    query = _REPORT.replace("Why does the invoice", "If credit is low, why does the invoice")
+    assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+    for restricted in (
+        "If you skip the control module",
+        "If the invoice skips transfer, skip reading",
+    ):
+        assert not index.shortlist(
+            query.replace("If credit is low", restricted), expected_commit=_HEAD
+        )
+
+
+async def test_two_questions_can_identify_one_location_without_an_explicit_count() -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    query = _REPORT.replace("How is", "Where is").replace("Why does", "Where does")
+    assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+    assert not index.shortlist(
+        query.replace("Where is", "In which two files is"), expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize("body", ["raise NotImplementedError", "pass", "return None"])
+async def test_declarations_alone_cannot_establish_an_implementation(body: str) -> None:
+    text = f"def skip_transfer(\n    invoice, account, credit, limit\n):\n    {body}\n"
+    index = _catalog(text=_LOCAL | {_OWNER: text}, linked=False)
+    assert not index.shortlist(_REPORT, expected_commit=_HEAD)
+
+    choice = await _choice(_QUERY)
+    sources = _SOURCES | {_OTHER: f"def restore_payment_balance(payment):\n    {body}\n"}
+    assert not choice.candidate_lines(
+        _QUERY, sources=_catalog(text=sources, linked=False), texts=sources, expected_commit=_HEAD
+    )

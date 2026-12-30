@@ -2732,7 +2732,7 @@ class SourceCatalog:
             if not parts or _claimed(query, self.catalog):
                 return paths
             owner = file_passage_terms.agreed_owner(self._passage_docs, parts, _digest)
-            return _locations(query, (owner,)) if owner else ()
+            return _locations(query, (owner,), same_owner=True) if owner else ()
         if pair and (spelling := self._spelling_paths(pair)) is not None:
             return spelling
         # The strict checks have all declined by now. Ranking cannot overrule the one that owns it.

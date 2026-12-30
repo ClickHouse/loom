@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from math import log1p
 from typing import TYPE_CHECKING
 
+from loom.file_intent import class_subject
 from loom.file_selection import (
     _EXCLUSION,
     _ONE_LOCATION,
@@ -193,13 +194,34 @@ def _limited(context: str) -> bool:
     return _LIMITED.search(_REPORTED_LACK.sub(r"\1", context)) is not None
 
 
+_OMISSION = re.compile(
+    r"\b(?:(?:leaving|keeping|ruling)(?:\s+[\w-]+){0,8}\s+out|"
+    r"set(?:ting)?(?:\s+[\w-]+){0,8}\s+aside)\b",
+    re.I,
+)
+_MISSING_INPUT = re.compile(
+    r"^leaving out (?:[\w-]+ ){1,6}(?:causes|changes|displays|makes|prints|produces|"
+    r"raises|returns|shows|stops|triggers|yields)\b",
+    re.I,
+)
+
+
+def _omits_scope(query: str) -> bool:
+    # A missing input can be the subject of a reported outcome.
+    result = _MISSING_INPUT.match(query)
+    return _OMISSION.search(query, result.end() if result else 0) is not None
+
+
 def restricted_report(query: str) -> bool:
     """A live preview must honor the same explicit limits as local ranking."""
     asks = list(_ASK.finditer(query))
     if not asks:
         return False
     context = query[: asks[0].start(1)].strip()
-    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _limited(context)))
+    return bool(
+        _SEARCH_SCOPE.search(context)
+        or (len(asks) == 2 and (_limited(context) or _omits_scope(query)))
+    )
 
 
 def _observed(context: str) -> bool:
@@ -238,17 +260,23 @@ _LIMITED_REPORT = re.compile(
 
 
 _OUTPUT_SCOPE = re.compile(
-    r"\b(?:please|kindly|hide|suppress|redact|conceal|withhold|exclude|omit|"
-    r"output|display|reveal|print|line numbers?|snippets?|symbols?|"
+    r"\b(?:hide|suppress|redact|conceal|withhold|exclude|omit|"
+    r"reveal|line numbers?|snippets?|symbols?|"
     r"(?:function|method) names?|(?:just|only) (?:the )?(?:lines?|names?|locations?)|"
     r"(?:lines?|names?|locations?) only)\b",
+    re.I,
+)
+_OUTPUT_REQUEST = re.compile(r"\b(?:please|kindly|output|display|print)\b", re.I)
+_OUTPUT_COMMAND = re.compile(
+    r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:please|kindly) )?(?:display|output|print)\b"
+    r"(?! (?:is|was|has|had)\b)",
     re.I,
 )
 
 
 def _scope_words(part: str) -> str:
     """Keep an omission made by the subject distinct from a request to omit code."""
-    if not re.search(r"\byou\b", part, re.I) and (verb := _SKIP_ACTION.match(part + " ")):
+    if not re.search(r"\byou\b", part, re.I) and (verb := _SKIP_ACTION.search(part + " ")):
         if not re.search(r"\bskip [a-z]+ing\b", part, re.I):
             part = part[: verb.start("action")] + part[verb.end("action") :]
     # A modifier on a noun describes the input. Leave directives such
@@ -261,15 +289,16 @@ def action_text(part: str) -> str:
     return part.partition(",")[2].strip() if part.lower().startswith("if ") else part
 
 
-_OMISSION = re.compile(
-    r"\b(?:(?:leaving|keeping|ruling)(?:\s+[\w-]+){0,8}\s+out|"
-    r"set(?:ting)?(?:\s+[\w-]+){0,8}\s+aside)\b",
-    re.I,
-)
+def _named_actor(part: str) -> bool:
+    action = action_text(part)
+    if role := class_subject(action):
+        return not role.name.isupper()
+    actor = SUBJECT.search(action)
+    return bool(actor and actor[1][0].isupper() and not actor[1].isupper())
 
 
 def _ask(part: str) -> bool:
-    if len(list(_ASK.finditer(part))) != 1 or _OMISSION.search(part):
+    if len(list(_ASK.finditer(part))) != 1:
         return False
     if _ASK.match(part):
         return True
@@ -298,6 +327,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
         or _LIMITED_REPORT.search(query)
+        or _omits_scope(query)
         or _context_only(query)
     ):
         return None
@@ -313,9 +343,12 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         # It cannot choose another file without an exact declaration check.
         or (not preview_only and _ordered_anchors(query))
         or _OUTPUT_SCOPE.search(query)
+        or _OUTPUT_COMMAND.search(context)
         or any(
             not _ask(part)
             or len(part.split()) < 3
+            or (not preview_only and _named_actor(part))
+            or _OUTPUT_REQUEST.search(part)
             or _DIRECTIVE.search(part)
             or _SCOPE.search(_scope_words(part))
             or _DIFFERENT_REQUEST.search(part)
