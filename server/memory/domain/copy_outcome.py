@@ -104,7 +104,14 @@ def destination_outcome(source: Any, rows_at_key: Sequence[Mapping[str, Any]]) -
     when any exists. It reads no other row. A copy a run leaves as it is answers for
     itself (`deciding_copy`); a run that would write is refused while another live row
     holds the key."""
-    copy = deciding_copy(source, rows_at_key)
+    return outcome_with(source, rows_at_key, deciding_copy(source, rows_at_key))
+
+
+def outcome_with(
+    source: Any, rows_at_key: Sequence[Mapping[str, Any]], copy: Mapping[str, Any] | None
+) -> Outcome:
+    """`destination_outcome` of `source` given `copy`, the row of `rows_at_key` that
+    `deciding_copy` picks, for a caller that keeps that row too."""
     target = str(copy["memory_id"]) if copy is not None else ""
     if copy is not None:
         hashed = hash_is_set(source.content_sha256)

@@ -8,11 +8,12 @@ or the schedule, is named on the audit rows and is no authority for it: the run 
 what the rule selects at the consented revision and nothing a caller names.
 
 The function reads no token. A requested run reads the request's label scope, of the
-source for its candidates and of the destination for what it answers; whoever asks, the
-bound it writes up to counts every copy, and the count its record keeps the copies every
-reader reads. A scheduled run has no request. What is left of the owner's authority is
-checked at every run (`copy_rule_standing.standing`), and a run that is not allowed is
-recorded and proposes nothing. Each run that was made leaves one row in
+source for its candidates and of the destination for what it answers; a scheduled run has
+no request and reads the plain filter. Whoever asks, the bound counts every undecided copy
+of the rule, and the run record counts the undecided copies every reader reads and the
+proposals the run wrote, a proposal written over one of those once. What is left of the
+owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
+is not allowed is recorded and proposes nothing. Each run that was made leaves one row in
 `loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
@@ -70,6 +71,8 @@ class UnattendedRun(NamedTuple):
     # `output` as the request that started the run is answered of the destination
     # (`copy_rules.Evaluated.served`).
     served: MemoryCopyRuleRunOutput | None = None
+    # The labels its audit row carries (`copy_rules.Evaluated.labels`).
+    labels: list[dict[str, Any]] = []
 
 
 async def run_unattended(
@@ -129,7 +132,7 @@ async def run_unattended(
             except TimeoutError:
                 break
         await copy_rules.store_run(
-            stored, made.whole, trigger=trigger, started_at=now, outcome=outcome, reason=reason
+            stored, made, trigger=trigger, started_at=now, outcome=outcome, reason=reason
         )
     stated = {"outcome": outcome, "reason": reason}
     answer = made.whole.model_copy(update=stated)
@@ -139,10 +142,12 @@ async def run_unattended(
             org=org,
             namespace=namespace,
             actor=requester,
-            subject=copy_rules._whole_subject(answer, stored, trigger),
+            subject=copy_rules._whole_subject(answer, stored, trigger, made.labels),
         )
     served = made.served.model_copy(update=stated)
-    return UnattendedRun("recorded", answer, outcome, reason, rule=stored, served=served)
+    return UnattendedRun(
+        "recorded", answer, outcome, reason, rule=stored, served=served, labels=made.labels
+    )
 
 
 async def _made(
@@ -215,4 +220,4 @@ def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.E
         truncated=truncated,
         dry_run=False,
     )
-    return copy_rules.Evaluated(whole=answer, served=answer)
+    return copy_rules.Evaluated(whole=answer, served=answer, labels=[], replaced=0)

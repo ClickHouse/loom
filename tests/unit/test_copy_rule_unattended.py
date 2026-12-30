@@ -665,7 +665,9 @@ async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does
     assert (event, stored_before) == ("memory.copy_rule.run", 2)
     subject = named.pop("subject")
     assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
-    assert subject == copy_rules._whole_subject(done.output, world.rules["runbooks"], "schedule")
+    assert subject == copy_rules._whole_subject(
+        done.output, world.rules["runbooks"], "schedule", []
+    )
     assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
         "trigger": "schedule",
         "executed_as": "copy_rule:runbooks@3",
@@ -684,6 +686,62 @@ async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does
     assert (audits[1][2]["subject"]["applied"], audits[1][2]["subject"]["trigger"]) == (
         0,
         "schedule",
+    )
+
+
+async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`b`'s undecided copy is stored in the destination's shadow under label set 8: the
+    row the scheduled run writes counts it as `pending` and carries its label, so
+    `audit.list` serves the row only to the readers of that set. Fails when the row of a
+    scheduled run leaves out the label of a copy it counts."""
+    subjects: list[dict[str, Any]] = []
+
+    async def emit(event: str, **named: Any) -> str:
+        subjects.append(named["subject"])
+        return ""
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory("a"), _memory("b")]
+    world.held = [
+        {
+            "memory_id": "copy-b",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "b",
+            "status": "proposed",
+            "duplicate_of": None,
+            "tombstoned_at": None,
+            "content_sha256": H1,
+            "cross_promoted_from_memory_id": mid("b"),
+            "cross_promoted_from_namespace": SOURCE,
+            "namespace": f"{TEAM}~derived",
+            "label_set_id": 8,
+            "input_namespaces": ["r2#0"],
+            "reach_removed": [],
+            "served": True,
+        }
+    ]
+    done = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW,
+    )
+    assert (done.state, done.output.applied if done.output else None) == ("recorded", 1)
+    [subject] = subjects
+    assert (subject["reasons"], subject["row_labels"]) == (
+        {"pending": 1},
+        [
+            {
+                "namespace": f"{TEAM}~derived",
+                "input_namespaces": ["r2#0"],
+                "label_set_id": 8,
+                "reach_removed": [],
+            }
+        ],
     )
 
 

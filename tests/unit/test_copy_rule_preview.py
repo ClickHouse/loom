@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import label_scope, naming
+from server.core import audit_label, label_scope, naming
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
@@ -445,6 +445,9 @@ async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
         "already_copied": 1,
         "reasons": {"pending": 2, "rejected": 1, "removed": 1, "diverged": 1},
     }
+    # And the label of each copy it counts, so `audit.list` serves it to their readers alone.
+    shadow = {"namespace": naming.shadow_of(TEAM), "input_namespaces": [], "reach_removed": []}
+    assert subject[audit_label.FIELD] == [{**shadow, "label_set_id": n} for n in (8, 7)]
 
 
 @needs_clickhouse
@@ -700,7 +703,15 @@ def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The handler over reads that answer `preview.read`, `preview.held` and
     `preview.copies`."""
     preview.read, preview.held, preview.calls = [], [], []
-    preview.copies = {"undecided": 0, "pending": 0, "shared": 0, "stopped": 0, "stopped_rows": []}
+    preview.copies = {
+        "undecided": 0,
+        "pending": 0,
+        "shared": 0,
+        "shared_ids": frozenset(),
+        "stopped": 0,
+        "stopped_rows": [],
+        "stopped_labels": [],
+    }
 
     async def candidates(org: str, source: str, conditions: Any, **named: Any) -> list[Any]:
         preview.calls.append(("candidates", org, source, named["limit"], named["scope"].scope))

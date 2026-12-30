@@ -9,6 +9,7 @@ may write and fails when another is written.
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -753,6 +754,12 @@ async def test_a_locked_head_is_not_replaced(one: Any) -> None:
 # ---------------------------------------------------------------- the copies statement
 
 
+def _unlabelled(namespace: str) -> dict[str, Any]:
+    """The label columns of a row stored under `namespace` with no label: what
+    `stopped_labels` holds of it."""
+    return {"namespace": namespace, "label_set_id": 0, "input_namespaces": [], "reach_removed": []}
+
+
 @needs_clickhouse
 async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
     """One row for each thing the statement tells apart: only a live row at the copy
@@ -800,11 +807,13 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
         "undecided": 2,
         "pending": 2,
         "shared": 2,
+        "shared_ids": {mid("copy/a/pending"), mid("copy/b/pending-older-revision")},
         "stopped": 3,
         "stopped_rows": [
             (key, mid("copy/" + key), mid(key))
             for key in ("d/accepted-and-stopped", "d/set-aside-since", "e/also-stopped")
         ],
+        "stopped_labels": [_unlabelled(TEAM)],
     }
     # The list is cut, the count is not.
     cut = await read(1)
@@ -855,10 +864,12 @@ async def test_the_copies_read_serves_only_the_copies_the_caller_reads(
         "undecided": 3,
         "pending": 2,
         "shared": 1,
+        "shared_ids": {mid("copy/a/pending")},
         "stopped": 1,
         "stopped_rows": [
             ("d/stopped-served", mid("copy/d/stopped-served"), mid("d/stopped-served"))
         ],
+        "stopped_labels": [{**_unlabelled(shadow), "label_set_id": 7}],
     }
 
 
@@ -900,8 +911,10 @@ async def test_a_scheduled_runs_copies_read_counts_the_proposals_every_reader_re
         "undecided": 4,
         "pending": 3,
         "shared": 1,
+        "shared_ids": {mid("copy/a/pending-shared")},
         "stopped": 1,
         "stopped_rows": [("e/stopped", mid("copy/e/stopped"), mid("e/stopped"))],
+        "stopped_labels": [_unlabelled(TEAM)],
     }
 
 
@@ -923,9 +936,14 @@ async def test_the_bound_counts_the_proposals_the_caller_is_not_served(writes: A
     assert row["pending"] == 1
 
 
-def _hidden_copy(key: str) -> dict[str, Any]:
+# The label of a copy stored in the destination's shadow under label set 8.
+SET_8 = {"namespace": shadow_of(TEAM), "input_namespaces": ["r2#0"], "label_set_id": 8}
+
+
+def _held_copy(key: str, **over: Any) -> dict[str, Any]:
     """The destination's removed copy of the source memory at `key`, of a text the source
-    no longer holds, in a row the caller does not read."""
+    no longer holds, stored under the destination's own name with no label, as
+    `rows_at_keys` answers it for a caller who reads it."""
     return {
         "memory_id": f"hidden-{key}",
         "agent": "-",
@@ -938,8 +956,18 @@ def _hidden_copy(key: str) -> dict[str, Any]:
         "content_sha256": H1,
         "cross_promoted_from_memory_id": mid(key),
         "cross_promoted_from_namespace": SOURCE,
-        "served": False,
+        "namespace": TEAM,
+        "label_set_id": 0,
+        "input_namespaces": [],
+        "reach_removed": [],
+        "served": True,
+        **over,
     }
+
+
+def _hidden_copy(key: str, **over: Any) -> dict[str, Any]:
+    """`_held_copy` stored under label set 8 (`SET_8`), which the caller does not read."""
+    return _held_copy(key, **{**SET_8, "served": False, **over})
 
 
 async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrote(
@@ -981,6 +1009,147 @@ async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrot
     ]
     # The audit row keeps what the write judged again, which the answer hides.
     assert (subject["refused"], subject["reasons"]) == (0, {"diverged": 1, "deferred": 1})
+
+
+async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_collision(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five sources were edited over removed copies the caller does not read. The write of
+    `a` finds its source changed, `b`'s copy cannot be stored under its label and `c` is
+    blacklisted: each would be refused the same with no copy at the key, and keeps its
+    reason with no id. `d`'s copy holds the text by now and `e`'s is locked: the copy
+    decided those, which answer as a collision. The audit row keeps every reason. Fails
+    when a refusal of the source, the caller's labels or the destination answers as a
+    collision, when an outcome a hidden copy decided keeps its reason, or when a row names
+    a hidden copy."""
+    keys = ("a", "b", "c", "d", "e")
+    writes.read = [_memory(key, content_sha256=H2) for key in keys]
+    writes.held = [_hidden_copy(key) for key in keys]
+    raises = {
+        "b": ValidationError("the label is too wide", reason="label_too_wide"),
+        "c": HTTPException(422, detail={"code": "BLACKLISTED", "message": "m"}),
+        "e": HTTPException(423, detail={"code": "LOCKED", "message": "m"}),
+    }
+
+    async def copy_one(row: Any, **_: Any) -> Outcome:
+        if row.memory_key in raises:
+            raise raises[row.memory_key]
+        if row.memory_key == "a":
+            return Outcome("refused", "changed", "")
+        # The write judged the key again: the hidden copy holds the text by now.
+        return Outcome("noop", "diverged", "hidden-d")
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    out = await real()
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        ("a", "refused", "changed", ""),
+        ("b", "refused", "label_too_wide", ""),
+        ("c", "refused", "blacklisted", ""),
+        ("d", "refused", "collision", ""),
+        ("e", "refused", "collision", ""),
+    ]
+    assert out.reasons == {"changed": 1, "label_too_wide": 1, "blacklisted": 1, "collision": 2}
+    for key in keys:
+        assert f"hidden-{key}" not in out.model_dump_json()
+    subject = copy_rules.run_audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
+        out.model_dump(mode="json"),
+    )
+    assert subject["reasons"] == {
+        "changed": 1,
+        "label_too_wide": 1,
+        "blacklisted": 1,
+        "diverged": 1,
+        "held": 1,
+    }
+
+
+async def test_a_runs_audit_row_beside_a_hidden_copy_is_served_to_the_readers_of_its_set(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run writes `a`, and `b`'s undecided copy, of label set 8, which the caller does
+    not read, decides `b`: the answer says `collision`, and the audit row, which counts
+    the copy as `pending`, carries the copy's label. `audit.list` leaves rows out as
+    `audit_pages.served` does: it serves that row to a reader of set 8 and not to one of
+    set 7 alone, nor to a request with no caller. A copy of set 7 the caller reads rides
+    the row of its run the same way, for the destination's other readers. A run beside no
+    labelled copy carries no label and is served to every reader. Fails when the row of a
+    run is served to a reader whose label scope leaves out the set of a copy it counts."""
+    from server.core import audit_label, label_scope
+    from server.insights.app import audit_pages
+    from server.insights.store.audit import AuditRow
+
+    asked = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+
+    async def logged() -> AuditRow:
+        out = await real()
+        subject = copy_rules.run_audit_subject(asked, out.model_dump(mode="json"))
+        return AuditRow(
+            ts=NOW,
+            event_type="memory.copy_rule.run",
+            org=ORG,
+            namespace=TEAM,
+            actor="human:alice",
+            subject=json.dumps(audit_label.stored_subject(ORG, TEAM, subject)),
+            request_id="run",
+        )
+
+    async def served(row: AuditRow, *sets: int) -> bool:
+        async def load(_org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=targets, shadows={shadow_of(TEAM): sets})
+
+        monkeypatch.setattr(label_scope, "_loader", load if sets else None)
+        return await audit_pages.served(ORG, [row]) == [row]
+
+    writes.read = [_memory("a"), _memory("b")]
+    writes.held = [_hidden_copy("b", status="proposed", tombstoned_at=None, content_sha256=H1)]
+    beside = await logged()
+    stored = json.loads(beside.subject)
+    assert (stored["reasons"], stored[audit_label.FIELD]) == (
+        {"pending": 1},
+        [{**SET_8, "reach_removed": []}],
+    )
+    assert [await served(beside, *sets) for sets in ((8,), (7, 8), (7,), ())] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    writes.read = [_memory("b")]
+    writes.held = [
+        _held_copy(
+            "b", status="proposed", tombstoned_at=None, namespace=shadow_of(TEAM), label_set_id=7
+        )
+    ]
+    read = await logged()
+    assert json.loads(read.subject)["reasons"] == {"pending": 1}
+    assert [await served(read, *sets) for sets in ((7,), (8,))] == [True, False]
+    writes.read, writes.held = [_memory("c")], []
+    alone = await logged()
+    assert audit_label.FIELD not in json.loads(alone.subject)
+    assert [await served(alone, *sets) for sets in ((8,), (7,), ())] == [True, True, True]
+
+
+async def test_a_proposal_written_over_one_every_reader_reads_is_recorded_once(
+    writes: Any,
+) -> None:
+    """The source at `a` was edited while its undecided copy, which every reader reads,
+    waited: the run writes that copy again under its id, and `b`'s new one beside it. The
+    run record counts the undecided proposals every reader reads and the ones the run
+    wrote, the copy of `a` once. Fails when that proposal is counted as found and again as
+    written."""
+    writes.read = [_memory("a", content_sha256=H2), _memory("b")]
+    writes.held = [
+        _held_copy("a", memory_id="copy-of-a", status="proposed", tombstoned_at=None),
+    ]
+    writes.copies.update(undecided=1, pending=1, shared=1, shared_ids=frozenset({"copy-of-a"}))
+    out = await real()
+    assert [(r.memory_key, r.status, r.target_memory_id) for r in out.rows] == [
+        ("a", "applied", "copy-of-a"),
+        ("b", "applied", "copy-of-b"),
+    ]
+    (row,) = writes.run_rows
+    assert (row["applied"], row["pending"]) == (2, 2)
 
 
 async def test_the_local_single_user_runs_its_rules(

@@ -2167,7 +2167,9 @@ a read presented it under. A receipt that names its rows sets the entries itself
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
-an export. `erasure.export` reads no shadow (every export read leaves the reserved names
+an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+labelled copy whose state it counts, beside those the request noted of the proposals it
+wrote ([copy rules](copy-rules.md#answer)). `erasure.export` reads no shadow (every export read leaves the reserved names
 out), but it reads the label columns of the memory rows it exports, so its row carries the
 entry of each `high` row there that carries a removal. A subject whose rows carry no label
 stores no `row_labels`.

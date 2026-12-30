@@ -22,6 +22,7 @@ from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.memory.domain.copy_rules import (
+    MAX_PENDING,
     MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
@@ -330,19 +331,23 @@ async def copies(
     the bound a run writes up to, which no count of an answer serves; an outcome shows it
     when the bound is full, as a write's draft limits do. `shared` counts the undecided
     ones every reader of the namespace reads, whoever asks: under its own name, with no
-    label set and no removal entry, the count a run's record keeps. What the caller is
+    label set and no removal entry, the count a run's record keeps, and `shared_ids` their
+    ids, as many as the bound: a run proposes only while the rule holds fewer, so a
+    proposal it writes over one of them is known as one already counted. What the caller is
     answered counts only the rows the request's label scope of `namespace` admits:
     `pending`, the undecided ones, and `stopped`, the accepted ones whose source memory is
     not in `candidate_ids`, the ids one evaluation selected, of which `stopped_rows` lists
-    the first `listed` by key as `(memory_key, memory_id, source memory id)`. Sequentially
-    consistent: a run's bound is judged from `undecided`. ClickHouse's rows under either
-    authority."""
+    the first `listed` by key as `(memory_key, memory_id, source memory id)`, and
+    `stopped_labels` holds the name each counted one is stored under and its label columns,
+    once each, for the audit row that counts them. Sequentially consistent: a run's bound
+    is judged from `undecided`. ClickHouse's rows under either authority."""
     params: dict[str, Any] = {
         "org": org,
         "trace": copy_rule_trace(rule_id),
         "source": from_namespace,
         "candidates": list(candidate_ids),
         "listed": listed,
+        "bound": MAX_PENDING,
     }
     # The bound reads every row of both names, and `shared` those of the namespace's own
     # name; the condition of the rows served is the request's label scope of the
@@ -359,20 +364,26 @@ async def copies(
             f"""
             SELECT countIf(status = 'proposed') AS undecided,
                    countIf(status = 'proposed' AND served) AS pending,
-                   countIf(status = 'proposed' AND shared) AS shared,
+                   countIf(status = 'proposed' AND everyone) AS shared,
+                   arraySlice(groupArrayIf(toString(memory_id), status = 'proposed' AND everyone),
+                              1, {{bound:UInt32}}) AS shared_ids,
                    countIf(gone AND served) AS stopped,
                    arraySlice(
                        arraySort(
                            groupArrayIf((memory_key, toString(memory_id), source_id),
                                         gone AND served)),
-                       1, {{listed:UInt32}}) AS stopped_rows
+                       1, {{listed:UInt32}}) AS stopped_rows,
+                   arraySort(groupUniqArrayIf(
+                       (namespace, label_set_id, input_namespaces, reach_removed),
+                       gone AND served)) AS stopped_labels
             FROM (
-                SELECT memory_key, memory_id, status,
+                SELECT memory_key, memory_id, status, namespace, label_set_id,
+                       input_namespaces, reach_removed,
                        ifNull(toString(cross_promoted_from_memory_id), '') AS source_id,
                        status NOT IN ('proposed', 'rejected')
                            AND NOT has({{candidates:Array(String)}}, source_id) AS gone,
                        {served} AS served,
-                       {own} AND label_set_id = 0 AND empty(reach_removed) AS shared
+                       {own} AND label_set_id = 0 AND empty(reach_removed) AS everyone
                 FROM loom.memory FINAL
                 WHERE org = {{org:String}} AND {every}
                   AND agent = '-' AND user_id = '-' AND session_id = '-'
@@ -388,8 +399,18 @@ async def copies(
         "undecided": int(row.get("undecided") or 0),
         "pending": int(row.get("pending") or 0),
         "shared": int(row.get("shared") or 0),
+        "shared_ids": frozenset(str(v) for v in row.get("shared_ids") or []),
         "stopped": int(row.get("stopped") or 0),
         "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],
+        "stopped_labels": [
+            {
+                "namespace": str(name),
+                "label_set_id": int(label_set_id),
+                "input_namespaces": list(inputs),
+                "reach_removed": list(removed),
+            }
+            for name, label_set_id, inputs, removed in row.get("stopped_labels") or []
+        ],
     }
 
 

@@ -1816,7 +1816,8 @@ async def rows_at_keys(
     key is free passes the plain scope of the names it decides on, which leaves no row
     out, and a read that serves a key passes the request's. A write that decides on every
     row and answers its caller passes the caller's scope as `served` too: each row then
-    says in `served` whether that scope admits it."""
+    says in `served` whether that scope admits it, beside the name it is stored under and
+    its label columns, for the audit row of a call that a row it was not served decided."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
@@ -1826,7 +1827,7 @@ async def rows_at_keys(
     admitted = ""
     if served is not None:
         term = label_scope.namespaces_sql(served, params, prefix="sv", table="loom.memory")
-        admitted = f", {term} AS served"
+        admitted = f", namespace, label_set_id, input_namespaces, reach_removed, {term} AS served"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
