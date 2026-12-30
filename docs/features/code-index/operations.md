@@ -1042,11 +1042,15 @@ always keep the hint on each hit.
 Each `body` shows up to three lines from the start of the hit. A one-based
 file line number and a tab precede the original text. Loom skips lines
 longer than 144 characters. It checks the indexed blob in the local Git
-mirror and starts no clone. The checks share a two-million-byte limit and
-take at most half a second within the search deadline. If source cannot
-be verified or fit, the location remains with `elided: true`. The token
-budget pays for locations first, then one line per file at a time. A
-file's preview stops when the next line exceeds the remaining budget.
+mirror and starts no clone. The checks share a two-million-byte limit
+and have up to 500 ms by default. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER`
+increases that limit to at most one second. If you set a deadline,
+verification leaves 50 ms for the final freshness check.
+
+If source cannot be verified or fit, the location remains with
+`elided: true`. The token budget pays for locations first, then one
+line per file at a time. A file's preview stops when the next line exceeds
+the remaining budget.
 
 Previews omit risk annotations, the history section and the shared reply
 cache. Pass `include_lessons: true` to request related lessons. A preview
