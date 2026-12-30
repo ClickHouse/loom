@@ -3224,9 +3224,9 @@ what each kind lists and gives their order). A section is headed by the dashboar
 for its kind, with why its rows wait and its count; a count the server could only bound
 reads "at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
-own name, and its rows open nothing. A question row is named by the question's text, with
-its inbox after its state. The text comes from one read of the inbox's open questions for
-you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
+name in words, and its rows open nothing. A question row is named by the question's text,
+with its inbox after its state. The text comes from one read of the inbox's open questions
+for you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key, **Review owner**
@@ -3272,13 +3272,16 @@ Skill drafts shows the skill's name, its revision and "Waiting for review", and 
 skill's page on Changes at that revision. Writers can approve another person's draft.
 An administrator can publish it, send it back or approve it so the author can publish.
 A row under Changes agents ask for is a memory an agent asks to change: it shows the
-memory's key, the agent, "Waiting for a person" and the newest change asked for. A row under
+memory's key and agent, "Waiting for a person" and the newest change asked for. A row under
 Kinds and links Loom suggested is a suggestion: it shows the key of the memory it is listed
 under, "Waiting for review" and what is suggested, a kind with its status or a link in the
-relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and links
-Loom suggested holds every pending suggestion, so where the card read the kind whole and
-lists fewer, a line under the rows says "The count includes suggestions that name memories
-you cannot read or that changed since.", in the tab's words for what it does not show.
+relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and
+links Loom suggested holds the pending suggestions (one on a session memory held for
+review only for a caller who sees every held row), and the rows only those whose memories
+the caller reads as they were when suggested. So where the count is above the rows of a
+kind the card read whole, or of one that **List all** lists short of its 100 rows, a line
+under the rows says "The count includes suggestions that name memories you cannot read or
+that changed since.", in the tab's words for what it does not show.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
@@ -3331,8 +3334,11 @@ focus when that answer came hands it to the card's heading.
 A kind that holds more than the card read shows its first five rows over a line such as
 "Showing 5 of 37" with **List all**, which reads that kind again, up to the 100 rows the
 operation serves. A kind that holds more than those reads "Showing the first 100 of 240.
-Settle these to list the rest." and has no button. When the read fails, the rows on hand
-stay over "Showing 10 of 37. The rest could not be read." with **Retry**. An
+Settle these to list the rest." and has no button. Under Kinds and links Loom suggested
+the sentence ends "to list the rest, except suggestions that name memories you cannot
+read or that changed since.", and where **List all** lists fewer than 100 of them the
+line on what the count includes stands in its place. When the read fails, the rows on
+hand stay over "Showing 10 of 37. The rest could not be read." with **Retry**. An
 administrator's row under Draft suite cases is a regression suite whose draft cases
 wait: it names the suite, says how many of its draft cases wait and "Waiting for
 review", and opens [that suite's page](#regression-suites). For an answer that is
