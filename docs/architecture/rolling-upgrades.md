@@ -29174,6 +29174,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1127. **A read that scans a namespace under a label scope that can leave a row out holds
+      the request's store figures back** (no migration, no setting, no stored form, no
+      wire field; `reads._hold_figures_under`, `request_work.withhold_store_parts_in`). N
+      holds back the statement count, rows and bytes read of a request whose
+      `reads.list_by_namespace`, `count_by_namespace`, `readable_shadow_version`,
+      `live_tally`, `identity_tally`, `live_row_count`, `live_row_counts_by_writer` or
+      `set_row_counts`, list watermark, counts or list by score, search vector leg
+      (`retrieval.label.labelled`) or search leg that loads its own scope (the anchor pool,
+      the key match, the digest descent, the spelling lookup, the summaries, the derived
+      legs, the recent graph seeds and the past-time legs) reads under a scope whose
+      condition reads a label column or under a derived shadow's own name; and, in an org
+      that may hold a labelled row, of a search across namespaces that leaves one of them
+      unreached: `memory.list`, `memory.search`, `memory.search_trace`,
+      `namespace.inventory`, `context.pack` and `memory.ask` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      a row of the namespace that the caller is not served. Both builds answer the same
+      body and write the same rows. A rollback needs no step.
+      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
