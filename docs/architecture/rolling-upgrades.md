@@ -28616,14 +28616,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1113. **A links read counts in no request's work** (no migration, no setting, no wire
       field; no stored row changes shape). Inside an HTTP request, N runs as private work
-      (`ch.uncounted_in_request`) the head read that finds the items a links read starts
-      from (`item_links_read.seed_refs`), the alias read of a seed's keys (`with_keys`)
-      and each page of the end read with its checks (`node_links`), whose statements
-      follow the rows the reader's checks drop. Those statements count in no `ch` or `pg`
-      part of `Server-Timing` and in none of the ledger row's statement figures, and
-      carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute
-      CPU leaves them out. The rest of each request stays counted. Every read of links
-      takes this: `knowledge.get` with `links`, a search's link expansion and link
+      (`item_links_read.uncounted`, through `ch.uncounted_in_request`) each end read with
+      its pages and checks (`item_links_read.node_links`), the head reads and checks that
+      find the items a links read starts from (`seed_refs`) and place a search's hits
+      before their links are read (`_placed`), and the alias read of the
+      keys of an issue no check admitted that a closure or a bisect reads the links at
+      (`with_keys` under `closing._readable` and `bisect_causes._cause_ends`), whose
+      statements follow rows the reader's checks drop. Those statements count in no `ch`
+      or `pg` part of `Server-Timing` and in none of the ledger row's statement figures,
+      and carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s
+      compute CPU leaves them out; each such read keeps memos of its own
+      (`request_work.memos_apart`). The rest of each request stays counted. Every read of
+      links takes this: `knowledge.get` with `links`, a search's link expansion and link
       filters, the decision chain, a tracker's edges and item graph over Loom's store,
       `code.bisect_candidates`, and the closing read behind `code.search`'s history
       route, `code.history`, `code.symbol_history`, `code.blame_range`, `code.pr_check`

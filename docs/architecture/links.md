@@ -1548,18 +1548,31 @@ each node at the last link its read kept, for a link that is no form of a kept l
 How many pages a read sends, and the rows and bytes each statement reads, follow the rows
 the checks drop, whether or not the scope binds a mirror: a link toward an item the reader
 may not read takes a place in a page, so the read sends one more. The read of the items a
-read starts from (`seed_refs`) reads a hidden item's head before the check refuses it, and
-the alias read of a seed's keys (`with_keys`) reads the aliases of whatever item is stored
-at its address. So inside an HTTP request each of these reads, and each page of the end
-read with its checks, runs as private work (`ch.uncounted_in_request`). Their statements
-count in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
-figures, and they carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s
-compute CPU leaves them out. The rest of the request stays counted: a `code.search` whose
-history route reads the links that close an issue counts its ledger and index reads. A
-check inside that could not verify still marks the answer the server's, the records it
-logs are logged once the read ends, and its time counts in the request's. Inside private
-work the reads run as that work does, and a worker's pass counts them as it counts its
-own.
+read starts from (`seed_refs`) reads a hidden item's head, and the reader's reach of its
+namespace, before the check refuses it, as the read that places a search's hits
+(`_placed`) does for the document a hit's namespace stores at its address. And the alias
+read of the keys of an item no check admitted, the issue a closure or a bisect reads the
+links at, reads the aliases of whatever item is stored at its address. So inside an HTTP
+request each `node_links` call, the head reads and checks of `seed_refs` and `_placed`,
+and those alias reads run as private work (`item_links_read.uncounted`, through
+`ch.uncounted_in_request`). Their statements count in no `ch` or `pg` part of
+`Server-Timing` and in none of the ledger row's statement figures, and they carry no
+request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves them
+out. Each such read reads and fills memos of its own (`request_work.memos_apart`), so no
+later read of the request skips a statement for a fact it learned. The rest of the request
+stays counted: a `code.search` whose history route reads the links that close an issue
+counts its ledger and index reads, and a read of the aliases of an item the reader was
+served counts as its caller's work. A check inside that could not verify still marks the
+answer the server's, whether the read answers or raises
+(`fail_closed.noting_unverified_private`), the records it logs are logged once it ends,
+the metrics it records are dropped, and no span of it is recorded. Inside private work the
+reads run as that work does, and a worker's pass counts them as it counts its own.
+
+The end read has no bound of pages or time: a bound that the dropped rows could reach would
+make the answer depend on them. So the pages one request sends, and with them its time and
+its statements in `system.query_log`, grow with the rows its checks drop at a popular
+address, and neither the ledger row nor `cost.summary` charges the request for them. Only
+a search's link expansion runs within the op's budget.
 
 ### Resolution and visibility
 

@@ -11,6 +11,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth import fail_closed
 from server.auth.reader_identity import ReaderIdentity
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, request_tail, request_work
@@ -22,7 +23,14 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
-from server.knowledge.app import coverage_tally, document_reads, item_links_read, source_access
+from server.knowledge.api.models_links import ExpandLinks
+from server.knowledge.app import (
+    coverage_tally,
+    document_reads,
+    item_links_read,
+    link_targets,
+    source_access,
+)
 from server.knowledge.app.item_links_read import (
     EVERY_EXTRACTOR,
     EndRef,
@@ -63,6 +71,8 @@ from tests.fixtures.links.link_world import AT, ORG, LinkWorld, next_call
 from tests.unit.ch_fake import RecordingCH
 
 SEED = "docs/seed.md"
+# The reader's check of a link's ends, before a world stands in for it.
+_READABLE = link_targets.readable
 
 
 @pytest.fixture
@@ -577,10 +587,28 @@ def _counted(read: Any) -> Any:
 
     async def call(*args: Any, **kw: Any) -> Any:
         got = await read(*args, **kw)
+        n = len(got) if hasattr(got, "__len__") else 1
         request_work.note_ch_summary(
-            {"read_rows": 10 * len(got), "read_bytes": 4096 * len(got), "elapsed_ns": 10**6}
+            {"read_rows": 10 * n, "read_bytes": 4096 * n, "elapsed_ns": 10**6}
         )
         return got
+
+    return call
+
+
+def _memoized(read: Any) -> Any:
+    """`documents.head_columns` read through `read`, counted as `_counted` counts it, and
+    each head kept in the request's memo, so a later read of the request reads only the
+    heads none read before."""
+
+    async def call(
+        org: str, namespace: str, uris: Any, columns: Any, *, deleted: bool
+    ) -> dict[str, Any]:
+        memo = request_work.memo("test.heads")
+        if missing := [u for u in uris if (namespace, u) not in memo]:
+            got = await _counted(read)(org, namespace, missing, columns, deleted=deleted)
+            memo.update({(namespace, u): got.get(u) for u in missing})
+        return {u: h for u in uris if (h := memo[(namespace, u)]) is not None}
 
     return call
 
@@ -601,19 +629,10 @@ async def _work_of(read: Any) -> tuple[Any, str, dict[str, str]]:
     return got, header, request_work_columns(bag)
 
 
-async def test_the_pages_a_refused_row_costs_count_in_no_part_of_the_request(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when what a links read sends past rows its checks drop counts in the request:
-    on a scope that binds no mirror, links toward two documents the reader may not read
-    take places in the first pages, so the read sends a third. The request's
-    `Server-Timing` and its ledger row's figures are those of the one statement it sent
-    outside the read, with those links or without them. Fails too when the read leaves
-    the request's own statement out, and when a read inside private work answers
-    otherwise."""
-    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 1)
-    monkeypatch.setattr(item_links_read.store, "end_rows", _counted(world.end_rows))
-    monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+def _hidden_first(world: LinkWorld) -> tuple[list[str], list[str]]:
+    """Seven documents in key order, the first two withheld from the reader and the other
+    five linked from the seed: links toward the two take places in the first pages of a
+    read that wants one link, at hub degree one, once the seed links them too."""
     names = sorted((f"t/{i:02d}.md" for i in range(7)), key=lambda t: key(ORG, t))
     hidden, shown = names[:2], names[2:]
     for t in names:
@@ -621,6 +640,27 @@ async def test_the_pages_a_refused_row_costs_count_in_no_part_of_the_request(
     for t in shown:
         world.link(SEED, SEED, t)
     world.withheld.update(("pub", t) for t in hidden)
+    return hidden, shown
+
+
+async def test_the_pages_a_refused_row_costs_count_in_no_part_of_the_request(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a links read sends past rows its checks drop counts in the request:
+    on a scope that binds no mirror, links toward two documents the reader may not read
+    take places in the first pages, so the read sends a third, with its end, head, alias,
+    finding record and decision reads. The request's `Server-Timing` and its ledger row's
+    figures are those of the one statement it sent outside the read, with those links or
+    without them. Fails too when the read leaves the request's own statement out, and
+    when a read inside private work answers otherwise."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 1)
+    monkeypatch.setattr(item_links_read.store, "end_rows", _counted(world.end_rows))
+    monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+    monkeypatch.setattr(item_links_read.store, "alias_rows", _counted(world.alias_rows))
+    findings, decisions = item_links_read.findings, item_links_read.decision_ends
+    monkeypatch.setattr(findings, "resolve_records", _counted(findings.resolve_records))
+    monkeypatch.setattr(decisions, "resolve", _counted(decisions.resolve))
+    hidden, shown = _hidden_first(world)
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
     async def answered() -> tuple[list[str], str, dict[str, str], int]:
@@ -644,19 +684,121 @@ async def test_the_pages_a_refused_row_costs_count_in_no_part_of_the_request(
     assert sorted(link.other_address for link in nested.links) == shown[:2]
 
 
+async def test_a_links_read_leaves_no_fact_a_later_read_of_the_request_takes(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a links read fills the request's memos: the heads of the two documents
+    the reader may not read, read for the links toward them, would answer a later read of
+    the request from the memo, which then sends no statement where it sends one after a
+    read with no such links."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 1)
+    heads = _memoized(world.head_columns)
+    monkeypatch.setattr(item_links_read.documents, "head_columns", heads)
+    hidden, shown = _hidden_first(world)
+    scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
+
+    async def read_then_heads() -> list[str]:
+        got = await links_of(scope, seed, 1)
+        await heads(ORG, "pub", hidden, (), deleted=False)
+        return sorted(link.other_address for link in got.links)
+
+    readable = await _work_of(read_then_heads())
+    for t in hidden:
+        world.link(SEED, SEED, t)
+    refused = await _work_of(read_then_heads())
+    assert readable[0] == refused[0] == shown[:2]
+    assert readable[2]["out_ch_statements"] == "2"
+    assert refused[1:] == readable[1:]
+
+
+async def test_a_links_read_that_raises_keeps_the_mark_of_a_check_it_could_not_verify(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check that could not verify, noted inside a links read whose failure
+    it swallowed, leaves the request unmarked once a later statement of the read raises:
+    a caller that swallows the error (a closure, a search's expansion) answers with less,
+    and the answer is the server's."""
+    resolve = item_links_read.decision_ends.resolve
+
+    async def noted(*args: Any, **kw: Any) -> Any:
+        fail_closed.note_answered_unverified()
+        return await resolve(*args, **kw)
+
+    async def unread(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError("alias rows unread")
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", noted)
+    monkeypatch.setattr(item_links_read.store, "alias_rows", unread)
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    scope = await item_links_read.scope_for(ORG, "pub")
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        with pytest.raises(RuntimeError, match="alias rows unread"):
+            await links_of(scope, seed_ref(), 1)
+    assert bag.answered_unverified is True
+
+
+async def test_placing_a_hit_counts_no_head_the_reader_may_not_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the head read that places a search hit before its links are read counts
+    in the request: the hit's first candidate is its namespace's own document at its
+    address, which may be one the reader may not read where the search served a shadow's
+    document or a copy, and its rows and bytes would tell it from an address that holds
+    none."""
+    monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+    scope = await item_links_read.scope_for(ORG, "pub")
+    follows = {"pub": item_links_read.Following(relations.index(()))}
+    hit = item_links_read.HitAt("pub", "docs/x.md")
+
+    async def expanded() -> list[Any]:
+        [got] = await item_links_read.expand(scope, [hit], ExpandLinks(), 1, follows)
+        return list(got.linked)
+
+    reads = len(world.head_reads)
+    missing = await _work_of(expanded())
+    world.doc("docs/x.md")
+    world.withheld.add(("pub", "docs/x.md"))
+    hidden = await _work_of(expanded())
+    assert len(world.head_reads) - reads == 2
+    assert hidden == missing
+    assert missing[1] == _OWN_TIMING
+
+
 @pytest.mark.parametrize("read", ["seed_refs", "linked_to"])
 async def test_a_hidden_starting_item_costs_what_a_missing_one_does(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
-    """Fails when the head read that finds the item a links read starts from counts in the
-    request: a hidden item's head is read before the check refuses it, so its rows and
-    bytes would tell it from an address that holds no item, whose read finds none. Both
-    the seeds of a tracker's edges (`seed_refs`) and a search's `linked_to` item
-    (`link_filters._seed`) answer no seed, with the `Server-Timing` and the ledger row's
-    figures of the request's one statement of its own."""
+    """Fails when the head read that finds the item a links read starts from, or the
+    check of the head it found, counts in the request: a hidden item's head is read, and
+    the reader's reach of its namespace and the copies withheld there are read, before
+    the check refuses it, so their rows and bytes would tell it from an address that
+    holds no item, whose read finds none and checks nothing. Both the seeds of a
+    tracker's edges (`seed_refs`) and a search's `linked_to` item (`link_filters._seed`)
+    answer no seed, with the `Server-Timing` and the ledger row's figures of the
+    request's one statement of its own."""
     from server.knowledge.app import link_filters
 
+    async def reach(org: str, namespace: str, role: Any = None) -> bool:
+        return namespace in world.reach
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        return [u for u in uris if (namespace, u) not in world.withheld]
+
+    checks: list[str] = []
+
+    def asked(check: Any) -> Any:
+        async def call(org: str, namespace: str, *args: Any, **kw: Any) -> Any:
+            checks.append(namespace)
+            return await check(org, namespace, *args, **kw)
+
+        return _counted(call)
+
     monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "row_reach", asked(reach))
+    monkeypatch.setattr(link_targets.copy_freshness, "served", asked(served))
     world.doc("docs/hidden.md")
     world.withheld.add(("pub", "docs/hidden.md"))
     scope = await item_links_read.scope_for(ORG, "pub")
@@ -669,7 +811,9 @@ async def test_a_hidden_starting_item_costs_what_a_missing_one_does(
 
     reads = len(world.head_reads)
     hidden = await _work_of(seeded("docs/hidden.md"))
+    assert checks == ["pub", "pub"]
     missing = await _work_of(seeded("docs/missing.md"))
+    assert checks == ["pub", "pub"]
     assert len(world.head_reads) - reads == 2
     assert hidden[0] == missing[0] == []
     assert hidden[1:] == missing[1:]
