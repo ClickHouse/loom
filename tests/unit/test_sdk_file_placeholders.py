@@ -439,6 +439,8 @@ def test_a_matching_line_in_the_same_routine_can_stand_on_its_own(count: int, wi
     [
         '    """The parcel amount."""',
         "    # parcel amount",
+        "    prepare()  # parcel.amount",
+        '    record("parcel amount")',
         "    prepare()",
         '    record("$2", parcel.amount)',
     ],
@@ -449,3 +451,16 @@ def test_a_partial_read_needs_an_independent_match(
     monkeypatch.setattr(file_reading, "_LINES", 1)
     text = _SUBSTITUTIONS.replace("def render(text):", "def render(text):\n" + unrelated)
     assert not reading_ranges(_QUERY, {"notice.py": text})
+
+
+@pytest.mark.parametrize("match", ["", "  ship(parcel.amount);\n"])
+def test_a_block_comment_cannot_supply_an_independent_match(
+    monkeypatch: pytest.MonkeyPatch, match: str
+) -> None:
+    monkeypatch.setattr(file_reading, "_LINES", 1)
+    text = (
+        "function render() {\n  /*\n  parcel amount\n  */\n"
+        + match
+        + '  log("$2");\n  log("$5");\n}\n'
+    )
+    assert _selected({"notice.ts": text}, _QUERY) == ({"notice.ts": {5}} if match else {})

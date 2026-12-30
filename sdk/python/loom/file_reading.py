@@ -435,6 +435,20 @@ def _reservations(
     return dict(zip(paths, best, strict=True)) if best else {}
 
 
+def _identifier_rows(root: Node | None, matches: list[set[str]]) -> list[int]:
+    """An isolated line needs a match in code. Comments can describe another line."""
+    if root is None:
+        return []
+    rows = set()
+    for node in _nodes(
+        root, "identifier", "property_identifier", "field_identifier", "type_identifier"
+    ):
+        i = node.start_point.row
+        if matches[i] and _words(_text(node)) & matches[i]:
+            rows.add(i)
+    return sorted(rows)
+
+
 def _plan(
     roots: dict[str, Node | None],
     lines: dict[str, list[str]],
@@ -468,13 +482,8 @@ def _plan(
         markers = _placeholders(question)
         independent = (
             i
-            for section in _sections(p, roots[p], lines[p])
-            for i in range(section.first, section.end)
-            if i not in section.omit
-            and i not in group
-            and any(not term.startswith("call:") for term in matches[p][i])
-            and not lines[p][i].lstrip().startswith(("#", "//", "/*", "*"))
-            and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
+            for i in _identifier_rows(roots[p], matches[p])
+            if i not in group and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
         )
         if (row := min(independent, key=sizes[p].__getitem__, default=None)) is not None:
             windows.append(_Window(p, (row,), {}, row))
