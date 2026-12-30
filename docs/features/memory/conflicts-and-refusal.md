@@ -1130,7 +1130,12 @@ requesting 500 events per page. If more history remains or a cursor repeats,
 the dashboard warns that the check is incomplete. It offers no bulk update.
 You can still check the selected pair and review the two memories individually.
 For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
-`before_version` to preserve every digit even when the reader rounds large numbers.
+`before_version` to preserve every digit even when the reader rounds large numbers, and
+its `next_row_cursor` as `row_cursor`. A batch write stamps one version on all its rows,
+and the rows of a version are listed by namespace, writer, user, session and key: with the
+row cursor the page starts after the last row listed, so each row of a version cut by a
+page boundary is listed once. Sent alone, `before_version` starts the page below that
+version, past the rest of its rows.
 Only a flagged update of the same entity and attribute with both judged values still current
 is a candidate. A contradiction needs a person's decision. When the selected memory has no
 update suggestion, the queue also checks the pins and keys of its peers for a rule-based

@@ -28315,6 +28315,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_op.py` check N's side, and the mixed-version gate
       does not check this rule.
 
+1105. **A `conflicts.list` page cut inside a version goes on after its last row** (no
+      migration, no setting; `row_cursor` and `next_row_cursor` on `conflicts.list`): N
+      orders the rows of one version by the rest of `loom.memory`'s sort key after `org`
+      (namespace, agent, user, session, key), answers `next_row_cursor`, the last located
+      row's place among the rows of its version, beside `next_before_version`, and reads
+      `row_cursor` sent with `before_version` as a page that starts after that row within
+      that version and goes on below it. A `before_version` sent alone reads as on N-1: the
+      page starts below that version. So a cursor N-1 answered reads on N as it reads on
+      N-1, and the rows of that version past the page boundary are not listed on that hop.
+      N-1 does not know `row_cursor`: it names the field in `ignored_args` and starts the
+      page below `before_version`, so a page N cut inside a version goes on past the rest
+      of that version, as on N-1 alone. Neither build refuses the other's cursor or lists
+      a row twice. The cursor holds a row's position as base64 of its JSON, and nothing
+      about it is stored, so a replica of either build reads it and a rollback needs no
+      step: N-1 ignores the field again. `tests/unit/test_conflicts_stored_rows.py`,
+      `tests/unit/test_conflicts_list.py` and `tests/unit/test_conflicts_repo.py` check N's
+      side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
