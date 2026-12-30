@@ -492,16 +492,25 @@ def _logs_failed(unread: Collection[str], e: Exception, what: str = "count") -> 
     return _Logs({}, unread, why)
 
 
-async def _counted(batch: list[Deletion], logs: _Logs, failed: str = "") -> list[Deletion]:
+class _Failed(NamedTuple):
+    """Why a table's delete failed, and what clears it."""
+
+    why: str
+    then: str
+
+
+async def _counted(
+    batch: list[Deletion], logs: _Logs, failed: _Failed | None = None
+) -> list[Deletion]:
     """The orgs of `batch` whose batch logs were counted, which go on. Every other stays at
     its step, with a round counted and saved for the count's failure or for `failed`, a
     delete's of the same pass; with neither, other work took the pass's time and it counts
     none."""
-    why = "; ".join(w for w in (failed, logs.why) if w)
+    causes = [*([failed] if failed else []), *([(logs.why, _LOGS_FIRST)] if logs.why else [])]
+    why = "; ".join(cause for cause, _ in causes)
     for record in batch:
         if why and record.org in logs.unread:
-            firsts = ((failed, _CLEAR_FIRST), (logs.why, _LOGS_FIRST))
-            then = "; ".join(advice for cause, advice in firsts if cause)
+            then = "; ".join(advice for _, advice in causes)
             _another_round(record, {"failed": why}, why, then=then)
             await store.save(record)
     return [r for r in batch if r.org not in logs.unread]
@@ -509,10 +518,11 @@ async def _counted(batch: list[Deletion], logs: _Logs, failed: str = "") -> list
 
 async def _delete_tables(
     work: _Pass, orgs: list[str], ids: dict[int, str]
-) -> tuple[bool, str, _Logs]:
+) -> tuple[bool, _Failed | None, _Logs]:
     """The delete of each table that holds rows of `orgs`, the batch logs by the content
     ids `ids`: whether every one is done, why one failed, and the batch logs' count."""
-    finished, failed, logs = True, "", _Logs({})
+    finished, logs = True, _Logs({})
+    failed: _Failed | None = None
     for table, engine in (await org_scope.org_tables()).items():
         if work.left_s() <= 0:
             finished = False
@@ -521,7 +531,7 @@ async def _delete_tables(
         if reason is not None:
             finished = False
             if reason:  # ClickHouse retries it; each pass that finds it failing is a round
-                failed = f"the delete on {table} keeps failing: {reason}"
+                failed = _Failed(f"the delete on {table} keeps failing: {reason}", _CLEAR_FIRST)
             continue
         if table == org_scope.BATCH_LOGS:
             logs = await _logs_held(work, ids)
@@ -537,11 +547,22 @@ async def _delete_tables(
                 await org_scope.delete_batch_logs(found, wait_s=wait_s)
             else:
                 await org_scope.delete_orgs(table, engine, sorted(held), wait_s=wait_s)
+        except org_scope.DropsUnfinished as e:
+            log.warning("org_delete: %s", e)
+            finished = False  # nothing keeps running: the next pass sends the drops again
+            # With less than half of the pass's budget, other work took the time.
+            if not e.dropped and wait_s > work.budget_s / 2:
+                failed = _Failed(f"no partition drop on {table} ended in its time", _DROP_FIRST)
+        except org_scope.DropFailed as e:
+            log.error("org_delete: %s", e)
+            finished = False
+            failed = _Failed(f"a partition drop on {table} failed", _DROP_FIRST)
         except MutationStillRunning:
             finished = False  # the next pass finds it still running, and waits
         except MutationFailed as e:
             log.error("org_delete: the delete on %s failed: %s", table, e)
-            finished, failed = False, f"the delete on {table} failed"
+            finished = False
+            failed = _Failed(f"the delete on {table} failed", _CLEAR_FIRST)
         except Exception as e:
             if table != org_scope.BATCH_LOGS:
                 raise
@@ -585,7 +606,7 @@ async def _delete(work: _Pass) -> int:
                 await store.save(record)
     elif failed:
         for record in batch:
-            _another_round(record, {"failed": failed}, failed, then=_CLEAR_FIRST)
+            _another_round(record, {"failed": failed.why}, failed.why, then=failed.then)
             await store.save(record)
     return waiting
 
@@ -748,6 +769,12 @@ async def _count(work: _Pass) -> None:
 _CLEAR_FIRST = (
     "clear that delete first (fix its cause, or KILL MUTATION on the table's mutation naming "
     "loom.org_delete), then `loom org erase` runs it again"
+)
+
+# A partition drop leaves no mutation behind.
+_DROP_FIRST = (
+    "fix the cause of the partition drop's failure first (the line before this one gives it), "
+    "then `loom org erase` runs it again"
 )
 
 

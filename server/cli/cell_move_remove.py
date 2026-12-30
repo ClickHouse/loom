@@ -169,8 +169,7 @@ async def _ch_tables(store: Store) -> dict[str, cell_move_copy.ChTarget]:
     (`loom.x`), as a delete names them, read in one statement."""
     logical = {physical: alias for alias, physical in store.databases.items()}
     rows = await store.ch.query_all(
-        "SELECT c.database AS db, c.table AS t, t.create_table_query AS q, "
-        "t.engine AS e, t.partition_key AS k "
+        "SELECT c.database AS db, c.table AS t, t.create_table_query AS q "
         "FROM system.columns c JOIN system.tables t ON t.database = c.database "
         "AND t.name = c.table WHERE c.database IN {dbs:Array(String)} AND c.name = 'org' "
         "AND t.engine NOT LIKE '%View'",
@@ -180,9 +179,7 @@ async def _ch_tables(store: Store) -> dict[str, cell_move_copy.ChTarget]:
     for r in rows:
         name = f"{logical[str(r['db'])]}.{r['t']}"
         physical = f"{ch_names.quote(str(r['db']))}.{ch_names.quote(str(r['t']))}"
-        tables[name] = cell_move_copy.ChTarget(
-            physical, " PROJECTION " in str(r["q"]), cell_move_copy.by_org(str(r["e"]), str(r["k"]))
-        )
+        tables[name] = cell_move_copy.ChTarget(physical, " PROJECTION " in str(r["q"]))
     return tables
 
 

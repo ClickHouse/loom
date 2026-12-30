@@ -12,10 +12,10 @@ the setting off the empty part stays until a merge takes it in, and the reads go
 A table partitioned by org keeps ClickHouse's default: its empty part would hold a deleted
 org's name in the partition's value, with no other part to merge with. `loom.namespaces` is
 one where the ClickHouse authority's migrations made it, and no such insert reaches it under
-that authority. Under the Postgres authority over such a table one does. Under either, where
-the table is replicated, the deletion of an org and a cell move drop the org's partition,
-which takes the part's name out of Keeper (`server.erasure.store.org_scope.delete_orgs`,
-`server.cli.cell_move_copy.clear_ch`).
+that authority. Under the Postgres authority over such a table one does. The deletion of an
+org drops the org's partition of such a table when it is replicated (`BY_ORG_SQL`,
+`server.erasure.store.org_scope.delete_orgs`), and a dropped partition takes the part's name
+out of Keeper.
 
 `apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
 of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such
@@ -58,12 +58,17 @@ _SETTING = "remove_empty_parts"
 _KEEPING = [(_SETTING, "0")]
 _NAMED = re.compile(r"(\w+) = ('(?:[^'\\]|\\.)*'|[^\s,]+)")
 
+_REPLICATED = (
+    "WHERE database = {db:String} AND name IN {tables:Array(String)} "
+    "AND startsWith(engine, 'Replicated')"
+)
+_BY_ORG = "match(partition_key, '\\\\borg\\\\b')"
 # The replicated tables among the named ones that are to keep their empty parts.
 KEEPING_SQL = (
-    "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
-    "AND name IN {tables:Array(String)} AND startsWith(engine, 'Replicated') "
-    "AND NOT match(partition_key, '\\\\borg\\\\b') ORDER BY name"
+    f"SELECT name, engine_full FROM system.tables {_REPLICATED} AND NOT {_BY_ORG} ORDER BY name"
 )
+# Those partitioned by org, which do not.
+BY_ORG_SQL = f"SELECT name FROM system.tables {_REPLICATED} AND {_BY_ORG} ORDER BY name"
 
 # The named tables, whatever their engine: a restore's, and the copies of their definitions.
 DEFINITIONS_SQL = (

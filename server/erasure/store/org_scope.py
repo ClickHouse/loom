@@ -43,6 +43,7 @@ from server.core.ch import decision_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_line, timed_out
 from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
+from server.core.schema.quorum_parts import BY_ORG_SQL
 from server.erasure.store import key_tables, org_deletions, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
@@ -599,17 +600,17 @@ ORDER BY database, name
 # A literal in every delete's WHERE: ClickHouse keeps the command's text, so a delete still
 # running is found by it (`delete_running`).
 _MARK = "'loom.org_delete' = 'loom.org_delete'"
-# The one table that takes sequential quorum inserts and may be partitioned by org
-# (`server.core.schema.quorum_parts`). Keeper names the last part such an insert wrote to a
-# partition: a delete that empties the part leaves the name, and every sequentially
-# consistent read of the table then answers code 289. A dropped partition takes the name
-# with it. `alter_sync = 0`: before 26.12 ClickHouse takes the name out only after its wait
-# for the replicas, and a wait that fails would leave it there.
+# The one table that takes sequential quorum inserts and may be partitioned by org. A delete
+# there can fail its later reads with code 289 (`server.core.schema.quorum_parts` says why), so
+# a replicated one loses the org's partition. `alter_sync = 0`: before 26.12 ClickHouse takes
+# the part's name out of Keeper only after its wait for the replicas, and a wait that fails
+# would leave it there.
 NAMESPACES = "loom.namespaces"
 DROP_NAMESPACES_PARTITION = (
     "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
     "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0"
 )
+_DROP_S = 10.0  # not a setting: the least time a drop is given, which is metadata only
 
 
 async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
@@ -681,7 +682,7 @@ async def delete_orgs(
             await run_keeper_delete(table, where=where, params=params, ch=ch)
         elif table in LIGHTWEIGHT_PURGE_TABLES:
             await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
-        elif table == NAMESPACES and await _drops_partitions(engine, ch):
+        elif table == NAMESPACES and await _drops_partitions(ch):
             await _drop_partitions(orgs, wait_s=wait_s, ch=ch)
         else:
             await run_mutation(
@@ -689,36 +690,55 @@ async def delete_orgs(
             )
 
 
+class DropFailed(MutationFailed):
+    """ClickHouse refused an org's partition drop, which leaves no mutation to clear."""
+
+
+class DropsUnfinished(MutationStillRunning):
+    """The time ran out before every org's partition was dropped; `dropped` were. Nothing
+    keeps running: the next pass sends the drops of the orgs that still hold rows."""
+
+    def __init__(self, message: str, dropped: int) -> None:
+        super().__init__(message)
+        self.dropped = dropped
+
+
 async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient) -> None:
-    """Drop the partition of each of `orgs` from `NAMESPACES`, for up to `wait_s`. The time
-    running out, before a drop or during one, is `MutationStillRunning`, any other failure
-    `MutationFailed`: the next pass drops those of the orgs that still hold rows. Each
-    replica removes the rows once it reads the drop in the replication log."""
+    """Drop the partition of each of `orgs` from `NAMESPACES`, for up to `wait_s`: each drop
+    in an even share of the time left, no less than `_DROP_S`, so one that hangs does not
+    hold the orgs after it. Drops the time ran out on are `DropsUnfinished` once the others
+    were sent; a refused one is `DropFailed` at once. Each replica removes the rows once it
+    reads the drop in the replication log."""
     ends = time.monotonic() + wait_s
-    for done, org in enumerate(orgs):
+    dropped, first_left = 0, ""
+    for i, org in enumerate(orgs):
         left = ends - time.monotonic()
         if left <= 0:
-            raise MutationStillRunning(f"{NAMESPACES}: {done} of {len(orgs)} partitions dropped")
+            first_left = first_left or org
+            break
         try:
-            with statement_timeout(left):
+            with statement_timeout(min(left, max(left / (len(orgs) - i), _DROP_S))):
                 await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
+            dropped += 1
         except Exception as e:
-            if timed_out(e):
-                raise MutationStillRunning(f"{NAMESPACES}: a partition drop timed out") from e
-            raise MutationFailed(f"{NAMESPACES}: {error_line(e)}") from e
+            if not timed_out(e):
+                raise DropFailed(
+                    f"{NAMESPACES}: the partition drop of org {org!r} was refused, {dropped} of "
+                    f"{len(orgs)} dropped: {error_line(e)}"
+                ) from e
+            first_left = first_left or org
+    if dropped < len(orgs):
+        raise DropsUnfinished(
+            f"{NAMESPACES}: {dropped} of {len(orgs)} partition drops ended in {wait_s:.0f} s; "
+            f"the first that did not is of org {first_left!r}",
+            dropped,
+        )
 
 
-async def _drops_partitions(engine: str, ch: _CHClient) -> bool:
-    """Whether `NAMESPACES`, of `engine`, is replicated with a partition for each org."""
-    if not engine.startswith("Replicated"):
-        return False
+async def _drops_partitions(ch: _CHClient) -> bool:
+    """Whether `NAMESPACES` is replicated with a partition for each org."""
     database, name = ch_names.split_table(NAMESPACES)
-    row = await ch.query_one(
-        "SELECT partition_key FROM system.tables "
-        "WHERE database = {db:String} AND name = {name:String}",
-        params={"db": database, "name": name},
-    )
-    return (row or {}).get("partition_key") == "org"
+    return bool(await ch.query_all(BY_ORG_SQL, {"db": database, "tables": [name]}))
 
 
 async def count_batch_logs(

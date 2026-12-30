@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from server.cli import cell_move_copy
 from server.core.ch import ExternalCHClient
 from server.core.ch_errors import error_code
 from server.core.ch_writes import sequential_quorum_insert_settings
@@ -168,22 +167,11 @@ class _OnCopy(ExternalCHClient):
 
     table = ""
 
-    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
-        return await super().query_one(sql, {**params, "name": self.table.split(".")[1]}, **kw)
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        return await super().query_all(sql, {**params, "tables": [self.table.split(".")[1]]}, **kw)
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
         return await super().execute(sql.replace(org_scope.NAMESPACES, self.table), params, **kw)
-
-
-def _loom_client(kind: type[ExternalCHClient], stack: ReplicaStack) -> Any:
-    return kind(
-        host="127.0.0.1",
-        port=stack.ports[0],
-        secure=False,
-        database=stack.database,
-        username="loom",
-        password="loomdev",
-    )
 
 
 def _left(replicas: tuple[Any, Any], table: str) -> None:
@@ -203,33 +191,19 @@ async def test_an_orgs_deletion_drops_its_partition_of_a_registry_partitioned_by
 ) -> None:
     """Fails when the deletion leaves Keeper naming a part the table no longer has, or when
     an org's name reaches ClickHouse as another partition's."""
-    ch = _loom_client(_OnCopy, two_replica_shape)
+    ch = _OnCopy(
+        host="127.0.0.1",
+        port=two_replica_shape.ports[0],
+        secure=False,
+        database=two_replica_shape.database,
+        username="loom",
+        password="loomdev",
+    )
     ch.table = registry
     await ch.connect()
     try:
         engine = "ReplicatedReplacingMergeTree"
         await org_scope.delete_orgs(org_scope.NAMESPACES, engine, [_DELETED], wait_s=60, ch=ch)
-    finally:
-        await ch.disconnect()
-    _left(replicas, registry)
-
-
-async def test_a_cell_moves_clear_drops_the_orgs_partition_of_such_a_registry(
-    two_replica_shape: ReplicaStack, replicas: tuple[Any, Any], registry: str
-) -> None:
-    """Fails when the clear deletes the org's rows, whose part the next merge empties, or
-    returns before both replicas dropped them."""
-    ch = _loom_client(ExternalCHClient, two_replica_shape)
-    await ch.connect()
-    database, name = registry.split(".")
-    try:
-        table = await cell_move_copy.ch_target(ch, f"loom.{name}", {"loom": database})
-        assert table is not None and table.by_org
-        assert await cell_move_copy.clear_ch(ch, table, _DELETED)
-        assert [c.query(f"SELECT DISTINCT org FROM {registry}").result_rows for c in replicas] == [
-            [("kept",)]
-        ] * 2
-        assert not await cell_move_copy.clear_ch(ch, table, _DELETED)
     finally:
         await ch.disconnect()
     _left(replicas, registry)

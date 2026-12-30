@@ -4038,19 +4038,17 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   find the version without a chunk. The `chunk_terms.erase` step waits out a fill
   statement that started less than 130 s before it.
 
-- **An org's rows of `loom.namespaces`** leave by `ALTER TABLE … DROP PARTITION` where the
-  table is replicated and partitioned by org, as the ClickHouse authority's migrations
-  make it: at the org's deletion (`org_scope.delete_orgs`) and when `loom cell move`
-  clears or removes the org at a cell (`cell_move_copy.clear_ch`). The cell move drops it
-  from every other replicated table partitioned by org too. The partition holds no other
-  org's rows. A delete that empties the last part a sequential quorum insert wrote leaves
-  Keeper naming it, and every sequentially consistent read of the table then answers code
-  289; a drop takes the name out. Before 26.12 ClickHouse does that only after its wait
-  for the replicas, so a wait that fails (`alter_sync = 2` with an inactive replica) would
-  leave the name. The drop is therefore sent with `alter_sync = 0`; the cell move sends it
-  again with `alter_sync = 2` to wait. The deletion sends one an org within its pass's
-  time: a drop that runs out of time is left to the next pass, any other failure counts as
-  a round. Any other engine or partition key takes the delete.
+- **An org's rows of `loom.namespaces`** leave by `ALTER TABLE … DROP PARTITION` at the
+  org's deletion (`org_scope.delete_orgs`) where the table is replicated and partitioned
+  by org, as the ClickHouse authority's migrations make it. The partition holds no other
+  org's rows. A delete there could leave Keeper naming a part the table no longer has, and
+  the table's sequentially consistent reads failing with code 289
+  (`server/core/schema/quorum_parts.py` says why); a drop takes the name out. Before 26.12
+  ClickHouse does that only after its wait for the replicas, so a wait that fails would
+  leave the name, and the drop is sent with `alter_sync = 0`. The deletion sends one drop
+  an org, each in its share of the pass's time. Drops the time ran out on are sent again
+  at the next pass, and a refused one counts as a round. Any other engine or partition key
+  takes the mutation.
 
 - **The coded copy** (`chunk_ivf`) loses its rows by lightweight deletes beside the
   chunks they copy, never by a partition drop: a partition holds the rows of other

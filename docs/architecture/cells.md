@@ -2905,7 +2905,9 @@ another org.
   `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
   a deletion still in its stop wait to that wait. A delete still failing is found again by
   every org that reaches its table, so clear it first: fix its cause, or end it with
-  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One org's
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. A partition
+  drop of `loom.namespaces` leaves no mutation: fix the cause the log names. A pass in which
+  no drop ended, though they had more than half of its budget, counts as a round too. One org's
   failed erase step holds up no other org. The calls a deleting or deleted org's clients
   still send are refused, and their request rows name no org, so the count does not find
   them. A count that found nothing keeps in the record each store it counted, at 0, and

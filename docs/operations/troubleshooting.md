@@ -97,8 +97,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
   inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
   by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
-  Postgres, where an org's deletion and `loom cell move` drop the org's partition instead,
-  which causes no error. Neither repairs a table already in that state.
+  Postgres, where an org's deletion drops the org's partition instead, which causes no
+  error. Neither repairs a table already in that state.
 - **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
   no partition key). Count the rows it still holds on each replica, without
   `select_sequential_consistency`:
@@ -139,9 +139,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   (`setting:<name>` in its error) has none pending when it starts again, so it needs
   `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
   on its `remove_empty_parts` line. Neither names a `loom.namespaces` partitioned by org:
-  an org's deletion and `loom cell move` need no setting there. An instance consolidation
-  that takes an org back out of its target deletes its rows there, and can bring the error
-  back: repeat the repair then.
+  an org's deletion needs no setting there. An instance consolidation that takes an org
+  back out of its target deletes its rows there, and can bring the error back: repeat the
+  repair then.
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
