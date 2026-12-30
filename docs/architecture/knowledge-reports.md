@@ -902,17 +902,27 @@ deletes and clears its other reports, and then the step fails. The erasure's
 `last_error` of its `erasure.abandoned` audit row count such reports of the page and name
 none, and the server log names each by its namespace and id, as many as one line holds, with
 a count of the rest. A run on a build that reads a newer build's report reaches it. A
-corrupt one fails every later run the same way after its page, until an operator sets its
-`person_keys` to the keys of the people its names name. Either way the erasure completes
-when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume` does
-once recovery has stopped retrying it. A user erasure clears names in place and keeps the
-version, so a writer builds its change from a head it read after it started: the version of
-an earlier read cannot show that it is stale. The ClickHouse steps take no write fence under
-that authority: no build writes the ClickHouse table there, so the rows they reach are the
-frozen ones the first boot copied. Deleting a memory, a document or a source deletes no
-report: a report copies nothing from its target, which then reads as gone, so only the
-reporter reads the report's words. A reference to the deleted item stays too: its kind, key,
-agent and revision are served as stored, since nothing reads the item again.
+corrupt one fails every later run the same way after its page, until its `person_keys` are
+the keys of its names again. A later write of the report sets them, as every write does
+(`write_version` in `server/knowledge/app/reports.py`), and so can an operator. The keys are
+what `person_keys` in `server/erasure/domain/person_keys.py` makes of the five names:
+`<org>/<name>` with the org as stored and the name lower-cased by Python's `str.lower()` and
+otherwise unchanged, `''` and `-` left out. A repair written in SQL cannot make every key:
+the name columns are `COLLATE "C"`, under which Postgres's `lower()` lowers ASCII letters
+alone whatever the database's locale, so `JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io`
+on the server. Such a repair takes the key of a name beyond ASCII from that function. An
+erasure looks a report up by the keys the function makes of the user's spellings, so a
+report whose key is folded another way stays when that person is erased, and no census
+counts it. For either kind the erasure then completes when the recovery worker runs it
+again, or `loom erasure-re-verify --id <id> --resume` does once recovery has stopped
+retrying it. A user erasure clears names in place and keeps the version, so a writer builds
+its change from a head it read after it started: the version of an earlier read cannot show
+that it is stale. The ClickHouse steps take no write fence under that authority: no build
+writes the ClickHouse table there, so the rows they reach are the frozen ones the first boot
+copied. Deleting a memory, a document or a source deletes no report: a report copies nothing
+from its target, which then reads as gone, so only the reporter reads the report's words. A
+reference to the deleted item stays too: its kind, key, agent and revision are served as
+stored, since nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,
