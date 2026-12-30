@@ -470,8 +470,10 @@ HOLLOW = (
     f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
     f" AND NOT {OFF_RECORD})"
 )
-# The same two folds for a caller served no key a run's row stores (run.list under labels
-# that may hide a row of the namespace): every run's lists answer it empty, so they read none.
+# The same two folds for a caller served no key a run's row stores
+# (`key_holders.names_served`: labels that may hide a row of the namespace, a live label set
+# of its shadow they do not read, or a shadow row of a set no longer stored): every run's
+# lists answer it empty, so they read none.
 MEMORY_ACTIVE_UNSERVED = f"(status = 'active' OR {OFF_RECORD})"
 HOLLOW_UNSERVED = f"(status != 'active' AND NOT {OFF_RECORD})"
 

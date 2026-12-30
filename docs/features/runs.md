@@ -1181,9 +1181,9 @@ can say what was used. These lists travel on `run.complete`:
 [per-item decision](../architecture/decision-lineage.md#per-item-decisions) that its
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
-people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
-it that you read. The plugins send no key served with `access: "per_item"` in
+people its item's list admits, and a run is read by every viewer of the namespace. `run.get`,
+`run.list` and `run.reliance` serve no such key that a stored row holds unless the namespace
+holds a row at it that you read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
@@ -1203,20 +1203,27 @@ and on `run.list` the `memories_written` its close counted, name no row either, 
 served by the same rule: none while your labels may hide a row of the namespace, and
 otherwise each key only while every row stored at it is one you read. A key left out
 answers as if the list never held it, and so does its version in `used_versions`.
-`run.get` judges them in the read that judges its recalled keys. `run.list` judges every key
-of a page in one statement, made only when `fields` asks for one of those lists or for
-`used_versions`, within what is left of the op's latency budget (at least 100 ms). Under the
-Postgres memory authority that read waits for ClickHouse as `run.get` does. When the read
-does not end in time, or ClickHouse lags past the wait, the lists the fields ask for answer
-empty and `degraded` names `stored_keys_unread`, whatever keys the page stores; the runs are
-still listed, and a key is never served unjudged. Raising the op's budget
-(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time. While your
-labels may hide a row of the namespace, `run.list` with `memory_activity` and its
-`relied_on_*` orders read every run's lists as empty, as its rows answer them: `with` keeps
-only the active runs and those off the record, `without` every other run, and the relied-on
-orders fall to start time. So they do too while the namespace's derived shadow holds a label
-set you do not read, or a labelled row whose set an erasure took. Otherwise they read the
-lists as stored.
+`run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
+its report's keys by the same rule, so a key you are not served is left out of its report
+too (a receipt of that key lists it as served unreported). `run.list` judges every key of a
+page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
+names no field, as the SDKs' default does: one statement for the keys, then two small reads
+of the namespace's label sets, within what is left of the op's latency budget (at least
+100 ms). Under the Postgres memory authority that read waits for ClickHouse as `run.get`
+does. When the read does not end in time or ClickHouse lags past the wait, the lists the
+fields ask for answer empty and `degraded` names `stored_keys_unread`; the runs are still
+listed, and a key is never served unjudged. A page storing more than 10,000 distinct keys
+judges none: its lists answer empty, with `stored_keys_unread` unless the namespace serves
+you no stored key at all.
+Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages
+more time; a smaller `limit` keeps a page under the key bound. The dashboard draws such a
+page's Used and Wrote figures as unread. While your labels may hide a row of the namespace,
+`run.list` with `memory_activity` and its `relied_on_*` orders read every run's lists as
+empty, as its rows answer them: `with` keeps only the active runs and those off the record,
+`without` every other run, and the relied-on orders fall to start time. So they do too while
+the namespace's derived shadow holds a label set you do not read, or a labelled row whose
+set an erasure took, and while ClickHouse lags behind Postgres past the wait. Otherwise they
+read the lists as stored.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote
 before it credits the memories you name, so a count that fails fails the call with nothing
 credited, and the call can be sent again. A failed wait for Postgres is the exception: the

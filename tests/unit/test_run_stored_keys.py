@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -26,7 +26,7 @@ import pytest
 from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory.domain.decision_scope import item_key
-from server.tasks.api.models_run import RunGetInput, RunListInput
+from server.tasks.api.models_run import RunGetInput, RunListInput, RunRelianceInput
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_run_ledger import (
@@ -406,7 +406,7 @@ def test_run_list_serves_no_stored_key_its_judgment_did_not_read_within_the_budg
 
     monkeypatch.setattr(memory_repo, "hidden_keys", slow)
     # The op's budget is spent before the judgment starts: it is given the least time.
-    monkeypatch.setattr(h, "effective_budget_ms", lambda *_, **__: 0)
+    monkeypatch.setattr(h, "judged_budget_ms", lambda *_, **__: 0)
     monkeypatch.setattr(h, "_STORED_KEYS_MIN_S", 0.05)
     _page(fake, _listed_rows(False))
     out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n"))
@@ -416,6 +416,167 @@ def test_run_list_serves_no_stored_key_its_judgment_did_not_read_within_the_budg
         name: [k for run in out["runs"] for k in run[name]] for name in lists
     }
     assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
+
+
+def test_run_list_judges_its_stored_keys_within_what_is_left_of_the_judged_budget(
+    ledger, monkeypatch
+) -> None:
+    """Fails when the judgment of a page's stored keys is given other than what is left of
+    run.list's judged budget (`judged_budget_ms`, which adds back the gates' waits the op's
+    budget does not price) once the request's time so far (`request_work.age_s`) is taken
+    off, or less than `_STORED_KEYS_MIN_S` once that is spent."""
+    from contextlib import contextmanager
+
+    from server.core import request_work
+
+    fake, _, h = ledger
+    given: list[float] = []
+    real = h.statement_timeout
+
+    @contextmanager
+    def timed(seconds: float) -> Any:
+        given.append(seconds)
+        with real(seconds):
+            yield
+
+    monkeypatch.setattr(h, "statement_timeout", timed)
+    monkeypatch.setattr(h, "judged_budget_ms", lambda op, declared: 1_000)
+    for age, left in ((0.4, 0.6), (5.0, h._STORED_KEYS_MIN_S)):
+        monkeypatch.setattr(request_work, "age_s", lambda age=age: age)
+        _page(fake, _listed_rows(False))
+        asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+        assert given.pop() == pytest.approx(left)
+    assert given == []
+
+
+@pytest.mark.parametrize("case", ["served", "set-unread", "may-hide", "behind"])
+def test_run_list_judges_no_key_of_a_page_past_its_bound(ledger, monkeypatch, case) -> None:
+    """Fails when run.list judges the stored keys of a page holding more than
+    `STORED_KEYS_JUDGED_MAX` distinct keys, whose judgment's work on the event loop no
+    deadline cuts, or serves one of them. Such a page answers every list empty: unread for
+    a caller served stored keys (`degraded` names `stored_keys_unread`), and while ClickHouse
+    lags behind Postgres; as its fold reads them, with no note, for a caller the rule for
+    every key of the namespace serves none (a label set of the shadow it does not read) and
+    for one whose labels may hide a row, which is handed no key at all."""
+    fake, _, h = ledger
+    made = _counted_judgment(monkeypatch, set())
+    monkeypatch.setattr(h, "STORED_KEYS_JUDGED_MAX", 3)
+    if case == "set-unread":
+        _shadow_holds(monkeypatch, "set-stored-since")
+    elif case == "may-hide":
+        _may_hide(monkeypatch)
+    elif case == "behind":
+        _behind(monkeypatch)
+    rows = _listed_rows(False)
+    assert len(h._stored_keys([h._row_to_model(r) for r in rows], h._STORED_LISTS)) > 3
+    _page(fake, rows)
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n"))
+    lists = ("memories_used", "used_versions", "misled", "likely_used", "memories_written")
+    assert {name: [] for name in lists} == {
+        name: [k for run in out["runs"] for k in run[name]] for name in lists
+    }
+    assert made == []
+    unread = ["run.list: stored_keys_unread"] if case in ("served", "behind") else []
+    assert [note.split(" (")[0] for note in notes] == unread
+
+
+def test_run_list_folds_as_unserved_while_clickhouse_lags_behind_postgres(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.list's fold and relied-on order read the stored lists while the wait
+    for Postgres before the fold's check fails: the check would miss a shadow row of an
+    erased label set that Postgres committed and ClickHouse does not hold yet. The fold
+    reads every run's lists as empty, as the rows answer them then, the check reads
+    nothing, and the page still answers."""
+    from server.auth import namespace_labels
+
+    fake, _, h = ledger
+    _behind(monkeypatch)
+    read: list[str] = []
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        read.append(shadow)
+        return frozenset()
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
+    _page(fake, [])
+    listed = RunListInput(org="o", namespace="n", memory_activity="with", fields=["run_id"])
+    asyncio.run(h.handle_run_list(listed))
+    page = _page_statement(fake)
+    assert runs_store.MEMORY_ACTIVE_UNSERVED in page
+    assert runs_store.MEMORY_ACTIVE not in page
+    assert read == []
+
+
+class _ReadFailed(Exception):
+    """A read of the fold's check failed."""
+
+
+@pytest.mark.parametrize("read", ["live_set_ids", "shadow_holds_other_sets"])
+def test_run_list_fails_when_a_read_of_its_folds_check_fails(ledger, monkeypatch, read) -> None:
+    """Fails when a failed read of the fold's check (the shadow's live label sets, or its
+    rows of other sets) answers the page with the fold that reads the stored lists: it
+    would count keys the rows answer empty. The op fails instead."""
+    from server.auth import namespace_labels
+    from server.memory import store
+
+    fake, _, h = ledger
+
+    async def failed(*_: Any, **__: Any) -> Any:
+        raise _ReadFailed(read)
+
+    monkeypatch.setattr(namespace_labels if read == "live_set_ids" else store, read, failed)
+    _page(fake, [])
+    listed = RunListInput(org="o", namespace="n", memory_activity="with", fields=["run_id"])
+    with pytest.raises(_ReadFailed):
+        asyncio.run(h.handle_run_list(listed))
+    assert not [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
+
+
+@pytest.mark.parametrize("case", list(HELD_AND_NEVER), ids=list(HELD_AND_NEVER))
+def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypatch, case) -> None:
+    """Fails when run.reliance answers a key of the run's stored report that run.get leaves
+    out for the same caller, the version reported beside it, or a `misled` or `likely_used`
+    mark it stored, or reads the receipts of such a key as reported: the report's keys name
+    no row, so they take run.get's rule there too. Its answer is that of the run whose
+    report never named them."""
+    from server.tasks.app import run_as_served
+    from server.tasks.store import runs as runs_store_module
+
+    fake, _, h = ledger
+    _labels_hide(monkeypatch, HIDDEN)
+    _counted_judgment(monkeypatch, HIDDEN)
+    held, never = HELD_AND_NEVER[case]
+    fake.one.append(held)
+    got = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert got.run is not None
+    left_out = set(held["memories_used"]) - set(got.run.memories_used)
+    assert left_out and left_out <= HIDDEN
+    asked: list[list[str]] = []
+
+    async def receipted(ch: Any, org: str, ns: str, label: Any, reported: Any, **_: Any) -> Any:
+        asked.append([entry.key for entry in reported])
+        # No receipt: each reported key answers as one the record does not hold.
+        return [], False
+
+    async def kept(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(runs_store_module, "receipted_items", receipted)
+    monkeypatch.setattr(runs_store_module, "receipts_kept_by", kept)
+    # The answer's clock, which both reads share.
+    monkeypatch.setattr(run_as_served, "utc_now", lambda: T0.replace(tzinfo=UTC))
+    answers = []
+    for row in (held, never):
+        fake.one.append(row)
+        out = asyncio.run(
+            h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1"))
+        )
+        answers.append(out.model_dump())
+    assert answers[0] == answers[1]
+    keys = {item["key"] for item in answers[0]["items"]}
+    assert keys == set(got.run.memories_used) and not keys & HIDDEN
+    assert asked[0] == asked[1] == list(never["memories_used"])
 
 
 def _page_statement(fake: _FakeCH) -> str:

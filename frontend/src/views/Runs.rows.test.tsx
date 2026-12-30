@@ -227,6 +227,33 @@ describe("Runs rows", () => {
     expect(await screen.findByText(/^2 runs · 2 used · 1 written/)).toBeInTheDocument();
   });
 
+  // Fails when a page whose stored key lists the server answered unread draws them as empty:
+  // Used and Wrote as 0, each closed run dimmed as reporting no memory use, and the
+  // session's sums as 0.
+  it("draws unread lists as unread, not as runs that used and wrote nothing", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        run("r-1", "first", "s-1", { memories_used: [], memories_written: [] }),
+        run("r-2", "second", "s-1", { memories_used: [], memories_written: [] }),
+      ],
+      total: 2,
+      paged: true,
+      listsUnread: true,
+    });
+    render(<Runs />);
+    const open = await screen.findByRole("button", { name: "first" });
+    const row = open.closest("tr") as HTMLElement;
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[4]).toHaveTextContent(/—$/);
+    expect([...cells[5].querySelectorAll(".tabular-nums")].at(-1)).toHaveTextContent(/^—$/);
+    expect(row).not.toHaveTextContent("no reported memory use or writes");
+    expect(row).toHaveTextContent("r-1");
+    expect(open).not.toHaveClass("text-text-muted");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
+    const caption = await screen.findByText(/^2 runs · /);
+    expect(caption.textContent).not.toMatch(/used|written/);
+  });
+
   it("put each session under its own heading when grouped", async () => {
     listRunsPage.mockResolvedValue({
       runs: [run("r-1", "first", "s-1"), run("r-2", "second", "s-2"), run("r-3", "third", "s-1")],

@@ -41,7 +41,7 @@ export function storeWrites(run: Pick<RunRow, "metadata">): StoreWrites | null {
 
 /** The Wrote cell: the memories written under the run, then the agent's saves to native
  *  memory where it made any ("3 · auto memory 1"). */
-export function WroteCell({ run, className }: { run: RunRow; className?: string }) {
+export function WroteCell({ run, className, unreadTip = "" }: { run: RunRow; className?: string; unreadTip?: string }) {
   // run.list's list is the one the run's close stores: an active run's would read 0.
   if (run.status === "active")
     return (
@@ -52,7 +52,8 @@ export function WroteCell({ run, className }: { run: RunRow; className?: string 
   const native = storeWrites(run);
   return (
     <span className={className}>
-      {(run.memories_written ?? []).length}
+      {/* A list the server answered unread (`unreadTip`) has no figure to give. */}
+      {unreadTip ? <TipTarget tip={unreadTip}>—</TipTarget> : (run.memories_written ?? []).length}
       {native?.native ? (
         <span className="text-text-muted">
           {" · "}

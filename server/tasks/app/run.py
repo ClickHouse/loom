@@ -42,7 +42,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session
+from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session, shadow_of
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
@@ -64,7 +64,7 @@ from server.memory.domain.search_types import TraceHit
 from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
-from server.observability.budgets import effective_budget_ms
+from server.observability.budgets import judged_budget_ms
 from server.observability.invocation import call_transport
 from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows, resolve
@@ -175,6 +175,12 @@ _STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
 # is already spent: one statement over a small page's keys on a namespace of a million rows.
 # not a setting: the op's latency budget sets the rest
 _STORED_KEYS_MIN_S: Final = 0.1
+# The most distinct keys a run.list page's stored lists are judged by; past it they answer
+# unread. The judgment's work on the event loop grows with the keys (their encoding, the
+# rows they answer, each row's label test, each key's verdict) and runs between awaits,
+# where no deadline cuts it: a page judges at most what one page of a run's trace hits
+# does (`key_holders.TRACE_KEYS_PAGE`).
+STORED_KEYS_JUDGED_MAX: Final = 10_000  # not a setting: a scale bound
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
 # not a setting: only a store that is down takes longer
@@ -524,23 +530,41 @@ def _served_lists(shown: AbstractSet[str] | None) -> tuple[str, ...]:
 
 
 async def _page_served(input: RunListInput, keys: Collection[str]) -> set[str]:
-    """Of `keys`, the keys a page of run.list's rows store in the lists its fields serve,
-    those the caller is served (`_served_recalled`), judged within what is left of the
-    op's latency budget (`budgets.effective_budget_ms`), at least `_STORED_KEYS_MIN_S`.
-    Past that, or when the wait for Postgres fails, it serves none and `degraded` names
+    """Of `keys`, the distinct keys a page of run.list's rows store in the lists its fields
+    serve, those the caller is served (`_served_recalled`), judged within what is left of
+    the op's judged latency budget (`budgets.judged_budget_ms`, which adds back the gates'
+    waits the budget does not price), at least `_STORED_KEYS_MIN_S`.
+
+    A caller whose labels may hide a row is served none, and the judgment, handed no key,
+    reads none: whatever the page stores, only its wait for Postgres runs. For any other
+    caller, past `STORED_KEYS_JUDGED_MAX` keys none is judged: a caller served no stored
+    key by the rule for every key of the namespace alike (`key_holders.names_served`)
+    answers its lists empty, as its fold reads them, any other unread. Past the deadline,
+    or when the wait for Postgres fails, it serves none and `degraded` names
     `stored_keys_unread`: a key is never served unjudged, and the page still answers. The
     label scope is taken first, on the request and outside the bound, so the bound cuts
-    only the wait and the reads, which run for every page whose fields serve a list."""
-    await label_scope.scope(input.org, [input.namespace])
-    budget = effective_budget_ms("run.list", OP_BUDGETS_P99_MS["run.list"]) / 1000
+    only the waits and the reads, which run for every page whose fields serve a list."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    if not label.hides_none_of(input.namespace):
+        keys = ()
+    budget = judged_budget_ms("run.list", OP_BUDGETS_P99_MS["run.list"]) / 1000
     left = max(_STORED_KEYS_MIN_S, budget - request_work.age_s())
     try:
         async with asyncio.timeout(left):
             with statement_timeout(left), stops_when_cut():
-                return await _served_recalled(input.org, input.namespace, keys)
+                if len(keys) <= STORED_KEYS_JUDGED_MAX:
+                    return await _served_recalled(input.org, input.namespace, keys)
+                # The wait comes first, so ClickHouse's lag answers unread here too.
+                every = [input.namespace, shadow_of(input.namespace)]
+                with private_work(logs_after=True):
+                    async with pg_validation.published_reads(input.org, every):
+                        any_served = await key_holders.names_served(input.org, input.namespace)
     except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
         degradations.partial("run.list", "stored_keys_unread", e)
         return set()
+    if any_served:
+        degradations.partial("run.list", "stored_keys_unread", "past the page's bound of keys")
+    return set()
 
 
 async def _stored_keys_unserved(input: RunListInput) -> bool:
@@ -2555,7 +2579,13 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     as far as its receipts are the caller's to list (`_request_label`). With
     `include_content`, the text of each revision where its history retains it and what
     each item says now (`run_as_served`). A failed receipt read fails the op: a partial
-    answer would print a report as having no record. Nothing is written."""
+    answer would print a report as having no record. Nothing is written.
+
+    The keys the run's row stores in its report (`memories_used` with their versions,
+    `misled`, `likely_used`) name no row, so they take run.get's rule
+    (`_served_recalled`): a key the caller is not served answers as one the report never
+    named, and a receipt of it as served unreported. As on run.get, the judgment fails
+    the op when ClickHouse lags behind Postgres past the wait."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -2579,6 +2609,12 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         reported = _report(existing)
         stored = _parse_metadata(existing.get("metadata"))
         misled, likely_used = set(_key_list(stored, MISLED)), set(_key_list(stored, LIKELY_USED))
+        # One judgment of every key the report stores, made with or without one.
+        report_keys = {entry.key for entry in reported} | misled | likely_used
+        served_keys = await _served_recalled(input.org, input.namespace, report_keys)
+        reported = [entry for entry in reported if entry.key.strip() in served_keys]
+        misled = {k for k in misled if k.strip() in served_keys}
+        likely_used = {k for k in likely_used if k.strip() in served_keys}
         # A run label is a client's own value, and the stored session run can be a
         # client's too (`session_run_of`): a label chooses which receipts are listed,
         # never whose, inside the namespaces its caller named and may read, and the
@@ -2702,9 +2738,7 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
 _RUN_LIST_ALWAYS: Final = frozenset({"run_id"})
 
 
-def _run_list_filters(
-    input: RunListInput, *, unserved: bool = False
-) -> tuple[list[str], dict[str, Any]]:
+def _run_list_filters(input: RunListInput, *, unserved: bool) -> tuple[list[str], dict[str, Any]]:
     """The `WHERE` terms and parameters of `input`'s own filters, all but `served_key`.
     `unserved`: the caller is served no key a run's row stores (`_stored_keys_unserved`),
     so the memory-activity fold reads every run's lists as empty."""
@@ -2749,7 +2783,9 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     hold only the keys whose every stored row you read, and none while your labels may hide
     a row of the namespace. They are judged in one read for the page within the op's
     latency budget; past it, or while ClickHouse lags behind Postgres, they answer empty and
-    `degraded` names `stored_keys_unread`, never unjudged."""
+    `degraded` names `stored_keys_unread`, never unjudged. A page storing more than
+    `STORED_KEYS_JUDGED_MAX` distinct keys judges none, and names it too unless no stored
+    key would be served."""
     # A caller served no key a run's row stores folds, orders and counts every run as one
     # whose lists are empty, as its rows answer them, so neither the page, its order nor
     # `total` follows the keys hidden from it. Any other caller's labels hide no row of

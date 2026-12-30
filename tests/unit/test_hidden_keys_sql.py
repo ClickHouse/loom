@@ -187,6 +187,27 @@ async def test_keys_past_one_form_field_are_judged_in_one_statement(local: _Answ
     assert found == stored
 
 
+async def test_keys_taken_whole_answer_at_most_their_ceiling_of_rows(
+    local: _Answers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of keys sent whole serves an answer past its ceiling, which is
+    `_KEY_ROWS_EACH` rows for each key sent, and never under `_KEY_LABELS_MAX`: a row left
+    out of such an answer could hide a key the caller reads, or show one it does not."""
+    rows = await reads.hidden_keys("acme", "team", _KEYS, ch=local)  # type: ignore[arg-type]
+    answered = len(local.answers[-1])
+    assert answered > 1
+
+    async def read(floor: int, each: int) -> Any:
+        monkeypatch.setattr(reads, "_KEY_LABELS_MAX", floor)
+        monkeypatch.setattr(reads, "_KEY_ROWS_EACH", each)
+        return await reads.hidden_keys("acme", "team", _KEYS, ch=local)  # type: ignore[arg-type]
+
+    with pytest.raises(RuntimeError, match="label rows"):
+        await read(answered - 1, 0)
+    assert await read(answered, 0) == rows
+    assert await read(1, -(-answered // len(_KEYS))) == rows
+
+
 _ID = "00000000-0000-0000-0000-0000000000{:02d}".format
 
 
@@ -309,6 +330,7 @@ async def test_a_shadow_keys_other_writers_answer_as_one_row(
     )
     # Two rows of `common`, one of `theirs`: under the ceiling the slice holds.
     monkeypatch.setattr(reads, "_KEY_LABELS_MAX", 3)
+    monkeypatch.setattr(reads, "_KEY_ROWS_EACH", 1)
     with per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor=_ME, counts=True)):
         found = await reads.hidden_keys("acme", "team", ["common", "theirs"], ch=ch)  # type: ignore[arg-type]
         withheld = await _withheld(ch, WriterKey("a", "u", "common"))

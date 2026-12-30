@@ -534,9 +534,13 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
   );
 }
 
-function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
+/** What a figure of a run's stored lists says when the server answered them unread. */
+export const LISTS_UNREAD_TIP = "Not read for this page: open the run to see the memories it used and wrote.";
+
+function runRow(r: RunRow, onOpen: (r: RunRow) => void, listsUnread: boolean): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
-  const dim = reportedNoMemory(r);
+  // Unread lists say nothing of the run's memory use: the row is not drawn as hollow.
+  const dim = !listsUnread && reportedNoMemory(r);
   return {
     id: r.run_id,
     onClick: () => onOpen(r),
@@ -581,13 +585,15 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
             {/* The run's close names what it used: an open run's list would read 0. */}
             {r.status === "active" ? (
               <TipTarget tip="Named when the run closes">—</TipTarget>
+            ) : listsUnread ? (
+              <TipTarget tip={LISTS_UNREAD_TIP}>—</TipTarget>
             ) : (
               (r.memories_used ?? []).length
             )}
           </span>
         ),
       },
-      { label: <WroteCell run={r} className={NUMERIC} /> },
+      { label: <WroteCell run={r} className={NUMERIC} unreadTip={listsUnread ? LISTS_UNREAD_TIP : ""} /> },
       { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
     ],
@@ -608,9 +614,22 @@ interface RunListProps {
   hideHeader?: boolean;
   /** The first read: the header over a skeleton. */
   loading?: boolean;
+  /** The server answered the rows' stored key lists unread (`STORED_KEYS_UNREAD`): their
+   *  figures are not drawn, nor is a row dimmed for reporting no memory. */
+  listsUnread?: boolean;
 }
 
-function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = false, loading = false }: RunListProps) {
+function RunTable({
+  label,
+  rows,
+  onOpen,
+  order,
+  onOrder,
+  busy,
+  hideHeader = false,
+  loading = false,
+  listsUnread = false,
+}: RunListProps) {
   // Click UI's sort arrow is named after its icon, so the header would read "Started
   // arrow-down"; `aria-sort` already says it. Click UI draws a new arrow on every sort.
   const table = useRef<HTMLTableElement>(null);
@@ -630,7 +649,7 @@ function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = fals
         // A column not sorted yet starts at its largest (newest, longest, most used).
         onOrder(`${key}_${splitOrder(order)[0] === key ? dir : "desc"}` as RunOrder);
       }}
-      rows={rows.map((r) => runRow(r, onOpen))}
+      rows={rows.map((r) => runRow(r, onOpen, listsUnread))}
       size="sm"
       className={hideHeader ? "table-header-sr-only" : undefined}
     />
@@ -639,7 +658,7 @@ function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = fals
 
 /** Under 769 px: a list row per run. Line 1 the goal and its status; line 2 agent ·
  *  started · took. */
-function RunRows({ label, rows, onOpen, busy }: RunListProps) {
+function RunRows({ label, rows, onOpen, busy, listsUnread = false }: RunListProps) {
   return (
     <ul aria-label={label} aria-busy={busy || undefined} className="space-y-2">
       {rows.map((r) => (
@@ -651,7 +670,7 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                 data-row-open=""
                 onClick={() => onOpen(r)}
                 className={`list-row-open min-w-0 flex-1 truncate text-sm font-medium ${
-                  reportedNoMemory(r) ? "text-text-muted" : "text-text"
+                  !listsUnread && reportedNoMemory(r) ? "text-text-muted" : "text-text"
                 }`}
               >
                 {goalText(r.goal) || "(no goal)"}
@@ -718,6 +737,8 @@ interface Shown {
   /** The count of grades made in a run's panel when the rows were asked for; a read that
    *  failed after them leaves its own count. */
   gradesMade: number;
+  /** The server answered the rows' stored key lists unread. */
+  listsUnread: boolean;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -979,6 +1000,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
           servedKind,
           coverage: p.coverage ?? null,
           gradesMade,
+          listsUnread: p.listsUnread === true,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -1053,6 +1075,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
       ? localRows.slice(page * pageSize, (page + 1) * pageSize)
       : (shown?.runs ?? []);
   const busy = loading && shown !== null;
+  const listsUnread = shown?.listsUnread === true;
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
   // page size it pages from the page asked for.
@@ -1369,7 +1392,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
 
       {/* A new page scrolls here and takes focus. */}
       <div id={LIST_ID} ref={nav} tabIndex={-1}>
-        {error === null && rows.length > 0 && !groupBy && list({ label: "Runs", rows, busy })}
+        {error === null && rows.length > 0 && !groupBy && list({ label: "Runs", rows, busy, listsUnread })}
 
         {/* Grouped: a heading per session, its runs under it. */}
         {error === null && rows.length > 0 && groupBy && (
@@ -1380,9 +1403,12 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
                   level={2}
                   id={`runs-session-${i}`}
                   label={truncate(g.label, 32)}
-                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${g.used} used · ${g.written} written · ${listTime(g.latest)}`}
+                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${
+                    // Unread lists have no sums to give.
+                    listsUnread ? "" : `${g.used} used · ${g.written} written · `
+                  }${listTime(g.latest)}`}
                 />
-                {list({ label: `Runs in session ${g.label}`, rows: g.runs, hideHeader: i > 0 })}
+                {list({ label: `Runs in session ${g.label}`, rows: g.runs, hideHeader: i > 0, listsUnread })}
               </section>
             ))}
           </div>

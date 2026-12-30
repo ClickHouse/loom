@@ -996,8 +996,10 @@ class RunRow(ProjectedRow):
     # The memory_keys the run's client reported it used. Like `misled`, `likely_used` and
     # a run.list row's `memories_written`, empty when your labels may hide a row of the
     # namespace, else each key only while every row stored at it is one you read; on
-    # run.list, empty too when the page's read of them ran past the op's budget (`degraded`
-    # names `stored_keys_unread`).
+    # run.list, empty too when the page's judgment of them did not end within the op's
+    # budget or found ClickHouse lagging behind Postgres past the wait (`degraded` names
+    # `stored_keys_unread`), or met more than 10,000 keys (named too, unless no stored key
+    # would be served).
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version
@@ -1634,10 +1636,12 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
 
 class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # Matching runs in `order_by` order (newest `started_at` first by default),
-    # projected to `fields` when given; past the op's budget their stored key lists answer
-    # empty, with `stored_keys_unread` in `degraded`. Those lists hold only keys whose
-    # every row you read, judged in one read for the page, which under the Postgres
-    # authority waits for ClickHouse within the same budget.
+    # projected to `fields` when given; stored key lists not judged in time, or while
+    # ClickHouse lags, answer empty with `stored_keys_unread` in `degraded`. Those lists
+    # hold only keys whose every row you read, judged in one read for the page within the
+    # op's budget, which under the Postgres authority waits for ClickHouse. A page of more
+    # than 10,000 such keys judges none: they answer empty, with `stored_keys_unread`
+    # unless the namespace serves you no stored key.
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None

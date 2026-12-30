@@ -437,7 +437,14 @@ export interface RunListPage {
   // What the answer to `servedKey` covers; null when the server sent none. A replica a
   // release behind ignores the key and answers every run, with no coverage.
   coverage?: Coverage | null;
+  // True when the server did not judge the page's stored key lists in time, or while
+  // ClickHouse lagged behind Postgres: `memories_used`, `memories_written` and the other
+  // lists answer empty, unread, not empty (`run.list: stored_keys_unread` in `degraded`).
+  listsUnread?: boolean;
 }
+
+/** The note run.list's `degraded` carries when it answered a page's stored key lists unread. */
+export const STORED_KEYS_UNREAD = "stored_keys_unread";
 
 /** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
 export const PASS_AGENT = "loom-curator";
@@ -473,6 +480,7 @@ export async function listRunsPage(
     total?: number;
     ignored_args?: string[];
     coverage?: Coverage | null;
+    degraded?: string[];
   }>(
     "/v1/run.list",
     {
@@ -497,7 +505,8 @@ export async function listRunsPage(
   );
   const total = typeof out.total === "number" ? out.total : null;
   const paged = opts.offset ? !(out.ignored_args ?? []).includes("offset") : total !== null;
-  return { runs: out.runs || [], total, paged, coverage: out.coverage ?? null };
+  const listsUnread = (out.degraded ?? []).some((note) => note.includes(STORED_KEYS_UNREAD));
+  return { runs: out.runs || [], total, paged, coverage: out.coverage ?? null, listsUnread };
 }
 
 // The page's rows alone, for callers that do not page.

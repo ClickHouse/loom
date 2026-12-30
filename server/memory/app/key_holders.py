@@ -302,16 +302,25 @@ async def names_served(org: str, namespace: str) -> bool:
     scope hides no row of `namespace` and its shadow (`LabelScope.hides_none_of`), reads
     each of the shadow's live label sets, read now past the scope's cached copy, and the
     shadow holds no memory row (`SHADOW_ROW_TABLES["key"]`) of any other set
-    (`_reads_every_set`). The answer is the same for every such key of the namespace. The
-    scope is taken first, where its notes reach the request; the reads after it are
-    private work with the op in each statement's `log_comment` (`ch.op_named`), and run
-    only for a scope that hides no row: whether they run follows the scope alone. Raises
-    what a read raises."""
+    (`_reads_every_set`). The answer is the same for every such key of the namespace.
+
+    The scope is taken first, where its notes reach the request. For a scope that hides no
+    row the reads follow as private work, with the op in each statement's `log_comment`
+    (`ch.op_named`), once ClickHouse holds every revision committed in the namespace and
+    its shadow under the Postgres authority (`published_reads`); a wait that fails answers
+    False, which follows the lag alone. Whether the reads run follows the scope, and
+    whether the second runs the shadow's live sets too. Raises what a read raises."""
     label = await label_scope.scope(org, [namespace])
     if not label.hides_none_of(namespace):
         return False
+    shadow = naming.shadow_of(namespace)
+    tables = {SHADOW_ROW_TABLES["key"]}
     with private_work(logs_after=True), op_named():
-        return await _reads_every_set(org, namespace, label, {SHADOW_ROW_TABLES["key"]})
+        try:
+            async with pg_validation.published_reads(org, [namespace, shadow]):
+                return await _reads_every_set(org, namespace, label, tables)
+        except pg_validation.UNPUBLISHED_ERRORS:
+            return False
 
 
 async def _reads_every_set(

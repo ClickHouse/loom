@@ -107,6 +107,14 @@ def _every_row(keys: Any, hidden: AbstractSet[str] = frozenset()) -> dict[tuple[
     return {("n", k): k not in hidden for k in keys}
 
 
+async def _none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
+    """`hidden_keys` for a caller whose labels read every row at every key."""
+    from server.memory import store as memory_repo
+
+    read = {k: [{"memory_key": k}] for k in keys}
+    return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
+
+
 def _traced(*keys: str) -> list[dict[str, str]]:
     """A run's trace page that lists `keys`, each a hit no row is named for, as an older
     build logs it."""
@@ -134,14 +142,10 @@ def env(monkeypatch):
     async def no_questions(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-        read = {k: [{"memory_key": k}] for k in keys}
-        return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
-
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
     # The caller's labels read every row at every key a run's searches served, unless a
     # case says otherwise.
-    monkeypatch.setattr(memory_repo, "hidden_keys", none_hidden)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     # run.get's decisions come from the memory plane's own client, its commits from the
     # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
