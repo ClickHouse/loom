@@ -1249,6 +1249,15 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class SelfSignupDisabledError(LoomServerError):
+    """404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no
+    account: self-signup is off, or the invitation link sent with it admits no sign-up. The
+    message says whom to ask."""
+
+    code = "SELF_SIGNUP_DISABLED"
+    status_code = 404
+
+
 class NamespaceNotFoundError(LoomServerError):
     """404 — the namespace is not one the caller may name here: a missing one, or one an
     org-wide read hides from it, answered alike, with no reason."""
