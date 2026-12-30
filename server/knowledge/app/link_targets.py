@@ -22,6 +22,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from operator import attrgetter
 
 from server.auth.authz import Role, note_admitted, row_reach
 from server.auth.context import current_auth
@@ -232,8 +233,7 @@ class HeldNotes:
     for a read that reads on past rows the caller may not read, and keeps only the notes
     of the rows its answer stands on."""
 
-    def __init__(self, outer: HeldNotes | None) -> None:
-        self._outer = outer
+    def __init__(self) -> None:
         self._by_row: dict[Address, _HeldCheck] = {}
 
     def hold(self, served: Iterable[Address], checks: Mapping[str, _HeldCheck]) -> None:
@@ -243,18 +243,10 @@ class HeldNotes:
     def give_back(self, rows: Iterable[Address]) -> None:
         """Note what the checks noted for each namespace of `rows` that `readable_rows`
         served one of, as it notes them outside the block; a row it did not serve gives
-        nothing back. Inside an enclosing `notes_held`, that block holds them instead."""
-        kept = {t: c for t in set(rows) if (c := self._by_row.get(t)) is not None}
-        if self._outer is not None:
-            for t, check in kept.items():
-                self._outer.hold((t,), {t[0]: check})
-            return
-        for check in sorted(set(kept.values()), key=_checked):
+        nothing back."""
+        kept = {c for t in set(rows) if (c := self._by_row.get(t)) is not None}
+        for check in sorted(kept, key=attrgetter("org", "namespace")):
             check.note()
-
-
-def _checked(check: _HeldCheck) -> tuple[str, str]:
-    return check.org, check.namespace
 
 
 _NOTES_HELD: ContextVar[HeldNotes | None] = ContextVar("link_targets_notes_held", default=None)
@@ -269,7 +261,7 @@ def notes_held() -> Iterator[HeldNotes]:
     such a row made it run notes nothing (`links_read.derived_into`,
     `resting_documents._known_resting`). A check it could not verify still marks the
     answer the server's, as outside."""
-    held = HeldNotes(_NOTES_HELD.get())
+    held = HeldNotes()
     token = _NOTES_HELD.set(held)
     try:
         yield held

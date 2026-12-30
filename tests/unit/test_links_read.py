@@ -593,6 +593,85 @@ async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
 
 
 @pytest.mark.parametrize("how", ["platform", "cut"])
+async def test_a_read_that_fails_after_its_checks_leaves_none_of_their_notes(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a check of a read that fails before it is decided leaves what it noted:
+    under a limit of 2, a withheld page of `audit` and two readable pages of `docs` fill
+    OPEN_SRC's first read, so a second read checks a third page of `docs` and one of
+    `ops`, which a platform grant admits the operator on or the request's audience cuts,
+    and then its titles read fails. The `ops` pair, its recorded check or the audience's
+    cut of `ops` would stand for a read no answer holds; the first read, decided, keeps
+    the `docs` pair and check."""
+    cut = frozenset({OPS}) if how == "cut" else frozenset()
+    left = _gate(monkeypatch, withheld={("audit", "kb/withheld.md")}, cut=cut)
+    titled: list[int] = []
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        titled.append(len(addresses))
+        if len(titled) > 1:
+            raise RuntimeError("the titles read failed")
+        return [_title_row(a, f"Title of {a[1]}") for a in addresses]
+
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    naming.edges = [
+        _edge("withheld", OPEN_SRC, ("audit", "kb/withheld.md")),
+        *_dependants(OPEN_SRC, 3),
+        _edge("ops", OPEN_SRC, (OPS, "kb/ops.md")),
+    ]
+
+    async def read() -> None:
+        with pytest.raises(RuntimeError, match="titles read failed"):
+            await links_read.derived_into(ORG, [OPEN_SRC], limit=2)
+
+    got = await left(read)
+
+    assert len(titled) == 2 and OPS in got.withheld_reads  # the second read checked `ops`
+    assert (got.audit, got.checks, got.cut) == (
+        [(ORG, NS)],
+        {(ORG, NS): ("VIEWER", int(Role.VIEWER))},
+        [],
+    )
+
+
+@pytest.mark.parametrize("how", ["platform", "cut"])
+async def test_a_page_past_one_documents_proof_keeps_its_notes_for_another_without_one(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A page two documents name keeps what its check noted while one of them stands on
+    it: under a limit of 2, a withheld page of `audit` makes OPEN_SRC read on, and its
+    second read finds a page of `ops` past the one that proves more. `quiet`, read beside
+    OPEN_SRC in the first read, names only that page and proves no more, so the `ops`
+    pair and recorded check, or the audience's cut of `ops`, are kept, and a read of
+    OPEN_SRC alone leaves them out."""
+    quiet, shared = (NS, "kb/quiet.md"), (OPS, "kb/shared.md")
+    cut = frozenset({OPS}) if how == "cut" else frozenset()
+    left = _gate(monkeypatch, withheld={("audit", "kb/withheld.md")}, cut=cut)
+    naming.edges = [
+        _edge("withheld", OPEN_SRC, ("audit", "kb/withheld.md")),
+        *_dependants(OPEN_SRC, 3),
+        _edge("shared-open", OPEN_SRC, shared),
+        _edge("shared-quiet", quiet, shared),
+    ]
+
+    both = await left(lambda: links_read.derived_into(ORG, [OPEN_SRC, quiet], limit=2))
+    alone = await left(lambda: links_read.derived_into(ORG, [OPEN_SRC], limit=2))
+
+    assert both.answer[OPEN_SRC] == alone.answer[OPEN_SRC]
+    assert [d.source_uri for d in both.answer[OPEN_SRC][0]] == [
+        e["source_uri"] for e in _dependants(OPEN_SRC, 2)
+    ]
+    assert both.answer[OPEN_SRC][1] is True
+    if how == "cut":
+        assert (both.audit, both.cut, alone.cut) == ([(ORG, NS)], [OPS], [])
+    else:
+        assert (both.audit, alone.audit) == ([(ORG, NS), (ORG, OPS)], [(ORG, NS)])
+        listed, more = both.answer[quiet]
+        assert [(d.namespace, d.source_uri) for d in listed] == [shared] and more is False
+    assert alone.audit == [(ORG, NS)] and alone.cut == []
+
+
+@pytest.mark.parametrize("how", ["platform", "cut"])
 async def test_a_withheld_replacer_leaves_no_audit_pair_recorded_check_cut_or_statement(
     monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:

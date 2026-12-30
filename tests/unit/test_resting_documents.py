@@ -5,7 +5,7 @@ sentence an answer's `next` carries."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -340,19 +340,18 @@ async def test_documents_the_caller_may_not_read_take_no_place_among_those_count
     assert without[3]["out_ch_read_rows"] == "1020"  # 1,000 heads and 20 titles
 
 
-@pytest.mark.parametrize("how", ["platform", "cut"])
-async def test_a_document_past_the_last_one_counted_leaves_no_note(
-    monkeypatch: pytest.MonkeyPatch, how: str
-) -> None:
-    """Fails when the check of a document that only a document the caller may not read
-    made the resting read reach leaves what it notes: 1,000 documents of `team` rest on
-    the decision and, after them by address, one of `web`, which a platform grant admits
-    an operator on or the request's audience cuts. The first read of 1,000 rows takes the
-    1,000 of `team`. A withheld document of `hr`, first by address, takes a place in that
-    read, so a second read reaches the document of `web`. Its check would leave the `web`
-    pair for a `namespace.platform_access` audit row and the recorded check, or the
-    audience's cut of `web` in the reply's coverage, which a world without the withheld
-    document leaves alone."""
+_TEAM = [("team", f"doc-{i:04}.md") for i in range(1000)]
+_WITHHELD = ("hr", "withheld.md")
+
+
+def _operator_reads(
+    monkeypatch: pytest.MonkeyPatch, pages: list[tuple[str, str]], cut: set[str]
+) -> Callable[[], Awaitable[tuple[Any, ...]]]:
+    """An operator under a group audience reads the documents resting on the decision,
+    `pages`: a platform grant admits it on every namespace but those of `cut`, which the
+    audience cuts, and a read of `hr` leaves out _WITHHELD. Each call answers the reply,
+    the `namespace.platform_access` pairs, the checks an idempotent call's stored answer
+    records, the namespaces the audience cut and the namespaces checked."""
     from server.auth import authz, reach
     from server.auth.jwt import AuthInfo
     from server.core import request_work
@@ -369,9 +368,6 @@ async def test_a_document_past_the_last_one_counted_leaves_no_note(
         is_service_account=True,
     )
     group = reach.Reach(org="o", audience=reach.Audience("group", name="eng", sent="group:eng"))
-    withheld, web = ("hr", "withheld.md"), ("web", "doc.md")
-    cut = {"web"} if how == "cut" else set()
-    pages = [("team", f"doc-{i:04}.md") for i in range(1000)] + [web]
     checked: list[str] = []
 
     async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
@@ -385,7 +381,7 @@ async def test_a_document_past_the_last_one_counted_leaves_no_note(
         return True  # a platform grant admits the operator
 
     async def served(org, namespace, uris, **_):
-        return [u for u in uris if (namespace, u) != withheld]
+        return [u for u in uris if (namespace, u) != _WITHHELD]
 
     async def document_heads(org, targets, *, deleted=False):
         return {t: object() for t in targets}
@@ -413,20 +409,63 @@ async def test_a_document_past_the_last_one_counted_leaves_no_note(
                 request_work.take_platform_access(),
                 request_work.handler_checks(),
                 sorted(reach.withheld_namespaces()),
+                sorted(set(checked)),
             )
 
+    return left
+
+
+def _viewer_checks(*namespaces: str) -> dict[tuple[str, str], tuple[str, int]]:
+    from server.operations.base import Role
+
+    return {("o", ns): ("VIEWER", int(Role.VIEWER)) for ns in namespaces}
+
+
+@pytest.mark.parametrize("how", ["platform", "cut"])
+async def test_a_document_past_the_last_one_counted_leaves_no_note(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the check of a document that only a document the caller may not read
+    made the resting read reach leaves what it notes: 1,000 documents of `team` rest on
+    the decision and, after them by address, one of `web`, which a platform grant admits
+    an operator on or the request's audience cuts. The first read of 1,000 rows takes the
+    1,000 of `team`. A withheld document of `hr`, first by address, takes a place in that
+    read, so a second read reaches the document of `web`. Its check would leave the `web`
+    pair for a `namespace.platform_access` audit row and the recorded check, or the
+    audience's cut of `web` in the reply's coverage, which a world without the withheld
+    document leaves alone."""
+    pages = [*_TEAM, ("web", "doc.md")]
+    left = _operator_reads(monkeypatch, pages, {"web"} if how == "cut" else set())
+
     without = await left()
-    assert "web" not in checked
-    pages.append(withheld)
+    pages.append(_WITHHELD)
     got = await left()
 
-    assert "web" in checked  # the second read reached the document of `web`
-    assert got == without
-    assert without[0].total == 1000 and without[1:] == (
-        [("o", "team")],
-        {("o", "team"): ("VIEWER", int(Role.VIEWER))},
-        [],
-    )
+    assert "web" not in without[4] and "web" in got[4]  # the second read checked `web`
+    assert got[:4] == without[:4]
+    assert without[0].total == 1000
+    assert without[1:4] == ([("o", "team")], _viewer_checks("team"), [])
+
+
+async def test_a_cut_document_before_the_last_one_counted_keeps_its_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks of the documents read up to the last one counted keep what they note,
+    whether a withheld document pushed the last read on or not: a document of `ops`,
+    which the request's audience cuts, sorts before the 1,000 of `team`, and one of `web`
+    after them. The audience's cut of `ops` marks the reply's coverage, and `web`, past
+    the last document counted, leaves nothing."""
+    pages = [("ops", "doc.md"), *_TEAM, ("web", "doc.md")]
+    left = _operator_reads(monkeypatch, pages, {"ops"})
+
+    without = await left()
+    pages.append(_WITHHELD)
+    got = await left()
+
+    assert "web" in without[4] and "web" in got[4]
+    assert got[:4] == without[:4]
+    assert without[0].total == 1000
+    assert without[1:4] == ([("o", "team")], _viewer_checks("team"), ["ops"])
 
 
 ORG, NS = "org-a", "a"

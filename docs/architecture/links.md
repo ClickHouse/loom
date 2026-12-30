@@ -1615,15 +1615,17 @@ cursor on, over at most 4 + ⌈(R − 15,000)/10,000⌉ reads. The heads and tit
 documents the caller may know of count as the caller's own work.
 
 Rows the reader may not read decide how far past the answer's last row these reads go,
-since a read takes a fixed number of edges or rows. So their checks hold what they note
-(`link_targets.notes_held`) and give it back only for the rows read up to the last one the
-answer stands on: the page that proves `derived_into_more`, by address, or every page read
-when none does, and the 1,000th document counted, or every document read when fewer are.
-The rows up to there are the same with or without the rows the reader may not read, so a
-row it may not read leaves no recorded check, `namespace.platform_access` row or audience
-cut. That includes a cut of a page before the one that proves more, which the answer
-would list if the audience read it. A check that could not be verified still marks the
-answer the server's, as every check does.
+since a read takes a fixed number of edges or rows. So each read's checks hold what they
+note (`link_targets.notes_held`) and give it back only for the rows up to the last one the
+answer stands on: the page that proves `derived_into_more`, by address, or every page of a
+document with none, and the 1,000th document counted, or every document while fewer are.
+That row sits in its document's last read, since a document reads on only while it holds
+fewer, so an earlier read gives back every row. The rows up to there are the same with or
+without the rows the reader may not read, so a row it may not read leaves no recorded
+check, `namespace.platform_access` row or audience cut. What is given back includes the
+audience's cut of a page read before the one that proves more, which could take a place in
+the answer. A check that could not be verified still marks the answer the server's, as
+every check does.
 
 ### Resolution and visibility
 

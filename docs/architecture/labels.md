@@ -1050,11 +1050,11 @@ Each list of links of `memory.backlinks`, newest first, reads on the same way
 (`filled_pages.filled`), so it holds `limit` links while the caller reads that many, and
 so does the list of the newest 50 links `memory.provenance` serves beside a key, both ways
 (`operator_edges.touching_rows`). The pages `knowledge.inspect` lists as built from a
-document and the documents resting on a decision read on past the labelled pages of the
-derived shadow they leave out the same way, and the checks of those reads keep what they
-note only for the rows read up to the last one the answer stands on
-(`link_targets.notes_held`, [the end read](links.md#the-end-read)): a labelled page that
-made a read go on leaves no recorded check, audit row or audience cut. A link is stored under the namespace its call names, so
+document and the documents resting on a decision also read on past the labelled pages of
+the derived shadow they leave out, and their checks keep what they note only for the rows
+read up to the last one the answer stands on (`link_targets.notes_held`, [the end
+read](links.md#the-end-read)): a labelled page that made a read go on leaves no recorded
+check, audit row or audience cut. A link is stored under the namespace its call names, so
 these reads find a labelled row's links under its target, and judge each by its other end.
 `memory.provenance` answers a request bound below the namespace, which the other two
 refuse. The label checks that follow judge a key by every writer's rows, so such a
