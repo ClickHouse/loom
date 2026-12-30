@@ -36,6 +36,7 @@ _NONCE_BYTES = 12
 _WRAP_LABEL = b"loom content shard: document key wrap"
 _SEALING_LABEL = b"loom content shard: original seal"
 _DIGEST_LABEL = b"loom content shard: vector input digest"
+_HOLD_WRAP_LABEL = b"loom content hold: document key wrap"
 # How `document_blobs.sha256` spells a digest.
 _HEX_DIGITS = "0123456789abcdef"
 
@@ -74,6 +75,11 @@ class SpeakerKey(_Key):
     """An org's speaker key as its read unwrapped it: keys the HMACs of its speaker keys."""
 
 
+class HoldKey(_Key):
+    """A legal hold's key as its read unwrapped it. Postgres re-wraps whole source keys
+    under it; in a process only `hold_wrap_key` takes it."""
+
+
 def _expect(key: object, kind: type[_Key]) -> None:
     if type(key) is not kind:
         raise TypeError(f"takes a {kind.__name__}, not a {type(key).__name__}")
@@ -90,6 +96,15 @@ def subkeys(source: SourceKey) -> tuple[WrapKey, SealingKey]:
     wrap_key = WrapKey(_derive(source.secret, _WRAP_LABEL))
     sealing_key = SealingKey(_derive(source.secret, _SEALING_LABEL))
     return wrap_key, sealing_key
+
+
+def hold_wrap_key(hold: HoldKey) -> WrapKey:
+    """The subkey of a hold's key that wraps the document keys of `held_keys` rows, derived
+    as `subkeys` derives a source key's, under a label of its own. Postgres takes the whole
+    key, as AES-CBC under pgcrypto, to re-wrap source keys, so no key bytes serve two
+    algorithms."""
+    _expect(hold, HoldKey)
+    return WrapKey(_derive(hold.secret, _HOLD_WRAP_LABEL))
 
 
 def new_document_key() -> DocumentKey:

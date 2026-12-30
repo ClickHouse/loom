@@ -32,6 +32,7 @@ import functools
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -882,7 +883,10 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
         return {}
 
     async def placements(c: Any) -> content_masking.Placements:
-        return content_masking.Placements([_entry(NS, ("m",))], {(ORG, NS)}, [])
+        return content_masking.Placements([_entry(NS, ("m",))], [])
+
+    async def now(c: Any) -> datetime:
+        return datetime(2026, 6, 1, tzinfo=UTC)
 
     async def retire(c: Any, shard: int, entries: Any) -> int:
         calls.append(f"retire {[e.ns_id for e in entries]}")
@@ -897,14 +901,19 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_passes, "dropped_below", nothing)
     monkeypatch.setattr(content_passes, "marks", no_marks)
+    monkeypatch.setattr(content_passes, "now", now)
+    monkeypatch.setattr(content_passes, "stage", nothing)
+    monkeypatch.setattr(content_passes, "staged", no_marks)
+    monkeypatch.setattr(content_passes, "drop_run", nothing)
+    monkeypatch.setattr(content_passes, "write_marks", nothing)
     monkeypatch.setattr(content_masking, "placements", placements)
     monkeypatch.setattr(app, "retire", retire)
     monkeypatch.setattr(app, "sum_relisted", sum_relisted)
     result = content_masking.Result()
-    # The shard's one namespace is under a legal hold: nothing is staged.
+    # The shard's one namespace has no version to mask: nothing is staged.
     await content_masking.mask_shard(SHARD, result)
     assert calls == [f"retire {[NS]}", f"sum {[ORG]}"]
-    assert result.staged == 0 and result.held == 1
+    assert result.staged == 0 and result.namespaces == 1
 
 
 # -- the check and the re-list on fakes ----------------------------------------------------
