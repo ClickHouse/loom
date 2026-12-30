@@ -1372,18 +1372,18 @@ version it was written over, and the rollback's audit row names who rolled back
   write it. A caller who reads every row of the namespace has every key of it counted,
   named and written by the call. While the removals, the shadow's label sets, a grant
   that decides what the caller reads or an item's access check could not be read (a
-  failed read; past `label_removals_max` the call runs by the rows the caller reads), or
-  a check of them could not verify, an applied rollback answers 503
-  `label_state_unavailable` and writes nothing; send it again. A dry run still answers.
-  Past a bound no read again clears (more removals than `label_removals_max`, more item
-  rows than one request checks or, under the Postgres authority, more label sets than one
-  read loads, `SETS_READ_MAX`), the call runs by the rows the bound leaves the caller,
-  and a live row the bound hides though the caller may read it is written after the
-  answer: the key is set back to its version at `as_of` even when the caller does not
-  read that version, where with a whole read the call deletes it as a key that goes out
-  of the caller's reads. Once the caller's reads are whole again, `memory.history` lists
-  that live row with no delete after it, where it lists the delete of a key created
-  since.
+  failed read; past `label_removals_max` the call runs, as below), or a check of them
+  could not verify, an applied rollback answers 503 `label_state_unavailable` and writes
+  nothing; send it again. A dry run still answers. Past a bound no read again clears
+  (more removals than `label_removals_max`, more item rows, or sets that carry items,
+  than one request checks or, under the Postgres authority, more label sets than one read
+  loads, `SETS_READ_MAX`), the call runs by the rows the bound leaves the caller, and a
+  live row the bound hides though the caller may read it is written after the answer: the
+  key is set back to its version at `as_of` even when the caller does not read that
+  version, where with a whole read the call deletes it as a key that goes out of the
+  caller's reads. Once the caller's reads are whole again, `memory.history` lists nothing
+  of that key, where it lists the delete of a key created since; under the Postgres
+  authority its revision rows tell the two apart too.
 - In the shadow, and in the namespace when a removal hides rows of it from the caller, the
   call writes a key only over the live row it read: it deletes a key created after
   `as_of`, or one that goes out of the caller's reads, and sets a key back to its version

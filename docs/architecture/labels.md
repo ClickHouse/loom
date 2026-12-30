@@ -2452,9 +2452,10 @@ so the batch reads its heads again and leaves that key (`namespace_rollback._Mov
 batch refused past `LOOM_PG_ADMISSION_ROUNDS` reads (`protection_gate.rejudged`), or,
 under the Postgres authority, when the organisation's blacklist or grants change while a
 batch is written, ends the call with 503 `ADMISSION_CONTENDED`. The version then of a key
-that goes out of the caller's reads is not written back over its head. The key's head
-would then be one the caller does not read, and a hidden head drops its key from the
-caller's history, its reads at a past time and the change feed
+that goes out of the caller's reads is not written back over its head, unless the scope was
+past a bound (below). The key's head would then be one the caller does not read, and a
+hidden head drops its key from the caller's history, its reads at a past time and the
+change feed
 ([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
 delete; that version's `memory.revision` row, labelled as the version is, would be one the
 caller is not served where it is served the delete of a key created since. One head
@@ -2527,16 +2528,15 @@ the caller may read, so the call would tombstone a key whose version then is one
 where a healthy read sets it back. The refusal follows the removal summary and its grants
 and the label sets, never the rows. A dry run answers by the rows the scope admits. A scope
 past a bound hides such rows too, but no read again clears it, so that rollback is not
-refused and runs by the rows the scope admits: past `label_removals_max`, past
+refused and runs by the rows the scope admits: past `label_removals_max`,
 `items_past_bound`, or, under the Postgres authority, a capped shadow, whose sets one read
 stopped at `SETS_READ_MAX` and whose terms bind only the sets read. Its answer and the
 call's writes still depend on no row the scope hides, but a key whose head the scope hides,
 though the caller may read it, is the pass's (below), which sets it back by its own history
 to its version then, even one the caller does not read, where a scope read whole has the
-call tombstone it as a key that goes out of the caller's reads. Once the caller's scope is
-read whole again, its history of that key ends on that head with no delete, where a key
-created since ends on one, which tells the caller that a version it does not read was
-written back over a head it reads.
+call tombstone it as a key that goes out of the caller's reads. Once the caller's reads are
+whole again, `memory.history` lists nothing of that key, where it lists the delete of a key
+created since; under the Postgres authority its revision rows tell the two apart too.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 of the shadow and of the namespace where a removal hides rows, the namespace's first, are

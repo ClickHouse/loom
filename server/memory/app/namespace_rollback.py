@@ -107,7 +107,7 @@ async def refuse_unverified(org: str, namespace: str) -> None:
     rows the caller may read, so an applied rollback would tombstone a key whose version
     then is one of them where a healthy read sets it back. Decided by the removal summary
     and its grants and the label sets alone, never by rows. A scope past a bound, past
-    `label_removals_max`, past `items_past_bound` or a capped shadow under the Postgres
+    `label_removals_max`, `items_past_bound` or a capped shadow under the Postgres
     authority, hides such rows too, but no read again clears it, so that rollback runs by
     the rows the scope admits, and a key whose head it hides is the pass's, which can set it
     back to a version the caller does not read (docs/architecture/labels.md)."""
