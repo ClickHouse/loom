@@ -137,14 +137,15 @@ class FileSelection:
             and not sources.catalog._links_omitted
             and all(p.endswith(".py") and not _TEST_PATH.search(p) for p in preview)
         ):
-            from loom import file_exception_preview, file_result_preview
+            from loom import file_constructor_preview, file_exception_preview, file_result_preview
 
             if pair := file_exception_preview.suggest(request, texts, openings):
                 return pair, ()
-            if len(preview) >= 2 and (
-                pair := file_result_preview.suggest(request, texts, openings)
-            ):
-                return pair, ()
+            if len(preview) >= 2:
+                if pair := file_result_preview.suggest(request, texts, openings):
+                    return pair, ()
+                if pair := file_constructor_preview.suggest(request, texts, openings):
+                    return pair, ()
         if (
             pair_first
             and len(preview) == 1

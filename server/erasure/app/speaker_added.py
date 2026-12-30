@@ -1412,7 +1412,7 @@ async def _documents(
             u for u, (o, _v) in plans.items() if o == "units_removed" or u in held_items
         )
     for i in range(0, len(rewrite), PAGE):
-        await saga.rewrite_page(run, ns, {}, rewrite[i : i + PAGE], held, set())
+        await saga.rewrite_page(run, ns, {}, rewrite[i : i + PAGE], set(), held=held)
     kept = sorted(u for u, (o, _v) in plans.items() if o == "head_kept")
     clear = [u for u, (o, v) in plans.items() if o == "erased" and v.get("label") == "head_clear"]
     below = [*kept, *clear, *(u for u in rewrite if u not in held_items)]

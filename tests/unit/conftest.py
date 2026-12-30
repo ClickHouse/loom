@@ -604,11 +604,11 @@ def _no_field_classes() -> Iterator[Any]:
 @pytest.fixture(autouse=True)
 def _no_namespace_soft_deleted() -> Iterator[None]:
     """An op addressed by a memory id reads the org's soft-deleted namespaces, which hold
-    no id, and answers as for a missing id when the directory cannot be read. A unit
-    test has no connected client: here none is soft-deleted, with no read; a test of a
-    deleted holder replaces the read with
-    `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not `monkeypatch`, as
-    `_no_usage_meter_state` says.)"""
+    no id, and answers as for a missing id when the directory cannot be read; the
+    worklist's declined publication requests make the same read. A unit test has no
+    connected client: here none is soft-deleted, with no read; a test of a deleted holder
+    replaces the read with `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import id_namespace
 
     async def none_deleted(org: str) -> frozenset[str]:
@@ -898,6 +898,28 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
         retention_overrides.fetch_org_defaults,
         retention_state.note_defaults,
     ) = before
+
+
+@pytest.fixture(autouse=True)
+def _no_erasure_hold(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document, a working-memory block and a conversation turn, its vector and its
+    save read the erasure ledger before they are stored (`erasure_hold.hold`,
+    `refusals.hold_stored`). The unit fakes answer only their own statements, so the read
+    finds no erasure unless a test is marked `erasure_hold` and answers it. No
+    `monkeypatch`, as `_no_page_documents`."""
+    from server.knowledge.store import erasure_hold
+    from server.memory.store import refusals
+
+    before = (erasure_hold.hold, refusals.hold_stored)
+    if not request.node.get_closest_marker("erasure_hold"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        erasure_hold.hold = _none  # type: ignore[assignment]
+        refusals.hold_stored = _none  # type: ignore[assignment]
+    yield
+    erasure_hold.hold, refusals.hold_stored = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -2554,8 +2576,10 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
     `document_parses.page_parses`), a list row or a get of a deleted address its
     replacer (`links_read.replacers`), and a search's head the replaces links naming
-    its documents (`links_read.replaces_naming`). Unit fakes of the document store hold
-    none of them, so writes record nothing and reads find none unless a test is marked
+    its documents (`links_read.replaces_naming`); a write over a deleted document its
+    caller is not served first ends what that document left
+    (`document_effects.end_left_behind`). Unit fakes of the document store hold none of
+    them, so writes record nothing and reads find none unless a test is marked
     `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
@@ -2591,8 +2615,12 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unnamed(*_a: object, **_k: object) -> list[object]:
         return []
 
+    async def _ended(*_a: object, **_k: object) -> document_effects.EndedLineage:
+        return document_effects.NOTHING_ENDED
+
     original = (
         document_effects.after_publish_many,
+        document_effects.end_left_behind,
         anchor_views.read,
         document_reads._outline_marks,
         document_parses.page_parses,
@@ -2602,6 +2630,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         links_read.replaces_naming,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
+    document_effects.end_left_behind = _ended  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
     document_reads._outline_marks = _unmarked  # type: ignore[assignment]
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
@@ -2612,6 +2641,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     (
         document_effects.after_publish_many,
+        document_effects.end_left_behind,
         anchor_views.read,
         document_reads._outline_marks,
         document_parses.page_parses,

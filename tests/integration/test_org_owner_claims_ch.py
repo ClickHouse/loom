@@ -454,7 +454,8 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
             await org_claims.reissue_random(org, "operator:test")
         with acting_as(ADMIN), pytest.raises(NotFoundError):
             await handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="X"))
-        with acting_as(ADMIN), pytest.raises(NotFoundError):
+        owner = principal(Role.ORG_ADMIN, org=org, namespaces=())
+        with acting_as(owner), pytest.raises(NotFoundError):
             await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="ann"))
         assert await local_orgs.configure({org}) == []
         lines: list[str] = []

@@ -419,6 +419,19 @@ If the read fails, the server stores nothing and returns 503 `OVERLOADED` with
 `namespace.tune_apply` marks the guide draft `failed` with `code: "OVERLOADED"` and
 the message in `detail`.
 
+### When a proposal cannot enter the queue
+
+Loom can refuse a proposal if the reviewers might lack access to its sources.
+Look for HTTP 403 with code `AUTH_INSUFFICIENT`, reason `review_required` and
+a message about source access. The proposal never reached the queue. This can
+happen when you ask for review with `proposed: true` or when a namespace rule
+requires review. A dry run reports the same refusal.
+
+Keep the draft private with all its source references. Ask a namespace admin to
+check which sources the reviewers can read. An agent’s run may include other
+reads besides the source it cited. Leave the review request and the source
+restrictions in place.
+
 ## Racing writers: `if_match_sha256`
 
 `memory.set`, `memory.get` and `memory.get_by_id` return `content_sha256`. Pass it back as
