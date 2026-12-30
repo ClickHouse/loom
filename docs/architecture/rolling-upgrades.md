@@ -28300,16 +28300,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       derived shadow only where that version is the one the request was served or one of the
       row's versions the request's label scope admits (`decision_reviews.records_of`). N-1
       stores no version, so a record N-1 writes reads 0: on a decision of a namespace's own
-      name both builds fold it, and on one stored in a shadow N folds it for no reader, while
-      N-1 folds every record of the decision's id, N's included. Nothing is lost: the record
-      stays, and a confirmation or mark N-1 recorded on a shadow-stored decision reads on N as
-      not made until that person reviews the decision again. A decision move N-1 runs copies
+      name both builds fold it, and on one stored in a shadow N folds it for no reader,
+      while N-1 folds every record of the decision's id, N's included. Nothing is lost: the
+      record stays, and a confirmation or mark N-1 recorded on a shadow-stored decision
+      reads on N as not made until that person reviews the decision again. N decides a
+      repeat on the records it folds (`decision_review._answered`), so that review on N
+      records anew rather than finding the record N-1 wrote. A decision move N-1 runs copies
       the records whole (`INSERT ... SELECT *`), the column included. After a rollback the
       column stays and N-1 writes and reads beside it; once N serves again, the records N-1
-      wrote meanwhile fold on no shadow-stored decision until reviewed again. No operator step
-      is needed. `tests/unit/test_decision_trust_reviews.py`,
-      `tests/unit/test_decision_reviews_store.py` and
-      `tests/unit/test_conflicts_stored_rows.py` check N's side, and the mixed-version gate
+      wrote meanwhile fold on no shadow-stored decision until reviewed again. No operator
+      step is needed. `tests/unit/test_decision_trust_reviews.py`,
+      `tests/unit/test_decision_reviews_store.py`,
+      `tests/unit/test_conflicts_stored_rows.py`, `tests/unit/test_decision_review.py` and
+      `tests/unit/test_decision_review_op.py` check N's side, and the mixed-version gate
       does not check this rule.
 
 ## What checks them

@@ -198,8 +198,8 @@ async def test_a_shadow_decision_whose_id_is_no_uuid_is_left_out_of_the_version_
     (good,) = _ids(1)
     ch = RecordingCH().on("FROM loom.decision_reviews", [_row("n~derived", good, 0)])
     apart = [
-        ("n~derived", "bot", "-", "-", "k1", good, 7),
-        ("n~derived", "bot", "-", "-", "k2", "not-a-uuid", 7),
+        store.Apart("n~derived", "bot", "-", "-", "k1", good, 7),
+        store.Apart("n~derived", "bot", "-", "-", "k2", "not-a-uuid", 7),
     ]
     read = await store.records_of(
         "o", [("n~derived", good), ("n~derived", "not-a-uuid")], ch=ch, apart=apart
@@ -243,7 +243,7 @@ async def test_records_of_versions_the_caller_does_not_read_count_toward_no_cap(
 
     hidden = [made_on(4, n) for n in range(store.MAX_RECORDS_PER_DECISION + 1)]
     await store.insert_records([*hidden, made_on(9, 9999)], ch=kept)
-    apart = [("n~derived", "bot", "-", "-", "k", mid, 9)]
+    apart = [store.Apart("n~derived", "bot", "-", "-", "k", mid, 9)]
     read = await store.records_of("o", [("n~derived", mid)], ch=kept, apart=apart)
     assert not read.unread(mid)
     assert [r.review_id for r in read.get(mid)] == ["r9999"]

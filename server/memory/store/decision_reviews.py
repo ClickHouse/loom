@@ -49,9 +49,20 @@ _COMMITTED: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 
 Pair = tuple[str, str]  # (namespace, memory_id)
-# A decision stored in a derived shadow: its stored name, writer identity (agent, user_id,
-# session_id), key, memory id and the version of it the request was served (0: none known).
-Apart = tuple[str, str, str, str, str, str, int]
+
+
+class Apart(NamedTuple):
+    """A decision stored in a derived shadow, as `records_of` reads its records: the name
+    and identity its row is stored under, its id, and the version of it the request was
+    served (0: none known)."""
+
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    memory_id: str
+    served: int
 
 
 class RecordsTooMany(ValueError):
@@ -77,6 +88,14 @@ class RecordsRead(NamedTuple):
     def unread(self, memory_id: str) -> bool:
         """The decision is over the cap: its records were not read."""
         return _uuid_text(memory_id) in self.over_cap
+
+    def with_read(self, again: RecordsRead, memory_ids: Collection[str]) -> RecordsRead:
+        """This read, with the decisions `memory_ids` as `again`, a read of them, found
+        them."""
+        ids = {_uuid_text(m) for m in memory_ids}
+        by_id = {m: r for m, r in self.by_id.items() if m not in ids}
+        by_id |= {m: r for m, r in again.by_id.items() if m in ids}
+        return RecordsRead(by_id, (self.over_cap - ids) | (again.over_cap & ids))
 
 
 # The `fields` values a record of each action may hold; none for any other action.
@@ -180,9 +199,9 @@ LIMIT {{read_plus_one:UInt32}}
 """
 # At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
 # a record of one of them only when made on the version of its row the request was served
-# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`,
-# which reads no requested version, as no history read does). Version 0, which a build
-# before migration 533 stores, names neither.
+# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`
+# with `requested` off: no requested version, as no history read admits one). Version 0,
+# which a build before migration 533 stores, names neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
        OR (namespace, memory_id, reviewed_version)
@@ -225,16 +244,22 @@ async def records_of(
     other record. A decision whose id is no UUID has no records and is left out of that
     test too."""
     client = ch or _default_client()
-    apart = [(*row[:5], mid, int(row[6] or 0)) for row in apart if (mid := _uuid_text(row[5]))]
+    apart = [
+        a._replace(memory_id=mid, served=int(a.served or 0))
+        for a in apart
+        if (mid := _uuid_text(a.memory_id))
+    ]
     readable, extra = "", dict[str, Any]()
     if apart:
         extra = {
-            "apart_pairs": sorted({(row[0], row[5]) for row in apart}),
-            "served": sorted({(row[0], row[5], row[6]) for row in apart if row[6]}),
-            "keys": sorted({row[:5] for row in apart}),
-            "ids": sorted({row[5] for row in apart}),
+            "apart_pairs": sorted({(a.namespace, a.memory_id) for a in apart}),
+            "served": sorted({(a.namespace, a.memory_id, a.served) for a in apart if a.served}),
+            "keys": sorted({a[:5] for a in apart}),
+            "ids": sorted({a.memory_id for a in apart}),
         }
-        in_label = await label_scope.where_stored(extra, org=org, stored={r[0] for r in apart})
+        in_label = await label_scope.where_stored(
+            extra, org=org, stored={a.namespace for a in apart}, requested=False
+        )
         readable = _READABLE_SQL.replace("{in_label}", in_label)
     statement = _RECORDS_SQL.replace("/*readable*/", readable)
     wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})

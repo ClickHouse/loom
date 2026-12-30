@@ -5,6 +5,8 @@ note only for the namespace's writers."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -223,6 +225,44 @@ async def test_a_shadow_row_folds_the_records_of_the_head_it_is_served_before_it
     t = await _one(served, with_reviews=True)
     assert t.confirmation is not None and t.confirmation.state == "confirmed"
     assert t.reviews is not None and [e.note for e in t.reviews] == ["checked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("listed", "sent"), [(7, [False]), (3, [False, True])], ids=["head", "moved"]
+)
+async def test_a_shadow_row_s_records_are_read_beside_its_head_and_again_only_once_it_moved(
+    reads, monkeypatch, tmp_path, listed, sent
+):
+    """A row listed at version `listed` without the columns the fold reads, as a conflict
+    row is, whose head is version 7, which a person confirmed: its records statement is
+    sent before the head read answers, with the row's own version, and sent again with the
+    head's only when the head is another version, and the confirmation folds. Fails when
+    the records statement waits for the head read, which spends the read's one deadline on
+    the two in turn."""
+    row = await _shadow_world(monkeypatch, tmp_path, head_version=7, history=[listed])
+    served = {k: v for k, v in row.items() if k not in _HEAD_COLUMNS} | {"version": listed}
+    key = (ORG, *decision_trust._key(row))
+    answered, records_sent = asyncio.Event(), asyncio.Event()
+    statements: list[bool] = []  # whether the head read had answered, per records statement
+
+    async def records_of(org, pairs, **kw):
+        statements.append(answered.is_set())
+        records_sent.set()
+        return await _RECORDS_OF(org, pairs, **kw)
+
+    async def guidance_heads(keys):
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(records_sent.wait(), 2)
+        answered.set()
+        return {key: {**_HEAD_COLUMNS, "version": 7}} if key in keys else {}
+
+    monkeypatch.setattr(decision_reviews, "records_of", records_of)
+    monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
+    t = await _one(served, with_reviews=True)
+    assert statements == sent
+    assert t.confirmation is not None and t.confirmation.state == "confirmed"
 
 
 @pytest.mark.asyncio

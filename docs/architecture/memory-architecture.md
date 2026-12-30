@@ -3366,11 +3366,13 @@ undoes the earlier `as_agent` ones of the same actor and content.
 - **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
   review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
   the head, write the record, then the projected attestation. A repeat by an actor who
-  already stands at the current content writes no record: its `verified_at` moves to the
-  first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. An agent's or a service account's call over a person's own
-  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
-  from the records, not from the column, whether anything stands.
+  already stands at the current content, among the records the answer folds (for a
+  decision stored in a derived shadow, those made on a version the caller reads:
+  [labels](labels.md)), writes no record: its `verified_at` moves to the first whole
+  second after the newest record, so an event that made the memory stale reads fresh
+  again. An agent's or a service account's call over a person's own confirmation moves
+  `confirmed_at` instead and leaves `verified_at`. A revoke decides from the records, not
+  from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head

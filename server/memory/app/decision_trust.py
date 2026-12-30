@@ -1833,23 +1833,41 @@ async def _records_of(
 ) -> decision_reviews.RecordsRead:
     """The records of `decisions`, those of a row stored in a derived shadow read only where
     made on the version it was served or on one of its versions the request's label scope
-    admits (`decision_reviews.records_of`'s `apart`). The version served is the row's own,
-    or for a row served without the columns the fold reads, once `heads_read` answers, its
-    head's, whose columns the fold reads in their place."""
+    admits (`decision_reviews.records_of`'s `apart`). The statement is sent at once, with
+    each row's own version. A row served without the columns the fold reads is folded on
+    its head's in their place, so once `heads_read` answers, the records of such a row
+    whose head is another version are read again with the head's; a row whose head was
+    not read keeps the first read, and the fold leaves it out (`_review_round`)."""
     pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
     shadowed = [r for r in decisions if is_shadow(_key(r)[0])]
-    heads: Mapping[Any, Mapping[str, Any]] = {}
-    if any(_lacks_facts(r) for r in shadowed):
-        await asyncio.wait([heads_read])
-        if not heads_read.cancelled() and heads_read.exception() is None:
-            heads = heads_read.result()
+    read = await decision_reviews.records_of(
+        org, pairs, apart=[_apart(r, _field(r, "version")) for r in shadowed]
+    )
+    lacking = [r for r in shadowed if _lacks_facts(r)]
+    if not lacking:
+        return read
+    await asyncio.wait([heads_read])
+    if heads_read.cancelled() or heads_read.exception() is not None:
+        return read
+    heads = heads_read.result()
+    moved = [
+        _apart(r, head.get("version"))
+        for r in lacking
+        if (head := heads.get((org, *_key(r))))
+        and int(head.get("version") or 0) != int(_field(r, "version") or 0)
+    ]
+    if not moved:
+        return read
+    again = await decision_reviews.records_of(
+        org, [(a.namespace, a.memory_id) for a in moved], apart=moved
+    )
+    return read.with_read(again, [a.memory_id for a in moved])
 
-    def served(r: Row) -> int:
-        head = heads.get((org, *_key(r))) if _lacks_facts(r) else None
-        return int(_field(head or r, "version") or 0)
 
-    apart = [(*_key(r), str(_field(r, "memory_id")), served(r)) for r in shadowed]
-    return await decision_reviews.records_of(org, pairs, apart=apart)
+def _apart(row: Row, version: Any) -> decision_reviews.Apart:
+    """The shadow row `row` as `decision_reviews.records_of` reads its records, served at
+    `version`."""
+    return decision_reviews.Apart(*_key(row), str(_field(row, "memory_id")), int(version or 0))
 
 
 async def _roles(

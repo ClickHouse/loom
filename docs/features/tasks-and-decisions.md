@@ -782,12 +782,15 @@ the name the row is stored under. A decision stored in its namespace's derived s
 flags and people of its namespace's key, where its sources and record are kept, and folds only the review records made
 on the version it is served or on another version of its row the caller's labels let them read, never by the text a
 record names: a review of a person's kept version folds for a reader of that version, not for every reader of the
-revision they share from it, which keeps its text. On such a decision a review record that names no version folds for no
-reader, and the `confirmation` `decision.review` answers is folded the same way. When a decision's head has since moved
-to a label set the caller does not read, `memory.related` and `memory.timeline` serve it without them, and a fresh
-search, `context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone.
-A passage hit is still served with its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the
-confirmation is folded from the head.
+revision they share from it, which keeps its text. A share or a relabel writes that revision with the kept version's
+attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
+version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
+`decision.review` answers is folded the same way, and a person whose earlier confirm or mark folds for no reader has
+their next one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat.
+When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`
+serve it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it
+cannot read, as one whose head is gone. A passage hit is still served with its `origin` and people fields, and its
+`confirmation` reads `unconfirmed`, since the confirmation is folded from the head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |

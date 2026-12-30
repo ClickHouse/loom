@@ -2442,33 +2442,39 @@ fields, in the same statement.
 `memory.timeline` and `memory.related` read their decisions' trust fields this way, and so
 does every decision trust read that lacks the head's columns, a search hit's, a
 `context.pack` section's and a `conflicts.list` row's among them. `memory.timeline`,
-`memory.related`, search, `context.pack`, `conflicts.list` and `memory.evidence`, the row
-it finds under an open user or session axis included, key each such row by the name it is
+`memory.related`, search, `context.pack`, `conflicts.list` and `memory.evidence`, the row it
+finds under an open user or session axis included, key each such row by the name it is
 stored under, a shadow's included, so the head they read is that of the row served. A
 decision's edges, re-derivations and active record are stored under its namespace's key
-whichever name holds its row, and are read there (`decision_trust._stored_key`), the
-record under the namespace's label scope, and a live row under each name takes them: a
-scope built for a shadow's own name would admit every record stored there. A decision's
-people come from that record, and a person's kept version, its person's own, waits for no
-review kind (`decision_trust._kept`). Its review records are kept by the name the row is
-stored under and its id, in a table that holds no label, while a row key in a shadow holds
-the versions of one label set after another (a person's kept version, then their labelled
-revision of it, which a share or a relabel writes with the same text). So each record names
-the version it was made on (`reviewed_version`), and a row stored in a shadow folds only the
-records made on the version it was served or on one of its versions the request's label
-scope admits, tested in the statement that reads them, so the per-decision cap counts no
-other (`decision_reviews.records_of` with `apart`). A request holder, who reads no history,
-folds those of the version it is served alone, and a record an older build stored names no
-version and folds for no such row. A review's own answer folds the same records
-(`decision_review._reread` with `served`). The trust read answers by id, so `conflicts.list`
-reads a page that lists a person's kept version beside the shared row, which keeps that
-row's id, in one call per name, side by side within the page's one budget, and fetches each
-row's value by its name, id and version: each takes its own value, review records,
-attestation and confirmation. Search reads its guidance, review and taken-up checks and its
-date window this way too, and a fresh search drops a hit whose head it cannot read, as it
-drops one whose head is gone. The other readers of those heads read them under the condition
-as well: the marker check of `memory.instructions_sync` and the decisions a links read
-resolves as ends.
+whichever name holds its row, and are read there (`decision_trust._stored_key`), as
+`decision.review` reads them (`decision_review._key_of`), the record under the namespace's
+label scope, and a live row under each name takes them: a scope built for a shadow's own
+name would admit every record stored there. A decision's people come from that record, and a
+person's kept version, its person's own, waits for no review kind (`decision_trust._kept`).
+Its review records are kept by the name the row is stored under and its id, in a table that
+holds no label, while a row key in a shadow holds the versions of one label set after
+another (a person's kept version, then their labelled revision of it, which a share or a
+relabel writes with the same text). So each record names the version it was made on
+(`reviewed_version`), and a row stored in a shadow folds only the records made on the
+version it was served or on one of its versions the request's label scope admits, tested in
+the statement that reads them, so the per-decision cap counts no other
+(`decision_reviews.records_of` with `apart`). A request holder, who reads no history, folds
+those of the version it is served alone, and a record an older build stored names no version
+and folds for no such row. A review's own answer folds the same records
+(`decision_review._reread` with `served`), and `decision.review`, `memory.verify` and
+`stewardship.review` decide a repeat on them (`decision_review._answered`), so a record no
+answer folds leaves the caller's action to store its own. The projection a review writes
+into the row's attestation columns reads every record of the id. The trust read answers by
+id, so `conflicts.list` reads a page that lists a person's kept version beside the shared
+row, which keeps that row's id, in one call per name, side by side within the page's one
+budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
+read beside its head, with its own version, and again with its head's only when the head is
+another version. `conflicts.list` fetches each row's value by its name, id and version: each
+takes its own value, review records, attestation and confirmation. Search reads its
+guidance, review and taken-up checks and its date window this way too, and a fresh search
+drops a hit whose head it cannot read, as it drops one whose head is gone. The other readers
+of those heads read them under the condition as well: the marker check of
+`memory.instructions_sync` and the decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

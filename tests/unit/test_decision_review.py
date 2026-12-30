@@ -39,6 +39,9 @@ MID = "22222222-2222-4222-8222-222222222222"
 VALUE = "Decided Drop the Redis session cache."
 SHA = _sha(VALUE)
 T0 = datetime(2026, 11, 3, 12, 0, 0, tzinfo=UTC)
+# The store's own records read and insert, before `_World` stubs them.
+_RECORDS_OF = store.records_of
+_INSERT_RECORDS = store.insert_records
 
 
 def _decision(**over: Any) -> MemoryRow:
@@ -1038,19 +1041,18 @@ async def test_a_ready_fleet_is_cached_and_a_fleet_behind_never(
     assert len(asked) == 3
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_not_read(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+async def shadow_kept(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *records: tuple[int, str, str, datetime]
+) -> tuple[MemoryRow, KeptCH]:
     """A decision stored in its namespace's derived shadow at version 200 under the set 7,
     which the caller reads, whose key held version 100 of the same text under the set 8,
-    which the caller does not: another person marked version 100 wrong, and a person
-    confirmed version 200. The review's answer folds that confirmation alone, on
-    clickhouse-local. Fails when the answer reads the decision's records with no `apart`,
-    which folds every record of its id and serves the other person's mark."""
+    which the caller does not, with `records` of its content (the version each was made
+    on, 0 for one a build before migration 533 stored, its actor, action and time), read
+    and stored by the store's own statements on clickhouse-local. The head, and the
+    store."""
     shadow = shadow_of("ns")
     head = _decision(namespace=shadow, version=200, label_set_id=7, input_namespaces=["r1#0"])
-    kept = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_reviews"))
+    kept = KeptCH(path, ddl("memory_versions"), ddl("decision_reviews"))
     ident = {"namespace": shadow, "agent": head.agent, "memory_key": head.memory_key}
     stored = {**ident, "org": "o", "user_id": "-", "session_id": "-", "memory_id": MID}
     stored |= {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
@@ -1061,9 +1063,8 @@ async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_no
             {**stored, "version": 200, "label_set_id": 7, "input_namespaces": ["r1#0"]},
         ],
     )
-
-    def made(version: int, actor: str, action: str, at: datetime) -> dict[str, Any]:
-        return store.record_row(
+    rows = [
+        store.record_row(
             "o",
             ident,
             MID,
@@ -1076,22 +1077,72 @@ async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_no
             sha_after=SHA,
             reviewed_version=version,
         )
-
-    later = T0 + timedelta(hours=1)
-    rows = [made(100, "human:mal@x", "reject", T0), made(200, "human:ana@x", "confirm", later)]
-    await store.insert_records(rows, ch=kept)
+        for version, actor, action, at in records
+    ]
+    await _INSERT_RECORDS(rows, ch=kept)
     scope = LabelScope(targets=("ns",), shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(scope, targets=targets)
 
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(store, "records_of", _RECORDS_OF)
+    monkeypatch.setattr(store, "insert_records", _INSERT_RECORDS)
+    monkeypatch.setattr(store, "_default_client", lambda: kept)
+    return head, kept
+
+
+async def stored_records(kept: KeptCH) -> list[tuple[str, str, int]]:
+    """Each stored record's action, actor and version, oldest first."""
+    rows = await kept.query_all(
+        "SELECT action, actor, reviewed_version FROM loom.decision_reviews ORDER BY at"
+    )
+    return [(r["action"], r["actor"], int(r["reviewed_version"])) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another person marked version 100 of a shadow-stored decision (`shadow_kept`) wrong,
+    and a person confirmed version 200. The review's answer folds that confirmation alone,
+    on clickhouse-local. Fails when the answer reads the decision's records with no
+    `apart`, which folds every record of its id and serves the other person's mark."""
+    later = T0 + timedelta(hours=1)
+    head, _kept = await shadow_kept(
+        monkeypatch,
+        tmp_path,
+        (100, "human:mal@x", "reject", T0),
+        (200, "human:ana@x", "confirm", later),
+    )
+
     async def head_of(org: str, ns: str, mid: str, *, for_write: bool = False) -> MemoryRow:
         return head
 
-    monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(store, "_default_client", lambda: kept)
     monkeypatch.setattr(dr, "_head", head_of)
     out = await dr._answer(head, [], None, changed=False, sha=SHA, action="reject")
     assert out.confirmation.state == "confirmed"
     assert [b.actor for b in out.confirmation.by] == ["human:ana@x"]
     assert out.confirmation.marked_wrong is None
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("op", ["verify", "steward"])
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, earlier: int
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision (`shadow_kept`) on a version
+    the caller does not read, or through a build that stored no version: no answer folds
+    that confirm, so memory.verify and stewardship.review of the decision by Ben record a
+    new one, made on the version they act on. Fails when the repeat is decided on every
+    record of the id, which finds the earlier confirm and records nothing."""
+    ben = "human:ben@x"
+    head, kept = await shadow_kept(monkeypatch, tmp_path, (earlier, ben, "confirm", T0))
+    world.heads[MID] = head
+    if op == "verify":
+        plan = await dr.on_verify(head, actor=ben, revoke=False, sha=SHA)
+        assert plan.projection.actor == ben
+    else:
+        assert not await dr.on_stewardship(head, result="confirmed", actor=ben)
+    assert await stored_records(kept) == [("confirm", ben, earlier), ("confirm", ben, 200)]

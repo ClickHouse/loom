@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -22,6 +23,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.naming import shadow_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
@@ -39,7 +41,16 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from server.transport.arg_check import ignored_block
-from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
+from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.test_decision_review import (
+    MID,
+    SHA,
+    T0,
+    _decision,
+    _World,
+    shadow_kept,
+    stored_records,
+)
 from tests.unit.test_memory_verify import _sha, _token
 
 ANA = "human:ana@acme.com"
@@ -622,6 +633,25 @@ async def test_a_repeat_confirm_writes_no_record_and_keeps_the_projection(op: _O
     assert len(op.world.records) == 1 and op.head == head
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision (`shadow_kept`) on a version
+    the caller does not read, or through a build that stored no version: the answer folds
+    no confirmation, so his confirm again records a new one, made on the version he
+    reviews, and the answer folds it. Fails when the repeat is decided on every record of
+    the id, which finds the earlier confirm, records nothing and answers unchanged."""
+    head, kept = await shadow_kept(monkeypatch, tmp_path, (earlier, BEN, "confirm", T0))
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN)
+    assert out.changed and out.confirmation.state == "confirmed"
+    assert [b.actor for b in out.confirmation.by] == [BEN]
+    assert await stored_records(kept) == [("confirm", BEN, earlier), ("confirm", BEN, 200)]
+
+
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:
     await _review(ANA)
     op.world.heads[MID] = op.head.model_copy(update={"status": "rejected"})
@@ -648,6 +678,35 @@ async def test_a_decision_its_sources_are_stating_again_takes_no_review(
         await _review(BEN)
     assert e.value.to_detail()["reason"] == "rederiving"
     assert str(e.value) == ERROR_COPY["rederiving"]
+    assert op.world.records == [] and op.writes == []
+
+
+@pytest.mark.parametrize("read", ["edges", "rederiving"])
+async def test_a_mined_decision_stored_in_the_shadow_is_reviewed_by_its_namespace_s_key(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A mined decision stored in its namespace's derived shadow: its edges and
+    re-derivations are stored under the namespace's key, where the trust read reads them.
+    A confirm checks the flags its stating edge serves, and while its sources state it
+    again the review is refused 409 before anything is written. Fails when the review
+    reads them under the shadow's key, which holds none."""
+    shadow = shadow_of("ns")
+    op.held[MID] = shadow
+    op.world.heads[MID] = _decision(namespace=shadow)
+    named = ("ns", op.head.agent, "-", "-", op.head.memory_key)
+    op.edge = _edge(flags=2)
+
+    async def edges(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
+        return {k: [op.edge] for k in keys if k == named}
+
+    monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
+    if read == "edges":
+        assert (await _review(BEN)).check_flags_reviewed == 2
+        return
+    op.world.rederiving.add(named)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN)
+    assert e.value.to_detail()["reason"] == "rederiving"
     assert op.world.records == [] and op.writes == []
 
 
