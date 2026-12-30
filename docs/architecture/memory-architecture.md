@@ -4695,7 +4695,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with five exceptions: the
+  removal the operator or a namespace's administrator asks for, with six exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
@@ -4707,16 +4707,56 @@ both tables (`server/memory/app/webhook_boot.py`).
   erases the turns its derived shadow holds for readers other than the caller, and under
   the Postgres authority a turn stored in that shadow under a key whose head an undo
   tombstoned reads as removed, since the head names no label set
-  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
+  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)),
+  and a `memory.link` re-point removes an author's row of the edge from the key it leaves
+  without writing it at a replacement that holds the author's removal dated after that
+  row but not after the author's last link of the edge (the newest live row of it the
+  author wrote, rather than a re-point moved, at any key), or an earlier re-point's
+  tombstone of the author's row dated after that row; when no replacement takes the row
+  (each holds a removal of the author's, or is the dependent's own key), that author's
+  link stands at no key (the authored-link invariant below).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
   author rows as one edge, live while any of them is (`operator_edges.collapse`). A
-  re-point removes every author's row of the edge it replaces, as the writer asked for
-  that edge to go. A changed experiment outcome removes the caller's own row of the
-  outcome it replaces and leaves every other author's: an experiment record is its
-  writer's own, so another author's row of an outcome is that author's to remove. The
-  author is the token subject, so the writers under one subject share one row.
+  re-point that moves an edge off its old key writes each author's live row of it, under
+  that author, at every key that replaced the upstream but the dependent's own, then removes
+  every author's row from the old key. An author keeps its position at a replacement, and
+  loses its row at the old key, when it holds a live row of the edge there, the re-point's
+  own copy included, or removed the edge there after it wrote its row at the old key. A
+  moved row is dated one second before the edge's newest live row at the replacement, or,
+  when later, one second after its author's older removal there, which it then outranks. A
+  moved row that also outranks the edge's newest live row there, by a later date or by the
+  author tie-break in the same second, becomes the edge's, and the notes there are judged on
+  its date, at most one second past the author's row at the old key, and on its author and
+  declaration, which a refutation or set-aside note reads (`edge_term` in
+  `server/memory/domain/upstream.py`). That can clear a note there, which the call lists in
+  `notes_settled` as `memory.move` lists the edges it refreshes, and through the author and
+  declaration it can also open a refutation or set-aside note. Otherwise that newest row
+  stays the edge's and its notes stay as they were. Each tombstone at the old key is dated
+  one second after the row it removes, so a later re-point back to that key moves back each
+  author's row dated after it. A later re-point judges an author's position at the key it
+  moves to against the author's row it leaves, not against the author's last link of the
+  edge (the newest live row of it the author wrote, rather than a re-point moved, at any
+  key), and reads a re-point's tombstone as the author's removal. A removal there dated
+  after that row but not after that link, or an earlier re-point's tombstone there dated
+  after that row, therefore holds the author, so the re-point writes its row at no such key,
+  and when no replacement takes the row (each holds a removal of the author's, or is the
+  dependent's own key), the author's link stands at no key (the sixth exception above); a
+  removal dated after that link but not after a moved row dated later is overridden. A moved
+  row's date comes from the rows at its new key, not from its author's last link, so it can
+  fall on either side of that link; each later move dates it again, and an author's own
+  older row at a replacement keeps its date. Judging by the last link needs its time stored
+  beside every moved row, a migration; dating every moved row at it instead would make the
+  row the edge's newest at each replacement rested on through older rows and clear the notes
+  there on every such move, not only past an author's own removal. So the re-point judges by
+  the row it reads. During a rolling upgrade a re-point the previous build serves still
+  removes the other authors' rows without moving them, and dates its tombstones at the call,
+  which then hold their authors as before ([rule 1106](rolling-upgrades.md#the-rules)). A
+  changed experiment outcome removes the caller's own row of the outcome it replaces and
+  leaves every other author's: an experiment record is its writer's own, so another author's
+  row of an outcome is that author's to remove. The author is the token subject, so the
+  writers under one subject share one row.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

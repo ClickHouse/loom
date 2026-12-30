@@ -434,8 +434,9 @@ docker exec loom-workers loom code stats --org acme --namespace code-myrepo
 ```
 
 `code backfill` is resumable. `--phase index` parses, chunks and derives
-symbols and edges; `--phase embed` fills pending vectors; `--embed` does both
-in one run. It refuses to embed with the fake embedder unless you pass
+symbols and edges; `--phase embed` fills pending vectors. A full `--embed` does
+both in one run and the repository is searchable when the index phase ends;
+a repair embeds inline. It refuses to embed with the fake embedder unless you pass
 `--allow-fake-embedder` (development only), and exits 2 before indexing when the
 embedding provider refuses the credentials. `--org` and `--namespace` default
 to `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`. The full procedure, the compiler
