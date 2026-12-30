@@ -1152,6 +1152,167 @@ async def test_a_commit_leaves_a_hidden_ref_whose_marker_is_not_its_alone(
     assert world.row(1, SHADOW) == hidden
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-a-hidden-ref"])
+@pytest.mark.parametrize("act", ["marker", "decline", "keep", "undo"])
+async def test_a_served_ref_resolves_its_marker_beside_a_hidden_ref_of_the_id(
+    world: World, act: str, beside: bool
+) -> None:
+    """A served ref of P (memory 101, whose id shares memory 1's 12 hex digits) and, in one
+    case, a hidden ref of memory 1 in P's shadow (set 21, which the caller does not read)
+    that shares the digits. A marker the commit holds, a decline, a keep and an undo of the
+    id each resolve to the served ref with or without the hidden one, look nothing up, and
+    leave the hidden ref as it is. Fails when a hidden ref counts toward the several refs
+    that leave the id unmatched."""
+    world.read_sets = {SHADOW: (22,)}
+    world.memory(101, memory_id=TWIN)
+    world.ref(
+        101,
+        "P",
+        memory_id=TWIN,
+        state="present",
+        loaded_by=("codex",),
+        declined_sha8=H2 if act == "undo" else "",
+    )
+    if beside:
+        world.memory(1, SHADOW, label=21)
+        hidden = world.ref(1, SHADOW, state="present", loaded_by=("codex",))
+    world.watermark("P", T1)
+    if act == "marker":
+        out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
+        written = (out.present, "commit", C2)
+    elif act == "decline":
+        out = await sync(declined=[marker(1, sha=H2)])
+        written = (out.declined, "declined_sha8", H2)
+    elif act == "keep":
+        out = await sync(kept=[marker(1)])
+        written = (out.kept, "state", "kept")
+    else:
+        out = await sync(undeclined=[id12(mid(1))])
+        written = (out.undeclined, "declined_sha8", "")
+    counted, column, value = written
+    row = world.row(101, memory_id=TWIN)
+    assert (counted, out.unmatched, world.locates, getattr(row, column)) == (1, 0, [], value)
+    if act == "marker":
+        assert row.loaded_by == BOTH
+    if beside:
+        assert world.row(1, SHADOW) == hidden
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-a-hidden-ref"])
+async def test_a_marker_a_served_ref_resolves_beside_a_hidden_ref_names_no_unwritable_namespace(
+    world: World, beside: bool
+) -> None:
+    """P is synced at the commit, so no namespace applies it, and a loaded marker that no
+    single served ref of the call resolves is judged for `unwritable_namespaces`. X, which
+    the call reads and cannot write, holds a ref of memory 1 and is older than the commit.
+    P holds a served ref of memory 101, whose id shares memory 1's 12 hex digits, and in
+    one case P's shadow holds a hidden ref of memory 1 (set 21, which the caller does not
+    read). The served ref resolves the marker with or without the hidden one, so X is not
+    named. Fails when the hidden ref counts toward the several refs that leave the marker
+    unresolved."""
+    world.readable = {"X"}
+    world.taken_up = ["X"]
+    world.read_sets = {SHADOW: (22,)}
+    world.watermark("P", T1)
+    world.memory(1, "X")
+    world.ref(1, "X")
+    world.memory(101, memory_id=TWIN)
+    world.ref(101, "P", memory_id=TWIN)
+    if beside:
+        world.memory(1, SHADOW, label=21)
+        world.ref(1, SHADOW)
+    out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+    assert (out.applied, out.unmatched, out.unwritable_namespaces) == (False, 0, [])
+    assert world.inserts == []
+
+
+async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sync reads the repository's refs in every namespace of the org, including those
+    the caller does not read. Its answer, the statements, rows and bytes it counts and its
+    ledger columns are the same with or without a ref in a namespace the call does not
+    name, beside a ref of P or none. Each read of the refs is noted as one statement of
+    100 bytes a ref it selects, and one more once the sync has judged which it serves.
+    Fails when the request counts the read, or none past it."""
+    from server.core import request_work
+    from server.observability.event_args import request_work_columns
+
+    def note(n: int) -> None:
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
+
+    stored, hidden_refs = world.refs_for_repo, instructions._hidden_refs
+
+    async def counted(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+        refs = await stored(org, repo_id)
+        note(len(refs))
+        return refs
+
+    async def then_counted(*a: Any) -> Any:
+        hidden = await hidden_refs(*a)
+        note(0)
+        return hidden
+
+    monkeypatch.setattr(world, "refs_for_repo", counted)
+    monkeypatch.setattr(instructions, "_hidden_refs", then_counted)
+    world.memory(1)
+    seen: dict[tuple[bool, bool], tuple[Any, ...]] = {}
+    for mine in (False, True):
+        for other in (False, True):
+            world.table = []
+            world.watermark("P", T1)
+            if mine:
+                world.ref(1, "P", state="present", loaded_by=("codex",))
+            if other:
+                world.ref(2, "Z", state="present", loaded_by=("codex",))
+            bag = RequestWork()
+            with bind(bag):
+                out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
+            work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            assert work == (1, 0, 0), (mine, other)
+            seen[(mine, other)] = (out.model_dump(), work, request_work_columns(bag))
+    assert seen[(False, False)] == seen[(False, True)]
+    assert seen[(True, False)] == seen[(True, True)]
+
+
+async def test_the_syncs_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The sync's read of the repository's refs covers every namespace of the org, so it
+    runs as private work: its `log_comment` holds the op alone (`ch.op_named`), the request
+    id is in neither `log_comment` nor `query_id`, its statement counts nowhere, and a
+    record it logs is held until it ends. Fails when the read carries the request id or
+    counts, or when its record is logged at once or dropped."""
+    import logging
+
+    from server.core import ch, request_work
+
+    comments: list[str] = []
+    query_ids: list[str | None] = []
+    stored = world.refs_for_repo
+
+    def logged() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage() == "refs past the cap"]
+
+    async def read(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+        comments.append(ch.query_settings()["log_comment"])
+        query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+        logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
+        assert logged() == [], "held until the read ends"
+        return await stored(org, repo_id)
+
+    monkeypatch.setattr(world, "refs_for_repo", read)
+    world.memory(1)
+    bag = RequestWork()
+    with bind(bag), ch.query_tag("memory.instructions_sync req-123"):
+        await sync(commit=C1, committed_at=T1, markers=[marker(1)])
+    assert comments == ["memory.instructions_sync"]
+    assert query_ids and not any(q and "req-123" in q for q in query_ids)
+    assert bag.ch_statements == 0
+    assert logged() == ["refs past the cap"]
+
+
 async def test_a_ref_outside_the_requests_read_scope_answers_as_no_ref(world: World) -> None:
     """A token bounded to user v reads v's rows alone: the ref of u's memory answers as no
     ref, its marker stays unmatched and a commit without it declines it counted nowhere,

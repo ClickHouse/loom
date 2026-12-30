@@ -19,9 +19,12 @@ there is the one a move left (`unserved_refs`). A ref whose memory the request d
 serve, by its label scope or its read scope, is not served: the answer counts it nowhere
 and its marker stays unmatched, though the commit still applies to it (`_apply_unread`).
 It still holds its id (`_Refs`), so its marker is not looked up and no second ref of the
-id is written. The statements a call runs depend on such refs (their heads are read,
-their markers are not looked up and the commit is written to them), so its answer
-withholds its store parts.
+id is written. A caller who reads another memory of the id, one no served ref of the call
+names, sees its marker unmatched where a call without the hidden ref would resolve it, as a
+ref of any other namespace already causes. The statements a call runs depend on such refs
+(their heads are read, their markers are not looked up and the commit is written to them),
+so its answer withholds its store parts. The read of the repository's refs selects every
+namespace's, so it runs as private work, counted in no statement total.
 
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
@@ -309,10 +312,11 @@ class _Refs:
         return [r for r in self.anywhere(id12_) if target_of(r.namespace) in self.namespaces]
 
     def one_mine(self, id12_: str) -> RefRow | None:
-        """The one ref of `of_call` when the request serves it; None for none, several, or
-        one it does not serve."""
-        mine = self.of_call(id12_)
-        return mine[0] if len(mine) == 1 and mine[0].key not in self.hidden else None
+        """The one ref of `of_call` the request serves; None for none or several. A hidden
+        ref is not counted: beside one served ref it leaves the marker resolving as it
+        would without it."""
+        mine = [r for r in self.of_call(id12_) if r.key not in self.hidden]
+        return mine[0] if len(mine) == 1 else None
 
     def watermark(self, namespace: str) -> int:
         """The newest default-branch commit time applied in `namespace`, a name a call
@@ -323,9 +327,9 @@ class _Refs:
 
 async def _resolve(org: str, tag: str, refs: _Refs, id12s: Iterable[str]) -> dict[str, RefRow]:
     """id12 → the memory it names in a namespace this call writes. From the stored refs
-    when exactly one of those namespaces holds a ref of it and the request serves it;
-    unmatched with no statement when the refs of it sit elsewhere or in several, or the
-    one is hidden; one locate for the ids no stored ref holds."""
+    when exactly one ref of those namespaces that the request serves holds it; unmatched
+    with no statement when the refs of it sit elsewhere, the served ones are several, or
+    each one is hidden; one locate for the ids no stored ref holds."""
     resolved: dict[str, RefRow] = {}
     unknown: list[str] = []
     for p in dict.fromkeys(id12s):
@@ -494,7 +498,10 @@ async def handle_instructions_sync(input: InstructionsSyncInput) -> Instructions
             return InstructionsSyncOutput(reason="not_writable", refused_namespace=readable[0])
         return InstructionsSyncOutput(reason="no_namespace")
 
-    stored = await store.refs_for_repo(input.org, repo_id)
+    # Every namespace's refs of the repository: read unseen, so the ledger row's counts
+    # do not tell refs of namespaces the caller does not read.
+    with private_work(logs_after=True), op_named():
+        stored = await store.refs_for_repo(input.org, repo_id)
     hidden = await _hidden_refs(input.org, stored.values(), namespaces)
     refs = _Refs(stored, namespaces, hidden)
     applies = {ns for ns in namespaces if input.commit and input.committed_at > refs.watermark(ns)}
@@ -621,14 +628,15 @@ def _apply_unread(
     count it nowhere: the call moves the namespace's watermark past the commit, so a
     reader's sync of it would not apply it. A ref whose marker the commit holds is found
     (`_found`) when it is the one ref of the namespaces of this call with the marker's id
-    (`_Refs.of_call`), as a served one resolves only then; a present or kept ref whose
-    marker the commit no longer holds is declined, or it would keep the memory out of
-    every session after its line is gone. The answer counts none of it: the ref's marker
-    is unmatched and not located, as one whose refs sit in another namespace is
-    (`_resolve`). The statements depend on the ref (its identity keys join the head read,
-    the label scope is loaded to judge it, its marker is not located, and a write to it
-    runs the insert and its erasure check, `store.insert_refs`), so the call withholds
-    its store parts (`request_work.withhold_store_parts`)."""
+    (`_Refs.of_call`), served or not, while a served ref resolves when it is the only
+    served ref of the id (`_Refs.one_mine`); a present or kept ref whose marker the commit
+    no longer holds is declined, or it would keep the memory out of every session after
+    its line is gone. The answer counts none of it: the ref's marker is unmatched and not
+    located, as one whose refs sit in another namespace is (`_resolve`). The statements
+    depend on the ref (its identity keys join the head read, the label scope is loaded to
+    judge it, its marker is not located, and a write to it runs the insert and its erasure
+    check, `store.insert_refs`), so the call withholds its store parts
+    (`request_work.withhold_store_parts`)."""
     in_commit = {m.id12 for m in markers}
     first: dict[str, InstructionMarker] = {}
     for m in sorted(markers, key=lambda m: m.path):  # the first path wins
