@@ -241,7 +241,9 @@ def _day(v: Any) -> str:
 async def _outline_rows_by_type(ch: CHClient, org: str, namespace: str) -> dict[str, int]:
     """The outline's live rows the request may read, by memory type."""
     params: dict[str, Any] = {"o": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     counts = await ch.query_all(
         "SELECT memory_type, count() AS c FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {names} AND tombstoned_at IS NULL "
@@ -254,7 +256,9 @@ async def _outline_rows_by_type(ch: CHClient, org: str, namespace: str) -> dict[
 async def _outline_profile_chars(ch: CHClient, org: str, namespace: str, user_id: str) -> int:
     """The length of the user's newest live profile row the request may read."""
     params: dict[str, Any] = {"o": org, "u": user_id}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     prof = await ch.query_all(
         "SELECT length(value) AS chars FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {names} AND user_id = {{u:String}} "
@@ -919,7 +923,9 @@ async def fetch_timeline(
     params: dict[str, Any] = {"org": org}
     where_clauses = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         "embedding_dim > 0",  # embed-pending placeholders excluded
         "scope = 'private'",
         # The latest version of a deleted row keeps its vector, so tombstoned_at is

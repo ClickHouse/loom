@@ -7,11 +7,12 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
 search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`), as the read
-of a chunk's parent classes by `memory.get` and `memory.ask` and the reads of a search's
-duplicate and successor steps do too. These cases drive the cases that read memory rows
-again under each form, with the loader answering `label_scope.scope` and a leg driven
-alone reading the same scope (`_common.NARROWING`), so the analyzer resolves the label
-columns in every place a statement puts them. A read under a scope an open publication
+of a chunk's parent classes by `memory.get` and `memory.ask`, the reads of a search's
+duplicate and successor steps, and the lookups and reports beside search do too. These
+cases drive the cases that read memory rows again under each form, with the loader
+answering `label_scope.scope` and a leg driven alone reading the same scope
+(`_common.NARROWING`), so the analyzer resolves the label columns in every place a
+statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
@@ -60,6 +61,14 @@ _OWN_BASES = (
     "anchor_pool.tag_filters",
     "digest_descent",
     "memory_repo.past_time",
+    # Reads beside search that render the condition on the memory table or its search
+    # documents: the identifier and chunk lookups, the curation outline, the curator's and
+    # `memory.inspect`'s reports and the pull-request decisions' reads.
+    "memory_repo.finders",
+    "handlers.memory_curation",
+    "curator_status",
+    "memory_inspect",
+    "undecided_pr_decisions",
 )
 
 # The cases whose statements read memory rows through a converted read, each at most half
