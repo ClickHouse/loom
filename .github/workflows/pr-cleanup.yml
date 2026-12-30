@@ -1,0 +1,36 @@
+name: Cancel unfinished checks on closed pull requests
+
+on:
+  pull_request_target:
+    types: [closed]
+  # Catch reruns and checks that entered the queue after the close event.
+  schedule:
+    - cron: "17,47 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: pr-cleanup-${{ github.event.number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.repository == 'ClickHouse/loom'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      # Only the cleanup script on the default branch may use the write token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: /.github/scripts/pr_cleanup.py
+          sparse-checkout-cone-mode: false
+      - name: Cancel runs for pull requests that are still closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/pr_cleanup.py
