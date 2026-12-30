@@ -730,12 +730,13 @@ async def served_heads(
     identity, the table's sort key, a slice of the list at a time, under the request's
     label scope of the targets of the names they are stored under
     (`label_scope.where_stored`), the caller's own rows of a set it reads on its own rows
-    alone included."""
+    alone included and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     if not idents:
         return []
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     names = await label_scope.where_stored(
-        params, org=org, stored=[i[0] for i in idents], table="loom.memory"
+        params, org=org, stored=[i[0] for i in idents], table="loom.memory", requested=False
     )
     return await query_all_sliced(
         ch or _default_client(),
@@ -1055,13 +1056,13 @@ async def heads_by_identity(
     by its identity without the org and then its memory_id, as `memory_heads` returns
     them: read by the identity, the table's sort key, under the request's label scope of
     the targets of the names they are stored under (`label_scope.where_stored`, the
-    caller's own rows of a set it reads on its own rows alone included), and kept only
-    while it still holds that memory_id."""
+    caller's own rows of a set it reads on its own rows alone included, no version an open
+    publication request lets in), and kept only while it still holds that memory_id."""
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
     names = await label_scope.where_stored(
-        params, org=org, stored=[m[0] for m in memories], table="loom.memory"
+        params, org=org, stored=[m[0] for m in memories], table="loom.memory", requested=False
     )
     return await query_all_sliced(
         ch or _default_client(),

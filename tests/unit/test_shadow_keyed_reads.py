@@ -14,17 +14,19 @@ A defect these fail on: a keyed read that takes the stored shadow name as its sc
 target, so it serves a hidden row's title, link, tags, chunk count, chunk text or grep text
 (`documents.page_documents`, `set_members`, `list_rows_at`, `admitted_at`,
 `source_candidates.chunks`, `document_grep.grep_texts`), or a memory head
-(`code_links.heads_by_identity`, `served_heads`); a derived-from listing or a parse report
-that matches a link or a parse record to a live document by its address alone, so a hidden
-document's edges, record, warnings or section headings show under a readable document of
-the other name at the same address, or an address live under both names counts twice
-(`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`, `warned`,
-a hashless record current by version included), or a same-text read that counts a hidden
-document's record or lists one address's place twice (`identical_bodies`); a near-duplicate
-rule that keeps a readable document out by the check-off switch or frontmatter of a
-document of the other name at its address, or by the switch or the frontmatter record of a
-version the reader does not read (`near_duplicates.section_counts`); and a keyed read that
-serves shadow rows when the label sets could not be read.
+(`code_links.heads_by_identity`, `served_heads`); a memory head read that serves a version
+an open publication request names, or leaves out the reader's own head of a set it reads on
+its own rows alone; a derived-from listing or a parse report that matches a link or a parse
+record to a live document by its address alone, so a hidden document's edges, record,
+warnings or section headings show under a readable document of the other name at the same
+address, or an address live under both names counts twice (`document_links.gone_sources`,
+`document_parses.parse_coverage`, `over_budget`, `warned`, a hashless record current by
+version included), or a same-text read that counts a hidden document's record or lists one
+address's place twice (`identical_bodies`); a near-duplicate rule that keeps a readable
+document out by the check-off switch or frontmatter of a document of the other name at its
+address, or by the switch or the frontmatter record of a version the reader does not read
+(`near_duplicates.section_counts`); and a keyed read that serves shadow rows when the label
+sets could not be read.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from pathlib import Path
 import pytest
 
 from server.core import label_scope
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import is_reserved_name, shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.check_rules import BYTES_SINCE_PARSE_VERSION as BYTES
@@ -387,8 +389,8 @@ async def test_the_same_text_read_counts_readable_documents_by_address(
 ) -> None:
     """`same.md` is live and readable under both names and both records hold one section
     text, which counts once and takes one place: one address. `other.md` holds it too, so
-    two documents share it. The hidden shadow document at `x.md`, whose record holds it as well, adds neither a
-    document nor a place."""
+    two documents share it. The hidden shadow document at `x.md`, whose record holds it as
+    well, adds neither a document nor a place."""
     await kept.execute(_doc("same.md", ns=NS, sha="s"))
     await _parse(kept, NS, "same.md", sha="s", big=True)
     await kept.execute(_doc("same.md", sha="s2"))
@@ -405,26 +407,51 @@ async def test_the_same_text_read_counts_readable_documents_by_address(
     ]
 
 
-def _memory(key: str, mid: str, label: int) -> str:
+MINE, OWN_SET = "sa:me", 9  # the reader, and a set it reads on the rows it wrote alone
+HEADS = {  # key -> (memory_id, label set, writer, content hash)
+    "k1": ("00000000-0000-4000-8000-00000000000a", SET, "sa:other", "a" * 64),
+    "k2": ("00000000-0000-4000-8000-00000000000b", OTHER, "sa:other", "b" * 64),
+    "k3": ("00000000-0000-4000-8000-00000000000c", OWN_SET, MINE, "c" * 64),
+    "k4": ("00000000-0000-4000-8000-00000000000d", OWN_SET, "sa:other", "d" * 64),
+}
+
+
+def _memory(key: str) -> str:
+    mid, label, actor, sha = HEADS[key]
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        " memory_id, value, status, label_set_id, version) VALUES"
+        " memory_id, value, status, label_set_id, actor, content_sha256, version) VALUES"
         f" ('{ORG}', '{SHADOW}', 'a', '-', '-', '{key}', '{mid}', '\"text of {key}\"',"
-        f" 'active', {label}, 1)"
+        f" 'active', {label}, '{actor}', '{sha}', 1)"
     )
 
 
 async def test_a_memory_head_read_by_its_shadow_identity_is_read_under_its_targets_scope(
-    asked: list[tuple[str, ...] | None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The heads a code read's lessons and an instructions plan read by a shadow memory's
-    identity, and the served heads read by an identity, keep a head of the shadow only
-    under a label set the reader holds."""
-    held, hidden = "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"
-    ch = LocalCH(ddl("memory"), _memory("k1", held, SET), _memory("k2", hidden, OTHER))
-    linked = [(SHADOW, "a", "-", "-", "k1", held), (SHADOW, "a", "-", "-", "k2", hidden)]
+    identity, and the served heads read by an identity, keep a head of the shadow under a
+    label set the reader holds (`k1`) and its own head under a set it reads on its own rows
+    alone (`k3`). A head of a set it does not hold stays out though an open publication
+    request names its version (`k2`), as does another writer's head of the own-rows set
+    (`k4`)."""
+    requested_id, label, _, sha = HEADS["k2"]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert targets == (NS,)
+        return LabelScope(
+            targets=targets,
+            shadows={SHADOW: (SET,)},
+            own_only={SHADOW: frozenset({OWN_SET})},
+            own_actor=MINE,
+            requested={SHADOW: (RequestedRow(requested_id, label, sha, NS),)},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = LocalCH(ddl("memory"), *(_memory(k) for k in HEADS))
+    linked = [(SHADOW, "a", "-", "-", k, mid) for k, (mid, *_) in HEADS.items()]
     heads = await code_links.heads_by_identity(ORG, linked, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
-    assert [h["memory_key"] for h in heads] == ["k1"]
+    assert sorted(h["memory_key"] for h in heads) == ["k1", "k3"]
     idents = [ident[:5] for ident in linked]
     served = await code_links.served_heads(ORG, idents, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
-    assert [h["memory_key"] for h in served] == ["k1"]
+    assert sorted(h["memory_key"] for h in served) == ["k1", "k3"]
