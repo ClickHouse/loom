@@ -7,7 +7,11 @@ namespace's own, and the per-item decisions of its mirror a caller's list admits
 says whether the head its read judged carries a label (`audit_label.label_of`), and a
 mined decision of the namespace's own whether the record its key is judged by, read
 whatever the caller reads, carries one, so a report can count apart what every admin
-reads."""
+reads. The decisions mined from the namespace's per-item items, held in its live mirror
+(`decision_mirror.item_mirror`), are drawn, named and counted only for a caller the current
+list of the item each governs from admits (`decision_mirror.Admission`,
+`decision_mirror.counted_records`), and their rows and reviews are read as private work
+(`served_item_decisions`, `item_reviews`)."""
 
 from __future__ import annotations
 
@@ -74,6 +78,8 @@ class MinedOn:
 
     namespace: str
     memory_key: str
+    # The memory id of its newest edge on the items read; a move copies the edges with it.
+    memory_id: str
     # (doc_namespace, source_uri, char_start, char_end) of each located quote on a sampled
     # document, the offsets in the document's whole text at its pinned revision
     quotes: tuple[tuple[str, str, int, int], ...]
@@ -164,7 +170,8 @@ async def mined_on_items(
     other record would tell that admin the hidden record exists and carries a label. A
     record that carries no label every admin reads, so each one's people fields come
     from it."""
-    quotes = _located(await edges_on_items(org, [namespace], items))
+    edges = await edges_on_items(org, [namespace], items)
+    quotes = _located(edges)
     held = await _active(org, quotes)
     with private_work():
         judged = await records.judged_record_labels(
@@ -177,7 +184,9 @@ async def mined_on_items(
     }
     return [
         replace(d, carries_label=judged[d.memory_key].carries_label)
-        for d in _mined_on(quotes, {ref: _people_of(r) for ref, r in kept.items()})
+        for d in _mined_on(
+            quotes, {ref: _people_of(r) for ref, r in kept.items()}, _newest_ids(edges)
+        )
     ]
 
 
@@ -210,7 +219,17 @@ async def per_item_on_items(
     held = await decision_mirror.counted_records(
         plan, org, collection, mirror, sorted({key for _, key in quotes})
     )
-    return _mined_on(quotes, {(mirror, r.memory_key): _people_of(r) for r in held})
+    people = {(mirror, r.memory_key): _people_of(r) for r in held}
+    return _mined_on(quotes, people, _newest_ids(edges))
+
+
+def not_held(own: Sequence[MinedOn], mirrored: Sequence[MinedOn]) -> list[MinedOn]:
+    """The decisions of `mirrored` that no decision of `own` (the namespace's decisions
+    the caller's read keeps) holds under the same key and memory id: a decision a move
+    holds in both, from its copy into the namespace until the mirror's rows are purged, is
+    one, the namespace's, as a draw takes it (`mined_candidates`)."""
+    held = {(d.memory_key, d.memory_id) for d in own}
+    return [d for d in mirrored if (d.memory_key, d.memory_id) not in held]
 
 
 def _located(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, list[tuple[str, str, int, int]]]:
@@ -226,11 +245,25 @@ def _located(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, list[tuple[str, s
     return quotes
 
 
+def _newest_ids(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, str]:
+    """The memory id of each decision's newest edge by version of `edges`, its edges on
+    the items read; a move copies the edges with it."""
+    newest: dict[_Ref, tuple[int, str]] = {}
+    for r in edges:
+        ref = (str(r["namespace"]), str(r["memory_key"]))
+        found = (int(r["version"]), str(r["memory_id"]))
+        newest[ref] = max(newest.get(ref, found), found)
+    return {ref: memory_id for ref, (_, memory_id) in newest.items()}
+
+
 def _mined_on(
-    quotes: Mapping[_Ref, Sequence[tuple[str, str, int, int]]], people: Mapping[_Ref, People]
+    quotes: Mapping[_Ref, Sequence[tuple[str, str, int, int]]],
+    people: Mapping[_Ref, People],
+    ids: Mapping[_Ref, str],
 ) -> list[MinedOn]:
-    """Each decision of `quotes` with its located quotes and the people fields `people`
-    gives it under a stated basis; one `people` holds no fields for is left out."""
+    """Each decision of `quotes` with its located quotes, its memory id of `ids` and the
+    people fields `people` gives it under a stated basis; one `people` holds no fields for
+    is left out."""
     out: list[MinedOn] = []
     for (held, key), located in quotes.items():
         if (p := people.get((held, key))) is None:
@@ -239,6 +272,7 @@ def _mined_on(
             MinedOn(
                 held,
                 key,
+                ids[(held, key)],
                 tuple(located),
                 maker=p.decision_maker.name
                 if p.decision_maker and p.decision_maker_basis in STATED_BASES
@@ -263,18 +297,60 @@ async def served_decisions(
     nor one whose row carries a removal the reader does not hold. The read decides
     whether an item is listed or its claim released, so its statements are decision
     statements. No ref, no read."""
+    return set(await _served_heads(org, namespace, refs))
+
+
+async def _served_heads(
+    org: str, namespace: str, refs: Iterable[tuple[str, str]]
+) -> dict[tuple[str, str], MemoryRow]:
+    """{(memory_key, memory_id): its head} for each of `refs` `served_decisions` serves. The
+    heads read are noted as `heads_by_ids` notes them, except inside
+    `audit_label.unnoted`."""
     asked = set(refs)
     if not asked:
-        return set()
+        return {}
     with decision_reads():
         heads = await heads_by_ids(org, namespace, sorted({mid for _, mid in asked}))
     now = naive_utc_now()
     return {
-        (head.memory_key, memory_id)
+        ref: head
         for memory_id, head in heads.items()
-        if (head.agent, head.user_id, head.session_id) == EXTRACTOR_WRITER
+        if (ref := (head.memory_key, memory_id)) in asked
+        and (head.agent, head.user_id, head.session_id) == EXTRACTOR_WRITER
         and not lapsed(head.sensitivity, head.expires_at, now)
-    } & asked
+    }
+
+
+async def served_item_decisions(
+    org: str, collection: str, refs: Iterable[tuple[str, str, str]]
+) -> set[tuple[str, str]]:
+    """The `(memory_key, memory_id)` pairs of `refs`, each `(mirror, memory_key,
+    memory_id)` a decision of `collection` first said in a per-item item of a mirror, that
+    the request reads in that mirror now: the collection's live mirror, whose admission
+    may admit the request (`decision_mirror.item_admission`, `Admission.opens`), served
+    there as `served_decisions` serves a row of the namespace, and admitted to the caller
+    by the current list of the item it governs from (`Admission.admit`). One whose mirror
+    is no longer the live one is not read there, nor one the mirror no longer stores, as
+    one moved into the collection. None, with no read of the mirror's rows, while the
+    request is admitted to no per-item decision; a check that fails admits none, and one
+    that raises fails the read. The mirror's rows and the check are read as private work,
+    counted in no part of `Server-Timing`, and the rows are noted for the request's audit
+    rows only once admitted (`audit_label.note`), so a request whose lists refuse every
+    decision asked reads and notes as one asking of decisions the mirror never held."""
+    asked = set(refs)
+    if not asked:
+        return set()
+    admission = await decision_mirror.item_admission(org, collection)
+    if admission is None or not await admission.opens():
+        return set()
+    held = {(key, memory_id) for mirror, key, memory_id in asked if mirror == admission.mirror}
+    with private_work(), audit_label.unnoted():
+        heads = await _served_heads(org, admission.mirror, held)
+        admitted = await admission.admit(sorted({key for key, _ in heads}))
+    served = {ref: head for ref, head in heads.items() if ref[0] in admitted}
+    for head in served.values():
+        audit_label.note(head)
+    return set(served)
 
 
 async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
@@ -301,14 +377,27 @@ async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
         for memory_id in ids:
             head = found.get(memory_id)
             if head is None:
-                out[(namespace, memory_id)] = _PENDING
+                out[(namespace, memory_id)] = PENDING
                 continue
             carries = audit_label.label_of(head) is not None
             out[(namespace, memory_id)] = replace(_review(head, read), carries_label=carries)
     return out
 
 
-_PENDING: Final = Review("pending")
+async def item_reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
+    """`reviews` of decisions a collection's mirror stores, each read for a caller the
+    current list of the item it governs from admits: as private work, counted in no part
+    of `Server-Timing`, and noted for no audit row (`audit_label.unnoted`), so a caller
+    whose lists admit none reads nothing more than with no such decision. No read for no
+    ref."""
+    pairs = list(refs)
+    if not pairs:
+        return {}
+    with private_work(), audit_label.unnoted():
+        return await reviews(org, pairs)
+
+
+PENDING: Final = Review("pending")
 
 
 def _review(head: MemoryRow, read: decision_reviews.RecordsRead) -> Review:
@@ -317,12 +406,12 @@ def _review(head: MemoryRow, read: decision_reviews.RecordsRead) -> Review:
     try:
         folded = adopted(read.get(str(head.memory_id)), facts)
     except decision_reviews.RecordsTooMany:
-        return _PENDING
+        return PENDING
     if standing_reject(folded) is not None:
         return Review("wrong")
     confirmation = derive_confirmation(folded, current_sha256=sha, head_actor=facts.head_actor)
     if confirmation.state == "unconfirmed":
-        return _PENDING
+        return PENDING
     return Review("correct", corrected_people(folded, current_sha256=sha))
 
 
@@ -349,14 +438,18 @@ def corrected_people(records: Sequence[ReviewRecord], *, current_sha256: str) ->
 
 
 __all__ = [
+    "PENDING",
     "STATED_BASES",
     "MinedOn",
     "Review",
     "corrected_people",
+    "item_reviews",
     "mined_candidates",
     "mined_on_items",
+    "not_held",
     "people_stated",
     "per_item_on_items",
     "reviews",
     "served_decisions",
+    "served_item_decisions",
 ]

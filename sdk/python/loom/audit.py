@@ -5,7 +5,7 @@ page = await admin.audit.list(event_type="memory.delete", limit=100)
 for row in page["rows"]:
     ...
 while page.get("next_cursor"):
-    # the cursor carries only the position: pass the filters again
+    # send the same filters with the cursor: other filters are refused 422 CURSOR_INVALID
     page = await admin.audit.list(
         event_type="memory.delete", cursor=page["next_cursor"], limit=100
     )

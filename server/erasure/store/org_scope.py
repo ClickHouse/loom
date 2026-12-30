@@ -439,6 +439,19 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("source_id", "uuid"), ("key_no", "smallint")),
     ),
     Batch("loom.content_speaker_keys", ()),
+    # The legal holds' keys on content shards: the source keys under a hold's key first,
+    # then the hold keys under the org's wraps.
+    Batch(
+        "loom.content_hold_source_keys",
+        (
+            ("namespace", "text"),
+            ("hold_no", "integer"),
+            ("key_namespace", "text"),
+            ("source_id", "uuid"),
+            ("key_no", "smallint"),
+        ),
+    ),
+    Batch("loom.content_hold_keys", (("namespace", "text"), ("hold_no", "integer"))),
     # Then the retirement row, and with it the org's wraps (ON DELETE CASCADE), every key
     # under them gone: a claim racing the deletion either took the row first, and the
     # cascade deletes the generation it made, or finds none and makes none.

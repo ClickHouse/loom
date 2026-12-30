@@ -607,6 +607,7 @@ async def test_the_audit_chain_is_read_in_the_shared_rows_organization_and_names
     shared row it writes, and a request id is the caller's to choose: the chain is the
     events of the promotion's id in that namespace. Fails when the read names the id
     alone, or another organization or namespace than the shared row was read under."""
+    from server.insights.app import audit_pages
     from server.insights.store import audit as audit_repo
     from server.memory.api.models_graph import MemoryLineageInput
     from server.memory.app.dedup import handle_memory_lineage
@@ -646,7 +647,8 @@ async def test_the_audit_chain_is_read_in_the_shared_rows_organization_and_names
     )
 
     assert fetched == [("clickhouse", "finance", "policy_q1")]
-    assert read == [("clickhouse", "finance", str(promo_event), 100)]
+    # Every row of the request up to one write's bound, before the labels leave any out.
+    assert read == [("clickhouse", "finance", str(promo_event), audit_pages.WRITE_ROWS)]
     assert [e.request_id for e in out.audit_chain] == [str(promo_event)]
 
 

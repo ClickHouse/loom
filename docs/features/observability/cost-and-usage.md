@@ -263,7 +263,8 @@ What the measures leave out:
   (`worker.decision_mining st_<id>`) and `loom rechunk --source` run
   (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
   that spent nothing, a removed source's retirement, other worker passes, private work (whose
-  statements carry an empty `log_comment`) and statements already rotated out of
+  statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
+  or the op's name alone for an audit page's reads) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
   in each of their rows.

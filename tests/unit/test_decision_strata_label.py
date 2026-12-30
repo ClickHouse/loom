@@ -24,6 +24,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.core import ch
+from server.core.diagnostics import codes_only
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -409,6 +410,9 @@ class World:
     hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
     withheld: set[tuple[str, str]] = field(default_factory=set)  # copies the reads withhold
     reviews: dict[tuple[str, str], ReviewOutcome] = field(default_factory=dict)
+    # Each review read: its refs and whether it ran as private work.
+    reviews_read: list[tuple[list[tuple[str, str]], bool]] = field(default_factory=list)
+    mirror: str = "policies-mirror"  # the namespace's live mirror
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
     maps_read: list[tuple[str, str, int]] = field(default_factory=list)
@@ -580,7 +584,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         ]
 
     async def reviews(org: str, refs: Iterable[tuple[str, str]]) -> dict:
+        refs = list(refs)
+        w.reviews_read.append((refs, codes_only()))
         return {ref: Review(w.reviews.get(ref, "pending")) for ref in refs}
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return w.mirror if collection == NS else ""
 
     async def require_fleet() -> None:
         w.statements.append("fleet")
@@ -611,7 +620,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(app, "admitted", admitted)
     monkeypatch.setattr(strata_app, "live_heads", live_heads)
     monkeypatch.setattr(app, "turn_maps_many", turn_maps_many)
-    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
+    monkeypatch.setattr(decision_sample, "reviews", reviews)
+    monkeypatch.setattr(strata_app.decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
     monkeypatch.setattr(strata_app.copy_freshness, "kept_at", kept_at)
@@ -1736,3 +1746,30 @@ async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespac
     world.add(mirrored2)
     world.reviews[(NS, mirrored2["memory_id"])] = "correct"
     assert (await _call(BO, "claim", item_kind="precision")).none_left
+
+
+async def test_a_review_the_mirror_stores_is_read_only_once_the_callers_read_admits_it(
+    world: World,
+) -> None:
+    """A per-item decision the mirror stores is reviewed there. Fails when its review is
+    not read in the mirror, so a held item never reads reviewed and a claim takes one a
+    review stands on; when the mirror is read outside private work; or when a claim reads
+    the mirror for an item the caller's read refuses, which would make what the claim
+    reads depend on a decision that caller's list hides."""
+    mirrored = _item_row("p1", kind="precision", per_item=1)
+    world.add(mirrored)
+    at_mirror = ("policies-mirror", mirrored["memory_id"])
+
+    world.unread[BO] = {"p1"}
+    assert (await _call(BO, "claim", item_kind="precision")).none_left
+    assert all(ns != "policies-mirror" for refs, _ in world.reviews_read for ns, _ in refs)
+
+    world.reviews[at_mirror] = "correct"
+    world.reviews_read.clear()
+    assert (await _call(CY, "claim", item_kind="precision")).none_left, "its review stands"
+    assert ([at_mirror], True) in world.reviews_read
+
+    del world.reviews[at_mirror]
+    assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
+    world.reviews[at_mirror] = "wrong"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}

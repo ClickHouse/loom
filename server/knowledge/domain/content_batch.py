@@ -3,15 +3,16 @@ Pure: no I/O.
 
 A batch is a list of entries, each a change to one document of the writer's bucket: a new
 content version, a head change that keeps its content (a narrowing, `hidden_visible`, a
-label), a deletion, a restore, a take-back or an erasure. Each entry names the head it was
-built on (`over`) and the versions it carries columns from (`built_from`), and the batch
-checks both against the heads it reads before it writes anything (`check`), as main's
-commit checks its writer's read. It also inserts the vectors the embedder returned for the
-bucket's documents (`Embedded`), each only while its version's head is `live` (`landing`).
-Its rows are inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a
-version needs, then the heads, its commit point, then the sync entries. A head row's
-`head_version` is the writer's epoch above its batch number within the epoch
-(`head_version`), so every holder's rows sort above the one before it.
+label), a deletion, a restore, a take-back, an erasure, or rows of the per-document tables
+for a stored version alone (a carry). Each entry names the head it was built on (`over`) and
+the versions it carries columns from (`built_from`), and the batch checks both against the
+heads it reads before it writes anything (`check`), as main's commit checks its writer's
+read. It also inserts the vectors the embedder returned for the bucket's documents
+(`Embedded`), each only while its version's head is `live` (`landing`). Its rows are
+inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a version needs,
+then the heads, its commit point, then the sync entries. A head row's `head_version` is the
+writer's epoch above its batch number within the epoch (`head_version`), so every holder's
+rows sort above the one before it.
 """
 
 from __future__ import annotations
@@ -110,6 +111,7 @@ class Op(StrEnum):
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
     SCRUB = "scrub"  # an erasure step's head row naming no erased person, its state kept
+    CARRY = "carry"  # rows of the `CARRIED` tables for a stored version, and no head row
 
 
 # The head states an op writes for the version it acts on.
@@ -122,6 +124,7 @@ STATE_OF: Final = MappingProxyType(
         Op.TAKE_BACK: TAKEN_BACK,
         Op.ERASE: "erased",
         Op.SCRUB: "",
+        Op.CARRY: "",  # writes no head row
     }
 )
 # The ops an erasure step sends, which the writer runs ahead of its queued batches.
@@ -245,9 +248,9 @@ ERASED_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
     }
 )
 
-# The per-document tables whose rows an entry carries from the parts of a write that make
-# them (a dataset's rows, a hold's kept key and wait, an upload's sealed original), each
-# with the version columns the writer fills in for the version it writes.
+# The per-document tables whose rows an entry carries, a write's or a carry's (a dataset's
+# rows, a hold's kept key and wait, an upload's sealed original), each with the version
+# columns the writer fills in for the version it writes or carries them for.
 CARRIED: Final = MappingProxyType(
     {
         "dataset_rows": ("doc_key", "content_version"),
@@ -282,10 +285,11 @@ class Entry:
     carries its version's segments and contexts to index them again. `built_from` names the
     (doc_key, content_version) pairs it carries columns from, `rows` the rows of the
     `CARRIED` tables it writes. `erasure`: an erasure step's entry (`ERASURE_OPS`), which
-    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone.
-    `changed_at`: when the upstream last changed a write's document, which its org's
-    embedding cap reads (`embed_controls`); None for a direct write, changed when it is
-    written."""
+    the writer runs ahead of its queued batches; a `SCRUB` sets person columns alone. A
+    `CARRY` writes its rows for `content_version` and nothing else, so they reach the batch
+    log, which a restore replays. `changed_at`: when the upstream last changed a write's
+    document, which its org's embedding cap reads (`embed_controls`); None for a direct
+    write, changed when it is written."""
 
     source_uri: str
     op: Op
@@ -328,6 +332,8 @@ class Entry:
             raise ValueError("an erasure step's entries erase or scrub, and only they")
         if self.op is Op.SCRUB and (not self.head or set(self.head) - set(PERSON_COLUMNS)):
             raise ValueError("a scrub sets person columns, and only them")
+        if self.op is Op.CARRY and (not self.rows or self.head or self.sealed or self.sync):
+            raise ValueError("a carry writes rows of the carried tables, and only them")
         if self.changed_at is not None and self.changed_at.tzinfo is None:
             raise ValueError("an entry's changed_at names its time zone")
 
@@ -492,12 +498,17 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     Any other op treats a withdrawn or taken-back version as one with none, and a head
     change acts only on the head it read: a row it wrote for another version would sort
     above the head and replace it. Of two entries of one document in a batch, both built on
-    its head, the second is refused as moved: the first commits."""
+    its head, the second is refused as moved: the first commits. A carry changes no head:
+    it is refused only for a version with no head row, whatever its newest head's state."""
     docs = by_document(heads)
     out: list[Refusal | None] = []
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
+        if e.op is Op.CARRY:
+            known = any(h.content_version == e.content_version for h in own)
+            out.append(None if known else Refusal.ABSENT)
+            continue
         # A withdrawn version was never acknowledged, and a taken-back one has no head:
         # only an erasure step acts on either.
         versions = {
@@ -534,8 +545,8 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     tags it names, none when it names none; a head change keeps the stored tags unless it
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
-    deletion: they are never refused here."""
-    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE):
+    deletion, and a carry writes no head: they are never refused here."""
+    if entry.op in (*ERASURE_OPS, Op.TAKE_BACK, Op.RESTORE, Op.CARRY):
         return None
     head = current(heads)
     if head is None:
