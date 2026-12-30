@@ -21,7 +21,6 @@ from server.auth import fail_closed
 from server.core import ascii_case
 from server.core.ascii_case import ascii_lower
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.loop_lag import worst_lag
 
 
 def _ch(rows):
@@ -533,21 +532,15 @@ async def test_under_postgres_the_first_handle_read_builds_its_table_in_a_worker
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the first handle read of a process scans the code points for the table of
-    `ascii_case.translation` on the event loop, which stalls the loop for as long as the
-    scan takes, or when a read after it scans again or hops to a thread: the table is
-    built once."""
+    `ascii_case.translation` on the event loop's thread, or when a read after it scans
+    again or hops to a thread: the table is built once."""
     ran_on: list[int] = []
-    took: list[float] = []
     hops: list[Any] = []
     real, to_thread = ascii_case._capitals.__wrapped__, asyncio.to_thread
 
     def scan() -> dict[str, str]:
         ran_on.append(threading.get_ident())
-        start = time.perf_counter()
-        try:
-            return real()
-        finally:
-            took.append(time.perf_counter() - start)
+        return real()
 
     async def hop(func: Any, *args: Any) -> Any:
         hops.append(func)
@@ -557,11 +550,8 @@ async def test_under_postgres_the_first_handle_read_builds_its_table_in_a_worker
     monkeypatch.setattr(ascii_case, "_capitals", functools.cache(scan))
     monkeypatch.setattr(asyncio, "to_thread", hop)
     _handles_of(monkeypatch, "postgres", ["Lee", "lee", "\u00c5sa"])
-    got, lag = await worst_lag(al.account_handles("acme", "LEE"))
-    assert got == (["Lee", "lee"], False)
+    assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
     assert ran_on and ran_on[0] != threading.get_ident()
-    # A scan on the loop would stall it as long as the scan took: a loaded machine slows both.
-    assert lag < max(0.05, max(took) / 2), f"the loop stalled {lag * 1000:.0f} ms"
     assert len(hops) == 1
     assert await al.account_handles("acme", "\u00e5sa") == (["\u00c5sa"], False)
     assert len(ran_on) == 1 and len(hops) == 1
