@@ -27994,6 +27994,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1097. **A failed evidence link is linked again under its capture's identity alone** (no
+      migration, no setting, no wire field; the payload of a `memory_belief_sources`
+      failure also holds `session_id`). N records the capture's session in the payload of
+      a failed `memory_belief_sources` link, and replays such a failure by linking the live
+      rows of its keys under the capture's agent, user and session, one row a key: the
+      session the payload names, or for a failure N-1 recorded the one its source name
+      holds (`memory.set_from_messages:<session>:<run>`), where a session id that holds a
+      `:` matches no row and the failure stays active. N-1 reads no `session_id` and
+      replays every such failure, N's too, by linking every live row of its keys under the
+      agent, across users and sessions: a row the capture did not write takes the
+      capture's turns as its evidence, and since those links share the table's sort key
+      (`org`, `namespace`, `memory_key`, `evidence_id`) and their `created_at`, the table
+      keeps one of them under FINAL and after a merge, which can name another user's row
+      in place of the capture's. So while an N-1 replica runs the repair, a failure it
+      replays can still link those rows; once only N replays, each failure links its
+      capture's rows. No pass removes a link N-1 wrote. A rollback restores N-1's replay,
+      which reads N's failures as its own, and needs no step.
+      `tests/unit/test_belief_source_retry_scope.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

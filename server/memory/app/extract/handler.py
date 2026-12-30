@@ -383,8 +383,10 @@ async def _set_record_from_messages(
             input,
             projection="memory_belief_sources",
             error=e,
-            memory_keys=own_keys,  # a retry reads the rows of its keys under the target
-            payload={"evidence_ids": evidence_ids},
+            # The retry links these keys' rows under the call's identity. Its session is
+            # named: a session id may hold the `:` that separates the source name.
+            memory_keys=own_keys,
+            payload={"evidence_ids": evidence_ids, "session_id": input.session_id},
         )
     # The typed record follows the row: none for an unchanged entry (version 0), and none
     # for a row stored apart, which `memory_records`, keyed by namespace alone, would serve
@@ -565,8 +567,8 @@ async def _project_extraction(
                 input,
                 projection="memory_belief_sources",
                 error=e,
-                memory_keys=own_keys,
-                payload={"evidence_ids": evidence_ids},
+                memory_keys=own_keys,  # linked again under the call's identity alone
+                payload={"evidence_ids": evidence_ids, "session_id": input.session_id},
             )
             return 0
 

@@ -1008,33 +1008,47 @@ async def _retry_belief_sources(
     *,
     ch: Any,
 ) -> None:
+    """Link the rows a capture's failed link insert left unlinked to its turns
+    (`evidence_ids`). A `memory_belief_sources` failure's rows are those its capture
+    linked: the live rows of its keys under the capture's agent, user and session, one a
+    key, as `extract.evidence._written_links` read them. Rows stored apart
+    (`BELIEF_SOURCES_APART`) are those of the ids the failure names. So no other user's or
+    session's row of a key takes the capture's turns, and no key names two rows: the
+    table keeps one link per key and turn, so of two links one insert writes for a key,
+    one stands under FINAL."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids or not failure.memory_keys:
         raise ValueError("memory_belief_sources retry requires memory_keys and evidence_ids")
+    apart = failure.projection == BELIEF_SOURCES_APART
+    params: dict[str, Any] = {
+        "org": failure.org,
+        "ns": failure.namespace,
+        "agent": failure.agent,
+        "keys": failure.memory_keys,
+    }
+    if not apart:
+        # A failure an older build recorded names its session in its source name alone.
+        params["uid"] = str(failure.payload.get("user_id") or "-")
+        params["sid"] = str(
+            failure.payload.get("session_id")
+            or _session_from_source_resource_id(failure.source_resource_id)
+        )
     rows = await ch.query_all(
-        """
+        f"""
         SELECT memory_key, toString(memory_id) AS memory_id
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND memory_key IN {keys:Array(String)}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND agent = {{agent:String}}
+          {"" if apart else "AND user_id = {uid:String} AND session_id = {sid:String}"}
+          AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
         """,
-        params={
-            "org": failure.org,
-            "ns": failure.namespace,
-            "agent": failure.agent,
-            "keys": failure.memory_keys,
-        },
+        params=params,
     )
     # Rows stored apart are linked by the ids their failure names: another user's row of
     # the same key in that namespace is not theirs to link.
-    ids = (
-        {str(mid) for mid in failure.payload.get("memory_ids") or ()}
-        if failure.projection == BELIEF_SOURCES_APART
-        else None
-    )
+    ids = {str(mid) for mid in failure.payload.get("memory_ids") or ()} if apart else None
     links = [
         (str(row["memory_key"]), str(row["memory_id"]))
         for row in rows
