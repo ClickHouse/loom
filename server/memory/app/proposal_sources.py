@@ -27,7 +27,7 @@ from server.knowledge.app.citations import MAX_NAMESPACES
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.memory.api.models_proposals import ProposalSource
 from server.memory.app.learning_access import candidate_visible
-from server.memory.app.read_receipts import note_served_aside
+from server.memory.app.read_receipts import note_served_rows_aside
 from server.memory.domain.provenance import SourceState, classify_trace, settled_state
 from server.memory.store import learnings as learnings_repo
 from server.observability import degradations
@@ -84,12 +84,12 @@ async def _documents(org: str, namespace: str, refs: list[str], scope: ReadFilte
     narrows no document; the label scope does. An assigned source's copy is admitted for
     one reader by its access list, which a listing does not check: its address is not
     looked up. Each head found is noted on the run's record beside the reply's own rows
-    (`read_receipts.note_served_aside`), so the record takes its set whatever the reply
-    notes."""
+    (`read_receipts.note_served_rows_aside`), so the record takes its set whatever the
+    reply notes."""
     found: set[str] = set()
     for part in ch_params.chunks([r for r in refs if not is_copy_address(r)]):
         heads = await source_claims.served_document_heads(org, namespace, part)
-        note_served_aside(heads.values())
+        note_served_rows_aside(heads.values())
         found |= set(heads)
     return found
 

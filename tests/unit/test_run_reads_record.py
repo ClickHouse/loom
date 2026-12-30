@@ -1525,6 +1525,89 @@ async def test_a_reader_postgres_cannot_index_is_refused_before_the_handler(
     assert written == [] and store.inserts == []
 
 
+@pytest.mark.usefixtures("transport")
+async def test_a_replayed_write_records_the_namespace_of_a_document_its_check_noted_aside(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A close whose citation check served a document of `docs`, a namespace the call does
+    not address, notes that row beside the reply's own (`Served.aside`), so its record
+    names `docs`. Its stored answer keeps the namespaces its handler noted as its own
+    alone; a resend under another token, replayed from it, records `docs` through the
+    check that admitted the handler there: the citation gate's `authz.check_authorized`
+    keeps it for the stored answer (`authz.note_admitted`, `handler_checks`). Fails when
+    that check is not kept."""
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.core import idempotency
+    from server.identity.app import restricted_access
+    from server.transport import gates, post_rows
+
+    async def every_step_admits(*_a: Any, **_k: Any) -> bool:
+        return False  # admitted, and by no platform grant
+
+    async def no_row(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "_check_authorized_claims", every_step_admits)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", no_row)
+
+    async def handler(input: Any) -> dict[str, Any]:
+        # What the plan's citation check does for a citation of `docs`: its gate, then the
+        # head it serves, noted aside (`citations._identified`, `served_revision_heads`).
+        gate = restricted_access.reads_named_namespace
+        assert await gate(ORG, "docs", op="knowledge.corrections.close", transport="citation")
+        head = {"namespace": "docs", "label_set_id": 0, "reach_removed": []}
+        read_receipts.note_served_rows_aside([head])
+        request_work.note_served_row("team", label_set_id=0, reach_removed=[])
+        return {"correction": {}}
+
+    close = dataclasses.replace(OPERATIONS_BY_NAME["knowledge.corrections.close"], handler=handler)
+    target = gates.Target(
+        org=ORG, namespace="team", named_namespace="team", register_namespace="team"
+    )
+    body = close.input_model(
+        org=ORG,
+        namespace="team",
+        correction_id=f"cor-{'0' * 20}-01",
+        result="no_correction_needed",
+        reason="checked",
+    )
+    bot = _bot()
+    request_work.begin()
+    set_current_auth(bot)
+    try:
+        answer = await gates.handled(close, bot, target, body, transport="http")
+    finally:
+        set_current_auth(None)
+    assert "docs" in {r["namespace"] for r in store.rows()}
+    hit = idempotency.CacheHit(
+        status_code=200,
+        body=answer,
+        headers={},
+        handler_checks=post_rows._recorded_checks(close, ORG, "") or {},
+        served_namespaces=tuple(request_work.served_namespaces()),
+    )
+    assert hit.served_namespaces == ("team",)
+
+    async def cached(key: str, body_hash: str) -> idempotency.CacheResult:
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def held(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(idempotency, "check", cached)
+    monkeypatch.setattr(authz, "row_in_scope", held)
+    store.inserts.clear()
+    run_reads._seen.clear()
+    resent = dataclasses.replace(bot, token_id="jti-2")
+    request_work.begin()
+    replay = await gates.idempotency_check(close, resent, target, "k", body, transport="http")
+    assert replay.hit is hit
+    rows = store.rows()
+    assert {r["run_key"] for r in rows} == {"tok:jti-2::"}
+    assert {"docs", "team"} <= {r["namespace"] for r in rows}
+
+
 async def test_a_replayed_answer_is_recorded_under_the_resend_s_run_and_token(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

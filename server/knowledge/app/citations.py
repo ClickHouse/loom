@@ -65,7 +65,7 @@ from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
-from server.memory.app.read_receipts import note_served_aside
+from server.memory.app.read_receipts import note_served_rows_aside
 from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 
@@ -202,7 +202,7 @@ async def check_citations(
     (`quotes.quote_held`), anywhere, with no token, passage or place. Each document row
     the check serves, the head it identifies and the row it compares, is noted on the
     run's record beside the reply's own rows, with its label columns
-    (`read_receipts.note_served_aside`): every reply that checks citations, whichever
+    (`read_receipts.note_served_rows_aside`): every reply that checks citations, whichever
     rows it notes and in whatever order, records the documents' sets."""
     for n, citation in enumerate(citations):
         # Refused here and not by the wire model, which is validated before the
@@ -508,7 +508,7 @@ async def _stored_rows(
     only when the request's label scope of `namespace` admits it: a write since the
     identifier read may have stored a version the caller does not read, or one of another
     set it reads, so each row kept is noted on the run's record as the row compared
-    (`read_receipts.note_served_aside`)."""
+    (`read_receipts.note_served_rows_aside`)."""
     # served: hidden_text.served — `_compared` serves only `hidden_reads.served` of the text
     by_name: dict[str, list[str]] = {}
     for document in documents:
@@ -521,7 +521,7 @@ async def _stored_rows(
     )
     rows = [row for found in read for row in found]
     kept = await label_scope.kept_rows(org, namespace, rows)
-    note_served_aside(kept)
+    note_served_rows_aside(kept)
     return {row.source_uri: row for row in kept}
 
 
@@ -585,10 +585,11 @@ async def served_revision_heads(
     an address that holds nothing costs under the ClickHouse authority, and under the
     Postgres authority the confirm and purge reads sent for a head in its state. The reads
     see the caller's own acknowledged write. Each head served is noted on the run's record
-    beside the reply's own rows, with its label columns (`read_receipts.note_served_aside`):
-    every reply that reads it, whichever rows it notes, records the heads' sets."""
+    beside the reply's own rows, with its label columns
+    (`read_receipts.note_served_rows_aside`): every reply that reads it, whichever rows it
+    notes, records the heads' sets."""
     heads = await source_claims.served_document_heads(org, namespace, list(addresses))
-    note_served_aside(heads.values())
+    note_served_rows_aside(heads.values())
     return {
         uri: ServedHead(str(head["namespace"]), int(head["revision"]), int(head[CONTENT_BYTES]))
         for uri, head in heads.items()

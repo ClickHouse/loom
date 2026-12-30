@@ -583,7 +583,7 @@ def row_label(row: Any) -> dict[str, Any]:
 
 
 @_never_fails
-def note_served_aside(rows: Iterable[Any]) -> None:
+def note_served_rows_aside(rows: Iterable[Any]) -> None:
     """Note each row a shared read serves on the run's record beside the rows its reply
     notes, with the label columns its read selected (`row_label`,
     `request_work.note_served_aside`): whichever rows the reply notes, and in whatever

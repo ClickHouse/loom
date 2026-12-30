@@ -2488,7 +2488,10 @@ admitted, every set the request reads there, which over-records and never under-
 row a shared read serves beside the reply's own rows, as the citation check's document rows
 (`request_work.note_served_aside`), adds its label and its namespace the same way but is
 not a row the handler noted, so a reply that noted none still takes that fallback. A
-reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
+stored answer keeps the namespaces its handler noted as its own alone: its replay records
+such a row's namespace through the check that admitted the handler there, which the
+citation check's gate keeps for it (`authz.note_admitted`), with what any row of it could
+carry. A reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
 `memory.list` page, a `memory.bulk_get` whose keys all answer missing (for another time,
 each entry `found: false`), an empty `memory.export_evidence` page, an empty
@@ -3713,9 +3716,9 @@ tombstoned one included.
   (`run_reads`), its other rows' among them. A reply that notes a row records the sets
   of the noted rows alone, so the citation check notes each document row it serves with
   its label columns, the head it resolves and the row it compares, beside the reply's
-  own rows (`read_receipts.note_served_aside`, `request_work.Served.aside`), and so does
-  a proposal's document source with each head it finds: the record takes their sets and
-  namespaces whichever rows the reply notes and in whatever order, as when memory.get
+  own rows (`read_receipts.note_served_rows_aside`, `request_work.Served.aside`), and so
+  does a proposal's document source with each head it finds: the record takes their sets
+  and namespaces whichever rows the reply notes and in whatever order, as when memory.get
   notes a draft's memory citation or memory.get_by_id a correction plan's target, and a
   reply that notes no row of its own, as the structured check and `memory.proposals`,
   still records every set its label scopes admit. A head the request is not served there
@@ -3803,8 +3806,10 @@ function under `server/` that calls `pair_of` without either.
   the two the scope admits, a tie to the namespace). A one-user head the writer does not
   read, under the namespace hidden by a removal or under the shadow by its label, and one
   under the shadow it is not served, a person's kept version beside the shared document,
-  answer as no document: a citation of the shared document is stored, and one of an
-  address that holds nothing else is counted as missed.
+  answer as no document: the citation is checked against the shared document when the
+  writer is served one, and at an address that serves the writer nothing else a
+  proposal's citation is stored as missed (`citations.cite`) while a correction item's is
+  refused with 422 `citation_unchecked` (`correction_plan._references`).
 - **One row key.** A table's row key holds one version, so a kept version beside a shared
   one needs another row key. A `memory.set` settled kept over a version of another user is
   filed under its person's `user_id` and reads the key there. A keyed write whose row would
