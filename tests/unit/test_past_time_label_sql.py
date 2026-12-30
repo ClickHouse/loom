@@ -32,6 +32,7 @@ from server.memory.app import chain
 from server.memory.app.past_time import Window, head_verdict
 from server.memory.store import past_time, upstream_reads
 from server.memory.store.past_time import ChangeQuery, Head
+from server.memory.store.upstream_reads import OldestVersion
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -413,9 +414,9 @@ async def test_the_chain_ladder_limits_each_name_s_list_apart(
     assert [(v.namespace, v.version) for v in read.versions[KEY]] == [(SHADOW, V3), (NS, V1)]
     assert read.cut == {(SHADOW, key)}
     # The oldest admitted version of each row, the one below the shadow's cut included.
-    assert {(ns, mid[-1]): v for (ns, mid), v in read.oldest.items()} == {
-        (NS, "0"): V1,
-        (SHADOW, str(SHADOW_SET)): V2,
+    assert {(ns, mid[-1]): (v.version, v.label_set_id) for (ns, mid), v in read.oldest.items()} == {
+        (NS, "0"): (V1, 0),
+        (SHADOW, str(SHADOW_SET)): (V2, SHADOW_SET),
     }
     if kind == "hypothesis":
         states = await upstream_reads.version_states(ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch)
@@ -441,5 +442,33 @@ async def test_a_row_reads_as_cut_by_an_older_version_of_its_id_the_reader_can_r
         )
         ((row, versions),) = [((v.namespace, v.memory_id), [v]) for v in read.versions[KEY]]
         assert row == (NS, "00000000-0000-0000-0000-000000000000")
-        assert read.oldest == {row: V3, **({(SHADOW, row[1]): before} if older else {})}
-        assert chain._cut_rows({row: versions}, read) == ({row} if older else set())
+        cutting = OldestVersion(SHADOW, before, SHADOW_SET, ())
+        assert read.oldest == {
+            row: OldestVersion(NS, V3, 0, ()),
+            **({(SHADOW, row[1]): cutting} if older else {}),
+        }
+        cut = ({row}, {row: cutting}) if older else (set(), {})
+        assert chain._cut_rows({row: versions}, read) == cut
+
+
+async def test_the_upstream_ladder_merges_both_names_past_the_limit(
+    shadow_read: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upstream rule's ladder lists an identity's versions under the target and the
+    shadow as one list, while its statement limits each name apart. Both names hold more
+    versions than the ladder lists. Fails when the merged list is not the identity's
+    newest versions whatever name holds them, or does not read as cut."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 2)
+    newest = V3 + 3_600_000_000_000
+    rows = (
+        _held(NS, V1, "A"),
+        _held(SHADOW, V2, "B"),
+        _held(NS, V3, "C"),
+        _held(SHADOW, newest, "D"),
+    )
+    ch: Any = _shadowed(rows, rows)  # answers as the read's client does
+    versions, cut = await upstream_reads.ladder_versions(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [(v.namespace, v.version) for v in versions[KEY]] == [(SHADOW, newest), (NS, V3)]
+    assert cut == {("a", "-", "-", KEY)}

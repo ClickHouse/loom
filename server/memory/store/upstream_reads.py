@@ -123,11 +123,15 @@ _LADDER_VERSIONS_SQL = (
 
 
 # The oldest version of each row of the identities holding a key that the request's label
-# scope admits, under each name, by (namespace, memory_id): read whole, with no limit, so a
-# version past where the ladder's statement ends a list counts as one before it.
+# scope admits, under each name, by (namespace, memory_id), with the label columns it is
+# stored with: read whole, with no limit, so a version past where the ladder's statement
+# ends a list counts as one before it. The label columns take aliases of their own: one
+# named for its column would stand for the aggregate in the label condition.
 _OLDEST_ADMITTED_SQL = (
     """
-        SELECT namespace, toString(memory_id) AS memory_id, min(version) AS oldest
+        SELECT namespace, toString(memory_id) AS memory_id, min(version) AS oldest,
+               argMin(label_set_id, version) AS oldest_set,
+               argMin(reach_removed, version) AS oldest_removed
         FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND /*key*/
           AND """
@@ -161,18 +165,9 @@ _VERSION_STATES_SQL = (
 )
 
 
-def _version(r: dict[str, Any], *, labelled: bool = False) -> Version:
-    """A version as the ladder's statement answers it; `labelled` for a statement that
-    selected its label columns, which it then carries."""
+def _version(r: dict[str, Any]) -> Version:
+    """A version as the ladder's statement answers it, with the label columns it selected."""
     sha = str(r["sha256"])
-    label: dict[str, Any] = (
-        {
-            "label_set_id": int(r["label_set_id"]),
-            "reach_removed": tuple(map(str, r["reach_removed"])),
-        }
-        if labelled
-        else {}
-    )
     return Version(
         namespace=str(r["namespace"]),
         memory_key=str(r["memory_key"]),
@@ -204,7 +199,8 @@ def _version(r: dict[str, Any], *, labelled: bool = False) -> Version:
         event=bool(r["event"]),
         held=code_change.held(r | {"sha": sha}),
         pinned=bool(r["pinned"]),
-        **label,
+        label_set_id=int(r.get("label_set_id") or 0),
+        reach_removed=tuple(map(str, r.get("reach_removed") or ())),
     )
 
 
@@ -237,6 +233,16 @@ async def ladder_versions(
     return read.versions, {key_id for _, key_id in read.cut}
 
 
+class OldestVersion(NamedTuple):
+    """The oldest version of a row the request's label scope admits, with the name and
+    label columns it is stored with."""
+
+    namespace: str
+    version: int
+    label_set_id: int
+    reach_removed: tuple[str, ...]
+
+
 class NamedLadder(NamedTuple):
     """`ladder_versions_by_name`'s answer: each key's versions, each with its label
     columns; each name's list of an identity cut short, by (namespace, identity); and the
@@ -245,7 +251,7 @@ class NamedLadder(NamedTuple):
 
     versions: dict[str, list[Version]]
     cut: set[tuple[str, KeyId]]
-    oldest: dict[tuple[str, str], int]
+    oldest: dict[tuple[str, str], OldestVersion]
 
 
 async def ladder_versions_by_name(
@@ -327,7 +333,7 @@ async def _ladder(
             cut.add(held)
             continue
         listed[held] = listed.get(held, 0) + 1
-        out.setdefault(key_id[3], []).append(_version(r, labelled=by_name))
+        out.setdefault(key_id[3], []).append(_version(r))
         kind = r["memory_type"]
         if kind in NON_DECISION_KINDS or (kind == "decision" and r["aside"]):
             stated.add(key_id[3])
@@ -341,7 +347,12 @@ async def _ladder(
                 for v in out[key]
             ]
     oldest = {
-        (str(r["namespace"]), str(r["memory_id"])): int(r["oldest"])
+        (str(r["namespace"]), str(r["memory_id"])): OldestVersion(
+            str(r["namespace"]),
+            int(r["oldest"]),
+            int(r["oldest_set"]),
+            tuple(map(str, r["oldest_removed"])),
+        )
         for read in firsts
         for r in read
     }
