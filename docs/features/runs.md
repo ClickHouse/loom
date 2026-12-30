@@ -1659,9 +1659,10 @@ list which namespaces were read and how many were not. After a refusal it offers
 run's namespace alone. When the answer names `stored_keys_unread` in `degraded`, it says
 above the list that the list leaves out the memories, documents and skills, which could not
 be checked against your access this time, adds "Try again in a moment." unless the run is
-past one of the bounds, and lists the rest. A memory's key opens the memory in the namespace that holds it; a
-document's opens it on the Documents page only when the Runs page's namespace holds it,
-since the Documents page reads that namespace.
+past one of the bounds or a key read answered more rows than its ceiling
+(`KeyRowsPastCeiling`), which a retry meets again, and lists the rest. A memory's key opens
+the memory in the namespace that holds it; a document's opens it on the Documents page only
+when the Runs page's namespace holds it, since the Documents page reads that namespace.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace

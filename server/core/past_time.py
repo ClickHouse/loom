@@ -162,7 +162,7 @@ _GAP_PHRASES: dict[str, str] = {
     "below_precision": "the time asked is finer than the recorded precision",
     "todays": "today's state stands in for part of the content",
     "stored_keys_unread": (
-        "memory, document and skill items are left out: they could not be checked against access"
+        "memory, document and skill items are left out, as they could not be checked against access"
     ),
 }
 _STANDING = (

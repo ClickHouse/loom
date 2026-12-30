@@ -540,17 +540,15 @@ export const LISTS_UNREAD_TIP = "Not read for this page: open the run to see the
  *  answers and after it fails alike. */
 export const REPLAY_UNREAD_TIP =
   "Not read: the run list did not read these memories, and the run's own read has not shown them.";
-/** What a folded page whose lists the server did not read says over its rows, or in place of
- *  its filtered empty state. The fold may have left out closed runs that used or wrote
+/** What a folded page whose lists the server did not read says over its rows, or beside its
+ *  filtered row. The fold may have left out closed runs that used or wrote
  *  memories (a failed wait for ClickHouse folds every run as storing none; a judgment cut
  *  past its time folds by the stored lists), and the page cannot tell which. */
 export const FOLD_UNREAD = "Memory use was not read for this page, so closed runs may not be shown.";
 
 /** `FOLD_UNREAD` with its way out, over the page's rows or beside its filtered row. Its line
  *  mounts empty and takes its text once it is on the page, so the live region announces it
- *  each time it mounts: the page keys it by its place, so a search that empties a page
- *  whose lists were also unread mounts it again rather than keeping a line that does not
- *  change. */
+ *  each time it mounts. */
 function FoldUnreadNotice({ showHidden }: { showHidden: { label: string; onClick: () => void } }) {
   const [said, setSaid] = useState(false);
   useEffect(() => setSaid(true), []);
@@ -1117,10 +1115,12 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
   const current = localRows !== null || shown?.key === readKey;
   const pagerPage = !localRows && shown?.key === readKey ? shown.page : page;
   const searching = q !== "" || filter !== "" || grade !== "" || agent !== "" || servedKey !== "";
-  // The read of what is asked now answered with no rows, on the first page shown.
+  // The read of what is asked now answered with no rows, on the first page shown: not the
+  // page of a search or filter just changed, before its read starts.
   const nothingShown =
     error === null &&
     shown !== null &&
+    current &&
     !loading &&
     !unanswered &&
     rows.length === 0 &&
@@ -1388,11 +1388,13 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
           <RunTable label="Runs" rows={[]} onOpen={openRun} order={order} onOrder={() => {}} loading />
         ))}
       {foldUnread && (
-        // Keyed by its place, over the rows or beside the filtered row, so it mounts again,
-        // and is announced again, when a search empties the page.
-        <FoldUnreadNotice key={nothingShown && searching ? "filtered" : "over"} showHidden={showHidden} />
+        // Keyed by whether rows are on screen: a search that empties the page mounts it again
+        // beside the filtered row, so it is announced again, while a read in flight, which
+        // keeps the page on screen, keeps it as it is.
+        <FoldUnreadNotice key={rows.length > 0 ? "over" : "beside"} showHidden={showHidden} />
       )}
-      {/* Said only of a read of what is asked now: a new filter's read in flight is not it. */}
+      {/* Said only of a read of what is asked now: not of a new search's or filter's page
+          before its read answers. */}
       {nothingShown && searching && (
         <ListState
           kind="filtered"
