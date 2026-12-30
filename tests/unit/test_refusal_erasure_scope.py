@@ -24,10 +24,12 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import pg
+from server.core import naming, pg
+from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.erasure.app import owner_notices, replay
 from server.erasure.domain import owner_notices as notice_records
+from server.erasure.domain import scopes
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 from server.erasure.domain.owner_notices import NoticeRecord
 from server.erasure.store import ledger
@@ -42,15 +44,19 @@ _ROW = refusals.content_policy_row(
 
 class _Ledger:
     """A Postgres connection whose policy read lists the given unfinished erasures and
-    no refusal scope that holds a row, so a check sends no other statement."""
+    no refusal scope that holds a row, so a check sends no other statement. The read
+    must bind the write's stored namespace for the refusal scopes ($2) and `target` for
+    the ledger leg ($7)."""
 
-    def __init__(self, *erasures: tuple[str, str]) -> None:
+    def __init__(self, *erasures: tuple[str, str], stored: str = "n", target: str = "n") -> None:
         self.erasures = erasures
+        self.stored, self.target = stored, target
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "loom.erasure_ledger" in sql and "LIMIT $6" in sql
-        assert "CASE scope_type WHEN 'namespace' THEN scope_value = $2" in sql
-        assert args[:3] == ("o", "n", ["u"]) and args[5] == refusals._ERASURE_ROWS
+        assert "CASE scope_type WHEN 'namespace' THEN scope_value = $7" in sql
+        assert args[:3] == ("o", self.stored, ["u"]) and args[5] == refusals._ERASURE_ROWS
+        assert args[6] == self.target
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
 
@@ -132,6 +138,56 @@ def test_a_step_of_an_erasure_waits_for_erasures_that_may_reach_its_rows() -> No
         assert waits(page)
     # Outside it again, every erasure that may reach the rows holds the write back.
     assert waits([own]) and waits([other])
+
+
+# ---- a write stored in a derived shadow waits for an erasure of its target ----
+
+_SHADOW = naming.shadow_of("n")
+_ERASURES_OF_N = [
+    ("namespace", "n", True),
+    ("namespace_list", '["other", "n"]', True),
+    ("session", '{"namespace": "n", "session_id": "s1"}', True),
+    ("session", '{"namespace": "n", "session_id": "s2"}', False),
+    ("namespace", "other", False),
+    ("namespace_list", '["other"]', False),
+]
+
+
+def _shadow_row() -> dict[str, Any]:
+    """A labelled write of user `u`'s session `s1` into `n`, stored in its derived shadow."""
+    identity = {
+        "org": "o",
+        "namespace": _SHADOW,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "memory_key": "k",
+    }
+    return refusals.content_policy_row(identity, "User drinks green tea.")
+
+
+@pytest.mark.parametrize(("scope_type", "scope_value", "covers"), _ERASURES_OF_N)
+def test_an_erasure_of_a_namespace_reaches_the_intake_its_derived_shadow_stores(
+    scope_type: str, scope_value: str, covers: bool
+) -> None:
+    """A namespace erasure erases its shadow with it (`saga_steps.erased_scope`), and a
+    session erasure the session's turns under both names, so each reaches a write stored
+    in the shadow as one stored in its target."""
+    assert scopes.may_cover_intake(scope_type, scope_value, _SHADOW, {"s1"}) is covers
+
+
+@pytest.mark.parametrize(("scope_type", "scope_value", "waits"), _ERASURES_OF_N)
+async def test_the_postgres_policy_read_holds_back_a_shadow_write_while_its_target_is_erased(
+    scope_type: str, scope_value: str, waits: bool
+) -> None:
+    """The ledger leg binds the shadow's target beside the stored name the refusal scopes
+    read, and the wait judges the listed erasures by the target."""
+    conn = _Ledger((scope_type, scope_value), stored=_SHADOW, target="n")
+    if waits:
+        with pytest.raises(refusals.ErasureUnfinished):
+            await refusals.check_postgres(conn, [_shadow_row()])
+    else:
+        await refusals.check_postgres(conn, [_shadow_row()])
 
 
 class _Locks:
@@ -409,6 +465,57 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
             await refusals.check_clickhouse(ch, [_ROW])
     else:
         await refusals.check_clickhouse(ch, [_ROW])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value", "status", "waits"),
+    [(t, v, "in_progress", waits) for t, v, waits in _ERASURES_OF_N]
+    + [("namespace", "n", "completed", False)],
+)
+async def test_the_clickhouse_policy_read_holds_back_a_shadow_write_while_its_target_is_erased(
+    tmp_path: Path, scope_type: str, scope_value: str, status: str, waits: bool
+) -> None:
+    """The statement the server issues, on the production table definitions: a write
+    stored in `n`'s derived shadow waits for an unfinished erasure of `n`, which erases
+    the shadow too, as a write stored in `n` does."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status) "
+        "VALUES (generateUUIDv4(), 'o', {t:String}, {v:String}, 'r', {s:String})",
+        {"t": scope_type, "v": scope_value, "s": status},
+    )
+    if waits:
+        with pytest.raises(
+            refusals.ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
+        ):
+            await refusals.check_clickhouse(ch, [_shadow_row()])
+    else:
+        await refusals.check_clickhouse(ch, [_shadow_row()])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("scope_value", "erased"), [("n", True), ("other", False)])
+async def test_a_capture_landing_in_a_derived_shadow_is_erased_by_a_later_erasure_of_its_target(
+    tmp_path: Path, scope_value: str, erased: bool
+) -> None:
+    """A capture whose row is stored in `n`'s shadow is refused for good once an erasure of
+    `n` was requested after it was accepted, done or not, as one stored in `n` is. No
+    capture lands in a shadow (`capture_landing` writes the namespace it was sent to): the
+    case keeps the read's rule one with the policy read's, which judges a shadow row by
+    its target."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status) "
+        "VALUES (generateUUIDv4(), 'o', 'namespace', {v:String}, 'r', 'completed')",
+        {"v": scope_value},
+    )
+    with refusals.landing_captures(naive_utc_now() - timedelta(hours=1)):
+        if erased:
+            with pytest.raises(ValidationError, match="erasure requested after it was accepted"):
+                await refusals.check_clickhouse(ch, [_shadow_row()])
+        else:
+            await refusals.check_clickhouse(ch, [_shadow_row()])
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

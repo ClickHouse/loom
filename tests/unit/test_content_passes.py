@@ -904,15 +904,26 @@ async def test_the_rewrite_waits_for_the_shards_bound_less_one_interval(
 
 
 @pytest.mark.parametrize("since_days", [29, 30])
+@pytest.mark.parametrize(("share", "past"), [(0.2, ["3", "5", "6"]), (0.5, ["5"])])
 async def test_the_space_pass_rewrites_only_the_partitions_past_the_masked_share(
-    shard: _Shard, compaction: _Compaction, since_days: int
+    shard: _Shard,
+    compaction: _Compaction,
+    monkeypatch: pytest.MonkeyPatch,
+    since_days: int,
+    share: float,
+    past: list[str],
 ) -> None:
     """Fails when the space pass runs within `content_space_pass_days` of its last run,
-    rewrites a partition at or below the masked share, or leaves no mark."""
+    rewrites a partition whose masked share is at or below
+    `content_space_pass_masked_share`, leaves one past it, at either value of the setting,
+    or leaves no mark."""
+    monkeypatch.setattr(settings, "content_space_pass_masked_share", share)
     _shard_marks(shard, space=NOW - timedelta(days=since_days))
     compaction.shares = [
         store.Share("3", masked=21, total=100),
         store.Share("4", masked=20, total=100),
+        store.Share("5", masked=51, total=100),
+        store.Share("6", masked=50, total=100),
         store.Share("9", masked=0, total=0),
     ]
     result = cc.Result()
@@ -923,7 +934,7 @@ async def test_the_space_pass_rewrites_only_the_partitions_past_the_masked_share
         assert not _of(compaction.calls, "space_shares") and not applied
         assert "space" not in [r["pass"] for r in written]
     else:
-        assert applied == [("3",)] and result.partitions == 1
+        assert applied == [(p,) for p in past] and result.partitions == len(past)
         [space] = [r for r in written if r["pass"] == "space"]
         assert (space["org_id"], space["ns_id"], space["watermark"]) == (0, 0, NOW)
 

@@ -12,6 +12,7 @@ import pytest
 
 from server.code.app.index import bootstrap, mirror_locks
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 class _Cfg:
@@ -130,11 +131,21 @@ async def test_a_mirror_behind_the_indexed_head_answers_at_once_and_fetches_once
     fetched = _git_with(monkeypatch, have)
     cfg = _Cfg(str(tmp_path))
     assert await bootstrap.mirror_ready(cfg, want="old") is True and fetched == []
-    got = await asyncio.wait_for(
-        asyncio.gather(*(bootstrap.mirror_ready(cfg, want="new") for _ in range(3))), 0.04
-    )
-    assert got == [False] * 3 and fetched == [cfg.git_dir]
-    await asyncio.sleep(0.1)
+
+    # The 0.04 s bound and the fetch's 0.05 s run on a clock that moves only while every
+    # task waits. A read's directory check runs on the loop: a wait for a thread is a wait
+    # of every task, which moves that clock.
+    async def on_the_loop(work: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return work(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", on_the_loop)
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, ManualClock(t=loop.time())):
+        got = await asyncio.wait_for(
+            asyncio.gather(*(bootstrap.mirror_ready(cfg, want="new") for _ in range(3))), 0.04
+        )
+        assert got == [False] * 3 and fetched == [cfg.git_dir]
+        await asyncio.sleep(0.1)
     assert await bootstrap.mirror_ready(cfg, want="new") is True
     monkeypatch.setattr(gitrepo, "run", None)  # the head is known present: no git call
     assert await bootstrap.mirror_ready(cfg, want="new") is True
@@ -372,7 +383,6 @@ async def test_a_history_reads_clone_wait_is_capped_by_the_ops_budget(
     """code.bisect_candidates has 1.5 s: a read that has spent it waits for no clone."""
     import time
 
-    import server.operations.registry  # noqa: F401 — imported once, as a server has it
     from server.code.app.index import mirrors
     from server.core import request_work
 

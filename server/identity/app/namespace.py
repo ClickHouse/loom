@@ -599,6 +599,20 @@ async def _admit_promotion(row: dict[str, Any], existing: dict[str, Any] | None)
         raise ValidationError("Choose a Curator mode before enabling automatic publication.")
 
 
+def _registration_mode(row: dict[str, Any], *, fresh: bool, requested: str | None) -> None:
+    """Only an explicit registration of a shared name starts scheduled findings."""
+    name = row["namespace"]
+    if (
+        fresh
+        and requested is None
+        and row["kind"] == "memory"
+        and not is_collection(name)
+        and not is_personal_namespace(name, claimed_at_signup=row["owner_email"] == name)
+    ):
+        row["curator_mode"] = curator.MODE_FINDINGS
+    refuse_curator_mode(row)
+
+
 def refuse_curator_mode(row: dict[str, Any]) -> None:
     """Refuse the registry row `row` when it holds a curator mode other than `off` where
     no pass may read: a namespace of another kind holds no memory, and a person's own
@@ -1333,7 +1347,7 @@ async def handle_namespace_register(
         )
         if opt_out is not None:
             row.update(opt_out.column())
-        refuse_curator_mode(row)
+        _registration_mode(row, fresh=existing is None, requested=input.curator_mode)
         await _admit_promotion(row, existing)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)

@@ -23,6 +23,7 @@ from server.core.errors import (
     BackendUnavailableError,
     CursorFiltersChangedError,
     CursorInvalidError,
+    HoldsUnreadableError,
     LegalHoldError,
     NotFoundError,
     OverloadedError,
@@ -404,7 +405,8 @@ async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
     world.rows = {held["item_id"]: held}
     world.heads = {URI: head(f"use {PLACEHOLDER} here")}
     out = await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
-    assert world.events("holds") == [("docs", [URI], "delete")]
+    # Each read is worded for a namespace admin, whom the op requires.
+    assert world.events("holds") == [("acme", "docs", [URI], "delete", True)] * 2
     ((decision,),) = world.events("insert")
     assert (decision["state"], decision["sealed_span"], decision["preview"]) == ("purged", "", "")
     assert decision["decided_by"] == ""
@@ -416,6 +418,9 @@ async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
     assert recorded["body"]["item_id"] == held["item_id"] and recorded["body"]["below"] == 3
     order = [k for k, _ in world.log if k in ("removal", "insert", "purge", "drop", "removal_end")]
     assert order == ["insert", "removal", "purge", "drop", "removal_end"]
+    # The holds are read before the decision, and again between the rewrite and the removal.
+    reads = [k for k, _ in world.log if k in ("holds", "insert", "upsert", "removal")]
+    assert reads == ["holds", "insert", "upsert", "holds", "removal"]
     # A held value's purge is no erasure's: it names no saga to raise a receipt.
     purge = ([URI], {"below_revision": {URI: 3}, "vectors": "now", "sagas": []})
     assert world.events("purge")[0] == purge
@@ -482,9 +487,71 @@ async def test_a_purge_of_a_document_on_legal_hold_is_refused_and_writes_nothing
             action="purge", item_id=held["item_id"], confirm=held["item_id"] if confirm else ""
         )
     assert caught.value.to_detail()["code"] == "LEGAL_HOLD"
-    assert world.events("holds") == [("docs", [URI], "delete")]
+    assert world.events("holds") == [("acme", "docs", [URI], "delete", True)]
     assert world.events("insert") == world.events("upsert") == world.events("removal") == []
     assert world.events("purge") == world.events("drop") == world.events("audit") == []
+
+
+async def test_a_purge_a_hold_covers_before_its_delete_keeps_every_version_and_a_repeat_finishes_it(
+    world: World,
+) -> None:
+    """The purge reads the holds again after its rewrite: a hold that covers the document
+    there refuses the call with the decision and the masked head stored and audited, no
+    removal journalled and no version deleted. The same call is refused before it writes
+    while the hold stands, and deletes the versions once the hold is released."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.hold_after_rewrite = True
+    confirmed = {"action": "purge", "item_id": held["item_id"], "confirm": held["item_id"]}
+    with pytest.raises(LegalHoldError) as caught:
+        await call(**confirmed)
+    assert caught.value.to_detail()["code"] == "LEGAL_HOLD"
+    assert world.events("holds") == [("acme", "docs", [URI], "delete", True)] * 2
+    # A namespace source has no proof: the held row is not read again for the refusal.
+    assert len(world.events("item")) == 1
+    ((decision,),) = world.events("insert")
+    assert decision["state"] == "purged" and len(world.events("upsert")) == 1
+    assert world.events("removal") == world.events("purge") == world.events("drop") == []
+    ((_, audited),) = world.events("audit")
+    assert audited["subject"]["state"] == "purged"
+
+    # The row and the head as the decision and the rewrite left them, the hold standing.
+    world.rows = {held["item_id"]: row(1, state="purged", sealed_span="", preview="", version=101)}
+    world.heads = {URI: head(f"use {screen.mask('github_token')} here", revision=3)}
+    world.log.clear()
+    with pytest.raises(LegalHoldError):
+        await call(**confirmed)
+    assert world.events("holds") == [("acme", "docs", [URI], "delete", True)]
+    assert world.events("insert") == world.events("upsert") == world.events("removal") == []
+    assert world.events("purge") == world.events("drop") == world.events("audit") == []
+
+    world.on_hold = world.hold_after_rewrite = False
+    world.log.clear()
+    out = await call(**confirmed)
+    assert (out.state, out.rewritten, out.revision) == ("purged", False, 3)
+    assert world.events("holds") == [("acme", "docs", [URI], "delete", True)] * 2
+    assert world.events("upsert") == []
+    assert world.events("purge")[0][1]["below_revision"] == {URI: 3}
+    assert world.events("drop") == [(URI, held["match_hmac"], 101)]
+
+
+async def test_holds_unread_before_a_purges_delete_keep_every_version(world: World) -> None:
+    """Holds that cannot be read at the purge's second read refuse the call as held: the
+    decision and the masked head are stored and audited, and no version is deleted."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.holds_unread_from = 2
+    with pytest.raises(HoldsUnreadableError) as caught:
+        await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+    assert caught.value.to_detail()["code"] == "HOLDS_UNREADABLE"
+    assert world.events("holds") == [("acme", "docs", [URI], "delete", True)] * 2
+    ((decision,),) = world.events("insert")
+    assert decision["state"] == "purged" and len(world.events("upsert")) == 1
+    assert world.events("removal") == world.events("purge") == world.events("drop") == []
+    ((_, audited),) = world.events("audit")
+    assert audited["subject"]["state"] == "purged"
 
 
 @pytest.mark.parametrize("action", ["release", "purge"])

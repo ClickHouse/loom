@@ -905,7 +905,14 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
             held.append(dict(tenant_slots._VECTOR_SCANS))
             return []
 
-    common = {"org": "o", "namespace": "n", "agent": "a", "user_id": None}
+    common: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+    }
     with tenant_slots.hold("o"):
         await derived.fetch_current_state_observation(
             _Ch(), **common, query_vec=[0.1], embedding_model="m", entity_filter=["x"]

@@ -97,6 +97,29 @@ async def _served(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> tuple
     return str(got.curator_mode), listed.rows[0].curator_mode
 
 
+@pytest.mark.parametrize(
+    ("existing", "fields", "expected"),
+    [
+        (None, {}, "findings"),
+        (None, {"curator_mode": "off"}, "off"),
+        (None, {"curator_mode": "assist"}, "assist"),
+        (None, {"namespace": "personal-reader"}, ""),
+        (None, {"owner_email": "n"}, ""),
+        (None, {"kind": "code"}, ""),
+        (None, {"kind": "bench"}, ""),
+        ({"curator_mode": "off"}, {}, "off"),
+        ({"curator_mode": ""}, {}, ""),
+        ({"curator_mode": "assist"}, {}, "assist"),
+    ],
+)
+def test_only_registration_of_a_shared_name_starts_findings(
+    existing: dict[str, Any] | None, fields: dict[str, str], expected: str
+) -> None:
+    row = _row(existing, **fields)
+    h._registration_mode(row, fresh=existing is None, requested=fields.get("curator_mode"))
+    assert row["curator_mode"] == expected
+
+
 def test_none_keeps_the_stored_mode() -> None:
     assert _row({"curator_mode": "findings"})["curator_mode"] == "findings"
     # A sent mode wins in both directions, and `off` is stored as the word sent.
