@@ -1687,6 +1687,9 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
         async def flush(self) -> None:
             return None
 
+        def check_landed(self) -> None:
+            return None
+
     async def nothing(*a: Any, **k: Any) -> None:
         return None
 

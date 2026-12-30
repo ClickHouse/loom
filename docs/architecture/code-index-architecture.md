@@ -1105,8 +1105,20 @@ steps, that step is not best effort: a row left live names a caller at a path th
 exists, so a failed read or insert fails the delete, and the next pass deletes the file
 again. Each flush of a batched round writes a table's rows in one INSERT, in the order its
 buffer first took them, so a failed INSERT can drop a path's contract tombstones while its
-file-row tombstone lands; the reconcile then finds a refused path, or one no parser reads,
-missing, and the backfill's ingest retires what is left.
+file-row tombstone lands.
+
+A step that logs its own failure and goes on, such as the caller-guard tombstones or one
+file's ingest in a round, also swallows a flush it started, and that flush can hold rows of
+any file of the round. So the commit pass, a first-index slice, a shipped batch and a
+dependents batch call `RoundReads.check_landed` once the round's last flush is done, and a
+dropped INSERT fails the round as a failed write outside such a step does: the commit pass
+resumes at the round, a first-index slice keeps its cursor, a shipped batch waits or fails
+before it writes its file-row tombstones, and a dependents batch raises before its caller
+settles its paths, which stay queued, owed or in a slice that keeps its cursor. The
+reconcile heal and the backfill read `RoundReads.unwritten` instead: a heal counts the round
+as an error and the backfill stops at it. A refused path, or one no parser reads, whose
+file-row tombstone landed is then found missing by the reconcile, and the backfill's ingest
+retires what is left.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100

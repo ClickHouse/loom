@@ -931,6 +931,7 @@ The finding refuses nothing: the folder is still a package Loom accepts, and a s
 
 ## Related
 
+- [Stop AI agents from trusting stale memory](../guides/stop-ai-agents-from-trusting-stale-memory.md): flag a lesson when its code changes, and review the draft before a session is served the skill
 - [Skill packages](../architecture/skills.md): the package rules, the content hash and the operations report
 - [Operations reference: `skill`](../reference/operations/skill.md)
 - [CLI reference](../reference/cli.md)
