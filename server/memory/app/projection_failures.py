@@ -170,6 +170,10 @@ def facts_owed_payload(key: Sequence[str], memory_id: str, version: int) -> dict
 
 # The `error_type` of a failure recorded with Loom-written text, not an exception.
 TEXT_REASON = "-"
+# Why a retry gives up a failure whose capture's session it cannot read (`_failure_session`):
+# the source name does not tell the session apart, and the repair gives it up rather than
+# guess.
+UNREAD_SESSION = "unread_session"
 
 
 def projection_failure_row(
@@ -762,12 +766,15 @@ async def _writer(failure: ProjectionFailureRow, *, ch: Any | None = None) -> st
         return ""
     import server.memory.store as memory_repo
 
-    keys = [(failure.namespace, str(k)) for k in failure.memory_keys]
-    found = await memory_repo.actors_by_key(failure.org, keys, scope=WHOLE_NAMESPACE, ch=ch)
     wanted = {c: str(failure.payload.get(c) or "-") for c in ("user_id", "session_id")}
     if failure.projection in _CHUNKS:
-        wanted["session_id"] = _session_from_source_resource_id(failure.source_resource_id)
+        session = _failure_session(failure)
+        if session is None:
+            return ""  # no head read: the retry gives the failure up before any call
+        wanted["session_id"] = session
         wanted.pop("user_id")
+    keys = [(failure.namespace, str(k)) for k in failure.memory_keys]
+    found = await memory_repo.actors_by_key(failure.org, keys, scope=WHOLE_NAMESPACE, ch=ch)
     subjects = set()
     for key in keys:
         for head in found.get(key, []):
@@ -844,11 +851,11 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         if await under_erasure(failure.org, ch=ch):
             return _pending(failure)
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
-            await _retry_belief_sources(failure, ch=ch)
+            reason = await _retry_belief_sources(failure, ch=ch)
         elif failure.projection in _CHUNKS:
-            await _retry_memory_chunks(failure, ch=ch)
+            reason = await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
-            await _retry_memory_chunk_sources(failure, ch=ch)
+            reason = await _retry_memory_chunk_sources(failure, ch=ch)
         elif failure.projection in {
             "entity_vectors",
             "entity_edges",
@@ -1007,34 +1014,48 @@ async def _retry_belief_sources(
     failure: ProjectionFailureRow,
     *,
     ch: Any,
-) -> None:
+) -> str:
+    """Link the rows a capture's failed link insert left unlinked to its turns
+    (`evidence_ids`); the reason that gives the failure up, or ''. A
+    `memory_belief_sources` failure's rows are those its capture linked: the live rows of
+    its keys under the capture's agent, user and session, one a key, as
+    `extract.evidence._written_links` read them; with no session read
+    (`_failure_session`) it links nothing. Rows stored apart (`BELIEF_SOURCES_APART`) are
+    those of the ids the failure names. So no other user's or session's row of a key takes
+    the capture's turns, and no key names two rows. The table keeps one link per key and
+    turn, so a second row of a key would replace the capture's link under FINAL."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids or not failure.memory_keys:
         raise ValueError("memory_belief_sources retry requires memory_keys and evidence_ids")
+    apart = failure.projection == BELIEF_SOURCES_APART
+    params: dict[str, Any] = {
+        "org": failure.org,
+        "ns": failure.namespace,
+        "agent": failure.agent,
+        "keys": failure.memory_keys,
+    }
+    if not apart:
+        session = _failure_session(failure)
+        if session is None:
+            return UNREAD_SESSION
+        params["uid"] = str(failure.payload.get("user_id") or "-")
+        params["sid"] = session
     rows = await ch.query_all(
-        """
+        f"""
         SELECT memory_key, toString(memory_id) AS memory_id
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND memory_key IN {keys:Array(String)}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND agent = {{agent:String}}
+          {"" if apart else "AND user_id = {uid:String} AND session_id = {sid:String}"}
+          AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
         """,
-        params={
-            "org": failure.org,
-            "ns": failure.namespace,
-            "agent": failure.agent,
-            "keys": failure.memory_keys,
-        },
+        params=params,
     )
     # Rows stored apart are linked by the ids their failure names: another user's row of
     # the same key in that namespace is not theirs to link.
-    ids = (
-        {str(mid) for mid in failure.payload.get("memory_ids") or ()}
-        if failure.projection == BELIEF_SOURCES_APART
-        else None
-    )
+    ids = {str(mid) for mid in failure.payload.get("memory_ids") or ()} if apart else None
     links = [
         (str(row["memory_key"]), str(row["memory_id"]))
         for row in rows
@@ -1052,6 +1073,7 @@ async def _retry_belief_sources(
         support_type="extracted_from",
         ch=ch,
     )
+    return ""
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
@@ -1382,15 +1404,24 @@ async def _retry_memory_chunks(
     failure: ProjectionFailureRow,
     *,
     ch: Any,
-) -> None:
+) -> str:
     """Cut the source's live turns into chunks again, from their evidence rows, with the
-    links that name each turn a chunk copies. The chunks store the class of those turns
-    (`probation.class_of_turns`): `external` when one of them stores it, so a source whose
-    requests declared different classes is held whole by its chunks' rows."""
+    links that name each turn a chunk copies; the reason that gives the failure up, or ''.
+    The chunks store the class of those turns (`probation.class_of_turns`): `external`
+    when one of them stores it, so a source whose requests declared different classes is
+    held whole by its chunks' rows. They are stored under the capture's session, and with
+    no session read (`_failure_session`) nothing is read or written: chunks under another
+    session would serve the turns to its readers."""
+    session_id = _failure_session(failure)
+    if session_id is None:
+        return UNREAD_SESSION
+    # The turns of the source under the capture's session: another capture's source name can
+    # spell the same (session `a`, run `b:c` and session `a:b`, run `c`).
     params: dict[str, Any] = {
         "org": failure.org,
         "ns": failure.namespace,
         "agent": failure.agent,
+        "sid": session_id,
         "source": failure.source_resource_id,
     }
     # Chunks stored apart: the shadow holds every attributed capture's turns of the session,
@@ -1410,6 +1441,7 @@ async def _retry_memory_chunks(
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND agent = {{agent:String}}
+              AND session_id = {{sid:String}}
               AND source_resource_id = {{source:String}}
               {"AND evidence_id IN {ids:Array(UUID)}" if apart else ""}
             ORDER BY evidence_id, created_at DESC
@@ -1446,7 +1478,7 @@ async def _retry_memory_chunks(
             "namespace": failure.namespace,
             "agent": failure.agent,
             "user_id": user_id,
-            "session_id": _session_from_source_resource_id(failure.source_resource_id),
+            "session_id": session_id,
         },
     )()
     # Chunks stored apart carry the label their failure names, stored before them.
@@ -1464,13 +1496,14 @@ async def _retry_memory_chunks(
                 *(str(row.get("source_class") or "") for row in turns)
             ),
         )
+    return ""
 
 
 async def _retry_memory_chunk_sources(
     failure: ProjectionFailureRow,
     *,
     ch: Any,
-) -> None:
+) -> str:
     """Write again the links a request's failed link insert lost: its live chunks, each
     under the failure's memory keys and the live turns it copies. The failure names the
     request's chunks and the lines each of its turns holds in them (`chunks`,
@@ -1478,9 +1511,11 @@ async def _retry_memory_chunk_sources(
     numbers its chunks and their lines from its own first message, so lines counted over
     every turn of the source would name another request's turns. A failure that names
     neither (a build that recorded none wrote it) links every live chunk of the session
-    to the memory keys and to no turn."""
-    source = str(failure.payload.get("source_resource_id") or failure.source_resource_id)
-    session_id = str(failure.payload.get("session_id") or _session_from_source_resource_id(source))
+    to the memory keys and to no turn. With no session read (`_failure_session`) it reads
+    and links nothing; the reason returned gives the failure up ('' once linked)."""
+    session_id = _failure_session(failure)
+    if session_id is None:
+        return UNREAD_SESSION
     chunk_rows = await ch.query_all(
         """
         SELECT
@@ -1527,6 +1562,7 @@ async def _retry_memory_chunk_sources(
         rows,
         settings={"async_insert": 1, "wait_for_async_insert": 0},
     )
+    return ""
 
 
 def _failed_spans(
@@ -1593,11 +1629,26 @@ async def _live_refs(failure: ProjectionFailureRow, *, ch: Any) -> list[tuple[in
     return [ref for ref in refs if ref[2] in kept]
 
 
-def _session_from_source_resource_id(source_resource_id: str) -> str:
+def _session_from_source_resource_id(source_resource_id: str) -> str | None:
+    """The session a capture's source name (`messages_source_resource_id`,
+    `memory.set_from_messages:<session>:<run>`) holds; None unless the name splits into
+    exactly those three parts. A session or run id may hold `:`, and then no split tells
+    the session apart: `memory.set_from_messages:proj:42:-` names neither `proj` nor
+    `proj:42`."""
     parts = str(source_resource_id or "").split(":")
-    if len(parts) >= 2 and parts[0] == "memory.set_from_messages":
-        return parts[1] or "-"
-    return "-"
+    if len(parts) == 3 and parts[0] == "memory.set_from_messages" and parts[1]:
+        return parts[1]
+    return None
+
+
+def _failure_session(failure: ProjectionFailureRow) -> str | None:
+    """The session of the capture a failure was recorded for: its payload's `session_id`,
+    else the one its source name holds exactly (a failure an older build recorded); None
+    when neither reads, and then a retry reads and writes nothing (`UNREAD_SESSION`)."""
+    named = failure.payload.get("session_id")
+    if named:
+        return str(named)
+    return _session_from_source_resource_id(failure.source_resource_id)
 
 
 async def _retry_graph_projection(

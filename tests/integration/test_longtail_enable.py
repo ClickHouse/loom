@@ -31,6 +31,7 @@ from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 
 from tests.integration._resources import unique_org
+from tests.integration._sources import assign_acknowledged
 from tests.integration.test_service_worker_turn import _until_idle
 from tests.integration.test_source_worker_turn_ch import HOST, _post
 
@@ -45,7 +46,6 @@ SERVICE = "sa:ledger-sync"
 DOCS = "team-ledger"
 NAME = "ledger"
 QUERY = "ferrovane ledger third bell"
-ASSIGN = "knowledge.source.worker_assign"
 # The one data set of a spec that declares none.
 DATA_SET = "documents"
 
@@ -127,12 +127,15 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
     ledger = longtail.Ledger()
     backend = _backend(ledger, raw)
     assert backend.digests == [digest]
-    administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    administrator = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     assignment = {
         "org": org,
         "namespace": DOCS,
         "name": NAME,
         "worker_subject": SERVICE,
+        "upstream_rights": "none",
         "reader": "http_mapped",
         "ref": "ledger",
         "generation": 1,
@@ -142,7 +145,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
     }
     # No rung above `none` until the spec is proven here.
     unproven = {**assignment, "modes": {DATA_SET: {"name": "none"}}}
-    made = _post(base, administrator, ASSIGN, unproven)
+    made = assign_acknowledged(base, administrator, unproven)
     assert made.status_code == 200 and made.json()["created"], made.text[:300]
     at = {"org": org, "namespace": DOCS, "name": NAME}
     asked = _post(base, administrator, "knowledge.source.sync_now", {**at, "qualify": True})
@@ -183,7 +186,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
             base,
             administrator,
             "knowledge.source.update",
-            {**at, "modes": {DATA_SET: {"name": "rolling"}}},
+            {**at, "modes": {DATA_SET: {"name": "rolling", "days": 30}}},
         )
         assert widened.status_code == 200, widened.text[:300]
         (data_set,) = widened.json()["contract"]["data_sets"]
@@ -219,7 +222,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
         backend = _backend(ledger, raw, longtail.longtail_profile(tmp_path, value="2026-07"))
         (reviewed,) = set(backend.digests) - {digest}
         again = {**assignment, "profile_digest": reviewed}
-        early = _post(base, administrator, ASSIGN, again)
+        early = _post(base, administrator, "knowledge.source.worker_assign", again)
         assert early.status_code == 422, early.text[:300]
         assert early.json()["detail"]["reason"] == "revision_unqualified", early.text[:300]
         revision = {**at, "qualify": True, "profile_digest": reviewed}
@@ -231,7 +234,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
         assert (sync["status"], sync["reason"]) == ("blocked", "api_version_changed")
         assert sync["api_version_held"]["reported"] == "2026-07"
         # Its approval carries its report over and ends the hold.
-        changed = _post(base, administrator, ASSIGN, again)
+        changed = assign_acknowledged(base, administrator, again)
         assert changed.status_code == 200 and changed.json()["changed"], changed.text[:300]
         await _until_idle(loom, backend)
         sync = shown()

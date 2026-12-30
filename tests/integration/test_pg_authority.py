@@ -8141,7 +8141,10 @@ async def test_an_erasure_holds_no_lock_between_its_pages(
                         "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", name
                     )
                 )
-            await pg_conn.execute("LOCK TABLE loom.memory_journal IN ACCESS EXCLUSIVE MODE NOWAIT")
+            # The erasure waits for this call, so a lock it kept would outlast any wait; the
+            # server's own short reads of the table end within this one.
+            await pg_conn.execute("SET LOCAL lock_timeout = '5s'")
+            await pg_conn.execute("LOCK TABLE loom.memory_journal IN ACCESS EXCLUSIVE MODE")
             free.append(True)
         finally:
             await tx.rollback()
@@ -11717,15 +11720,16 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
+    # The notes differ by one word: at the default threshold they open a conflict, and a
+    # merge takes no row of one.
+    quiet = {"namespace": ns, "agent": "a", "owner_email": "", "conflict_threshold": 1.0}
+    registered = await call("namespace.register", quiet)
+    assert registered.status_code == 200, registered.text
     notes = {"k1": "on Monday", "k2": "on Thursday", "k3": "on Sunday"}
     for key, day in notes.items():
         body = _set(ns, key, f"The office plant is watered {day}.", entities=["plant"])
         made = await call("memory.set", {**body, "classify": False})
         assert made.status_code == 200, made.text
-    # The third fact conflicts with the first, so its request commits the row again as
-    # `conflicted`. A flush that read the head before that mark is refused the search
-    # document and sends it once more onto the marked row; one refused again leaves it to
-    # the delivery worker, which the server under test may not run.
     await _published_or_delivered(pg_conn, org)
 
     async def previewed() -> dict[str, Any] | None:

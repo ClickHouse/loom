@@ -59,6 +59,7 @@ jobs:
       matrix:
         revision: ["2025-11-25", "2026-07-28"]
     env:
+      LOOM_INSTANCE_LABEL: "ci:mcp-conformance"
       LOOM_ENV_FILE: ""
       LOOM_CH_HOST: 127.0.0.1
       LOOM_CH_PORT: "8123"

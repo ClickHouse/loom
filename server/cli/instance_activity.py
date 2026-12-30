@@ -236,7 +236,18 @@ async def _transfer_turn(
     if mirrored:
         from server.cli import instance_mirrored
 
-        label = await instance_mirrored.restore(run, d, row, dry=dry)
+        pair = (d.source_org, d.source)
+        token = sha256_text(json.dumps(row, sort_keys=True)) if run.plan.defer_wider_access else ""
+        if not dry and token and token in run.plan.deferred.get(pair, ()):
+            run.count(d, "turns_deferred")
+            return
+        try:
+            label = await instance_mirrored.restore(run, d, row, dry=dry)
+        except instance_mirrored.WiderAccess:
+            if not dry or not token:
+                raise
+            run.plan.deferred.setdefault(pair, set()).add(token)
+            return
     elif row.get("items") or row.get("input_namespaces") or row.get("label_set_id"):
         raise TransferRefused("a plain turn cannot carry document restrictions")
     if not dry:

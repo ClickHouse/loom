@@ -24,7 +24,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { automaticPerItemSetting, automaticRead, opOfUrl } from "./automatic-reads.mjs";
+import { automaticPerItemSetting, automaticRead, NO_FIELD, opOfUrl } from "./automatic-reads.mjs";
 
 // --- bounds -------------------------------------------------------------------
 // The request bound comes from the round trip SessionStart measured against
@@ -1432,8 +1432,11 @@ export async function requestJson(
     // serves the session's hooks, and in a script the agent runs from a shell that
     // names the session's root, whose output the transcript keeps. One whose flag
     // could not be kept is withheld, as an answer whose outcome is unknown: the
-    // server did the work.
-    if (parsed?.mirrored === true && (automatic || envRootName())) {
+    // server did the work. A hook's request to an op that answers no content (NO_FIELD)
+    // flags nothing: the server marks its answer for the documents it checked to label
+    // the write or count the rows, and serves none of them.
+    const servesNone = automatic && NO_FIELD.has(opOfUrl(url));
+    if (parsed?.mirrored === true && !servesNone && (automatic || envRootName())) {
       const kept = keepFlag(call.payload);
       if (held) holdProtected();
       if (!kept)

@@ -119,8 +119,8 @@ async def test_an_unproven_rung_is_refused_alike_over_http_and_mcp(
     assert data_set["mode"]["admin_choice"] is None
 
 
-# Fails when an assignment or its preview keeps a rung a new source has not proven, HTTP
-# and MCP refuse it differently, or the refused assignment stores a source.
+# Fails when an assignment or its preview keeps a rung the source has not proven, HTTP
+# and MCP refuse it differently, or a refused assignment stores a source or changes one.
 async def test_an_assignment_refuses_an_unproven_rung_alike_over_http_and_mcp(
     served: Any, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
@@ -135,6 +135,7 @@ async def test_an_assignment_refuses_an_unproven_rung_alike_over_http_and_mcp(
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -151,6 +152,17 @@ async def test_an_assignment_refuses_an_unproven_rung_alike_over_http_and_mcp(
         assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "rung_unproven")
         assert detail["data_set"] == DOCUMENTS and detail["missing"]
         missing = detail["missing"]
+    at = {"org": org, "namespace": HOME}
+    listed = await _http(served, admin, "knowledge.source.list", at)
+    assert listed.status_code == 200, listed.text[:500]
+    assert listed.json()["sources"] == []
+
+    # MCP takes an assignment only under the digest its source is already bound to.
+    bound = {k: v for k, v in body.items() if k != "modes"}
+    r = await _http(served, admin, "knowledge.source.worker_assign", bound)
+    assert r.status_code == 200, r.text[:500]
+    before = await _http(served, admin, "knowledge.source.inspect", {**at, "name": "notes"})
+    assert before.status_code == 200, before.text[:500]
     result = await _mcp(served, admin, "knowledge.source.worker_assign", body)
     assert result["isError"] is True
     refused = result["structuredContent"]
@@ -159,9 +171,8 @@ async def test_an_assignment_refuses_an_unproven_rung_alike_over_http_and_mcp(
         DOCUMENTS,
         missing,
     )
-    listed = await _http(served, admin, "knowledge.source.list", {"org": org, "namespace": HOME})
-    assert listed.status_code == 200, listed.text[:500]
-    assert listed.json()["sources"] == []
+    after = await _http(served, admin, "knowledge.source.inspect", {**at, "name": "notes"})
+    assert after.json()["contract"] == before.json()["contract"]
 
 
 async def test_a_proven_rung_is_stored_and_shown_as_the_admins_choice(
