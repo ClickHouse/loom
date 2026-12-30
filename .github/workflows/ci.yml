@@ -1174,7 +1174,8 @@ jobs:
     # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps, the first
     # of which also runs the TypeScript SDK's read for an audience, add about 5 to those,
     # each under a limit of its own (8 and 10 minutes, 18 together).
-    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
+    # A busy runner reached 88% of a numbered part in an hour.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1460,7 +1461,7 @@ jobs:
           SHARD_PART: ${{ matrix.part }}
           LOOM_TEST_SHARD: ${{ matrix.part }}/20
         run: >-
-          pytest tests/integration -q --durations=20 -m "not undeclared"
+          pytest tests/integration -v --durations=20 -m "not undeclared"
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_per_item_reads.py
