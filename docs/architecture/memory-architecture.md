@@ -3962,15 +3962,15 @@ through `guidance_heads`, which reads Postgres heads there.
   row beside a person's kept version carries none of the kept version's refs. Those heads
   are ClickHouse's: under the Postgres authority, a move the projection has not taken yet
   shows its refs beside the version it left until it does. An org that holds no ref pays
-  no read, from a per-process cache of whether the org has any. In an org that holds
-  one, a read of a memory's refs leaves its statement count and bytes read out of
-  `Server-Timing`: the statement selects the refs of the id under both names, including
-  those of a person's kept version the caller is not served, so its bytes read would
-  tell such a ref, while whether the org holds any ref is org-wide and tells nothing of
-  a row. A failed read serves the memory without refs and notes a partial answer.
-  `memory.list` reads the refs of a page's entries in one statement the same way. Every
-  entry carries them (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming
-  the field.
+  no read, from a per-process cache of whether the org has any. Both reads run as
+  private work: the request counts neither in its statements or `Server-Timing`, their
+  `log_comment` names the op alone, and what they log is logged once they end. Whether
+  the org holds a ref is read over every namespace of the org, and the refs of the id
+  under both names, including those of a person's kept version the caller is not served,
+  so counted they would tell such a ref. A failed read serves the memory without refs
+  and notes a partial answer. `memory.list` reads the refs of a page's entries in one
+  statement the same way. Every entry carries them (`LIST_ENTRY_ALWAYS`), so the
+  dashboard gets them without naming the field.
 - **List filters.** `memory.list` `instruction_state` lists the memories whose newest
   ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
   left out). The list, its counts and the score path filter on `(namespace, memory_id) IN`

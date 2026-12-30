@@ -43,7 +43,9 @@ from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.index.remote import reference_tag, stored_reference
 from server.core import label_scope, request_work
+from server.core.ch import op_named
 from server.core.ch_params import chunks
+from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.naming import key_names, target_of
 from server.identity.app.request_scope import request_narrowed, request_scope
@@ -801,18 +803,19 @@ async def instruction_refs_by_key(
     the namespace and its shadow with its id. The read serves the row, so its label scope
     already judged the memory. `sha256_by_key` holds each memory's current content hash,
     which tells whether a ref is at it. Empty for an org that never synced, and empty,
-    noted, when the read fails: the refs are detail on a read. In an org that holds refs
-    the answer withholds its store parts: the read selects the refs of the id under both
-    names, those of a version the caller is not served too (a person's kept version), so
-    its bytes read would tell such a ref; whether the org holds any is org-wide and tells
-    nothing of a row."""
+    noted, when the read fails: the refs are detail on a read. Both reads run as private
+    work with the op alone in their `log_comment` (`ch.op_named`), and what they log is
+    logged once they end: whether the org holds a ref is read over every namespace of the
+    org, and the refs of the id under both names, those of a version the caller is not
+    served too (a person's kept version), so counted they would make the request's
+    statements and `Server-Timing` tell refs its caller does not read."""
     if not sha256_by_key:
         return {}
     try:
-        if not await instruction_hide.org_has_refs_cached(org):
-            return {}
-        request_work.withhold_store_parts()
-        found = await store.refs_for_memories(org, list(sha256_by_key))
+        with private_work(logs_after=True), op_named():
+            if not await instruction_hide.org_has_refs_cached(org):
+                return {}
+            found = await store.refs_for_memories(org, list(sha256_by_key))
     except Exception as e:  # noqa: BLE001 — the refs are optional detail on a memory read
         degradations.partial(op, "instruction_refs_unread", e)
         return {}

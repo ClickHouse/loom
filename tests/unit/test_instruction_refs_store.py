@@ -357,34 +357,48 @@ async def test_a_memorys_refs_say_whether_they_are_at_its_current_hash(refs_read
 
 
 @pytest.mark.parametrize("read", ["memory.get", "memory.get_by_id"])
-@pytest.mark.parametrize("holds", [True, False], ids=["org-holds-refs", "org-holds-none"])
-async def test_a_get_withholds_its_store_parts_in_an_org_that_holds_refs(
+async def test_a_ref_the_caller_does_not_read_changes_no_get_answer_and_no_count(
     recorded: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     read: str,
-    holds: bool,
 ) -> None:
-    """A memory's refs are read under both names of its namespace, those of a version the
-    caller is not served too (a person's kept version beside the shared row), so the
-    bytes the read reads would tell whether such a version carries a ref. In an org that
-    holds refs, memory.get and memory.get_by_id leave their statement count and bytes read
-    out of `Server-Timing`; whether the org holds any is org-wide. Fails when a get in an
-    org with refs answers them, or one in an org with none withholds them."""
-    asked: list[Any] = []
+    """Whether the org holds a ref, and the refs of a served memory's id under both names
+    of its namespace (a person's kept version's too), are read as private work. The answer,
+    the statements, rows and bytes the request counts, and its `Server-Timing` are the same
+    with no ref in the org and with one ref of a namespace the caller does not read. Each
+    refs read notes one statement of 100 bytes a ref the org holds, and the get's own
+    read one of 1,000 bytes, as the client notes a statement's summary. Fails when the
+    request counts either refs read, or leaves its store parts out of `Server-Timing` only
+    in an org that holds a ref."""
+    from server.core import request_work
+    from server.transport.http import server_timing_header
 
-    async def has_refs(org: str) -> bool:
-        return holds
+    def note(refs: list[str]) -> None:
+        n = len(refs)
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
 
-    async def for_memories(org: str, keys: Any) -> dict[Any, Any]:
-        asked.append(keys)
-        return {}
+    seen = []
+    for refs in ([], ["hidden-team"]):
 
-    monkeypatch.setattr(store, "org_has_refs", has_refs)
-    monkeypatch.setattr(store, "refs_for_memories", for_memories)
-    bag = RequestWork()
-    with bind(bag):
-        await _served(read)
-    assert (bag.store_parts_withheld, len(asked)) == ((True, 1) if holds else (False, 0))
+        async def has_refs(org: str, refs: list[str] = refs) -> bool:
+            note(refs)
+            return bool(refs)
+
+        async def for_memories(org: str, keys: Any, refs: list[str] = refs) -> dict[Any, Any]:
+            note(refs)
+            return {}  # the one ref is of a namespace the caller does not read
+
+        monkeypatch.setattr(store, "org_has_refs", has_refs)
+        monkeypatch.setattr(store, "refs_for_memories", for_memories)
+        instructions.instruction_hide._ORG.clear()
+        bag = RequestWork()
+        with bind(bag):
+            request_work.note_ch_summary({"read_rows": 1, "read_bytes": 1000, "elapsed_ns": 1})
+            answer = await _served(read)
+            header = server_timing_header(0, 0, narrowed=False)
+        seen.append((answer, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), header))
+    assert seen[0] == seen[1]
+    assert seen[0][1] == (1, 1, 1000) and "ch;" in seen[0][2]
 
 
 async def test_a_memory_with_no_hash_matches_no_ref(refs_read) -> None:

@@ -28206,27 +28206,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `present` ref as it was, so a session in the repository keeps not receiving that
       memory at that hash until N applies a later commit, which declines it. N's sync and
       N's lists under `instruction_state` leave their statement counts and bytes read out
-      of `Server-Timing`, and so do N's `memory.get`, `memory.get_by_id` and `memory.list`
-      in an org that holds a ref; N-1's answer them. N hides a served row by a ref of its
-      key under either name; N-1 (`instruction_hide._present_masks`) by the name the ref
-      is stored under, so on N-1 a ref synced before its key moved hides nothing, and a
-      shadow's ref still hides the shadow's row. N's `memory.list` probes and matches
-      `instruction_state` over the namespace and its shadow by a row's name and id: a
-      ref's own name, or the other name when the version under the ref's name is the one a
-      move left. It reads each entry's `instruction_refs` the same way, and a list whose
-      answer notes what the per-item scope leaves out or asks for skips the probe; N-1
-      reads the namespace's own name, by id alone, so N-1 lists a labelled memory, and
-      serves it refs on the list, only through a ref of its id under the namespace's own
-      name: a key moved into the shadow after its ref was synced, or a person's kept
-      version beside a shared row that has a ref, which N-1 lists with the shared row's
-      ref. N's `memory.get` and `memory.get_by_id` read a row's refs by the same rule;
-      N-1's by the name the row is stored under and its id. While both serve, a sync's
-      counts and a list's matches depend on the replica that served the call. After a
-      rollback the shadow's `present` refs N wrote stay: N-1's hide reads them by the
-      shadow's identity, so such a memory stays out of sessions in the repository while
-      its ref is at its hash, and N-1 declines none of them, until N serves again and
-      applies a later commit. No operator step is needed, and none deletes them.
-      `tests/unit/test_instructions_sync.py`, `tests/unit/test_instruction_hide.py` and
+      of `Server-Timing`, and N's `memory.get`, `memory.get_by_id` and `memory.list` read
+      a memory's refs as private work, counted in no request; N-1 counts those reads and
+      answers every store part. N hides a served row by a ref of its key under either
+      name; N-1 (`instruction_hide._present_masks`) by the name the ref is stored under,
+      so on N-1 a ref synced before its key moved hides nothing, and a shadow's ref still
+      hides the shadow's row. N's `memory.list` probes and matches `instruction_state`
+      over the namespace and its shadow by a row's name and id: a ref's own name, or the
+      other name when the version under the ref's name is the one a move left. It reads
+      each entry's `instruction_refs` the same way, and a list whose answer notes what the
+      per-item scope leaves out or asks for skips the probe; N-1 reads the namespace's own
+      name, by id alone, so N-1 lists a labelled memory, and serves it refs on the list,
+      only through a ref of its id under the namespace's own name: a key moved into the
+      shadow after its ref was synced, or a person's kept version beside a shared row that
+      has a ref, which N-1 lists with the shared row's ref. N's `memory.get` and
+      `memory.get_by_id` read a row's refs by the same rule; N-1's by the name the row is
+      stored under and its id. While both serve, a sync's counts and a list's matches
+      depend on the replica that served the call. After a rollback the shadow's `present`
+      refs N wrote stay: N-1's hide reads them by the shadow's identity, so such a memory
+      stays out of sessions in the repository while its ref is at its hash, and N-1
+      declines none of them, until N serves again and applies a later commit. No operator
+      step is needed, and none deletes them. `tests/unit/test_instructions_sync.py`,
+      `tests/unit/test_instruction_hide.py` and
       `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
       mixed-version gate does not check this rule.
 
