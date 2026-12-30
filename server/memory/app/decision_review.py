@@ -572,25 +572,24 @@ async def _insert_records(
 async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> VerifyPlan:
     """memory.verify of a decision, under its review lease: the record the call makes, if
     any, and the projection memory.verify writes. An attestation by an actor whose
-    confirmation already stands at this content, among the records its answer folds
-    (`_answered`), writes no record and still moves `verified_at` past every record (what
-    clears an out-of-date mark), but an agent's
-    leaves a person's own confirmation as it is; a revoke writes `cleared` only when a
-    confirmation or a process check stands at this content. Under `via` the op's own
-    records stand already and none is written. `row` is the head read under the lease."""
+    confirmation already stands at this content, among the records a read of the decision
+    folds for the caller (`_answered`), writes no record and still moves `verified_at` past
+    every record (what clears an out-of-date mark), but an agent's leaves a person's own
+    confirmation as it is; a revoke writes `cleared` only when a confirmation or a process
+    check stands at this content among every record. Under `via` the op's own records
+    stand already and none is written; with `via`'s `repeat` False, no repeat is looked
+    for. `row` is the head read under the lease."""
     mark = await hold_mark()
     facts = row_facts(row, current_sha256=sha)
     records = await _adopted_stored(row, facts)
+    via_repeat = _VIA_REPEAT.get()
     repeat: ReviewRecord | None = None
-    if not revoke:
+    # Under `via` with no repeat, the confirm the op just wrote is what a repeat would find.
+    if not revoke and via_repeat is not False:
         answered = await _answered(row, facts, records)
         repeat = repeat_of(answered, actor=actor, current_sha256=sha, mark=mark)
     new: ReviewRecord | None = None
-    via_repeat = _VIA_REPEAT.get()
-    if via_repeat is not None:
-        if not via_repeat:
-            repeat = None  # the confirm the op just wrote is what `repeat_of` found
-    else:
+    if via_repeat is None:
         if revoke and stands_at(records, sha):
             new = _new_record(row, records, action="cleared", via_op=_VERIFY, actor=actor, sha=sha)
         elif repeat is None and not revoke:
@@ -623,14 +622,14 @@ def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
 async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     """stewardship.review of a decision, under its own review lease, released before the
     memory.verify that follows takes it: `confirmed` records a confirm (none for the
-    steward's repeat, decided on the records its answer folds, `_answered`);
-    `correction_requested` clears a standing confirmation or process check;
-    `needs_evidence` clears one and records the request unless one stands. Where no
-    verify follows (a result other than `confirmed` on `row`'s columns that attest
-    nothing) it writes the projection itself. The records fold the head read under the
-    lease; one gone or holding other content than `row`, the content the steward
-    reviewed, refuses (409) before anything is written. True for the steward's repeat of
-    a confirmation (`via`'s `repeat`)."""
+    steward's repeat, decided on the records a read of the decision folds for the caller,
+    `_answered`); `correction_requested` clears a standing confirmation or process check;
+    `needs_evidence` clears one and records the request unless one stands among those
+    same records. Where no verify follows (a result other than `confirmed` on `row`'s
+    columns that attest nothing) it writes the projection itself. The records fold the
+    head read under the lease; one gone or holding other content than `row`, the content
+    the steward reviewed, refuses (409) before anything is written. True for the steward's
+    repeat of a confirmation (`via`'s `repeat`)."""
     mark = await hold_mark()
     async with review_lease(row.org, str(row.memory_id)):
         sha = trust.row_content_sha256(row)
@@ -668,11 +667,14 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
         else:
             if stands_at(records, sha):
                 record("cleared")
-            folded = derive_confirmation(
-                [*records, *new], current_sha256=sha, head_actor=facts.head_actor
-            )
-            if result == "needs_evidence" and not folded.needs_evidence:
-                record("needs_evidence")
+            if result == "needs_evidence":
+                # A request stands only where a reader folds it: a repeat, decided so.
+                answered = await _answered(head, facts, records)
+                folded = derive_confirmation(
+                    [*answered, *new], current_sha256=sha, head_actor=facts.head_actor
+                )
+                if not folded.needs_evidence:
+                    record("needs_evidence")
         await _insert_records(head, records, new, sha)
         # `row`'s columns, as the caller's choice of whether a verify follows reads them.
         if result != "confirmed" and not trust.attests(row.verified_by, row.verified_sha256, sha):

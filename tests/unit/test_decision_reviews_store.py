@@ -9,13 +9,14 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.memory.store import decision_reviews as store
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -247,3 +248,56 @@ async def test_records_of_versions_the_caller_does_not_read_count_toward_no_cap(
     read = await store.records_of("o", [("n~derived", mid)], ch=kept, apart=apart)
     assert not read.unread(mid)
     assert [r.review_id for r in read.get(mid)] == ["r9999"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_record_on_a_version_an_open_request_names_folds_only_where_it_was_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller holds an open publication request for version 9 of a decision stored in
+    a derived shadow, under a label set they do not read, and was served version 10: a
+    record made on version 9 does not fold, and one made on version 10 does, on
+    clickhouse-local. Fails when the version test renders the request's version as a read
+    of the live heads does, which lets in the record on version 9."""
+    (mid,) = _ids(1)
+    sha = "a" * 64
+    kept = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_reviews"))
+    for version, label in ((9, 9), (10, 7)):
+        await kept.execute(
+            "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_id, memory_type, value, version, content_sha256, "
+            "label_set_id, input_namespaces) VALUES ('o', 'n~derived', 'bot', '-', '-', "
+            f"'k', '{mid}', 'decision', '\"v\"', {version}, '{sha}', {label}, ['r1#0'])"
+        )
+    scope = label_scope.LabelScope(
+        targets=("n",),
+        shadows={"n~derived": (7,)},
+        loaded={"n~derived": frozenset({7, 9})},
+        requested={"n~derived": (label_scope.RequestedRow(mid, 9, sha, "n"),)},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ident = {"namespace": "n~derived", "agent": "bot", "memory_key": "k"}
+
+    def made_on(version: int) -> dict[str, Any]:
+        return store.record_row(
+            "o",
+            ident,
+            mid,
+            at=AT + timedelta(milliseconds=version),
+            review_id=f"r{version}",
+            action="confirm",
+            via="decision.review",
+            actor=f"human:p{version}@x",
+            sha_before=sha,
+            sha_after=sha,
+            reviewed_version=version,
+        )
+
+    await store.insert_records([made_on(9), made_on(10)], ch=kept)
+    apart = [store.Apart("n~derived", "bot", "-", "-", "k", mid, 10)]
+    read = await store.records_of("o", [("n~derived", mid)], ch=kept, apart=apart)
+    assert [r.review_id for r in read.get(mid)] == ["r10"]

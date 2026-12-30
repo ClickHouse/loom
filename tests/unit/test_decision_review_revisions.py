@@ -641,6 +641,29 @@ async def test_a_reader_is_refused_both_on_a_decision_marked_wrong(
     assert people.states == [] and people.rewrites == []
 
 
+async def test_an_accept_sent_again_answers_no_record_its_readers_do_not_fold(
+    people: _People,
+) -> None:
+    """Ben accepted a decision's revision, and a labelled write has since stored its row in
+    the derived shadow, where his `correct` record of that accept is on a version the
+    caller does not read. His accept sent again is a repeat that answers no record of his,
+    as no read folds it. Fails when the repeat names the caller's standing review among
+    every record of the id, which serves the id of a record on a version they do not
+    read."""
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
+    people.propose(key=named, state="accepted")
+    mine = people.m.op.world.add("correct", BEN, 1)
+    people.m.op.world.hidden.add(mine.review_id)
+    again = await _decide(BEN, "accept")
+    assert (again.changed, again.review_id) == (False, "")
+    assert people.rewrites == [] and people.states == []
+
+
 async def test_a_decided_revision_is_settled_only_as_it_was_decided(people: _People) -> None:
     people.propose(state="declined")
     # A decline of a declined revision, a retry or another person's, writes nothing.

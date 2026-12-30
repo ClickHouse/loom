@@ -28301,11 +28301,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row's versions the request's label scope admits (`decision_reviews.records_of`). N-1
       stores no version, so a record N-1 writes reads 0: on a decision of a namespace's own
       name both builds fold it, and on one stored in a shadow N folds it for no reader,
-      while N-1 folds every record of the decision's id, N's included. Nothing is lost: the
-      record stays, and a confirmation or mark N-1 recorded on a shadow-stored decision
-      reads on N as not made until that person reviews the decision again. N decides a
-      repeat on the records it folds (`decision_review._answered`), so that review on N
-      records anew rather than finding the record N-1 wrote. A decision move N-1 runs copies
+      while N-1 folds every record of the decision's id, N's included. The record stays. A
+      confirmation N-1 recorded on a shadow-stored decision reads on N as not made until
+      that person confirms again: N decides a repeat on the records it folds
+      (`decision_review._answered`), so that confirm records anew rather than finding the
+      record N-1 wrote. A mark N-1 recorded on such a decision leaves it `rejected`, since
+      N-1 wrote its status and N's write path reads every record: on N it reads `rejected`
+      with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a
+      namespace admin can reopen it. A decision move N-1 runs copies
       the records whole (`INSERT ... SELECT *`), the column included. After a rollback the
       column stays and N-1 writes and reads beside it; once N serves again, the records N-1
       wrote meanwhile fold on no shadow-stored decision until reviewed again. No operator

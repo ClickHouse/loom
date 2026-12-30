@@ -48,7 +48,7 @@ from tests.unit.test_decision_review import (
     T0,
     _decision,
     _World,
-    shadow_kept,
+    shadow_decision,
     stored_records,
 )
 from tests.unit.test_memory_verify import _sha, _token
@@ -578,6 +578,22 @@ async def test_a_later_source_that_speaks_judges_the_review(
     assert op.facts_reads == [["zoom://m"], ["zoom://later"]], "the cited one, then the later"
 
 
+async def test_a_confirm_checks_the_flags_where_no_confirmation_its_readers_fold_stood(
+    op: _Op,
+) -> None:
+    """Carl confirmed a shadow-stored mined decision on a version of it the caller does
+    not read, which no read folds: Ben's confirm is the first its readers fold, so it
+    checks the flags its stating edge serves. Fails when the state before the confirm is
+    folded from every record of the id, which finds Carl's and counts no flag checked."""
+    op.held[MID] = shadow_of("ns")
+    op.world.heads[MID] = _decision(namespace=shadow_of("ns"))
+    op.edge = _edge(flags=2)
+    carl = op.world.add("confirm", CARL, 1)
+    op.world.hidden.add(carl.review_id)
+    out = await _review(BEN)
+    assert out.confirmation.state == "confirmed" and out.check_flags_reviewed == 2
+
+
 async def test_a_recorded_decision_takes_a_writers_confirm_only(op: _Op) -> None:
     op.world.heads[MID] = _decision(agent="claude", source_resource_id="")
     op.writers.clear()
@@ -638,12 +654,12 @@ async def test_a_repeat_confirm_writes_no_record_and_keeps_the_projection(op: _O
 async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
     op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
 ) -> None:
-    """Ben confirmed the content of a shadow-stored decision (`shadow_kept`) on a version
+    """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
     the caller does not read, or through a build that stored no version: the answer folds
     no confirmation, so his confirm again records a new one, made on the version he
     reviews, and the answer folds it. Fails when the repeat is decided on every record of
     the id, which finds the earlier confirm, records nothing and answers unchanged."""
-    head, kept = await shadow_kept(monkeypatch, tmp_path, (earlier, BEN, "confirm", T0))
+    head, kept = await shadow_decision(monkeypatch, tmp_path, (earlier, BEN, "confirm", T0))
     op.held[MID] = head.namespace
     op.world.heads[MID] = head
     out = await _review(BEN)

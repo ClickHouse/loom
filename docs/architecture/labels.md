@@ -2506,10 +2506,13 @@ and folds for no such row. A review's own answer folds the same records
 (`decision_review._reread` with `served`), and `decision.review`, `memory.verify` and
 `stewardship.review` decide a repeat on them (`decision_review._answered`), so a record no
 answer folds leaves the caller's action to store its own. The projection a review writes
-into the row's attestation columns reads every record of the id. The trust read answers by
-id, so `conflicts.list` reads a page that lists a person's kept version beside the shared
-row, which keeps that row's id, in one call per name, side by side within the page's one
-budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
+into the row's attestation columns, and the reads behind a review's own writes other than
+its repeats, read every record of the id: the upgrade record a review stores for an
+attestation no record explains, the record a withdraw takes back (`own_standing`), which can
+be the caller's own on a version they no longer read, and the next record's `at`. The
+trust read answers by id, so `conflicts.list` reads a page that lists a person's kept
+version beside the shared row, which keeps that row's id, in one call per name, side by
+side within the page's one budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
 read beside its head, with its own version, and again with its head's only when the head is
 another version. `conflicts.list` fetches each row's value by its name, id and version: each
 takes its own value, review records, attestation and confirmation. Search reads its

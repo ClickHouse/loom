@@ -266,6 +266,42 @@ async def test_a_shadow_row_s_records_are_read_beside_its_head_and_again_only_on
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("again", ["failing", "slow"])
+async def test_a_moved_row_whose_records_are_not_read_again_alone_reads_unconfirmed(
+    reads, monkeypatch, again
+):
+    """Two confirmed decisions on one page: a shadow row listed at version 3 without the
+    columns the fold reads, whose head is version 7, and a row of the namespace. The
+    second records statement, which reads the moved row's records with its head's version,
+    fails or outlasts the page's deadline: that row alone reads unconfirmed, named in
+    `degraded`, and the other folds its confirmation. Fails when the second statement runs
+    inside the bound of the whole records read, which leaves every row of the page
+    unconfirmed."""
+    row = _decision(namespace=naming.shadow_of("team"), version=3)
+    moved = {k: v for k, v in row.items() if k not in _HEAD_COLUMNS}
+    kept = _decision(memory_key="other")
+    reads.head_rows[(ORG, *decision_trust._key(row))] = {**_HEAD_COLUMNS, "version": 7}
+    for r in (moved, kept):
+        reads.records[r["memory_id"]] = [_record(r["memory_id"], "confirm")]
+    stubbed = decision_reviews.records_of
+
+    async def records_of(org, pairs, **kw):
+        if any(a.served == 7 for a in kw.get("apart", ())):
+            if again == "failing":
+                raise RuntimeError("decision_reviews unreachable")
+            await asyncio.sleep(5)
+        return await stubbed(org, pairs, **kw)
+
+    monkeypatch.setattr(decision_reviews, "records_of", records_of)
+    with degradations.scoped() as noted:
+        out = await trust_fields(ORG, [moved, kept], timeout_s=0.5)
+    assert out[kept["memory_id"]].confirmation.state == "confirmed"  # type: ignore[union-attr]
+    unread = out[moved["memory_id"]].confirmation
+    assert unread is None or unread.state == "unconfirmed"
+    assert any(n.startswith("decision_trust: review_records_unread") for n in noted)
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("reviewed", [4, 0], ids=["unread_version", "older_build"])
 async def test_a_shadow_row_folds_no_record_of_another_version_or_of_an_older_build(
