@@ -57,11 +57,16 @@ def _question(query: str, sources: SourceCatalog) -> _Question | None:
         not passages._ASK.match(part) or passages._SCOPE.search(part) for part in parts[1:]
     ):
         return None
-    return weigh(parts, sources)
+    return weigh(parts, sources, preview=True)
 
 
-def weigh(parts: tuple[str, str, str], sources: SourceCatalog) -> _Question | None:
-    observed, left, right = map(_words, parts)
+def weigh(
+    parts: tuple[str, str, str], sources: SourceCatalog, *, preview: bool = False
+) -> _Question | None:
+    observed, left, right = map(terms._query_words if preview else _words, parts)
+    if preview:
+        left = left or terms._placeholders(parts[1])
+        right = right or terms._placeholders(parts[2])
     if not left - right or not right - left:
         return None
     docs = sources._passage_docs
@@ -270,14 +275,22 @@ def _lines(hits: list[_Line], question: _Question, lead: _Function | None) -> tu
     return tuple(sorted(numbers))
 
 
+def _substitutions(
+    path: str, text: str, lines: list[str], syntax: _Syntax, names: set[str]
+) -> list[_Line]:
+    if not names or not syntax.functions or "$" not in text:
+        return []
+    root = syntax.root or terms._root(path, text.encode())
+    group = terms._placeholder_lines(root, lines, names)
+    hits = [_Line(i + 1, len(lines[i].strip().encode()), names, False) for i in group]
+    return hits if sum(h.size for h in hits) <= _LINE_BYTES else []
+
+
 def _with_placeholders(
-    lines: list[str], group: tuple[int, ...], original: tuple[int, ...]
+    lines: list[str], group: list[_Line], original: tuple[int, ...]
 ) -> tuple[int, ...]:
-    # A partial set would hide a substitution and spend the space for an existing hit.
-    selected = [i + 1 for i in group]
-    left = _LINE_BYTES - sum(len(lines[i].strip().encode()) for i in group)
-    if not group or left < 0:
-        return original
+    selected = [h.number for h in group]
+    left = _LINE_BYTES - sum(h.size for h in group)
     for n in original:
         size = len(lines[n - 1].strip().encode())
         if len(selected) < 3 and n not in selected and size <= left:
@@ -303,6 +316,9 @@ def suggest(
         return ()
     result = []
     placeholders = terms._placeholders(query)
+    # When one question consists solely of placeholders, its evidence is mandatory.
+    needs_group = bool(placeholders & (question.left | question.right))
+    question.weights.update(dict.fromkeys(placeholders, 1.0))
     by_path = {d.path: d for d in sources._passage_docs}
     for path in paths:
         lines = checked[path].split("\n")
@@ -313,7 +329,9 @@ def suggest(
             for r in group
             if r.path == path and r not in sources.catalog._contracts
         )
-        syntax = _syntax(path, checked[path], lines) if hits else _Syntax(set())
+        inspect = hits or (placeholders and "$" in checked[path])
+        syntax = _syntax(path, checked[path], lines) if inspect else _Syntax(set())
+        group = _substitutions(path, checked[path], lines, syntax, placeholders)
         if syntax.docstrings:
             hits = [
                 h._replace(
@@ -322,14 +340,15 @@ def suggest(
                 )
                 for h in hits
             ]
-        functions = _rank(rows, lines, hits, question, syntax.functions) if hits else []
+        functions = (
+            _rank(rows, lines, hits or group, question, syntax.functions) if hits or group else []
+        )
         if syntax.docstrings:
             hits = [h for h in hits if not h.comment and h.size <= _LINE_BYTES] or hits
         lead = max(functions, key=lambda f: f.weight, default=None)
         numbers = _lines(hits, question, lead)
-        if placeholders and syntax.functions and "$" in checked[path]:
-            root = syntax.root or terms._root(path, checked[path].encode())
-            group = terms._placeholder_lines(root, lines, placeholders)
+        if group:
+            needs_group = False
             numbers = _with_placeholders(lines, group, numbers)
         result.append(PreviewEvidence(path, _names(functions, question), numbers))
-    return tuple(result) if any(r.names for r in result) else ()
+    return tuple(result) if not needs_group and any(r.names for r in result) else ()

@@ -15,6 +15,7 @@ from loom.file_passage_terms import (
     _invocation,
     _placeholder_lines,
     _placeholders,
+    _query_words,
     _root,
     _tokens,
 )
@@ -170,7 +171,8 @@ def _windows(
     whole: bool,
     question: str,
 ) -> Iterator[_Window]:
-    if whole:
+    # A short file still has to contain the group when the question has no other terms.
+    if whole and _query_words(question):
         terms = {term for part in matches for term in part}
         yield _Window(
             path,
@@ -419,8 +421,12 @@ def _plan(
         for w, n in freqs.items()
     }
     seen: dict[str, set[str]] = defaultdict(set)
+    # Finish short reads first so a complete group can use their remaining space.
+    order = list(lines)
+    if any(w.required for w in windows):
+        order.sort(key=lambda p: (sum(sizes[p]), p))
     # Reserve a turn for each file before spending the balance on new terms.
-    for turn, path in enumerate([*lines, None, None, None, None]):
+    for turn, path in enumerate([*order, None, None, None, None]):
         if path is None and (not count or space < 7):
             break
         remaining = max(1, len(lines) - turn)
@@ -468,8 +474,8 @@ def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRa
         or not 1 <= len(sources) <= 3
     ):
         return ()
-    terms = _words(question)
-    if not terms:
+    terms = _query_words(question)
+    if not terms and not _placeholders(question):
         return ()
     rows: dict[str, list[str]] = {}
     trees: dict[str, Node | None] = {}

@@ -18,8 +18,8 @@ from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
 from loom.file_local_calls import source_tree
+from loom.file_options import _items, _text
 from loom.file_options import _nodes as _descendants
-from loom.file_options import _text
 from loom.file_selection import _ordered_anchors
 from loom.file_validators import _bindings
 
@@ -243,27 +243,50 @@ def _placeholders(question: str) -> set[str]:
     return names if len(names) > 1 else set()
 
 
+def _query_words(text: str) -> set[str]:
+    # A multi-digit placeholder is not evidence for the same number in a calculation.
+    if _placeholders(text):
+        text = _PLACEHOLDER.sub(" ", text)
+    return {word for word, _ in _tokens(text, {})}
+
+
+def _literal_arguments(root: Node) -> Iterator[tuple[Node, Node]]:
+    # Keep the owner on the way down. A chain of calls can be as deep as the file is long.
+    stack: list[tuple[Node, Node | None]] = [(root, None)]
+    while stack:
+        node, owner = stack.pop()
+        if node.type in _ROUTINES:
+            if body := node.child_by_field_name("body"):
+                stack.append((body, node))
+            continue
+        if node.type in ("class_definition", "class_body"):
+            owner = None
+        children = _items(node)
+        stack.extend((child, owner) for child in children)
+        if owner and node.type in ("arguments", "argument_list"):
+            for child in children:
+                if child.type in (
+                    "string",
+                    "regex",
+                    "template_string",
+                    "string_literal",
+                    "raw_string_literal",
+                    "interpreted_string_literal",
+                ):
+                    yield owner, child
+
+
 def _placeholder_lines(root: Node | None, lines: list[str], names: set[str]) -> tuple[int, ...]:
     """Find the first complete set of literal arguments within three lines of one routine."""
     if not names or root is None or root.descendant_count > _MAX_NODES:
         return ()
     uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
-    for node in _descendants(
-        root,
-        "string",
-        "regex",
-        "template_string",
-        "string_literal",
-        "raw_string_literal",
-        "interpreted_string_literal",
-    ):
+    for owner, node in _literal_arguments(root):
         row = node.start_point.row
         if (
             row != node.end_point.row
             or len(lines[row]) > _MAX_LINE
             or "$" not in lines[row]
-            or node.parent is None
-            or node.parent.type not in ("arguments", "argument_list")
             or any(
                 c.type in ("interpolation", "template_substitution") for c in node.named_children
             )
@@ -271,7 +294,7 @@ def _placeholder_lines(root: Node | None, lines: list[str], names: set[str]) -> 
         ):
             continue
         found = names.intersection(_PLACEHOLDER.findall(_text(node)))
-        if found and (owner := _routine(node)):
+        if found:
             uses[owner, row].update(found)
     # Work back from each possible end so an earlier mention cannot displace a closer one.
     for owner, end in sorted(uses, key=lambda key: key[1]):

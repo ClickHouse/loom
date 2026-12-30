@@ -5,7 +5,7 @@ from __future__ import annotations
 from itertools import permutations
 
 import pytest
-from loom import file_reading
+from loom import file_passage_terms, file_reading
 from loom.file_reading import reading_ranges
 
 from tests.unit.test_sdk_file_linked_preview import (
@@ -149,3 +149,75 @@ async def test_preview_promotes_both_lines_only_if_their_utf8_bytes_fit(extra: i
     original = await preview(_QUERY.replace("$", ""))
     assert original == (1, 3, 5)
     assert await preview(_QUERY) == (original if extra else (5, 6))
+
+
+@pytest.mark.parametrize("empty_lines", [0, 50])
+@pytest.mark.parametrize("last", ["$5", "$15"])
+def test_a_question_with_no_other_terms_needs_the_group_even_in_a_short_file(
+    empty_lines: int, last: str
+) -> None:
+    padding = "\n" * empty_lines
+    query = f"Where are $2 and {last} used?"
+    files = {"test.py": _SUBSTITUTIONS.replace("$5", last) + padding}
+    assert {2, 3} <= _selected(files, query)["test.py"]
+    wrong = {"other.py": _SUBSTITUTIONS.replace("$5", "15") + padding}
+    assert not reading_ranges(query, wrong)
+    assert not reading_ranges(query, files | wrong)
+    assert not reading_ranges("Where are 2 and 5 used?", files)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", ["What do $2 and $5 expand to?", "How are $2 and $5 used?"])
+async def test_verified_arguments_can_be_the_only_preview_hits(question: str) -> None:
+    query = _QUERY.partition("?")[0] + "? " + question
+    files = _FILES | {_ORIGIN: _SUBSTITUTIONS}
+    choice = await _choice(query, results=[_opening(_SUBSTITUTIONS), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        query, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert [hit.path for hit in hints] == [_ORIGIN, _TARGET]
+    assert hints[0].names == ("render",)
+    assert hints[0].lines == (2, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last", ["$5", "$15"])
+async def test_a_clause_with_only_placeholders_requires_a_verified_group(last: str) -> None:
+    query = _QUERY.replace("What do $2 and $5 expand to?", f"How are $2 and {last} used?")
+    choice = await _choice(query)
+    assert not choice.preview_evidence(
+        query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+def test_a_deep_call_chain_does_not_walk_up_from_every_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reject_walk(node: object) -> None:
+        raise AssertionError("walked back to the routine")
+
+    monkeypatch.setattr(file_passage_terms, "_routine", reject_walk)
+    source = (
+        "function render(notice) {\n  return notice"
+        + "\n  .replace('$2', x)" * 600
+        + "\n  .replace('$5', y);\n}\n"
+    )
+    rows = _selected({"notice.ts": source}, "Where does render replace $2 and $5?")
+    assert {602, 603} <= rows["notice.ts"]
+
+
+def test_a_large_group_can_use_the_space_left_by_two_short_files_in_any_order() -> None:
+    notice = _SUBSTITUTIONS.replace(
+        "def render(text):", "def render(text):\n    value = parcel.amount"
+    )
+    sources = {
+        "notice.py": notice.replace("first", '"' + "x" * 800 + '"').replace(
+            "second", '"' + "y" * 800 + '"'
+        ),
+        "collect.py": "def collect(amount):\n    return amount\n",
+        "check.py": "def check(value):\n    return value\n",
+    }
+    for paths in permutations(sources):
+        found = _selected({p: sources[p] for p in paths}, _QUERY)
+        assert tuple(found) == paths
+        assert found == {"notice.py": {1, 2, 3, 4}, "collect.py": {1, 2}, "check.py": {1, 2}}
