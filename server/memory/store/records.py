@@ -19,6 +19,7 @@ from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.per_item_scope import Rows
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
@@ -1099,16 +1100,20 @@ async def active_decision_records(
 
 
 def _heads_admit_more(scope: label_scope.LabelScope, name: str) -> bool:
-    """Whether a read of the live heads stored under `name` may let in rows that no record's
-    own label set does (`_ACTIVE_HEAD_DECISION_RECORDS`): a version an open publication
-    request names, or the reader's own row of a set read on those alone or of a set that
-    carries items, which a read of the records, with no writer column, renders under
-    `none`. True whenever the scope holds one of them for `name`, whatever mode the read
-    renders under: the head read then admits what that mode admits."""
-    return bool(
-        label_scope.requested_versions(scope, name)
-        or (scope.own_actor and (scope.own_only.get(name) or scope.per_item.get(name)))
-    )
+    """Whether the read's mode lets a read of the live heads stored under `name` take in
+    rows that no record's own label set admits (`_ACTIVE_HEAD_DECISION_RECORDS`), as
+    `label_scope` renders the two: under `admitted`, a version an open publication request
+    names; under any mode but `none`, the reader's own row of a set read on those rows
+    alone; and under `own`, the reader's own row of a set that carries items, since a read
+    of the records, which name no writer, renders `own` as `none`."""
+    mode = label_scope.request_mode()
+    if label_scope.reads_requested(mode, "loom.memory") and label_scope.requested_versions(
+        scope, name
+    ):
+        return True
+    if not scope.own_actor or mode is Rows.NONE:
+        return False
+    return bool(scope.own_only.get(name) or (mode is Rows.OWN and scope.per_item.get(name)))
 
 
 class JudgedRecord(NamedTuple):

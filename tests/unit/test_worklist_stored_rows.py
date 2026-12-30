@@ -427,23 +427,50 @@ def test_a_requested_version_takes_its_own_record_in_a_read_that_serves_it(
     assert maker is not None and maker.name == "lee"
 
 
-def test_a_requested_version_under_a_removal_the_caller_lacks_lends_its_record_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("row", ["requested", "own"])
+def test_a_row_under_a_removal_the_caller_lacks_lends_its_record_nothing(
+    monkeypatch: pytest.MonkeyPatch, row: str
 ) -> None:
-    """The version of `d2` the open publication request names carries a removal the caller
-    does not hold, so a read of the live heads leaves it out, and the shadow's records read
-    leaves its record out with it. Fails when the record of a requested version is admitted
-    by its version alone, whatever its row carries."""
+    """The version of `d2` the open publication request names, or the caller's own row of
+    set 10 at `d5`, a set read on its own rows alone, carries a removal the caller does not
+    hold, so a read of the live heads leaves it out, and the shadow's records read leaves
+    its record out with it. Fails when such a record is admitted by its version or its
+    writer alone, whatever its row carries."""
     from server.memory.store import records
 
-    ch = RecordedCH(
-        ddl("memory"),
-        ddl("memory_records"),
-        _row("d2", 4, namespace=_SHADOW, label=9, removed=(_REMOVED,)),
-        _record(24, "d2", "lee", namespace=_SHADOW, label=9),
+    key, rows = (
+        "d2",
+        (
+            _row("d2", 4, namespace=_SHADOW, label=9, removed=(_REMOVED,)),
+            _record(24, "d2", "lee", namespace=_SHADOW, label=9),
+        ),
     )
+    if row == "own":
+        scope = LabelScope(
+            targets=("n",),
+            unheld={"n": (_REMOVED,)},
+            shadows={_SHADOW: (7,)},
+            own_only={_SHADOW: frozenset({10})},
+            own_actor="ann",
+            loaded={_SHADOW: frozenset({7, 10})},
+        )
+
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return replace(scope, targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+        key, rows = (
+            "d5",
+            (
+                _row("d5", 9, namespace=_SHADOW, label=10, actor="ann", removed=(_REMOVED,)),
+                _record(29, "d5", "lee", namespace=_SHADOW, label=10),
+            ),
+        )
+    ch = RecordedCH(ddl("memory"), ddl("memory_records"), *rows)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    assert asyncio.run(records.active_decision_records("o", _SHADOW, ["d2"], stored=True)) == []
+    assert asyncio.run(records.active_decision_records("o", _SHADOW, [key], stored=True)) == []
+    # The head read ran: the record was left out by its row's removal, not by the plain read.
+    assert "SELECT namespace, agent, user_id, session_id, memory_key" in ch.answers[0][0]
 
 
 @pytest.mark.parametrize("held", ["own_only", "per_item"])
@@ -495,6 +522,42 @@ def test_a_record_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_served
     assert [(r.record_id, r.identity) for r in found] == [(_id(29), ("bot", "-", "-"))]
 
 
+@pytest.mark.parametrize("rows", ["admitted", "own", "none"])
+def test_a_shadows_records_read_adds_the_head_read_only_where_it_lets_in_more(
+    monkeypatch: pytest.MonkeyPatch, rows: str
+) -> None:
+    """With a per-item set of the shadow and a writer to bind, the records read adds the
+    head read under `own` alone. Under `admitted` the records' own sets read that set too,
+    and under `none` neither read does, so the plain statement is sent. Fails when the head
+    read runs whatever the mode, which costs a read of `loom.memory` for nothing."""
+    from server.core import per_item_scope
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.memory.store import records
+
+    scope = LabelScope(
+        targets=("n",),
+        shadows={_SHADOW: (7, 10)},
+        per_item={_SHADOW: frozenset({10})},
+        own_actor="ann",
+        loaded={_SHADOW: frozenset({7, 10})},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    async def read() -> None:
+        with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows(rows), own_actor="ann")):
+            await records.active_decision_records("o", _SHADOW, ["d5"], stored=True)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordedCH(ddl("memory"), ddl("memory_records"))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    asyncio.run(read())
+    ((sql, _, _),) = ch.answers
+    head = "SELECT namespace, agent, user_id, session_id, memory_key, label_set_id"
+    assert (head in sql) == (rows == "own")
+
+
 def test_a_postgres_record_read_of_a_shadow_admits_its_requested_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -520,6 +583,47 @@ def test_a_postgres_record_read_of_a_shadow_admits_its_requested_versions(
     ((judged, args),) = sent
     assert "(m.memory_id, (m.row->>'label_set_id')::numeric, m.content_sha256) IN" in judged
     assert [UUID(_id(3)), UUID(_id(4))] in args and [_SHA, _SHA] in args
+
+
+def test_a_postgres_record_read_of_a_shadow_admits_the_callers_own_per_item_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, and a request that serves its own per-item rows
+    (`Rows.OWN`), the shadow's records read admits a head whose writer's memory head is the
+    caller's own row of per-item set 10, by that head's writer, as the ClickHouse head read
+    does. Fails when the read renders the condition for no table, which reads `own` as
+    `none`."""
+    from server.core import per_item_scope, pg
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.memory.store import records
+
+    scope = LabelScope(
+        targets=("n",),
+        shadows={_SHADOW: (7, 10)},
+        per_item={_SHADOW: frozenset({10})},
+        own_actor="ann",
+        loaded={_SHADOW: frozenset({7, 10})},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    async def read() -> None:
+        with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.OWN, own_actor="ann")):
+            await records.active_decision_records("o", _SHADOW, ["d5"], stored=True)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    asyncio.run(read())
+    ((judged, args),) = sent
+    assert "m.row->>'actor' = $" in judged and "ann" in args
 
 
 def test_a_requested_decision_takes_no_trust_field_and_no_degraded_note(
