@@ -1020,9 +1020,9 @@ async def test_recall_scores_quotes_placed_in_turns_against_the_settled_gold(
     world.maps[(NS, "doc://m4", 3)] = _turn_map(*TURNS)
     # The quotes count in the revision's whole text: 41-55 is 6-20 of turn 3.
     world.mined = [
-        MinedOn(NS, "decision:k1", ((NS, "doc://m1", 41, 55),)),
-        MinedOn(NS, "decision:k2", ((NS, "doc://m1", 90, 95),)),  # no turn holds it
-        MinedOn(NS, "decision:k3", ((NS, "doc://f1", 12, 20),)),
+        MinedOn(NS, "decision:k1", "m-k1", ((NS, "doc://m1", 41, 55),)),
+        MinedOn(NS, "decision:k2", "m-k2", ((NS, "doc://m1", 90, 95),)),  # no turn holds it
+        MinedOn(NS, "decision:k3", "m-k3", ((NS, "doc://f1", 12, 20),)),
     ]
 
     out = await app.handle_decision_sample(_input("report"))
@@ -1075,7 +1075,7 @@ async def test_a_labelled_document_with_a_hidden_passage_counts_in_no_recall_fig
         world.add(row)
         world.rows += _labelled(row, {ANA: gold, BO: gold})
     world.hidden[(NS, "doc://f2")] = _hidden("Ana ships <!-- x --> it.", "<!-- x -->")
-    world.mined = [MinedOn(NS, "decision:k1", ((NS, "doc://f1", 0, 9),))]
+    world.mined = [MinedOn(NS, "decision:k1", "m-k1", ((NS, "doc://f1", 0, 9),))]
 
     out = await app.handle_decision_sample(_input("report"))
     recall = out.figures["document"].decision_recall
@@ -1107,8 +1107,8 @@ async def test_owner_recall_reads_a_gold_owner_from_the_text_its_span_counts(
     world.maps[(NS, "doc://m1", 3)] = _turn_map(_turn(1, "Ana", 0, 13), _turn(2, "Bo", 14, 50))
     world.texts |= {(NS, "doc://f1"): doc, (NS, "doc://m1"): meeting}
     world.mined = [
-        MinedOn(NS, "decision:k1", ((NS, "doc://f1", 0, 8),), owner="Ana"),
-        MinedOn(NS, "decision:k2", ((NS, "doc://m1", 14, 24),), owner="Bo"),
+        MinedOn(NS, "decision:k1", "m-k1", ((NS, "doc://f1", 0, 8),), owner="Ana"),
+        MinedOn(NS, "decision:k2", "m-k2", ((NS, "doc://m1", 14, 24),), owner="Bo"),
     ]
 
     out = await app.handle_decision_sample(_input("report"))
@@ -1150,7 +1150,7 @@ def _joined_through_a(
             row, labels if item_id == "a1" else dict.fromkeys((ANA, BO), golds[item_id])
         )
     quotes = tuple((NS, f"doc://{i}", 2, 6) for i in rows)
-    world.mined = [MinedOn(NS, "decision:k1", quotes)]
+    world.mined = [MinedOn(NS, "decision:k1", "m-k1", quotes)]
 
 
 @pytest.mark.parametrize(
@@ -1229,7 +1229,7 @@ async def test_a_unit_of_counted_and_unknown_gold_counts_and_names_only_the_coun
         world.rows += _labelled(row, labels[item_id])
     world.texts[(NS, "doc://a2")] = world.texts[(NS, "doc://c2")] = "Ana ships it."
     quotes = tuple((NS, f"doc://{i}", 2, 6) for i in ("a2", "c2"))
-    world.mined = [MinedOn(NS, "decision:k1", quotes, owner="Ana")]
+    world.mined = [MinedOn(NS, "decision:k1", "m-k1", quotes, owner="Ana")]
 
     out = await app.handle_decision_sample(_input("report"))
     document, meeting = out.figures["document"], out.figures["meeting"]
@@ -1331,7 +1331,7 @@ async def test_a_mined_decision_quoting_two_sets_is_judged_within_each_apart(
             world.add(item)
             world.rows += _labelled(item, {ANA: decisions, BO: decisions})
     quotes = tuple((NS, f"doc://{i}", 2, 6) for i in ("a1", "a2", "b1", "b2"))
-    world.mined = [MinedOn(NS, "decision:k1", quotes)]
+    world.mined = [MinedOn(NS, "decision:k1", "m-k1", quotes)]
 
     out = await app.handle_decision_sample(_input("report"))
     document = out.figures["document"]
@@ -1363,7 +1363,7 @@ def _per_item_task(world: World) -> None:
     for item in (copy, own):
         golds = [ds.GoldDecision("d1", item["item_id"], (ds.Span(0, 0, 9),))]
         world.rows += _labelled(item, {ANA: golds, BO: golds})
-    world.mined.append(MinedOn(NS, "decision:own", ((NS, "doc://m1", 2, 6),)))
+    world.mined.append(MinedOn(NS, "decision:own", "m-own", ((NS, "doc://m1", 2, 6),)))
 
 
 def _stored(world: World) -> dict[str, Any]:
@@ -1379,7 +1379,7 @@ async def test_a_per_item_item_and_decision_count_only_in_the_answer_of_a_caller
     report counted them in; when two admins' reports store different figures; or when the
     answer of an admin whose list admits them leaves them out or does not say so."""
     _per_item_task(world)
-    world.mined.append(MinedOn(MIRROR, "decision:k1", ((MIRROR, COPY, 2, 6),)))
+    world.mined.append(MinedOn(MIRROR, "decision:k1", "m-k1", ((MIRROR, COPY, 2, 6),)))
     world.copies = {(MIRROR, COPY)}
 
     out = await app.handle_decision_sample(_input("report"))
@@ -1457,9 +1457,9 @@ async def test_per_item_items_count_in_caller_counted_only_while_a_figure_counts
     world.rows += _labelled(missed, {ANA: golds, BO: golds})
     world.copies = {(MIRROR, "doc://c1#src"), (MIRROR, "doc://c2#src")}
     world.mined += [
-        MinedOn(MIRROR, "decision:k1", ((MIRROR, "doc://c1#src", 2, 6),)),
+        MinedOn(MIRROR, "decision:k1", "m-k1", ((MIRROR, "doc://c1#src", 2, 6),)),
         # Past the gold span's end: it pairs with nothing.
-        MinedOn(MIRROR, "decision:k2", ((MIRROR, "doc://c2#src", 20, 25),)),
+        MinedOn(MIRROR, "decision:k2", "m-k2", ((MIRROR, "doc://c2#src", 20, 25),)),
     ]
 
     out = await app.handle_decision_sample(_input("report"))
@@ -1467,7 +1467,7 @@ async def test_per_item_items_count_in_caller_counted_only_while_a_figure_counts
     assert (recall.hits, recall.n) == (0, 1)
     assert out.caller_counted == 1, "the document with gold, missed; no decision paired"
 
-    world.mined[-1] = MinedOn(MIRROR, "decision:k2", ((MIRROR, "doc://c2#src", 2, 6),))
+    world.mined[-1] = MinedOn(MIRROR, "decision:k2", "m-k2", ((MIRROR, "doc://c2#src", 2, 6),))
     paired = await app.handle_decision_sample(_input("report"))
     assert (paired.figures["document"].decision_recall.hits, paired.caller_counted) == (1, 2)
 
@@ -1476,6 +1476,75 @@ async def test_per_item_items_count_in_caller_counted_only_while_a_figure_counts
     assert alone.caller_counted == 0
     stored = await app.handle_decision_sample(_input("get", task_id=TASK))
     assert (alone.figures, alone.by_source) == (stored.figures, stored.by_source)
+
+
+@pytest.mark.parametrize(
+    ("label", "owner_hits", "counted"),
+    [("none", 1, 1), ("held", 1, 2), ("hidden", 0, 2)],
+)
+async def test_a_decision_a_move_holds_in_both_stores_counts_once_as_the_namespaces(
+    world: World, label: str, owner_hits: int, counted: int
+) -> None:
+    """A report whose checks admitted a per-item copy before a widening's switch was
+    stored (no list admits it after), read while the move holds the copy's decision in
+    both stores: copied into the namespace, the mirror's copy waiting for the purge. Fails
+    when that decision counts twice in the answer, once from each store, or counts as the
+    mirror's while the caller's read keeps the namespace's copy: its people figures would
+    read the mirror's copy. The namespace's copy is the one kept, as a draw takes it,
+    whether or not its record carries a label: under one the caller holds (`held`) it
+    counts in `caller_counted` as the namespace's other labelled decisions do; with no
+    label, `caller_counted` names the per-item document alone. A caller whose read hides
+    the namespace's copy (`hidden`) is answered as if the namespace held none, so the
+    mirror's copy counts. The stored figures read neither, as they count no per-item
+    item."""
+    world.mirror = MIRROR
+    text = "Ship it. Bo owns it."
+    at = text.index("Bo")
+    copy = _row(
+        "item", "c1", origin="document", source_name="mirrored",
+        item_namespace=MIRROR, source_uri=COPY, per_item=1,
+    )  # fmt: skip
+    world.add(copy)
+    golds = [_gold("d1", "c1", ds.Span(0, 0, 9), owner=ds.Span(0, at, at + 2))]
+    world.rows += _labelled(copy, {ANA: golds, BO: golds})
+    world.texts[(MIRROR, COPY)] = text
+    world.copies = {(MIRROR, COPY)}
+    # The move keeps the key and memory id, and the copied edge keeps the mirror's
+    # document. Each copy states another owner here, so the owner figure shows which one
+    # counts. `ds.match` breaks a tie by mined id, and the mirror's id sorts first: read
+    # twice, the mirror's copy would pair and the namespace's be a split.
+    assert f"{MIRROR}/" < f"{NS}/", "the mirror's copy pairs first when both are read"
+    key, quotes = "decision:k1~0123456789abcdef", ((MIRROR, COPY, 2, 6),)
+    world.mined += [
+        MinedOn(NS, key, "m-k1", quotes, owner="Bo"),
+        MinedOn(MIRROR, key, "m-k1", quotes, owner="Cy"),
+    ]
+    # The namespace's copy's record carries a label, which the caller holds or not.
+    if label != "none":
+        world.removals[key] = ("e1",)
+    if label == "hidden":
+        world.unheld = {"e1"}
+
+    out = await app.handle_decision_sample(_input("report"))
+    document = out.figures["document"]
+    assert (document.decision_recall.hits, document.decision_recall.n) == (1, 1)
+    assert (document.owner_recall.hits, document.owner_recall.n) == (owner_hits, 1)
+    assert out.caller_counted == counted
+    stored = _stored(world)
+    assert stored["figures"]["document"]["decision_recall"]["n"] == 0
+
+    # With the mirror's copy purged, the stored figures are unchanged, and so is the
+    # answer of a caller whose read keeps the namespace's copy; one whose read hides it
+    # reads no copy now, and its gold as missed.
+    world.mined.pop()
+    purged = await app.handle_decision_sample(_input("report"))
+    assert _stored(world) == stored
+    if label == "hidden":
+        recall = purged.figures["document"].decision_recall
+        assert (recall.hits, recall.n, purged.caller_counted) == (0, 1, 1)
+    else:
+        assert (purged.figures, purged.by_source) == (out.figures, out.by_source)
+        assert purged.caller_counted == out.caller_counted
 
 
 async def test_left_counts_no_per_item_item_for_any_caller(world: World) -> None:
@@ -1521,15 +1590,17 @@ def _real_checks(
     opened: set[tuple[str, str]],
     unread: bool = False,
     fails: int = 0,
+    moved: bool = False,
 ) -> _Checks:
     """The report's real checks of the per-item copies and decisions
     (`decision_mirror.counting_plan`, `counted_copies`, `decision_sample.per_item_on_items`)
     over stubbed reads: an edge of the namespace's own decision on its document and of
     the mirror's decision `decision:k1` on COPY, that decision governing from `governing`,
     a plan (its read failed when `unread`) and a check that admits the copies of `opened`
-    and whose read fails at its `fails`th call (none at 0). The check runs its own reads as
-    private work (`source_documents.admitted_copies`), so what it is handed is the plan
-    alone."""
+    and whose read fails at its `fails`th call (none at 0). With `moved`, the namespace
+    also holds the mirror's edge, as a move copies it: under its key and memory id, on
+    the mirror's document. The check runs its own reads as private work
+    (`source_documents.admitted_copies`), so what it is handed is the plan alone."""
     from server.core import per_item_scope
 
     seen = _Checks()
@@ -1548,12 +1619,15 @@ def _real_checks(
     ) -> list[dict[str, Any]]:
         [ns] = namespaces
         seen.reads.append(("edges", ns, codes_only()))
-        doc = MIRROR if ns == MIRROR else NS
-        uri = COPY if ns == MIRROR else "doc://m1"
-        key = "decision:k1" if ns == MIRROR else "decision:own"
+        held = (
+            [(MIRROR, COPY, "decision:k1")] if ns == MIRROR else [(NS, "doc://m1", "decision:own")]
+        )
+        if moved and ns == NS:
+            held.append((MIRROR, COPY, "decision:k1"))
         return [
-            {"namespace": ns, "memory_key": key, "doc_namespace": doc, "source_uri": uri,
-             "quotes": quote},
+            {"namespace": ns, "memory_key": key, "memory_id": f"id-{key}", "version": 1,
+             "doc_namespace": doc, "source_uri": uri, "quotes": quote}
+            for doc, uri, key in held
         ]  # fmt: skip
 
     def record(key: str, body: dict[str, str]) -> Any:
@@ -1640,6 +1714,30 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
     ]
     # One plan, prepared once, checks the copy and then the decision.
     assert seen.checked == [seen.plans[0], seen.plans[0]]
+
+
+async def test_a_moved_decision_read_from_both_stores_counts_once_through_the_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the reads themselves, for a report whose checks admitted the copy before
+    the switch was stored, read while the move holds its decision in both stores. Fails
+    when the namespace's read of the edges on the labelled documents, which takes the
+    admitted per-item document too and so finds the edge the move copied there, and the
+    mirror's read both count the decision: the answer would add it as a per-item decision
+    though the namespace holds it."""
+    # `ds.match` breaks a tie by mined id, and the mirror's id sorts first: read twice,
+    # the mirror's copy would pair, and `caller_counted` would count it as added.
+    assert f"{MIRROR}/" < f"{NS}/", "the mirror's copy pairs first when both are read"
+    _per_item_task(world)
+    _real_checks(
+        monkeypatch, governing=GOVERNING, opened={(MIRROR, COPY), (MIRROR, GOVERNING)}, moved=True
+    )
+
+    out = await app.handle_decision_sample(_input("report"))
+    recall = out.figures["document"].decision_recall
+    assert (recall.hits, recall.n) == (1, 1)
+    assert out.caller_counted == 1, "the per-item document alone"
+    assert _stored(world)["figures"]["document"]["decision_recall"]["n"] == 0
 
 
 @pytest.mark.parametrize("action", ["report", "get"])
@@ -1769,7 +1867,7 @@ def _carrying_task(world: World) -> None:
     p0, p1 = (_precision(n, "meeting", "calls") for n in (0, 1))
     world.add(m9, p0, p1)
     world.rows += _labelled(m9, dict.fromkeys((ANA, BO), [_gold("d9", "m9", ds.Span(0, 0, 9))]))
-    world.mined.append(MinedOn(NS, "decision:marked", ((NS, "doc://m9", 2, 6),)))
+    world.mined.append(MinedOn(NS, "decision:marked", "m-marked", ((NS, "doc://m9", 2, 6),)))
     world.reviews |= {
         (NS, p0["memory_id"]): Review("correct"),
         (NS, p1["memory_id"]): Review("wrong"),
@@ -1860,8 +1958,8 @@ def _two_writers(
         org: str, namespaces: Sequence[str], items: Sequence[Any]
     ) -> list[dict[str, Any]]:
         return [
-            {"namespace": NS, "memory_key": "decision:k9", "doc_namespace": NS,
-             "source_uri": "doc://m9", "quotes": quote},
+            {"namespace": NS, "memory_key": "decision:k9", "memory_id": "m-k9", "version": 1,
+             "doc_namespace": NS, "source_uri": "doc://m9", "quotes": quote},
         ]  # fmt: skip
 
     def record(who: str) -> Any:
@@ -2355,19 +2453,29 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a mined decision loses a located quote or a stated person, keeps a quote
-    with no offsets, or is kept while the caller reads another record of its key than the
-    one it is judged by (k3, whose judged record the caller does not read)."""
+    with no offsets, carries another memory id than its newest edge's, or is kept while
+    the caller reads another record of its key than the one it is judged by (k3, whose
+    judged record the caller does not read)."""
     from server.core.diagnostics import codes_only
 
     quotes = [{"text": "we ship", "char_start": 4, "char_end": 11}, {"text": "later"}]
     located = json.dumps([{"text": "ship", "char_start": 0, "char_end": 4}])
+    no_offsets = json.dumps([{"text": "no offsets"}])
+    # k1 holds one edge on each asked document (one per key and document, as FINAL keeps
+    # them), in the read's order, at versions 2, 5 and 1: the earlier rows of k1 left the
+    # first and last under other ids, and the newest edge's id is k1's.
+    items = [(NS, "doc://m1", 3), (NS, "doc://m2", 3), (NS, "doc://m3", 3)]
     edges = [
-        {"namespace": NS, "memory_key": "decision:k1", "doc_namespace": NS,
-         "source_uri": "doc://m1", "quotes": json.dumps(quotes)},
-        {"namespace": NS, "memory_key": "decision:k2", "doc_namespace": NS,
-         "source_uri": "doc://m1", "quotes": json.dumps([{"text": "no offsets"}])},
-        {"namespace": NS, "memory_key": "decision:k3", "doc_namespace": NS,
-         "source_uri": "doc://m1", "quotes": located},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-old", "version": 2,
+         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": no_offsets},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-k1", "version": 5,
+         "doc_namespace": NS, "source_uri": "doc://m2", "quotes": json.dumps(quotes)},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-first", "version": 1,
+         "doc_namespace": NS, "source_uri": "doc://m3", "quotes": no_offsets},
+        {"namespace": NS, "memory_key": "decision:k2", "memory_id": "m-k2", "version": 5,
+         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": no_offsets},
+        {"namespace": NS, "memory_key": "decision:k3", "memory_id": "m-k3", "version": 5,
+         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": located},
     ]  # fmt: skip
     record = {"owner": "Bo", "owner_basis": "stated", "decision_maker": "Ana",
               "decision_maker_basis": "asserted", "due": "2027-05-01", "due_basis": "field"}  # fmt: skip
@@ -2405,20 +2513,35 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
     monkeypatch.setattr(decision_sample.records, "judged_record_labels", judged_record_labels)
-    found = await decision_sample.mined_on_items(ORG, NS, [(NS, "doc://m1", 3)])
+    found = await decision_sample.mined_on_items(ORG, NS, items)
     assert asked == [
-        ([NS], [(NS, "doc://m1", 3)]),
+        ([NS], items),
         (NS, ["decision:k1", "decision:k3"]),
     ]
     [k1] = found
-    assert (k1.namespace, k1.memory_key, k1.quotes) == (
+    assert (k1.namespace, k1.memory_key, k1.quotes, k1.memory_id) == (
         NS,
         "decision:k1",
-        ((NS, "doc://m1", 4, 11),),
+        ((NS, "doc://m2", 4, 11),),
+        "m-k1",
     )
     # Asserted is not stated: the maker is left out.
     assert (k1.maker, k1.owner, str(k1.due)) == ("", "Bo", "2027-05-01")
     assert k1.carries_label, "the extractor's record carries a label: a stored report leaves it out"
+
+
+def test_not_held_drops_the_mirror_decisions_the_namespace_holds_under_their_key_and_id() -> None:
+    """Fails when a mirror decision the namespace's read keeps under the same key and
+    memory id is kept, or when one is dropped for its key alone: another memory id at the
+    key is another incarnation, which the draw keeps apart too."""
+    quotes = ((MIRROR, COPY, 2, 6),)
+    own = [MinedOn(NS, "decision:k1", "m-k1", quotes)]
+    moved = MinedOn(MIRROR, "decision:k1", "m-k1", quotes)
+    other = MinedOn(MIRROR, "decision:k2", "m-k2", quotes)
+    earlier = MinedOn(MIRROR, "decision:k1", "m-old", quotes)
+    assert decision_sample.not_held(own, [moved, other]) == [other]
+    assert decision_sample.not_held(own, [earlier]) == [earlier], "another incarnation"
+    assert decision_sample.not_held([], [moved, other]) == [moved, other]
 
 
 async def test_the_edge_read_binds_a_form_field_of_items_at_a_time() -> None:

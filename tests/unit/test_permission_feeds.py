@@ -1,6 +1,7 @@
 """Permission evidence from a resumable feed (docs/architecture/document-sources.md
 #permission-feeds): the evidence rule over a table of cases and a feed source's recheck age;
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
+a drain's page asks the corpora for `knowledge_source_feed_changes_per_page` changes in all;
 the drain moves its row only past pages the writer acknowledged; Drive's change list as a
 feed, with inline permissions, a per-file list the store refuses failing closed for its file
 alone and noted, a per-file read with no answer leaving the page for the next turn at any
@@ -810,6 +811,30 @@ async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
     ((entry,),) = writer.submitted
     assert entry.group == groups.list_group(8, UUID(FEED_SID), UNREAD)
     assert turn.notes == ["permission feed: changed files the store gave no list for: 1"]
+
+
+@pytest.mark.parametrize(("per_page", "each"), [(10, 5), (60, 30)])
+async def test_a_drains_page_asks_the_corpora_for_the_settings_changes_between_them(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, per_page: int, each: int
+) -> None:
+    """`knowledge_source_feed_changes_per_page` is the changes one page of a turn's drain
+    asks Drive for, an even share of them from each corpus the source reads."""
+    asked: list[tuple[str, int]] = []
+
+    async def changes(
+        token: Any, page_token: str, *, drive_id: str, fields: str, limit: int
+    ) -> Any:
+        asked.append((drive_id, limit))
+        return gdrive.ChangePage([], page_token, True)
+
+    monkeypatch.setattr(gdrive, "changes", changes)
+    monkeypatch.setattr(app.content_directory, "read_for_write", AsyncMock())
+    monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", per_page)
+    stored.row = _row(cursor=json.dumps({"": "t1", "d1": "u1"}))
+    source = _drive({"type": "folder", "id": "f1"}, {"type": "shared_drive", "id": "d1"})
+    turn = app.TurnFeed(KEY, source, READS, NOW)
+    await app.drain_drive(turn, "tok", lambda: False)
+    assert asked == [("", each), ("d1", each)] and turn.notes == []
 
 
 # -- the mirror turn ------------------------------------------------------------------------
