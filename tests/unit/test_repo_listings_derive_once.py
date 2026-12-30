@@ -401,6 +401,12 @@ def _head(key: str, text: str, repository: str) -> dict[str, Any]:
 def _moved(head: dict[str, Any]) -> LinkRow:
     """The link made from `head` in `code-widgets`, to a definition renamed since."""
     return link_row(
+        org="o",
+        namespace=head["namespace"],
+        agent=head["agent"],
+        user_id=head["user_id"],
+        session_id=head["session_id"],
+        memory_key=head["memory_key"],
         memory_id=head["mid"],
         code_namespace="code-widgets",
         inputs_hash=code_link_reads.memory_inputs(head, "code-widgets"),
@@ -428,7 +434,19 @@ async def _planned(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     async def stale_of_served(org: str, namespace: str, states: list[str], **kw: Any) -> list[Any]:
         assert states == ["moved"] and kw["readable"] == ["code-widgets"]
-        return [{"memory_id": a["memory_id"], "code_namespace": "code-widgets"} for a in links]
+        return [
+            {
+                "memory_id": h["mid"],
+                "code_namespace": "code-widgets",
+                "stored_namespace": h["namespace"],
+                "agent": h["agent"],
+                "user_id": h["user_id"],
+                "session_id": h["session_id"],
+                "memory_key": h["memory_key"],
+                "version": h["version"],
+            }
+            for h in heads
+        ]
 
     async def memory_heads(org: str, ids: list[str]) -> list[Any]:
         return heads

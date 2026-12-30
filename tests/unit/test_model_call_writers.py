@@ -428,9 +428,12 @@ def test_projection_repair_replays_for_the_memories_writer(
 
     seen: list[dict[str, str]] = []
     failure = dataclasses.replace(
-        _failure(1, "memory_chunks"), namespace=AGENT_NS, memory_keys=["k1"]
+        _failure(1, "memory_chunks"),
+        namespace=AGENT_NS,
+        memory_keys=["k1"],
+        payload={"user_id": "u1", "session_id": "s1"},
     )
-    writers.writers[("acme", AGENT_NS, failure.agent, "u1", "-", "k1")] = f"process:{AGENT_8}"
+    writers.writers[("acme", AGENT_NS, failure.agent, "u1", "s1", "k1")] = f"process:{AGENT_8}"
 
     async def scan(**k: Any) -> list[Any]:
         return [failure]
