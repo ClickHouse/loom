@@ -210,19 +210,26 @@ async def named_requests(org: str) -> tuple[OpenRequest, ...]:
 
 
 async def _heads_by_shadow(
-    org: str, requests: Iterable[OpenRequest | Request], *, strong: bool = False
+    org: str,
+    requests: Iterable[OpenRequest | Request],
+    *,
+    strong: bool = False,
+    in_target: bool = False,
 ) -> dict[str, MemoryRow]:
     """The live head of each of `requests`' rows in the shadow it was requested in, by
     memory id: one read of the heads per shadow, `_READS_AT_ONCE` side by side, with
-    sequential consistency for `strong`."""
+    sequential consistency for `strong`. With `in_target`, the live head that carries each
+    row's id in that shadow's target instead, a copy of the row stored there under its id:
+    one read of the heads per target."""
     wanted: dict[str, list[str]] = defaultdict(list)
     for r in requests:
-        wanted[r.namespace].append(r.memory_id)
+        name = naming.target_of(r.namespace) if in_target else r.namespace
+        wanted[name].append(r.memory_id)
     found = await bounded_gather(
         _READS_AT_ONCE,
         (
-            memory_repo.heads_by_ids_for_write(org, shadow, ids, strong=strong)
-            for shadow, ids in wanted.items()
+            memory_repo.heads_by_ids_for_write(org, name, ids, strong=strong)
+            for name, ids in wanted.items()
         ),
     )
     return {mid: head for heads in found for mid, head in heads.items()}
@@ -358,7 +365,10 @@ async def declined_waiting(
 ) -> tuple[int, bool, list[Entry]]:
     """The `publication_declined` entries of `namespace`: the caller's requests of rows
     kept there that were declined and not asked again, the newest close first. A request
-    whose row is not kept there for the caller is not listed: no new request can settle it."""
+    whose row `memory.publish_request` does not find for the caller is not listed
+    (`_with_kept_row`): no new request can settle it. The second value says the read of the
+    declined requests stopped at `DECLINED_READ_MAX`, whatever namespace they name: the
+    count is then a floor."""
     del caller  # the requests read the request's caller
     person = labels.request_person()
     if is_bot() or not person:
@@ -376,16 +386,41 @@ async def declined_waiting(
 
 
 async def _with_kept_row(org: str, requests: Sequence[Request], person: str) -> list[Request]:
-    """Those of `requests` whose row's live head in the shadow it was requested in
-    (`_heads_by_shadow`) is kept for `person`, as the row of a new request is
-    (`_own_kept_row`). A share, or a disclosure's copy stored in that shadow, is the row's
-    next version under its id, without the kept entry."""
+    """Those of `requests` whose row a new request finds (`_own_kept_row`, a read by id,
+    which answers the newest row of the id under the target and its shadow that the caller's
+    label scope admits): the row's live head in the shadow it was requested in
+    (`_heads_by_shadow`) is kept for `person`, the caller's label scope of that shadow's
+    target admits it, and any live head that carries its id in the target and that the scope
+    admits is older. A share, or a disclosure's copy stored in that shadow, is the row's next
+    version under its id, without the kept entry. A copy stored in the target under the
+    row's id, as the person's own disclosure of a label that names no namespace stores it,
+    stands beside the kept row, and the read by id answers the copy. One read of the heads
+    per shadow, then one per target of a head kept for `person` that its scope admits, each
+    such target's scope built once."""
     live = await _heads_by_shadow(org, requests)
-    return [
+    kept = [
         r
         for r in requests
         if (head := live.get(r.memory_id)) is not None
         and label_rules.kept_person(label_rules.row_label(head)[0]) == person
+    ]
+    shadows = sorted({r.namespace for r in kept})
+    built = await bounded_gather(
+        _READS_AT_ONCE, (label_scope.scope(org, [naming.target_of(s)]) for s in shadows)
+    )
+    labels_of = dict(zip(shadows, built, strict=True))
+
+    def admitted(r: Request, head: MemoryRow) -> bool:
+        return label_scope.admits(head, labels_of[r.namespace], table="loom.memory")
+
+    read = [r for r in kept if admitted(r, live[r.memory_id])]
+    copies = await _heads_by_shadow(org, read, in_target=True)
+    return [
+        r
+        for r in read
+        if (copy := copies.get(r.memory_id)) is None
+        or copy.version < live[r.memory_id].version
+        or not admitted(r, copy)
     ]
 
 

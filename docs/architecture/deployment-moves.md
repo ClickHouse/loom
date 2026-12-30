@@ -140,9 +140,15 @@ plan. A new request changes the digest even if it completes before apply,
 while its receipt is visible. Session requests count for six days. Other
 receipts expire after 90 days. The importer checks the ledger before
 writing, after waiting for retention clauses and before recording
-completion. A refusal leaves any rows already written for review. A
-queued import still clears its saved map and warns the operator about
-rows written after an erasure counted them.
+completion. The importer maps receiving orgs to 32 stable Keeper keys
+and takes their renewable leases in sorted order before the first check.
+This bounds renewal threads even for large imports. Orgs sharing a key
+may wait for each other. A registered
+erasure waits for earlier imports to release those leases or for their
+last writes to expire before it starts its steps. A later importer sees
+the request under the lease. The erasure covers matching rows from
+interrupted imports and leaves unrelated rows alone. A queued import
+discards its saved map when a destination request interrupts it.
 
 The task row and the Keeper lease must agree on the inbox, id, fence and
 idle state for a task to enter the backlog. Every other eligible task
@@ -555,7 +561,10 @@ instead of replacing:
   A discussion participant's own email can also reproduce its stored
   person key. This match translates only that key, even when other turns
   refer to it. It supplies no directory, title or suppression mapping.
-  Neither match changes ownership or verification. The pass
+  A local `--person-addresses-file` can supply addresses missing from
+  the source. Each address must reproduce a referenced identifier or
+  person key to translate it. Unmatched entries add no rows. None of
+  these matches changes ownership or verification. The pass
   recomputes email, title and form
   hashes under the destination org and translates the person keys of
   participants, entity pairs and decision sources under the destination
