@@ -196,6 +196,11 @@ C++ one on `amd64`; TypeScript dependencies are prepared automatically.
   line carries the memory it came from.
   [Repository instruction files](./docs/features/memory/repo-instructions.md) ·
   [Trim a rules file](./docs/guides/prune-agents-md-without-losing-rules.md)
+- **Team vocabulary (ontology):** entity types, relations and attributes with usage notes
+  and code refs checked against the code index, flagged when that code changes, kept as a
+  YAML file planned and applied through pull requests.
+  [Team vocabulary](./docs/features/team-vocabulary.md) ·
+  [Ontology files](./docs/features/ontology-files.md)
 
 ### Also
 
