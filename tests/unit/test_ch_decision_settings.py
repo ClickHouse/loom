@@ -129,6 +129,7 @@ from server.erasure.store import (
     org_scope,
     outside_rows,
     removal_markers,
+    scope_reads,
     speaker_code_rows,
     speaker_items,
     speaker_suppressions,
@@ -3718,6 +3719,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # rows deleted.
     "erasure byte step": _byte_step,
     "erasure own uploaded originals under postgres": _own_uploaded_originals,
+    # The keys by which a row step of a user's erasure deletes the cached answers and
+    # precedents that list its rows, which no census counts again.
+    "erased user's row keys": lambda c: scope_reads.user_hit_keys(
+        "summaries.tombstone",
+        "acme",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased user's copy keys": lambda c: steps_memory.user_copy_keys(
+        "acme",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",

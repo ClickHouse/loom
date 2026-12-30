@@ -599,6 +599,32 @@ def test_the_change_list_reads_page_by_page_to_its_new_start_token(
 
 
 @pytest.mark.usefixtures("draw_scope")
+def test_a_change_list_read_goes_on_at_its_bound_and_asks_for_a_thousand_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read with exactly `limit` changes in asks for the next page and stops at the
+    request that passes the bound, and each request asks for 1,000 changes: a read holds at
+    most `limit` and 1,000 more. Fails when a read stops at its bound, or a request asks for
+    another page size."""
+    pages = {
+        "a": {"changes": [{"fileId": "f1"}, {"fileId": "f2"}], "nextPageToken": "b"},
+        "b": {"changes": [{"fileId": "f3"}], "nextPageToken": "c"},
+    }
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=pages[request.url.params["pageToken"]])
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(gdrive, "get_client", lambda: client)
+    page = asyncio.run(gdrive.changes("tok", "a", pace_s=0, limit=2))
+    assert page == gdrive.ChangePage([{"fileId": f} for f in ("f1", "f2", "f3")], "c", False)
+    sent = [(r.url.params["pageToken"], r.url.params["pageSize"]) for r in seen]
+    assert sent == [("a", "1000"), ("b", "1000")]
+
+
+@pytest.mark.usefixtures("draw_scope")
 @pytest.mark.parametrize("status", [400, 410])
 def test_a_page_token_the_store_no_longer_honours_is_refused(
     monkeypatch: pytest.MonkeyPatch, status: int

@@ -7954,6 +7954,9 @@ fn default_curator_status_output_state() -> Option<CuratorStatusOutputState> {
 fn default_curator_status_output_next_due_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_last_pass_maintenance() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_curator_last_pass_counts() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -20806,6 +20809,30 @@ fn default_proposal_policy_max_fails() -> Integer {
 fn default_proposal_policy_reject_after_fails() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_maintenance_mode() -> CuratorMaintenanceMode {
+    serde_json::from_str("\"preview\"").expect("schema default")
+}
+fn default_curator_maintenance_max_changes() -> Integer {
+    serde_json::from_str("10").expect("schema default")
+}
+fn default_curator_maintenance_expiry_days() -> Integer {
+    serde_json::from_str("14").expect("schema default")
+}
+fn default_curator_maintenance_pin_sessions() -> Integer {
+    serde_json::from_str("3").expect("schema default")
+}
+fn default_curator_maintenance_pin_days() -> Integer {
+    serde_json::from_str("7").expect("schema default")
+}
+fn default_curator_maintenance_pin_cap() -> Integer {
+    serde_json::from_str("5").expect("schema default")
+}
+fn default_curator_maintenance_convert_days() -> Integer {
+    serde_json::from_str("30").expect("schema default")
+}
+fn default_proposal_policy_maintenance() -> Option<CuratorMaintenance> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_team_promotion_min_passes() -> Integer {
     serde_json::from_str("2").expect("schema default")
 }
@@ -20816,7 +20843,7 @@ fn default_proposal_policy_promotion() -> Option<TeamPromotion> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_proposals_output_policy() -> ProposalPolicy {
-    serde_json::from_str("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"promotion\":null}").expect("schema default")
+    serde_json::from_str("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"maintenance\":null,\"promotion\":null}").expect("schema default")
 }
 fn default_memory_proposals_output_expiring_3d() -> Integer {
     serde_json::from_str("0").expect("schema default")
