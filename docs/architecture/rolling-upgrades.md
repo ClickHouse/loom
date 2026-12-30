@@ -28571,7 +28571,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1101. **A write over a document its writer is not served takes none of that document's
+1112. **A write over a document its writer is not served takes none of that document's
       edges or marks** (no migration, no setting, no wire field;
       `document_effects.end_left_behind`). A labelled `knowledge.upsert`, or a
       `knowledge.bulk_add` entry written alone, over a document at its address that the
