@@ -3714,7 +3714,12 @@ after a crash can find its pending mutations even when it binds a later timestam
 The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
 stamps those rows in `memory.tombstone`, which hides them from every read, and deletes
 them in `memory.retire`, after the last step that reads them; the consolidated summaries
-built from them are deleted there too, after their vectors and code links.
+built from them are deleted there too, after their vectors and code links. Each step of
+a user erasure that deletes verbatim chunks, session digests, entity summaries, typed
+records or namespace-wide copies first stamps its rows as deleted (`tombstoned_at`), so
+the retrieval of a `memory.ask` sent after that reads none of them, then reads their
+keys, deletes the cached answers and precedents that list one, deletes the rows, and
+deletes those answers and precedents once more.
 
 The steps that reach the user's chunks, entity vectors, graph rows and version history
 treat those summaries as the user's rows, and the census counts them the same way:
