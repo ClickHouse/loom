@@ -971,7 +971,7 @@ _RETRY_S = (1.0, 60.0)
 # the namespace and the instant it rolls back to.
 _PASSES = TaskSet()
 _ROLLING: dict[asyncio.Task[None], tuple[str, str, str]] = {}
-# How long a pass a drain stops gets to log and audit what it wrote.
+# How long a pass a drain stops gets to log and to write its audit row.
 # not a setting: one shutdown step's cleanup
 _CLEANUP_S = 1.0
 
@@ -1040,7 +1040,7 @@ async def drain_passes(timeout_s: float) -> int:
     """Wait for the passes of `roll_back_apart` still running (at most `timeout_s`), then
     stop each one still running, logged with the namespace and the instant: the next
     rollback of that namespace to that instant writes what it left. Each stopped pass gets
-    `_CLEANUP_S` to audit what it wrote. Returns how many were running. Shutdown calls it
+    `_CLEANUP_S` to write its audit row. Returns how many were running. Shutdown calls it
     while the clients it writes through are open."""
     live = [t for t in _PASSES if not t.done()]
     if not live:
@@ -1098,7 +1098,7 @@ async def _roll_back_apart(
     bound = record_bound_ns(now)
     applied = Applied(labels=[])
     # True once the last page was read and none failed: a pass a failure, a later call's
-    # pass (`_overtaken`) or a shutdown (`drain_passes`) stopped audits what it wrote as not
+    # pass (`_overtaken`) or a shutdown (`drain_passes`) stopped writes its audit row as not
     # completed.
     completed = False
     try:

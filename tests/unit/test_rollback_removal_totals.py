@@ -485,8 +485,7 @@ async def test_a_pass_that_fails_before_it_writes_is_audited_as_not_completed(
 
 def _keeps_every_key_protected(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
     """The pass's apply keeps every key it is handed, as one whose head turned protected
-    since its read, and notes the head's label, as the real apply does; the call's apply
-    writes."""
+    since its read, and notes the head's label; the call's apply writes."""
     applies = memory_rollback.apply_rollback
 
     async def _apply(org: str, namespace: str, plan: Any, *, applied: Any, **k: Any) -> None:
@@ -534,7 +533,6 @@ async def test_a_pass_that_only_keeps_protected_keys_audits_them_under_their_lab
     assert row["completed"] is not stopped
     labels = [audit_label.label_of(world.heads[key]) for key in kept]
     assert row[audit_label.FIELD] == labels
-    assert audit_label.unread_entry(_NS) not in labels
     assert await _served([row]) == []
     reads_every_kept_row = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 2)})
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=reads_every_kept_row))

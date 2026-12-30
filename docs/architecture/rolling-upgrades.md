@@ -29221,9 +29221,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       hold the call or answer 503. N's task waits up to a minute for every revision of the
       names it writes before its first read, and a task that stops before it counts a key,
       whatever stopped it, ends logged, with an audit row of every count 0 and
-      `completed: false` that no reader is served. A task that keeps only keys turned
-      protected since its read audits them, under the labels of the rows it kept, where
-      N-1 writes no row. N-1 counts, names and checks every key of the namespace whatever
+      `completed: false` that no reader is served, and one whose only counted keys turned
+      protected since its read audits them under the labels of the rows it kept; N-1
+      writes neither row. N-1 counts, names and checks every key of the namespace whatever
       removals its rows carry, refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for
       one of them, writes them in the caller's batches, bounds `as_of` by the namespace's
       oldest version read by its name alone, and waits for both names whole and for every
