@@ -76,6 +76,7 @@ NOT_STORING: dict[str, str] = {
         "stores a viewer's label and note on an answer in loom.answer_feedback, which the "
         "table census lists unlabelled"
     ),
+    "audit.mirror_purges": _READS,
     "blacklist.add": "stores a pattern; the rows holding it are tombstoned with their columns",
     "blacklist.remove": "removes a pattern from loom.blacklist, no labelled table",
     "code.calibrate": _CODE,

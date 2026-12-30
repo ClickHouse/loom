@@ -80,7 +80,7 @@ async function open(page: Page, switchOn = true): Promise<{ created: Body[]; rev
   return { created, revoked };
 }
 
-test("a platform admin grants a collection to the public after its dry run, and removes it on a server that cannot count what that hides", async ({
+test("an org admin who administers a collection grants it to the public after its dry run, and removes it on a server that cannot count what that hides", async ({
   page,
 }) => {
   const { created, revoked } = await open(page);

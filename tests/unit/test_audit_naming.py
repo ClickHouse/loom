@@ -1001,8 +1001,8 @@ async def test_the_rows_the_mints_and_a_password_link_write_are_the_rows_a_reade
     )
     accounts = [{"org": ORG, "namespace": "legal"}, {"org": ORG, "namespace": "board"}]
     await password_link.make_link("A@example.com", accounts, by="root")
-    assert await access._audit_platform_admin_mint(
-        argparse.Namespace(org=ORG, subject="root", ttl_days=1),
+    assert await access._audit_host_mint(
+        argparse.Namespace(org=ORG, subject="root", ttl_days=1, platform_admin=True),
         {"jti": "j2", "namespaces": ["legal", "board"]},
     )
     assert [(event, filed) for event, filed, _ in written] == [

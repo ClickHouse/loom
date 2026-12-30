@@ -5,9 +5,9 @@ and not the label's namespace is refused it on memory.get, memory.search, memory
 knowledge.search and knowledge.get in the words of a name its claim does not cover: the
 answer it gets for a name that does not exist. memory.get_by_id answers its row as an id
 that never existed; namespace.list_mine and a search across the writer's namespaces leave
-it out. An org admin and a platform admin read the label's namespace by their org-wide
-reach, so they hold the label and are served it. With auth off every caller reads every
-namespace, so there it stays served.
+it out. An org admin reads the label's namespace by its org-wide reach, so it holds the
+label and is served it. With auth off every caller reads every namespace, so there it
+stays served.
 
 The setting is written in this process (`namespace_labels.put_settings`, which moves the
 org's watermark), past the op's dry run. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -155,12 +155,9 @@ def test_a_namespace_with_a_default_label_is_refused_until_cleared(
     org_admin = mint_test_token(
         org=org, namespaces=["*"], roles=["org_admin"], subject="boss", is_service_account=False
     )
-    operator = mint_test_token(
-        org="*", namespaces=["*"], roles=["platform_admin"], subject="operator"
-    )
-    # An org admin and a platform admin read `k`, the namespace the label names, by their
-    # org-wide reach: they hold the label.
-    holders = {"org admin": org_admin, "platform admin": operator}
+    # An org admin reads `k`, the namespace the label names, by its org-wide reach: it
+    # holds the label.
+    holders = {"org admin": org_admin}
     # Each caller reads it before the setting, and the writer finds it in its lists.
     for who, token in {"writer": writer, **holders}.items():
         got = _ok(base, token, "memory.get", _body(seed, "memory.get", seed.hidden))
