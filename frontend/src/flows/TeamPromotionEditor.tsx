@@ -6,7 +6,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { NamespaceInfo, ProposalPolicy, TeamPromotion } from "../api/admin";
 import { CopyButton } from "../components/CopyButton";
-import { LESSONS, promotionHold, promotionSummary, validPromotion } from "../lib/teamRules";
+import { PUBLICATION_TOPICS, PROJECT_LESSONS, promotionHold, promotionSummary, validPromotion } from "../lib/teamRules";
 
 export function TeamPromotionEditor({
   ns,
@@ -28,10 +28,10 @@ export function TeamPromotionEditor({
   const [people, setPeople] = useState("");
   const [confirmedPasses, setConfirmedPasses] = useState<number | null>(null);
   const startEditing = () => {
-    setTopic(current?.topic ?? LESSONS[0].topic);
-    setPrefix(current?.key_prefix ?? LESSONS[0].key_prefix);
+    setTopic(current?.topic ?? PROJECT_LESSONS.topic);
+    setPrefix(current?.key_prefix ?? PROJECT_LESSONS.key_prefix);
     setPasses(String(current?.min_passes ?? Math.max(2, policy.min_passes)));
-    setPeople(String(current?.min_contributors ?? 1));
+    setPeople(String(current?.min_contributors ?? 2));
     setConfirmedPasses(null);
     setEditing(true);
   };
@@ -41,7 +41,7 @@ export function TeamPromotionEditor({
   const valid = validPromotion(rule);
   const hold = promotionHold(ns);
   const modeOff = !ns.curator_mode || ns.curator_mode === "off";
-  const choose = LESSONS.find((x) => x.topic === topic && prefix === x.key_prefix);
+  const choose = PUBLICATION_TOPICS.find((x) => x.topic === topic && prefix === x.key_prefix);
   const update = (change: () => void) => {
     setConfirmedPasses(null);
     change();
@@ -59,7 +59,10 @@ export function TeamPromotionEditor({
           {promotionSummary(current, policy.min_passes)}
         </p>
       ) : (
-        <p className="text-sm">An admin reviews each proposal. Members can still schedule contributions.</p>
+        <p className="text-sm">
+          An admin reviews each proposal. Choose Project lessons to publish qualifying contributions from members who
+          enabled automatic sharing.
+        </p>
       )}
       {hold || modeOff ? (
         <p className="text-xs text-text-muted">
@@ -84,14 +87,15 @@ export function TeamPromotionEditor({
             label="Start with"
             value={choose?.topic ?? "custom"}
             options={[
-              ...LESSONS.map((x) => ({ label: x.label, value: x.topic })),
+              ...PUBLICATION_TOPICS.map((x) => ({ label: x.label, value: x.topic })),
               { label: "Custom topic", value: "custom" },
             ]}
             onSelect={(value) =>
               update(() => {
-                const preset = LESSONS.find((x) => x.topic === value);
+                const preset = PUBLICATION_TOPICS.find((x) => x.topic === value);
                 setTopic(preset?.topic ?? "");
                 setPrefix(preset?.key_prefix ?? "");
+                if (preset === PROJECT_LESSONS && Number(people) < 2) setPeople("2");
               })
             }
           />
@@ -138,8 +142,17 @@ export function TeamPromotionEditor({
                   <dd className="m-0 text-text-muted">Preferences and untagged notes stay at the source.</dd>
                   <dt className="font-medium">Team review</dt>
                   <dd className="m-0 text-text-muted">
-                    Members can share <code>{prefix}example</code> with <code>share-with-team</code> and{" "}
-                    <code>{topic}</code>.
+                    {choose === PROJECT_LESSONS ? (
+                      <>
+                        Members enable automatic sharing in Memories → Copy rules. Their agents use each member’s own
+                        key prefix and the tags for <code>{ns.namespace}</code> from that rule.
+                      </>
+                    ) : (
+                      <>
+                        Members can share <code>{prefix}example</code> with <code>share-with-team</code> and{" "}
+                        <code>{topic}</code>.
+                      </>
+                    )}
                   </dd>
                   <dt className="font-medium">Automatic</dt>
                   <dd className="m-0 text-text-muted">
