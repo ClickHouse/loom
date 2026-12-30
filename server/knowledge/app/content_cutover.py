@@ -37,7 +37,7 @@ from uuid import UUID
 
 from server.core import ch, content_directory, content_placement, pg, pg_cursors
 from server.core.content_directory import Entry
-from server.core.listed_names import leading_names, quoted_name, quoted_scope
+from server.core.listed_names import leading_names, quoted_name
 from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_masking
 from server.knowledge.app import content_recount, content_term_stats, vector_training
@@ -196,8 +196,8 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
         listed, unlisted = leading_names(named)
         more = ", ..." if unlisted or count > len(named) else ""
         raise CutoverMismatch(
-            f"{quoted_scope(entry.org, entry.namespace)}: heads whose chunks under the served "
-            f"model do not hold their text, {count} in all: {listed}{more}"
+            f"{entry.quoted()}: heads whose chunks under the served model do not hold their text, "
+            f"{count} in all: {listed}{more}"
         )
     expected.documents = await store.head_count(entry.org, entry.namespace)
 
@@ -233,8 +233,7 @@ def _models(entry: Entry) -> tuple[str, int, str]:
     model = entry.models[0]
     parsed = parse_prefix_label(model)
     if parsed is None:
-        scope = quoted_scope(entry.org, entry.namespace)
-        raise CutoverMismatch(f"{scope}: {model} is no cut of a model")
+        raise CutoverMismatch(f"{entry.quoted()}: {model} is no cut of a model")
     return model, parsed[0], parsed[1]
 
 
@@ -276,8 +275,7 @@ async def _copy_page(
         source_id = addressed[h.source_uri][0]
         key = keys.get((namespace, source_id))
         if key is None:
-            scope = quoted_scope(org, namespace)
-            raise CutoverMismatch(f"{scope}: no sealing key for source {source_id}")
+            raise CutoverMismatch(f"{entry.quoted()}: no sealing key for source {source_id}")
         group = doc_groups[h.source_uri]
         versions = kept.get(h.source_uri, {})
         row = {**h.row, **texts.get(h.source_uri, {}), "revision": h.revision}
@@ -623,9 +621,7 @@ async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> 
     }
     differs = {k: (v, found[k]) for k, v in wanted.items() if found[k] != v}
     if differs:
-        raise CutoverMismatch(
-            f"{quoted_scope(entry.org, entry.namespace)} did not verify: (main, shard) {differs}"
-        )
+        raise CutoverMismatch(f"{entry.quoted()} did not verify: (main, shard) {differs}")
 
 
 __all__ = ["CutoverMismatch", "Expected", "cutover_namespace", "cutover_org", "verify"]

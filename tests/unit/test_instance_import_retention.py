@@ -389,6 +389,17 @@ def _clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return clock
 
 
+async def test_activity_waits_for_the_conversation_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_conversations_days", 30)
+    ttl = _Ttl(monkeypatch, 2)
+    _clock(monkeypatch)
+    await imp._await_clauses(
+        SimpleNamespace(ch=None), [(_create("long"), 365)], owns_store=False, activity=True
+    )
+    assert ttl.checks.count("loom.conversations") == 2
+
+
 async def test_memories_wait_for_the_ttl_that_carries_a_lengthening(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -527,7 +538,8 @@ async def test_the_apply_writes_memories_only_after_the_wait(
         events.append(f"land {d.target}")
         return int(row["retention_days"])
 
-    async def wait(run: Any, landed: list[Any], *, owns_store: bool) -> None:
+    async def wait(run: Any, landed: list[Any], *, owns_store: bool, activity: bool) -> None:
+        assert not activity
         events.append(f"wait {[(d.target, n) for d, n in landed]} {owns_store}")
 
     def step(name: str) -> Any:

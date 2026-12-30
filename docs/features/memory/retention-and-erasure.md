@@ -1682,6 +1682,17 @@ written meanwhile past the position is exported too. Every section reads in its 
 sort key, and a page starts where the page before ended in it, so a walk reads each row
 of its range about once: a namespace's rows, or for a `user_id` scope the org's.
 
+A page of `knowledge` is refused, 403 `field_class_not_granted`, where a
+[field class](../../architecture/sharing.md#field-classes) is hidden from the request in a
+namespace that stores a chunk of the page: a chunk is exported whole and nothing in it is
+masked. The refusal names the namespace and the class and says what to do: send the call
+as an admin of the namespace alone, through no bot or trusted caller, or have the class
+added to the grant that lacks it. For a `user_id` or `namespace_list` scope the caller is
+still an org admin signed in itself, who is an admin of a restricted namespace only with
+an admin grant there, and of a shared collection only through an admin grant on it or
+above it. A walk refused on a later page goes on from the same call once the request
+reads the class, while its cursor lives.
+
 For a `user_id` scope, `audit_log` holds the rows whose subject names the user id. The
 audit log has no user column, so the export reads the rows whose stored subject holds the
 id as a substring and serves those that hold it in a part of the subject the caller is

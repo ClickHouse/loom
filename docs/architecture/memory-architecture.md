@@ -2068,8 +2068,10 @@ and shared duplicate selection by phrase completion.
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
    then keyed reads of their values over `memory` (the rows' heads under the Postgres
-   authority, in the namespace and in each shadow the label scope reads, keyed by the
-   namespace as the served rows are), a form field at a time, only under private scope.
+   authority), a form field at a time, only under private scope. A row there is the one
+   stored in its namespace, so a person's kept version in the shadow and the shared row of
+   its identity in the namespace each take their own value, and a chunk, stored with its
+   row, is named by the row in its own namespace and folds onto that row's hit.
    With two ClickHouse slots free, one for the reads and one for stage 2, and under
    Postgres a free connection, the reads start once stage 1 of the chunk leg returns, for
    the writer keys of its set chunks, and run beside stage 2 (`SetRowsAhead`); otherwise,
