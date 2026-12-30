@@ -256,8 +256,10 @@ traffic and its memory with the scope's calls. For the dashboard's 7-day read of
 namespace, in an org of 8 million ledger rows over those eight days with one call in
 ten held, that read added 8 million rows and 0.26 GiB read to the statement and no
 memory beyond an org admin's read; for a scope of all 1,000 namespaces it added 14
-million rows, 0.66 GiB read and 0.68 GiB of memory to the 2.15 GiB that read already
-takes. When no day of the window counts, no statement runs.
+million rows, 0.66 GiB read and 0.7 GiB of memory to the 2.15 GiB that read already
+takes. 6.3 million of those rows and 0.26 GiB of those bytes are the scope's calls the
+join keeps, which ClickHouse counts as read when it emits them. When no day of the
+window counts, no statement runs.
 
 What the measures leave out:
 
@@ -295,9 +297,9 @@ What the measures leave out:
   caller who is not an org admin, compute counts no day before the first whose rows,
   and those of the day before, are all still kept: by the shortest of the org's
   namespaces' retention, its default and the ledger's global window (the lower of the
-  server's own setting and the one the retention leader last applied), and no earlier
-  than two days after the org last lengthened a retention, since rows written before may
-  have followed the shorter one. `compute_from` names that day. The bound is the org's,
+  server's own setting and the one last recorded for the ledger's tables), and no
+  earlier than two days after the org last lengthened a retention, since rows written
+  before may have followed the shorter one. `compute_from` names that day. The bound is the org's,
   not the caller's, since a call in a namespace the caller does not read can share the
   tag of one it does. So one namespace's short retention, a retired namespace's too,
   moves the compute of every such caller in the org (a retention of one day leaves no
@@ -306,9 +308,11 @@ What the measures leave out:
   every namespace of the org, those it cannot read included: the exact shortest
   retention, whenever it is shorter than the query log's window, and the day of the
   latest lengthening, for as long as that day is later than today less the shortest
-  retention or, with none, until the query log's window passes it. A request tag the
-  server mints and records on the ledger row, which no caller can choose, would remove
-  both; that is left for a follow-up.
+  retention or, with none, until the query log's window passes it. And a caller who
+  sends an `X-Request-Id` equal to a hidden call's id of the same operation sees their
+  own call's compute drop to 0, which tells them that call was held or marked. A request
+  tag the server mints and records on the ledger row, which no caller can choose, would
+  remove all three; that is left for a follow-up.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

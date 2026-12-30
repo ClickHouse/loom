@@ -136,11 +136,15 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
         grouping = f"GROUP BY GROUPING SETS (({grouped}), ()) HAVING whole = 1 OR {keys}"
     else:
         selected, grouping = f"1 AS whole, {cpu} AS compute_cpu_s", ""
+    # No row more than a day before the first day whose statements count: its call's
+    # statements fall before it, or are another call's sent under its id.
     calls = f"""
                 SELECT DISTINCT request_id, operation{", " + keyed if keyed else ""}
                 FROM {scan_source(dims)}
                 WHERE org = {{org:String}}
-                  AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+                  AND toDate(ts) BETWEEN
+                      greatest({{from_d:Date}}, subtractDays({{counted_from:Date}}, 1))
+                      AND {{to_d:Date}}
                   AND request_id != ''
                   {where}"""
     if not org_admin:

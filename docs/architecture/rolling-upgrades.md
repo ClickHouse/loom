@@ -28806,7 +28806,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       alone** (no migration, no wire field; one `args` entry more on a row): N writes
       `store_parts_withheld = "true"` in the `args` of the row of a request that holds
       its store parts back (`request_work.withhold_store_parts`), payload-free or marked
-      as well, even when it ran no statement. For a caller who is no org admin of the
+      as well, even when it ran no statement; a `cost.summary` that reads compute is
+      such a request on N and not on N-1, whose summary still shows its store figures
+      and counts in a viewer's compute. For a caller who is no org admin of the
       org on a token it uses itself, N's `cost.summary` compute read leaves out every
       call (operation and request id) of which any row of the org is marked or carries
       that key, from a day before the first day it counts to a day after the window, the

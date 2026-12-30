@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 
 from server.auth import context
+from server.core import request_work
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.insights.api.models_cost import (
     CostSummaryInput,
     CostSummaryOutput,
@@ -27,6 +29,7 @@ from server.insights.store import usage_measures
 from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.nesting_transports import wire
 
 FROM, TO = date(2026, 3, 1), date(2026, 3, 30)
 
@@ -337,3 +340,60 @@ def test_a_viewers_compute_fails_when_the_orgs_ledger_retention_cannot_be_read(
     assert ("retention", "acme") in reads.calls
     assert [c for c in reads.calls if c[0] == "compute"] == []
     assert reads.counted_from == "no statement"
+
+
+# One statement's response summary, as `ch.query_all` folds it into the request's bag.
+_STATEMENT = {"read_rows": "1000", "read_bytes": "64000", "elapsed_ns": "2000000"}
+
+
+def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The compute statement reads the org's ledger in every namespace and every org's
+    statements in the query log, a held call's among them: what it read would tell a
+    viewer how many statements that call ran. So a viewer's summary that reads compute
+    answers no `ch` part in `Server-Timing`, and its ledger row keeps no statement figure
+    and says it held its store parts back. The same summary without compute answers the
+    part and keeps the figures. A summary that reports its compute statement's reads fails
+    the second request."""
+    rows: list[Any] = []
+    op = OPERATIONS_BY_NAME["cost.summary"]
+    wired = wire(monkeypatch, [op], rows)
+    reads = _Reads(monkeypatch, [_row(namespace="n")])
+    monkeypatch.setattr(h, "_org_admin", lambda org: False)
+    summary_rows, compute = reads.summary_rows, reads.compute
+
+    async def summary_read(*a: Any, **kw: Any) -> Any:
+        request_work.note_ch_summary(dict(_STATEMENT))
+        return await summary_rows(*a, **kw)
+
+    async def compute_read(*a: Any, **kw: Any) -> Any:
+        request_work.note_ch_summary(dict(_STATEMENT))
+        return await compute(*a, **kw)
+
+    monkeypatch.setattr(cost_store, "summary_rows", summary_read)
+    monkeypatch.setattr(usage_measures, "compute_rows", compute_read)
+    body = {
+        "org": "o",
+        "namespace": "n",
+        "from_date": str(FROM),
+        "to_date": str(TO),
+        "group_by": [],
+    }
+    plain = wired.post(op, body)
+    assert plain.status_code == 200, plain.text
+    assert "ch;" in plain.headers["Server-Timing"]
+    measured = wired.post(op, {**body, "measures": ["compute"]})
+    assert measured.status_code == 200, measured.text
+    assert measured.json()["total_compute_cpu_s"] == 6.0
+    assert "ch;" not in measured.headers["Server-Timing"]
+    plain_row, measured_row = [r for r in rows if r.operation == "cost.summary"]
+    assert plain_row.args["out_ch_statements"] == "1"
+    assert STORE_PARTS_WITHHELD not in plain_row.args
+    # The share's wait and peak stay on a held row: they do not grow with the statements.
+    figures = {
+        k: v
+        for k, v in measured_row.args.items()
+        if k.startswith(("out_ch_", "out_pg_")) and not k.startswith("out_ch_share_")
+    }
+    assert (figures, measured_row.args[STORE_PARTS_WITHHELD]) == ({}, "true")

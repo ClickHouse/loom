@@ -467,7 +467,8 @@ def _withheld_compute(
     row is dated a day after the window and req-y's a day before it, while their
     statements fall inside it. A call of team-a sent under req-h's id (0.25 s), under
     req-t's (0.125 s), under req-y's (0.0625 s) or under the marked call's shares that
-    call's tag."""
+    call's tag. team-a's rows under req-h name two agents, so the key has two rows of
+    the scope with different values of `agent`."""
     flag = {STORE_PARTS_WITHHELD: "true"}
     ordinary = [
         *_events(
@@ -475,6 +476,7 @@ def _withheld_compute(
             {"request_id": "req-h", "subject": BOB, "namespace": "team-b", "args": flag},
             # The caller's own id, sent again: its statements carry the held call's tag.
             {"request_id": "req-h", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-h", "subject": ALICE, "agent": "agent-b"},
             {"request_id": "req-k", "subject": ALICE, "agent": "agent-a"},
             {"request_id": "req-t", "subject": ALICE, "agent": "agent-a"},
             {"request_id": "req-y", "subject": ALICE, "agent": "agent-a"},
@@ -569,9 +571,11 @@ def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_
     compute, marked or not, so the answer is the same however much its hidden work cost,
     and a marked call counts none either. A call sent under such a call's id in another
     namespace, which shares its statements' tag, counts none, also when the held call's
-    row is dated a day after the window or a day before it. An org admin counts every
-    call. A read that judges each ledger row alone, the summary's namespace alone or the
-    window's days alone fails the first."""
+    row is dated a day after the window or a day before it, and every row of the scope
+    under such an id is left out, whatever agent it names. An org admin counts every call,
+    req-h in both of its agents' rows and once in the total. A read that judges each
+    ledger row alone, the summary's namespace alone or the window's days alone fails the
+    first."""
     for hidden_us in (1_000_000, 9_000_000):
         plain = _withheld_compute(hidden_us, org_admin=False, dims=dims)
         assert plain == ({("agent-a",): 2.0} if dims else {(): 2.0}, 2.0)
@@ -579,7 +583,9 @@ def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_
     admin = _withheld_compute(9_000_000, org_admin=True, dims=dims)
     whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125) + (hidden + 0.0625)
     assert admin == (
-        {("agent-a",): 2.9375 + 3 * hidden, ("agent-b",): hidden} if dims else {(): whole},
+        {("agent-a",): 2.9375 + 3 * hidden, ("agent-b",): 2 * hidden + 0.25}
+        if dims
+        else {(): whole},
         whole,
     )
 
@@ -615,9 +621,11 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
     and retention has dropped that row, while the query log still holds the call's
     statements and team-a's call sent under the same id. A viewer's compute counts no day
     before the first whose rows and the day before's are all kept, so the held call's
-    hidden work never joins team-a's row; `compute_from` names that day. An org admin's
-    counts every day the log holds. A read that trusts the ledger to hold every held row
-    fails the first case."""
+    hidden work never joins team-a's row; `compute_from` names that day. Nor does a row
+    of team-a's dated more than a day before that day count: a statement today under its
+    id (req-o) is another call's. An org admin's counts every day the log holds. A read
+    that trusts the ledger to hold every held row, or reads the scope's calls from the
+    window's first day, fails the first case."""
     hidden_us = 9_000_000
     client = LocalCH(
         ddl("agent_events"),
@@ -639,6 +647,7 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
                 # team-a's own call under req-h, five days ago. team-b's held row of req-h,
                 # filed the same day, is gone, so no row says req-h held its store parts.
                 event_row(ts=NOW - timedelta(days=5), request_id="req-h", subject=ALICE),
+                event_row(ts=NOW - timedelta(days=4), request_id="req-o", subject=ALICE),
             ],
         ),
         "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
@@ -650,7 +659,9 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
         f"(today() - 5, 'QueryFinish', 'acme:{BOB}', 'memory.ask req-h', "
         f"map('UserTimeMicroseconds', {hidden_us})), "
         f"(today() - 5, 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-h', "
-        "map('UserTimeMicroseconds', 250000))",
+        "map('UserTimeMicroseconds', 250000)), "
+        f"(today(), 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-o', "
+        "map('UserTimeMicroseconds', 500000))",
     )
     first = TODAY - timedelta(days=6)
     inp = CostSummaryInput(
@@ -688,7 +699,7 @@ def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool
             )
         )
     if org_admin:
-        assert (total, compute_from) == (2.0 + 9.0 + 0.25, TODAY - timedelta(days=5))
+        assert (total, compute_from) == (2.0 + 9.0 + 0.25 + 0.5, TODAY - timedelta(days=5))
     else:
         assert (total, compute_from) == (2.0, TODAY - timedelta(days=1))
 

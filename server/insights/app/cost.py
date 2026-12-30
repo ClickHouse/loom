@@ -19,9 +19,9 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, decision_reads, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.naming import named
 from server.core.repo_base import _CHClient
@@ -252,8 +252,8 @@ async def _compute(
     statements, which would count again under a call sent with the same id. The bound is
     the org's, not the caller's namespaces': a call in a namespace the caller does not read
     can share the tag of one it does. The retention read and then the statement run beside
-    the query log's read; when the first day falls after the window no statement runs and
-    nothing counts."""
+    the query log's read, as decision statements (`ch.decision_reads`); when the first day
+    falls after the window no statement runs and nothing counts."""
 
     def rows(counted_from: date | None, org_admin: bool) -> Coroutine[Any, Any, Any]:
         return usage_measures.compute_rows(
@@ -268,13 +268,16 @@ async def _compute(
         )
 
     async def kept() -> tuple[tuple[list[dict[str, Any]], float], date | None]:
-        days, settled_at = await registration.ledger_retention(input.org, ch=ch)
-        kept_from = measures_domain.ledger_kept_from(
-            naive_utc_now().date(), shortest_days=days, settled_at=settled_at
-        )
-        if kept_from is not None and kept_from > input.to_date:
-            return ([], 0.0), kept_from
-        return await rows(kept_from, False), kept_from
+        # What the retention reads and the left-out scan answer decides which calls the
+        # caller reads the compute of: decision statements.
+        with decision_reads():
+            days, settled_at = await registration.ledger_retention(input.org, ch=ch)
+            kept_from = measures_domain.ledger_kept_from(
+                naive_utc_now().date(), shortest_days=days, settled_at=settled_at
+            )
+            if kept_from is not None and kept_from > input.to_date:
+                return ([], 0.0), kept_from
+            return await rows(kept_from, False), kept_from
 
     logged_read = usage_measures.compute_from(input.from_date, input.to_date, ch=ch)
     if _org_admin(input.org):
@@ -307,13 +310,20 @@ async def _measures_and_names(
     namespace-day totals that fold marked spend in for other callers included: a marked
     call's work goes to no other reader, and what a held call's statements read depends on
     rows its caller may not be admitted to, so a viewer could difference such a total
-    around one call (`_compute`). The first read that fails cancels the others and raises,
-    so no partial figure is answered."""
+    around one call (`_compute`). A summary that reads compute holds its store parts back
+    (`request_work.withhold_store_parts`). The first read that fails cancels the others
+    and raises, so no partial figure is answered."""
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
     wanted = set(input.measures)
     computed = "compute" in wanted
+    if computed:
+        # The compute statement reads the org's ledger in every namespace and every org's
+        # statements in the query log, a held call's among them: what it read would tell
+        # how many statements such a call ran, so the summary holds its store parts back
+        # for every caller.
+        request_work.withhold_store_parts()
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
         usage_measures.storage_by_namespace(input.org, scope_where, scope_params, ch=ch)
         if "storage" in wanted
