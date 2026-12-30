@@ -300,6 +300,62 @@ for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
   );
 }
 
+test("a long copy destination wraps inside the dialog at phone and desktop widths", async ({ page }) => {
+  const namespace = "w".repeat(128);
+  const grant = mineAs("writer")[0];
+  await installApi(page, {
+    claims: [NAMESPACE, namespace],
+    savedNamespace: NAMESPACE,
+    mine: [grant, { ...grant, namespace }],
+  });
+  await installSkills(page, {
+    ...newServer(),
+    held: {
+      name: "deploy-notes",
+      description: "How this team deploys.",
+      revision: 1,
+      content: TEXT,
+      author: "author@example.com",
+      published: 1,
+      history: [],
+    },
+  });
+  await page.goto("/skills");
+  await page.getByRole("button", { name: "Actions for deploy-notes" }).click();
+  await page.getByRole("menuitem", { name: "Copy to namespace…" }).click();
+  const dialog = page.getByRole("dialog", { name: /Copy deploy-notes/ });
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    const dialogWidth = await dialog.evaluate((el) => el.clientWidth);
+    await dialog.getByLabel("Destination namespace").click();
+    const choice = page.locator(`[cui-select-item][data-value="${namespace}"]`);
+    await expect(choice).toBeVisible();
+    await expect(choice).toHaveText(namespace);
+    await expect
+      .poll(() => choice.evaluate((row) => row.getBoundingClientRect().width))
+      .toBeLessThanOrEqual(dialogWidth);
+    await expect
+      .poll(() =>
+        choice.evaluate((row) => {
+          const box = row.getBoundingClientRect();
+          return (
+            box.left >= -1 &&
+            box.right <= innerWidth + 1 &&
+            box.height > 40 &&
+            [row, ...row.querySelectorAll("*")].every(
+              (el) => el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).overflowX === "visible",
+            )
+          );
+        }),
+      )
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(choice).toHaveCount(0);
+  }
+});
+
 test("the open skill filters show the full choices at phone and desktop widths", async ({ page }) => {
   const namespace = "engineering-production-operations-support";
   await installApi(page, {

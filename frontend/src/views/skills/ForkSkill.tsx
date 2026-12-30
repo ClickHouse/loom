@@ -287,8 +287,6 @@ export function ForkSkillDialog({
             disabled={busy}
             placeholder="Select a namespace…"
             triggerProps={{ "aria-label": "Destination namespace" }}
-            useFullWidthItems
-            itemCharacterLimit="calc(100vw - 2rem)"
           >
             {targets.map((t) => (
               <Select.Item key={t} value={t} className="[&_span]:whitespace-normal [&_span]:wrap-anywhere">
