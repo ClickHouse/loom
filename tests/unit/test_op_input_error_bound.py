@@ -48,6 +48,10 @@ from server.identity.app import admin_account_routes as account_routes
 from server.insights.api import models_cell_admin
 from server.insights.app import admin_models
 from server.insights.app.admin_routes import admin_router, org_admin_router
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerMailboxEvidence,
+    KnowledgeSourceWorkerMailboxMembers,
+)
 from server.knowledge.api.models_sources import (
     MAILBOXES_MAX,
     KnowledgeSourceCrawlSubject,
@@ -314,6 +318,8 @@ _DEFAULTS_FIELDS = len(NamespaceRetrievalDefaults.model_fields)
 _DEFAULTS_KEYS = _DEFAULTS_FIELDS + UNKNOWN_KEYS_NAMED + 2
 # More unknown keys than a closed model names, on an object that holds no field.
 _UNKNOWN = _keyed(UNKNOWN_KEYS_NAMED + 2)
+# A source worker's commit with its required fields.
+_COMMIT = {"org": "o", "namespace": "n", "name": "s", "claim": "c", "seq": 1}
 _REFUSED = [
     _Refused(
         "memory.set",
@@ -419,6 +425,20 @@ _REFUSED = [
         built=len(_UNKNOWN) + _required(KnowledgeSourceMailboxAttestation),
     ),
     _Refused(
+        "knowledge.source.worker.commit",
+        {**_COMMIT, "mailbox_evidence": [_UNKNOWN] * MAILBOXES_MAX},
+        collection="mailbox_evidence",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceWorkerMailboxEvidence),
+    ),
+    _Refused(
+        "knowledge.source.worker.commit",
+        {**_COMMIT, "mailbox_members": [_UNKNOWN] * MAILBOXES_MAX},
+        collection="mailbox_members",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceWorkerMailboxMembers),
+    ),
+    _Refused(
         "knowledge.source.set_rules",
         {
             "org": "o",
@@ -512,7 +532,9 @@ def _answers(wired: Transports, op: Any, body: dict[str, Any]) -> list[dict[str,
     return [detail, over_mcp["structuredContent"]]
 
 
-@pytest.mark.parametrize("case", _REFUSED, ids=[case.op for case in _REFUSED])
+@pytest.mark.parametrize(
+    "case", _REFUSED, ids=[f"{case.op} {case.collection}" for case in _REFUSED]
+)
 def test_a_refusal_holds_the_errors_of_the_first_invalid_item(
     served: dict[str, Any], case: _Refused
 ) -> None:
@@ -609,6 +631,7 @@ _CLOSED_BODIES: list[tuple[str, type[BaseModel], dict[str, Any]]] = [
     ("bots.disable", account_routes.NameInput, {"name": "b"}),
     ("bots.provision_agent", account_routes.ProvisionAgentInput, {"name": "b", "agent": "a"}),
     ("revoke_subject", account_routes.RevokeSubjectInput, {"org": "o", "subject": "user:a"}),
+    ("content_embedding.set", admin_models.ContentEmbeddingSetInput, {"org": "o"}),
 ]
 
 

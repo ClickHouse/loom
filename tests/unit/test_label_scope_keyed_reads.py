@@ -84,10 +84,11 @@ def _revision_heads(
     entries: tuple[str, ...] = (ENTRY,),
 ) -> RecordingCH:
     """ClickHouse holds a live head at URI, at `revision` and `text_bytes`, carrying
-    `entries`, and no source withholds it: what a read of heads without text, or of the
-    live versions alone, finds."""
+    `entries`, and no source withholds it: what a read of heads without text, of their
+    label columns, or of the live versions alone, finds."""
     head = {"source_uri": URI, "version": 3, "revision": revision, "text_bytes": text_bytes}
-    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [*entries]}
+    labels = {"source_uri": URI, "version": 3, "revision": revision, "namespace": NS}
+    labels |= {"label_set_id": 0, "input_namespaces": [], "reach_removed": [*entries]}
     ch = RecordingCH().on("content.size AS text_bytes", [head | {"deleted": 0}])
     ch.on("reach_removed", [labels]).on("SELECT source_uri, version FROM", [head])
     ch.install(monkeypatch)
@@ -357,7 +358,7 @@ async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
         at,  # type: ignore[arg-type]
         "m",
         [hit],
-        SimpleNamespace(absent=set()),  # type: ignore[arg-type]
+        past_time._Restores([]),
     )
     assert (kept, set(heads)) == (([], set()) if unheld else ([hit], {URI}))
 
@@ -373,7 +374,7 @@ async def test_the_passages_a_run_was_served_of_a_hidden_head_answer_as_never_st
         ingested = datetime(2026, 1, 1)
         return [
             {"source_uri": u, "doc_version": v, "chunk_idx": i, "content": "The plan."}
-            | {"named": 1, "user_id": "-", "ingested_at": ingested}
+            | {"named": 1, "user_id": "-", "ingested_at": ingested, "namespace": NS}
             for u, v, i in passages
         ]
 
