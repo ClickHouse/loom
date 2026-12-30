@@ -299,6 +299,11 @@ async def test_a_moved_documents_rows_are_read_whole() -> None:
     assert params["uri"] == "docs/a.md" and query_settings
     # the rows of its label set and an older build's, none of another label's document
     assert "(label_carried = 0 OR label_set_id = {set:UInt64})" in sql and params["set"] == 7
+    # in a shadow an older build's row may be another label's document's: none is taken
+    await held_items.rows_of("acme", "eng~derived", "docs/a.md", label_set_id=7, ch=ch)  # type: ignore[arg-type]
+    shadow_sql = ch.calls[-1][1]
+    assert "(label_carried = 1 AND label_set_id = {set:UInt64})" in shadow_sql
+    assert "label_carried = 0" not in shadow_sql
 
 
 class _Pages(_Client):

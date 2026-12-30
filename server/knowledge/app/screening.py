@@ -21,7 +21,6 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.auth.machines import ROLLOUT_INCOMPLETE
-from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import OverloadedError, SecretRefusedError
@@ -339,68 +338,26 @@ async def _screened(
     with, admits (`held_items.decisions_for`; every row with none), and the hold key once,
     only when it found a value or failed. So a decision on a document at the same address
     the writer cannot read (another label's in the derived shadow, or one that carries a
-    removal the writer lacks) is none, and the answer, the stored text and the statements
-    are those of an address that holds none. A value whose row the scope can neither admit
-    nor leave out (an older build's while the org's removals are unread) refuses the write
-    (503 `label_state_unavailable`), which stores nothing over that row. A detector
-    failure holds that text (`screen.held_on_error`); a read of the decisions or the key
-    that fails raises as it is."""
+    removal the writer lacks), or on one no row can say the writer reads, is none, and
+    the answer, the stored text and the screen's statements are those of an address that
+    holds none. A detector failure holds that text (`screen.held_on_error`); a read of
+    the decisions or the key that fails raises as it is."""
     found, masked_heads = await asyncio.to_thread(
         _detect_all, [t.text for t in texts], heads, pol.allow
     )
-    decisions: dict[str, screen.Decisions] = {}
+    decisions: Mapping[str, screen.Decisions] = {}
     key = b""
     if any(f is None or f.spans for f in found):
         if any(f is None for f in found) and not open_:
             raise _unscreened()
         key = await hold_key()
         if uris := {t.source_uri for t, f in zip(texts, found, strict=True) if f and f.spans}:
-            read = await held_items.decisions_for(org, namespace, sorted(uris), scope=scope)
-            unjudged = {u: {k for k, v in d.items() if v is None} for u, d in read.items()}
-            decisions = {u: {k: v for k, v in d.items() if v is not None} for u, d in read.items()}
-            if any(unjudged.values()) and await asyncio.to_thread(
-                _decides_unjudged, found, texts, pol, unjudged, key, org, namespace
-            ):
-                raise LabelStateUnavailable(UNJUDGED_TEXT)
+            decisions = await held_items.decisions_for(org, namespace, sorted(uris), scope=scope)
     documents = [screen.document_key(org, namespace, t.source_uri) for t in texts]
     out = await asyncio.to_thread(_screen_all, found, texts, documents, pol, decisions, open_, key)
     if any(r is None for r in out):
         raise _unscreened()
     return [r for r in out if r is not None], masked_heads
-
-
-UNJUDGED_TEXT: Final = (
-    "A decision on a value of this text cannot be judged while the label state is unread; "
-    "nothing was stored."
-)
-
-
-def _decides_unjudged(
-    found: Sequence[screen.Detected | None],
-    texts: Sequence[_Text],
-    pol: ScreenPolicy,
-    unjudged: Mapping[str, Collection[str]],
-    key: bytes,
-    org: str,
-    namespace: str,
-) -> bool:
-    """Whether the screen decides on a value of a text whose row `unjudged` names (by
-    source_uri, the keys of the rows the scope can neither admit nor leave out): every
-    value it would mask, hold or refuse, keyed, each pass included (a mask policy keys
-    them all)."""
-    for f, t in zip(found, texts, strict=True):
-        if f is None or not (keys := unjudged.get(t.source_uri)):
-            continue
-        r = screen.screened(
-            f,
-            policy="redact",
-            allow=pol.allow,
-            hold_key=key,
-            document=screen.document_key(org, namespace, t.source_uri),
-        )
-        if any(span.match_hmac in keys for span in (*r.masked, *r.held)):
-            return True
-    return False
 
 
 def _detect_all(
@@ -684,7 +641,6 @@ async def screen_artifact(
     source_uri: str,
     artifact: Artifact,
     policy: ScreenPolicy | None = None,
-    scope: LabelScope | None = None,
 ) -> tuple[Artifact, ArtifactScreen]:
     """An extracted artifact screened block by block before it is rendered: a block
     whose value is held holds the placeholder and is marked `secret_held`, so its chunk
@@ -692,8 +648,8 @@ async def screen_artifact(
     element is marked with it (`_block_mark`). A heading's values, each heading of a
     block's section path (which every chunk cut from the block carries into its context,
     its metadata and its embedding) and a table's column names and cells (the source of
-    its typed datasets) are masked, never held: none has a hidden form. The decisions are
-    read under `scope` as `screen_text` reads them. A refusal raises SecretRefusedError."""
+    its typed datasets) are masked, never held: none has a hidden form. A refusal raises
+    SecretRefusedError."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     texts = [
@@ -701,7 +657,7 @@ async def screen_artifact(
         for b in artifact.blocks
     ]
     paths = sorted({h for b in artifact.blocks for h in b.section_path})
-    results, masked_paths = await _screened(org, namespace, texts, pol, open_, scope, paths)
+    results, masked_paths = await _screened(org, namespace, texts, pol, open_, None, paths)
     for r in results:
         _refuse(r)
     path_of = dict(zip(paths, masked_paths, strict=True))

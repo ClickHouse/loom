@@ -3964,10 +3964,8 @@ tombstoned one included.
   placeholder its text keeps: each held row carries the label set and removals of the
   document version it describes, and the write reads only the rows the label scope it
   decides over the head with admits ([held values](../features/knowledge.md#held-values)).
-  Its revision still
-  numbers the write's, as the side tables
-  of a document are keyed by revision, and a legal hold on its source tags still refuses
-  a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
+  Its revision still numbers the write's, as the side tables of a document are keyed by
+  revision, and a legal hold on its source tags still refuses a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
   proposal's document source read the address as `knowledge.get` serves it: the outline
   through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

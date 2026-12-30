@@ -28,6 +28,7 @@ from server.core.errors import (
     LegalHoldError,
 )
 from server.knowledge.api.models_knowledge import (
+    KnowledgeAddInput,
     KnowledgeDeleteInput,
     KnowledgeDeleteOutput,
     KnowledgeUpsertInput,
@@ -677,6 +678,55 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     stored = store.documents[URI]
     assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "hidden", "unheld"),
+    [
+        pytest.param(SHADOW, {"label_set_id": LABELLED}, "", id="another-labels-document"),
+        pytest.param(NS, {"reach_removed": ["fin#0:x"]}, "fin#0:x", id="a-removed-document"),
+    ],
+)
+async def test_an_add_over_a_document_its_caller_is_not_served_answers_as_a_first_add(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, hidden: dict[str, Any], unheld: str
+) -> None:
+    """Fails when knowledge.add settles against, inherits from or answers with a document
+    at its address that its caller's label scope leaves out (another label's in the
+    shadow, or one under a removal the caller lacks): its answer differs from a first
+    add's at an empty address (`unchanged` for the same text), or its row carries that
+    document's label or settings. That document goes unserved, and the add's row lands
+    above it."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch)
+    removed: list[DocumentRow] = []
+
+    async def remove_unserved(org: str, doc: DocumentRow) -> None:
+        removed.append(doc)
+        gone = {"version": doc.version + 1, "superseded_at": SET_AT}
+        store.documents[doc.source_uri] = doc.model_copy(update=gone)
+
+    monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
+
+    def body(uri: str) -> KnowledgeAddInput:
+        return KnowledgeAddInput(
+            org=ORG, namespace=namespace, source_uri=uri, content="the same text", title="T"
+        )
+
+    _scope(monkeypatch, served=True)
+    await writes.handle_knowledge_add(body(URI))
+    held = store.documents[URI].model_copy(update={**hidden, "auto_anchors_off": 1})
+    store.documents[URI] = held
+    _scope(monkeypatch, served=False, unheld=unheld)
+    over_hidden = await writes.handle_knowledge_add(body(URI))
+    first = await writes.handle_knowledge_add(body("docs://other.md"))
+    assert (over_hidden.outcome, over_hidden.revision) == ("published", held.revision + 1)
+    differ = {"doc_id", "source_uri", "revision"}
+    assert over_hidden.model_dump(exclude=differ) == first.model_dump(exclude=differ)
+    assert removed == [held]
+    stored = store.documents[URI]
+    assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
+    assert (stored.label_set_id, stored.reach_removed, stored.auto_anchors_off) == (0, [], 0)
 
 
 async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(

@@ -6,16 +6,18 @@ document in the derived shadow, or on a target's document that carries a removal
 writer lacks, leaves the write's answer, its stored text, the rows it stores and the
 statements it sends as in a world without that row. A write with no scope reads every row.
 A row an older build wrote, which carries no label, is no decision in a shadow, and in a
-target only for a writer whose scope keeps every row of it; while the org's removals are
-unread, a write that would decide on its value refuses. A release, a purge, a write taken
-back and a purge's carried decisions keep a row's label, and a relabel in place moves the
-rows of the document's label set to its new one.
+target only for a writer whose scope keeps every row of it, so none while the org's
+removals are unread. Past the ids one statement binds, and in a capped shadow, a row's set
+is judged by its entries in SQL. A release, a purge, a write taken back and a purge's
+carried decisions keep a row's label, and a relabel in place moves the rows of the
+document's label set to its new one, an older build's row with them only in a target.
 
 A defect these fail on: a value stored raw, held where the policy refuses or masks, or
 masked where it refuses, because a document the writer cannot read decided on it; a
-hidden row copied under the writer's label through a placeholder its text holds; a
-person's decision on an older build's row stored over while it cannot be judged; and a
-row whose label a decision, a take-back or a relabel drops or leaves behind.
+hidden row copied under the writer's label through a placeholder its text holds; a read
+that binds every readable set of a shadow, or reads none of a capped one's; and a row
+whose label a decision, a take-back or a relabel drops, leaves behind, or gives to an
+older build's row of another label's document.
 
 The credential-shaped value is joined from parts while a test runs.
 """
@@ -28,8 +30,7 @@ from typing import Any
 
 import pytest
 
-from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import naming
+from server.core import label_scope, naming
 from server.core.errors import SecretRefusedError
 from server.core.label_scope import LabelScope
 from server.knowledge.app import held_items as held_app
@@ -104,11 +105,20 @@ def _scope(*, unheld: tuple[str, ...] = ()) -> LabelScope:
     )
 
 
+def _unread(**more: Any) -> LabelScope:
+    """A writer's scope while the org's removals are unread: every row that carries one is
+    left out, and so is a target's row an older build wrote, which carries none to judge."""
+    return LabelScope(
+        targets=(TARGET,), org=ORG, summary_unread=True, shadows={SHADOW: (READ,)}, **more
+    )
+
+
 class _Sent(KeptCH):
-    """The table on clickhouse-local, and every read sent to it."""
+    """The tables on clickhouse-local (the held rows, and the label sets a statement past
+    the bound judges a shadow's rows by), and every read sent to them."""
 
     def __init__(self, path: Path) -> None:
-        super().__init__(path, ddl("knowledge_held_items"))
+        super().__init__(path, ddl("knowledge_held_items"), ddl("label_sets"))
         self.sent: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
@@ -158,6 +168,7 @@ _SHADOW_LABEL = (SHADOW, {"label_set_id": UNREAD}, _scope())
 _TARGET_REMOVAL = (TARGET, {"reach_removed": (REMOVAL,)}, _scope(unheld=(REMOVAL,)))
 _OLDER_SHADOW = (SHADOW, {"carried": False}, _scope())
 _OLDER_TARGET = (TARGET, {"carried": False}, _scope(unheld=(REMOVAL,)))
+_OLDER_UNREAD = (TARGET, {"carried": False}, _unread())
 
 
 @pytest.mark.parametrize(
@@ -173,6 +184,10 @@ _OLDER_TARGET = (TARGET, {"carried": False}, _scope(unheld=(REMOVAL,)))
         pytest.param(_OLDER_SHADOW, "released", "redact", id="an-older-builds-shadow-row"),
         pytest.param(_OLDER_TARGET, "released", "redact", id="an-older-builds-row-unread-whole"),
         pytest.param(_OLDER_TARGET, "held", "refuse", id="an-older-builds-hold-unread-whole"),
+        pytest.param(_OLDER_UNREAD, "released", "redact", id="an-older-builds-row-unread"),
+        pytest.param(_OLDER_UNREAD, "held", "refuse", id="an-older-builds-hold-unread"),
+        pytest.param(_OLDER_UNREAD, "held", "redact", id="an-older-builds-hold-masked-unread"),
+        pytest.param(_OLDER_UNREAD, "purged", "refuse", id="an-older-builds-purge-unread"),
     ],
 )
 async def test_a_decision_on_a_document_the_writer_cannot_read_changes_nothing(
@@ -201,12 +216,14 @@ async def test_a_decision_on_a_document_the_writer_cannot_read_changes_nothing(
 
 
 @pytest.mark.parametrize(
-    ("namespace", "label", "unheld"),
+    ("namespace", "label", "reader"),
     [
-        pytest.param(SHADOW, {"label_set_id": READ}, (), id="the-writers-own-label"),
-        pytest.param(TARGET, {}, (REMOVAL,), id="a-target-document-it-reads"),
-        pytest.param(TARGET, {"reach_removed": (REMOVAL,)}, (), id="a-removal-it-holds"),
-        pytest.param(TARGET, {"carried": False}, (), id="an-older-builds-row-read-whole"),
+        pytest.param(SHADOW, {"label_set_id": READ}, _scope(), id="the-writers-own-label"),
+        pytest.param(TARGET, {}, _scope(unheld=(REMOVAL,)), id="a-target-document-it-reads"),
+        pytest.param(TARGET, {"reach_removed": (REMOVAL,)}, _scope(), id="a-removal-it-holds"),
+        pytest.param(TARGET, {"carried": False}, _scope(), id="an-older-builds-row-read-whole"),
+        pytest.param(TARGET, {}, _unread(), id="a-row-that-carries-its-label-unread"),
+        pytest.param(SHADOW, {"label_set_id": READ}, _unread(), id="the-writers-own-label-unread"),
     ],
 )
 async def test_a_decision_on_a_document_the_writer_reads_applies(
@@ -214,11 +231,10 @@ async def test_a_decision_on_a_document_the_writer_reads_applies(
     monkeypatch: pytest.MonkeyPatch,
     namespace: str,
     label: dict[str, Any],
-    unheld: tuple[str, ...],
+    reader: LabelScope,
 ) -> None:
     """A release keeps the value under a refuse policy, and a hold holds it under a mask
     policy, where the writer reads the version the decision was made on."""
-    reader = _scope(unheld=unheld)
     await _world(tmp_path / "released", monkeypatch, [_row(namespace, "released", **label)])
     assert await _answer(namespace, "refuse", [(URI, TEXT)], reader) == [(TEXT, [])]
     await _world(tmp_path / "held", monkeypatch, [_row(namespace, "held", **label)])
@@ -250,59 +266,6 @@ async def test_a_write_with_no_scope_reads_every_rows_decision(
     internal rewrite) follows the decision on that document whatever its label."""
     await _world(tmp_path / "w", monkeypatch, [_row(SHADOW, "released", label_set_id=UNREAD)])
     assert await _answer(SHADOW, "refuse", [(URI, TEXT)], None) == [(TEXT, [])]
-
-
-def _unread(**more: Any) -> LabelScope:
-    """A writer's scope while the org's removals are unread: every row that carries one is
-    left out, and an older build's row can be neither admitted nor left out."""
-    return LabelScope(
-        targets=(TARGET,), org=ORG, summary_unread=True, shadows={SHADOW: (READ,)}, **more
-    )
-
-
-@pytest.mark.parametrize("state", ["released", "held", "purged"])
-@pytest.mark.parametrize("policy", ["redact", "hold", "refuse"])
-async def test_a_write_over_an_older_builds_row_it_cannot_judge_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, policy: str
-) -> None:
-    """While the removals are unread, a target's row that carries no label may be one
-    the writer reads or one it does not: the write of its value refuses, retryable, and
-    stores nothing over the decision, whatever the policy and the decision."""
-    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, state, carried=False)])
-    with pytest.raises(LabelStateUnavailable) as e:
-        await _answer(TARGET, policy, [(URI, TEXT)], _unread())
-    assert (e.value.status_code, e.value.extra["reason"]) == (503, "label_state_unavailable")
-
-
-_REFUSED = ("refused", ["cloud_key"])
-
-
-@pytest.mark.parametrize(
-    ("row", "scope", "answer"),
-    [
-        pytest.param(
-            {"uri": OTHER_URI, "carried": False}, _unread(), _REFUSED, id="at-another-address"
-        ),
-        pytest.param({"carried": False}, _scope(unheld=(REMOVAL,)), _REFUSED, id="removals-read"),
-        pytest.param({}, _unread(), [(TEXT, [])], id="a-row-that-carries-its-label"),
-    ],
-)
-async def test_a_write_refuses_only_over_a_value_whose_row_it_cannot_judge(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    row: dict[str, Any],
-    scope: LabelScope,
-    answer: Any,
-) -> None:
-    """An older build's row of another address, one while the removals are read, and a
-    row that carries its label refuse nothing: the write answers as with no row, or
-    follows the decision it reads. So does an older build's row of another value at the
-    address."""
-    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, "released", **row)])
-    assert await _answer(TARGET, "refuse", [(URI, TEXT)], scope) == answer
-    other = {**_row(TARGET, "released", carried=False), "match_hmac": screen.span_key(KEY, "x")}
-    await _world(tmp_path / "other", monkeypatch, [other])
-    assert await _answer(TARGET, "refuse", [(URI, TEXT)], _unread()) == _REFUSED
 
 
 def _placeholder(namespace: str) -> str:
@@ -346,6 +309,7 @@ async def _listed(namespace: str) -> list[dict[str, Any]]:
         pytest.param(_TARGET_REMOVAL, id="a-removed-documents-row"),
         pytest.param(_OLDER_SHADOW, id="an-older-builds-shadow-row"),
         pytest.param(_OLDER_TARGET, id="an-older-builds-row-unread-whole"),
+        pytest.param(_OLDER_UNREAD, id="an-older-builds-row-unread"),
     ],
 )
 async def test_a_placeholder_of_a_row_the_writer_cannot_read_carries_nothing(
@@ -452,24 +416,127 @@ async def test_a_purges_carried_decision_keeps_the_rows_label(
     assert _label(carried) == (READ, [REMOVAL], 1)
 
 
-async def test_a_relabel_in_place_moves_the_rows_of_the_documents_label_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The rows of the document's label set, and an older build's row, take the new
-    label at a later version; a row of another label set at the address describes another
-    document's version and keeps its own."""
-    own = _row(SHADOW, "released", label_set_id=READ)
-    older = {**_row(SHADOW, "held", carried=False), "match_hmac": "h-older", "item_id": "older"}
-    other = {**_row(SHADOW, "released", label_set_id=UNREAD), "match_hmac": "h-other"}
+def _with_others(namespace: str, own_set: int) -> list[dict[str, Any]]:
+    """At URI in `namespace`: the row of the document of label set `own_set`, a row an
+    older build wrote of another value, and a row of another label set's document."""
+    own = _row(namespace, "released", label_set_id=own_set)
+    older = {**_row(namespace, "held", carried=False), "match_hmac": "h-older", "item_id": "older"}
+    other = {**_row(namespace, "released", label_set_id=UNREAD), "match_hmac": "h-other"}
     other["item_id"] = "other"
-    await _world(tmp_path / "w", monkeypatch, [own, older, other])
+    return [own, older, other]
+
+
+@pytest.mark.parametrize(
+    ("namespace", "own_set", "older"),
+    [
+        pytest.param(SHADOW, READ, (0, [], 0), id="in-a-shadow"),
+        pytest.param(TARGET, 0, (3, [REMOVAL], 1), id="in-a-target"),
+    ],
+)
+async def test_a_relabel_in_place_moves_the_rows_of_the_documents_label_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: str,
+    own_set: int,
+    older: tuple[int, list[str], int],
+) -> None:
+    """The rows of the document's label set take the new label at a later version; a row
+    of another label set at the address describes another document's version and keeps
+    its own. An older build's row, which carries no label, moves with them in a target,
+    whose rows at the address are all its document's, and keeps none in a shadow, where it
+    may describe another label's document: it stays no decision for every scoped writer
+    there, and the document's new readers never follow it."""
+    await _world(tmp_path / "w", monkeypatch, _with_others(namespace, own_set))
     await held_items.relabel(
-        ORG, SHADOW, URI, was=READ, label={"label_set_id": 3, "reach_removed": [REMOVAL]}
+        ORG, namespace, URI, was=own_set, label={"label_set_id": 3, "reach_removed": [REMOVAL]}
     )
-    rows = await held_items.rows_of(ORG, SHADOW, URI, label_set_id=3)
-    assert {r["match_hmac"]: _label(r) for r in rows} == {
-        _key(): (3, [REMOVAL], 1),
-        "h-older": (3, [REMOVAL], 1),
-    }
-    (left,) = await held_items.rows_of(ORG, SHADOW, URI, label_set_id=UNREAD)
-    assert (left["match_hmac"], _label(left)) == ("h-other", (UNREAD, [], 1))
+    rows = await held_items.rows_of(ORG, namespace, URI, label_set_id=3)
+    moved = {_key(): (3, [REMOVAL], 1)} | ({"h-older": older} if older[2] else {})
+    assert {r["match_hmac"]: _label(r) for r in rows} == moved
+    left = await held_items.item(ORG, namespace, "", "older")
+    assert left is not None and _label(left) == older
+    assert (left["version"] == 5) == (namespace == SHADOW)  # stored again only in a target
+    other = await held_items.item(ORG, namespace, "", "other")
+    assert other is not None and (_label(other), other["version"]) == ((UNREAD, [], 1), 5)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "own_set", "taken"),
+    [
+        pytest.param(SHADOW, READ, {_key()}, id="in-a-shadow"),
+        pytest.param(TARGET, 0, {_key(), "h-older"}, id="in-a-target"),
+    ],
+)
+async def test_a_move_copies_the_rows_of_the_documents_label_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str, own_set: int, taken: set[str]
+) -> None:
+    """The rows a move copies to where the document goes (`rows_of`): its label set's, and
+    an older build's only in a target; never another label's document's."""
+    await _world(tmp_path / "w", monkeypatch, _with_others(namespace, own_set))
+    rows = await held_items.rows_of(ORG, namespace, URI, label_set_id=own_set)
+    assert {r["match_hmac"] for r in rows} == taken
+
+
+ENTRY, OTHER_ENTRY = "eng#1", "ops#2"
+
+
+def _judged_in_sql(*, capped: bool) -> LabelScope:
+    """A writer of the target whose shadow's sets a statement judges by their entries
+    (`label_scope._shadow_term`): a capped shadow, whose sets the loader did not all read,
+    or more readable sets than one statement binds, READ among them. It holds ENTRY."""
+    admit = label_scope.AdmitContext(frozenset({ENTRY}))
+    if capped:
+        return LabelScope(targets=(TARGET,), org=ORG, capped=frozenset({SHADOW}), admit=admit)
+    ids = (READ, *range(100, 100 + label_scope.SHADOW_IDS_BOUND_MAX))
+    return LabelScope(targets=(TARGET,), org=ORG, shadows={SHADOW: ids}, admit=admit)
+
+
+async def _judged_world(path: Path, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> _Sent:
+    """`row` stored, and the shadow's label sets: READ of ENTRY, UNREAD of OTHER_ENTRY."""
+    ch = await _world(path, monkeypatch, [row])
+    sets = [(READ, [ENTRY]), (UNREAD, [OTHER_ENTRY])]
+    await ch.insert(
+        "loom.label_sets",
+        [
+            {"org": ORG, "namespace": SHADOW, "label_set_id": s, "input_namespaces": entries}
+            for s, entries in sets
+        ],
+    )
+    return ch
+
+
+_REFUSED = ("refused", ["cloud_key"])
+
+
+@pytest.mark.parametrize("capped", [False, True], ids=["past-the-bound", "a-capped-shadow"])
+async def test_a_shadow_judged_in_sql_reads_the_writers_own_rows_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    """Past the ids one statement binds, and in a capped shadow, the screen and the carry
+    judge a row's set by its entries as `namespaces_sql` does: a release and a held row of
+    the writer's label apply, another label's change nothing, and no statement binds more
+    ids than the bound. Fails when the read binds every readable set, or reads no set of a
+    capped shadow, whose head the writer is served by its entries (`label_scope.admits`)
+    while its decisions and held rows are dropped."""
+    reader = _judged_in_sql(capped=capped)
+    worlds: list[_Sent] = []
+    released = _row(SHADOW, "released", label_set_id=READ)
+    worlds.append(await _judged_world(tmp_path / "own", monkeypatch, released))
+    assert await _answer(SHADOW, "refuse", [(URI, TEXT)], reader) == [(TEXT, [])]
+    another = _row(SHADOW, "released", label_set_id=UNREAD)
+    worlds.append(await _judged_world(tmp_path / "other", monkeypatch, another))
+    assert await _answer(SHADOW, "refuse", [(URI, TEXT)], reader) == _REFUSED
+    held = _row(SHADOW, "held", label_set_id=READ)
+    worlds.append(await _judged_world(tmp_path / "kept", monkeypatch, held))
+    (row,) = await _kept(SHADOW, reader)
+    assert (row["revision"], row["sealed_span"], row["label_set_id"]) == (2, "sealed", READ)
+    hidden = _row(SHADOW, "held", label_set_id=UNREAD)
+    worlds.append(await _judged_world(tmp_path / "hidden", monkeypatch, hidden))
+    assert await _kept(SHADOW, reader) == []
+    sent = [params for w in worlds for _, params in w.sent]
+    assert sent and all(
+        len(v) <= label_scope.SHADOW_IDS_BOUND_MAX
+        for params in sent
+        for v in params.values()
+        if isinstance(v, list)
+    )

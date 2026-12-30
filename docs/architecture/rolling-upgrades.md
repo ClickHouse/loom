@@ -28223,10 +28223,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again over a row N wrote, keeps `label_carried` 0, and its relabel in place leaves the
       rows on the old label. N reads a row with `label_carried` 0 as no decision in a
       derived shadow, and in a namespace only for a writer whose scope leaves out none of
-      the namespace's rows; while the org's removals cannot be read, a write on N of such a
-      row's value refuses with 503 `label_state_unavailable` and stores nothing over it. So
-      a value N-1 held or a person released through N-1 is screened by the policy alone on
-      N for a writer that lacks a removal of the namespace, until a write on N holds it
+      the namespace's rows, so for none while the org's removals cannot be read. So a value
+      N-1 held or a person released through N-1 is screened by the policy alone on N for a
+      writer that lacks a removal of the namespace, or writes in a derived shadow, until a
+      write on N holds it again. Such a writer's text that keeps the row's placeholder
+      leaves the row at its old revision, out of the held list and unreleasable, until a
+      write that reads every row at the address (a sync, a job, a bulk batch) carries it
       again. N-1 reads every row at the address, so until it stops serving, a write it
       screens can still follow a decision on a document its writer cannot read. Both builds
       read and write the table, so a rollback leaves N's columns unread and needs no step,

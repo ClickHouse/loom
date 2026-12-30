@@ -39,10 +39,12 @@ _CARRIED_COLUMNS = (
 )
 # Each address's floor (`carry_decisions`); an address outside the bound array has none.
 _FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUInt64(0))"
-# The rows of the document of label set `{set}` at an address: its own, and those an older
-# build wrote, which carry no label. A row of another label set describes another
-# document's version there (another label's, in a shared derived shadow).
+# The rows of the document of label set `{set}` at an address of a target: its own, and
+# those an older build wrote, which carry no label. In a shared derived shadow a row an
+# older build wrote may describe another label's document there, as a row of another
+# label set does, so the document's rows there are those that carry its set (`_of_set`).
 _OF_SET = "(label_carried = 0 OR label_set_id = {set:UInt64})"
+_OF_SET_IN_SHADOW = "(label_carried = 1 AND label_set_id = {set:UInt64})"
 # A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
 _NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
 # The label of the document version a row describes (`label_of`), which a write that
@@ -273,6 +275,11 @@ async def _paged(
         after = (str(rows[-1]["source_uri"]), str(rows[-1]["match_hmac"]))
 
 
+def _of_set(namespace: str) -> str:
+    """The rows of the document of label set `{set}` at an address of `namespace`."""
+    return _OF_SET_IN_SHADOW if naming.is_shadow(namespace) else _OF_SET
+
+
 async def rows_of(
     org: str,
     namespace: str,
@@ -281,14 +288,14 @@ async def rows_of(
     label_set_id: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every row of the document of label set `label_set_id` at the address (`_OF_SET`),
+    """Every row of the document of label set `label_set_id` at the address (`_of_set`),
     every column but `version`: what a move copies to where the document goes. A
     decision statement: a row it misses leaves a placeholder with no value, or drops a
     person's decision."""
     return await _paged(
         ch or _default_client(),
         _ROW_COLUMNS,
-        f"source_uri = {{uri:String}} AND {_OF_SET}",
+        f"source_uri = {{uri:String}} AND {_of_set(namespace)}",
         {"org": org, "ns": namespace, "uri": source_uri, "set": label_set_id},
         "knowledge.screen.moved",
     )
@@ -334,62 +341,50 @@ async def decisions_for(
     *,
     scope: LabelScope | None,
     ch: _CHClient | None = None,
-) -> dict[str, dict[str, Decision | None]]:
+) -> dict[str, dict[str, Decision]]:
     """{source_uri: {match_hmac: state}} of the documents' values whose rows `scope`, the
     label scope the write decides over the document at the address with, admits
     (`_readable_term`); every row with no scope, as such a write decides over the document
     as read. One statement for each list of addresses a parameter carries. A row the scope
     leaves out answers as none, and the statements are those of an address that holds no
-    such row. While the org's removals are unread (`summary_unread`), a target's row an
-    older build wrote, which carries no label, can be neither admitted nor left out: its
-    value answers None, which the screen refuses to decide over. A decision statement:
-    what it answers lets a value back into the text."""
+    such row. A decision statement: what it answers lets a value back into the text."""
     client = ch or _default_client()
-    out: dict[str, dict[str, Decision | None]] = {}
-    unjudged = scope is not None and scope.summary_unread and not naming.is_shadow(namespace)
+    out: dict[str, dict[str, Decision]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
         params: dict[str, Any] = {"org": org, "ns": namespace, "uris": part}
         readable = _readable_term(namespace, scope, params)
-        if unjudged:
-            readable = f"({readable} OR label_carried = 0)"
         rows = await _paged(
             client,
-            "source_uri, match_hmac, state, label_carried",
+            "source_uri, match_hmac, state",
             f"source_uri IN {{uris:Array(String)}} AND {readable}",
             params,
             "knowledge.screen.decisions",
         )
         for r in rows:
             if r["state"] in STATES:
-                state = None if unjudged and not r["label_carried"] else r["state"]
-                out.setdefault(str(r["source_uri"]), {})[str(r["match_hmac"])] = state
+                out.setdefault(str(r["source_uri"]), {})[str(r["match_hmac"])] = r["state"]
     return out
 
 
 def _readable_term(namespace: str, scope: LabelScope | None, params: dict[str, Any]) -> str:
     """The rows of `namespace` a writer under `scope` reads, as one term, its values bound
-    in `params`: with no scope, every row; else a row that carries its version's label and
-    that `scope` admits as `label_scope.admits` admits a dependent row (in a shadow, a
-    label set the scope reads, and no removal the scope leaves out), and a row an older
-    build wrote, which carries no label, only in a target whose rows `scope` keeps
-    whatever removals they carry (`LabelScope.leaves_out`). So a decision on another
-    label's document at the address, or on one whose removal the writer lacks, is none."""
+    in `params`: with no scope, every row. Else, in a shadow, a row that carries its
+    version's label and that `namespaces_sql` keeps of the shadows alone (a label set the
+    scope reads, bound by id, or past `SHADOW_IDS_BOUND_MAX` ids and in a capped shadow
+    judged by its entries in SQL; no removal the scope leaves out; no version a
+    publication request lets in); in a target, every row when `scope` keeps all of them
+    whatever removals they carry (`LabelScope.leaves_out`), else a row that carries its
+    label and no removal the scope leaves out. So a decision on another label's document
+    at the address, on one whose removal the writer lacks, or on one whose row carries no
+    label to judge, is none."""
     if scope is None:
         return "1"
-    target = naming.target_of(namespace)
-    removals = label_scope.removals_and(scope, target, params, prefix="hr")
     if naming.is_shadow(namespace):
-        sets = [
-            s
-            for s in scope.shadows.get(namespace, ())
-            if label_scope.admits({"namespace": namespace, "label_set_id": s}, scope)
-        ]
-        if not sets:
-            return "0"
-        params["hr_sets"] = sets
-        return f"(label_carried = 1 AND label_set_id IN {{hr_sets:Array(UInt64)}}{removals})"
+        shadows = label_scope.without_requested(label_scope.shadows_alone(scope))
+        return f"(label_carried = 1 AND {label_scope.namespaces_sql(shadows, params, prefix='hr')})"
+    target = naming.target_of(namespace)
     if scope.leaves_out(target):
-        return f"(label_carried = 1{removals})"
+        return f"(label_carried = 1{label_scope.removals_and(scope, target, params, prefix='hr')})"
     return "1"
 
 
@@ -544,7 +539,7 @@ async def relabel(
     label: Mapping[str, Any],
     ch: _CHClient | None = None,
 ) -> None:
-    """The rows of the document of label set `was` at the address (`_OF_SET`), each
+    """The rows of the document of label set `was` at the address (`_of_set`), each
     stored again past itself with `label`, that of the version a relabel stored in place
     (`label_of` its row): their decisions follow the document to its new readers, and
     leave those it no longer has. One statement, run in ClickHouse. A decision statement:
@@ -558,7 +553,7 @@ async def relabel(
             "{to_removed:Array(String)} AS reach_removed, toUInt8(1) AS label_carried, "
             f"{_NEWER} AS version) FROM (SELECT * FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
-            f"AND source_uri = {{uri:String}} AND removed = 0 AND {_OF_SET})",
+            f"AND source_uri = {{uri:String}} AND removed = 0 AND {_of_set(namespace)})",
             params={
                 "org": org,
                 "ns": namespace,

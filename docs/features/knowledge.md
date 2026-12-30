@@ -10860,24 +10860,34 @@ reads only the rows the label scope it decides over the address with admits: the
 caller's, for `knowledge.add` and `knowledge.upsert`. A decision on another label's
 document at the address, in the namespace's derived shadow, or on a document that carries
 a removal the writer lacks, leaves the value to the policy, as if none was made: the
-answer, the stored text and the write's statements are those of an address that holds no
-such row. A placeholder of such a row in the writer's text stays text: the row is not
-carried to the new version, so a later release never writes its value there. A write
-that decides over the document at the address as read reads every row: a sync, an
-upload's job, a source worker's put, a `knowledge.bulk_add` batch and an internal
-rewrite. A relabel in place or a move gives its new label to the held rows of the
-document's label set and to those stored before held rows carried a label; a row of
-another label set at the address describes another document and is not moved.
+answer, the stored text, and the statements the screen and the carry send are those of an
+address that holds no such row. A placeholder of such a row in the writer's text stays
+text: the row is not carried to the new version, so a later release never writes its
+value there. A write that decides over the document at the address as read reads every
+row: a sync, an upload's job, a source worker's put, a `knowledge.bulk_add` batch, a
+draft's publish and an internal rewrite. A relabel in place or a move gives its new label
+to the held rows of the document's label set, and in a namespace to those stored before
+held rows carried a label. In the derived shadow such a row may describe another label's
+document, and a row of another label set at the address describes another document:
+neither is moved, and a placeholder of either in a moved document stays text.
 
 A row stored before held rows carried a label is a decision in no derived shadow, and in
-a namespace only for a writer whose label scope leaves out none of its rows. While the
-org's removals cannot be read, a write of such a row's value refuses with 503
-`label_state_unavailable`, retryable, and stores nothing over the decision.
+a namespace only for a writer whose label scope leaves out none of its rows, so for none
+while the org's removals cannot be read.
 
 An address holds one row per value, whatever the label of the version it describes. A
 write that holds the same value at the address, by a writer who cannot read the version
 a decision was made on, stores its own row over that decision, which then applies to no
 later write: a person decides again on the value the new row holds.
+
+A held row a writer cannot read stays at the revision it describes when that writer's
+text keeps its placeholder. The held list shows only rows at the document's live
+revision, so the value leaves the list, and a person cannot release it, until a write
+that reads every row at the address carries it to the live revision again. It happens to
+a row stored before held rows carried a label, for a writer whose scope lacks one of the
+namespace's removals and for any writer with a scope in the derived shadow, and to the
+rows a relabel in place failed to move, for a writer of the new label who does not read
+the old one; that failure is logged, and the relabelled document stands.
 
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and

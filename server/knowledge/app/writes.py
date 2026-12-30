@@ -2933,8 +2933,9 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
     address is retired, as an upsert retires it. The caller's label scope of the target,
-    built once, decides over the head (`_seen`: one it does not admit is written over as
-    none) and the screen reads the decisions on its held values under it."""
+    built once, decides over the head before the claim and under it (`_seen`: one it does
+    not admit is written over as none) and the screen reads the decisions on its held
+    values under it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
@@ -2959,7 +2960,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         scope=scope,
     )
     r = await _commit_or_rebuild(
-        p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind
+        p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind, scope=scope
     )
     if isinstance(r, drafts.DraftStored):
         return await _drafted(KnowledgeAddOutput, input, r, refused=refused)
