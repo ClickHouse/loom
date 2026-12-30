@@ -150,6 +150,8 @@ async def _digest() -> Any:
         user_id="u",
         query_vec=[0.1],
         embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     return _summary_hit_to_wire("ns", hit)
 
@@ -183,7 +185,9 @@ async def _aggregate() -> Any:
         {"object": painted, "numeric_value": None, "unit": "", "memory_key": key}
         for key, painted in _PAINTED.items()
     ]
-    aggregate = await fetch_derived_aggregate(_GrabCH([[counted], facts]), org="o", namespace="ns")
+    aggregate = await fetch_derived_aggregate(
+        _GrabCH([[counted], facts]), org="o", namespace="ns", session_id=None, session_ids=[]
+    )
     assert aggregate is not None
     return _derived_evidence_hit(aggregate | {"op": "count"}, [], namespace="ns")
 
@@ -200,7 +204,9 @@ async def test_a_sum_names_the_memory_its_unit_was_read_from() -> None:
     ]
     facts.append({"object": "rail", "numeric_value": 0.0, "unit": "euros", "memory_key": "rail"})
     summed = {"cnt": len(facts), "s": 400.0, "a": 44.4, "source_classes": []}
-    aggregate = await fetch_derived_aggregate(_GrabCH([[summed], facts]), org="o", namespace="ns")
+    aggregate = await fetch_derived_aggregate(
+        _GrabCH([[summed], facts]), org="o", namespace="ns", session_id=None, session_ids=[]
+    )
     assert aggregate is not None
     hit = _derived_evidence_hit(aggregate | {"op": "sum"}, [], namespace="ns")
     assert "total = 400 euros" in hit.content_excerpt and "rail" not in hit.content_excerpt
