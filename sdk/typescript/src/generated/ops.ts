@@ -15680,7 +15680,7 @@ export interface ProbeOut {
 export interface FailedCountsOut {
   /** Items given up for their own failure. */
   item?: number;
-  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer. */
+  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer, or while an unfinished erasure held back their write. */
   dependency?: number;
   /** Items waiting for another try, those a retry or a recovery re-queued included. */
   queued?: number;
@@ -24372,7 +24372,7 @@ export interface MemoryPublishRequestInput {
   memory_id: string;
   /** The namespace to publish it to; only a dry run may leave it out, to read the row's last request. */
   target?: string | null;
-  /** Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. */
+  /** Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). */
   dry_run?: boolean;
 }
 

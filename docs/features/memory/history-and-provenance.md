@@ -1860,10 +1860,25 @@ operation.
   `loom call memory.publish_decline`. Not served over MCP: declining is a person's
   decision.
 - `memory.publish_request`
-  ([reference](../../reference/operations/memory.md#memorypublish_request)): in the
-  dashboard, the memory drawer → Request publication…, which shows who could publish the
-  memory first; `loom call memory.publish_request`. Not served over MCP: who is asked is a
-  person's decision.
+  ([reference](../../reference/operations/memory.md#memorypublish_request)) lets
+  you ask someone who can check the sources to publish a memory kept for you.
+  Open the memory, choose **Request publication…** and pick the destination.
+  Loom shows who can publish there before you send the request. You can also
+  use `loom call memory.publish_request`. This action requires a person and is
+  unavailable over MCP.
+
+  Choose **Check request status** in the open memory to see the result.
+  Loom checks the original by ID. After publication, opening that key in
+  the destination shows the shared copy. To check the original from the
+  command line, pass its `memory_id`, the destination as `target` and
+  `dry_run=true` to `memory.publish_request`.
+
+  If the last eligible reviewer loses access, you can still see what
+  happened to your request. A preview for that
+  destination (`dry_run=true`) returns the earlier request with an empty
+  `holders` list. Sending another request needs someone who can publish there.
+  If the reviewers change on a request to another namespace, choose
+  **Update request** for that namespace. Check the names before sending it again.
 
 ## Limits
 

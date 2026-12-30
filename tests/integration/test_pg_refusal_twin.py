@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from server.core import naming, pg
+from server.core.errors import ErasureUnfinished
 from server.memory.domain.refusals import ANCHOR, inspect
 from server.memory.store import refusals
 from server.memory.store.refusals import ReadProbe, read_probe
@@ -388,7 +389,7 @@ async def test_a_write_stored_in_a_derived_shadow_waits_for_an_erasure_of_its_ta
     )
     key = ("o", naming.shadow_of("n"), "u")
     inspected = [inspect("User drinks green tea.")]
-    with pytest.raises(refusals.ErasureUnfinished):
+    with pytest.raises(ErasureUnfinished):
         await refusals._matches_postgres(conn, key, inspected)
     await conn.execute(
         "UPDATE loom.erasure_ledger SET completed_at = now() WHERE org = $1 AND id = $2",

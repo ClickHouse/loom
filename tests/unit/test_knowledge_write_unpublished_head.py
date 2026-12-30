@@ -649,7 +649,7 @@ def test_a_bulk_add_not_yet_published_carries_its_answer_and_rebuilds_the_unchan
         (TWO, "published"),
     ]
     assert [w.source_uri for w in out.written] == [TWO]
-    assert effects == [[ONE]]
+    assert effects == [[TWO, ONE]]
     assert len(store.own_retirements) == retired and store.documents[TWO].content == "text of two"
 
 
