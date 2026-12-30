@@ -719,16 +719,17 @@ def no_rows_beside_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
 @pytest.mark.parametrize("kind", ["aggregate", "chunk", "digest", "entity_summary", "observation"])
-async def test_no_precedent_is_stored_when_a_window_hit_names_a_memory_under_another_key(
+async def test_no_precedent_is_stored_over_a_hit_that_prints_a_memory_no_window_hit_is_keyed_by(
     prec_env: Any, kind: str
 ) -> None:
     """A precedent's row lists each hit of its window under the hit's own key, and the
     read that serves a precedent compares that list with the fresh window, so the list
     holds no second key for a hit. A chunk, an observation or a digest of a memory, and an
     aggregate that lists a fact derived from it, quote it under another key, and an entity
-    summary restates memories it names none of: the answer is served and stored as no
-    precedent. Fails when it is stored: `memory.redact`'s delete by the memory's key would
-    then leave a row written from that memory's text."""
+    summary restates memories it names none of. In a window where no hit has the key of
+    the memory such a hit prints, the answer is served and stored as no precedent. Fails
+    when it is stored: `memory.redact`'s delete by the memory's key would then leave a row
+    written from that memory's text."""
     prec_env.hits = await _beside_the_cited_row(kind)
     degradations.begin()
     out = await _ask()
@@ -743,17 +744,31 @@ async def test_no_precedent_is_stored_when_a_window_hit_names_a_memory_under_ano
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
-async def test_no_precedent_is_stored_when_the_window_holds_one_of_two_rows_a_hit_quotes(
-    prec_env: Any,
+@pytest.mark.parametrize("window", ["one_hit_two_memories", "two_hits_one_held"])
+async def test_no_precedent_is_stored_when_window_hits_have_the_keys_of_some_quoted_memories(
+    prec_env: Any, window: str
 ) -> None:
-    """A digest compressed two memories and the window holds the row of one of them: a
-    delete by the other's key would not find the precedent, so none is stored. Fails when
-    one quoted row in the window is taken for all of them."""
-    held = _hit("user_city", excerpt="lives in Oslo")
-    prec_env.hits = [*(await _beside_the_cited_row("digest")), held]
+    """Every memory a hit quotes under another key must be the key of a hit of the window.
+    `one_hit_two_memories`: a digest compressed two memories and a hit of the window has
+    the key of one. `two_hits_one_held`: an observation beside the row it repeats, and a
+    chunk whose parent memory no hit is keyed by. A delete by the key no hit has would not
+    find the precedent, so none is stored. Fails when one quoted key among the window's
+    hits is taken for all a hit quotes, or one hit's quoted keys for every hit's."""
+    if window == "one_hit_two_memories":
+        held = _hit("user_city", excerpt="lives in Oslo")
+        prec_env.hits = [*(await _beside_the_cited_row("digest")), held]
+    else:
+        prec_env.hits = [
+            *(await _beside_the_cited_row("row_and_its_observation")),
+            *(await _window("chunk")),
+        ]
     prec_env.hashes["user_city"] = "c" * 64
+    degradations.begin()
     out = await _ask()
     assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert all(str(hit.content_excerpt) in user for hit in prec_env.hits)
     assert prec_env.inserts == []
 
 

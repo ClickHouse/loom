@@ -2081,6 +2081,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", namespace=NS, ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_code_answers_by_key(ORG, "k1", namespace=NS, ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
     await R.redact_versions(

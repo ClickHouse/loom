@@ -1258,14 +1258,13 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   restates memories and carries none of their keys. A precedent lists the key when its
   window held the memory's row, and none is stored for a window that holds an entity
   summary, or a hit that quotes a memory under another key (a chunk with a parent memory, a
-  digest of memories it names, an observation, a derived aggregate) while the window does
-  not hold the row of each memory it quotes. For a profile key it reaches, the deletion is
-  org-wide: every user's profile has the same key, so it clears every cached answer and
-  precedent in the org whose window held that key, in every namespace. `cache_rows_deleted`
-  and `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone
-  (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
-  from its memory): a row of another namespace that listed the key is deleted and not
-  counted.
+  digest of memories it names, an observation, a derived aggregate) while no hit of the
+  window has that memory's key. For a profile key it reaches, the deletion is org-wide:
+  every user's profile has the same key, so it clears every cached answer and precedent in
+  the org whose window held that key, in every namespace. `cache_rows_deleted` and
+  `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone (the
+  `memory.ask` answers and precedents asked there and the `code.ask` answers written from
+  its memory): a row of another namespace that listed the key is deleted and not counted.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.

@@ -836,10 +836,10 @@ def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:
     hit served its source passage (the text of the evidence row its memory links to), an
     entity summary, which restates memory rows and carries none of their keys, a block
     beside the window that is not empty, or any memory row while the ask has published no
-    key (`_publish_window_keys`), since the row would list none.
-    `_synthesize` passes three blocks: the raw session turns (an ordering question's
-    window turns, the dated turns of the not-recorded second reading, the source turns of
-    the deep pass), the request's recent turns (`recent_messages`) and the run's notes."""
+    key (`_publish_window_keys`), since the row would list none. `_synthesize` passes
+    three blocks: the raw session turns (an ordering question's window turns, the dated
+    turns of the not-recorded second reading, the source turns of the deep pass), the
+    request's recent turns (`recent_messages`) and the run's notes."""
     from server.llm.cache import current_window_keys
 
     if any(blocks) or any(_unkeyed_hit(m) for m in memories):
