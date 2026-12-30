@@ -637,6 +637,7 @@
 136f22c3e648	SELECT org, namespace, agent, user_id, session_id, ? AS actor, concat(?, queue_id) AS memory_key, version, ? AS value_json, payload AS value, ? AS capture_kind, (namespace, agent, user_id, session_id,
 136f656d5773	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 1381e3453cb8	SELECT count() AS n FROM loom.code_chunks_prefix WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+13883c2fc0bd	SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of, tombstoned_at, content_sha256, cross_promoted_from_memory_id, cross_promoted_from_namespace, (namespace = {sv_t0:String}
 13894b2313c1	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 138c7f48ce6c	SELECT count() AS n FROM loom.document_link_targets WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} OR target_namespace IN {ns:Array(String)})) AND namespace NOT IN {f_ns:Array(String)}
 138fcfb2e17c	SELECT namespace, count() AS live FROM loom.chunks WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND embedding_model = {model:String} AND doc_superseded_at IS NULL AND (namespace, sourc
@@ -1341,6 +1342,7 @@
 28f414f5ba9b	SELECT source_uri, count() AS n FROM loom.document_facet_items WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY sou
 28f66520523f	SELECT count() AS n FROM loom.blob_uploads WHERE org = {org:String} AND namespace = {ns:String}
 28fd868ba7db	SELECT count() AS n FROM (SELECT namespace, source_uri FROM ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JOIN arrayFilter(x -> startsWith(x, ?), tags) AS stag WHERE org = {org:String
+2900fae95e20	SELECT countIf(status = ?) AS undecided, countIf(status = ? AND served) AS pending, countIf(status = ? AND shared) AS shared, countIf(gone AND served) AS stopped, arraySlice( arraySort( groupArrayIf((
 2903aee4aadb	SELECT from_key FROM loom.operator_edges WHERE org = {org:String} AND namespace = {ns:String} AND from_key > {after:String} ORDER BY from_key, to_key, relation LIMIT ? OFFSET {rows:UInt32}
 2908507d3bc8	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 291647bb70dc	ALTER TABLE loom.entity_pairs DELETE WHERE (org = {org:String} AND ((namespace, right_address) IN {ends:Array(Tuple(String, String))} AND (namespace, left_address, right_address, decision_id) NOT IN {

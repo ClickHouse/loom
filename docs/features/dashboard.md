@@ -2313,9 +2313,10 @@ when the next is due:
 
 - "Not run yet; due" and a time, for a scheduled rule that never ran.
 - "Last run", a time and "proposed" with a count, then "Undecided proposals every reader
-  here sees" with the rule's undecided proposals that run found which every reader of the
-  namespace reads, and the ones it wrote: the same count whoever ran the rule and whoever
-  reads it. Writes that failed are counted on the same line.
+  here sees, with the ones it proposed" with the rule's undecided proposals that run found
+  which every reader of the namespace reads, and the ones it wrote: a count that does not
+  depend on who ran the rule or who reads it. Writes that failed are counted on the same
+  line.
 - "Last run", a time and one of the lines below, for a run that waited, stopped or failed.
 - "Last run by hand" in place of "Last run" when that run was the owner's own. A restricted
   namespace stops only a scheduled or requested run.

@@ -682,7 +682,9 @@ describe("a rule's schedule in words", () => {
     expect(lastRunCounts({ applied: 3, failed: 0 })).toBe("proposed 3");
     expect(lastRunCounts({ applied: 1234, failed: 2 })).toBe("proposed 1,234, 2 could not be written");
     expect(lastRunCounts({ applied: 0, failed: 0 })).toBe("proposed 0");
-    expect(undecidedWords({ pending: 23 })).toBe("Undecided proposals every reader here sees: 23");
+    expect(undecidedWords({ pending: 23 })).toBe(
+      "Undecided proposals every reader here sees, with the ones it proposed: 23",
+    );
     // A run that waited, with fewer than the limit counted on the line above it.
     expect(runWords("waiting", "deferred")).toMatch(
       /^Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see\./,

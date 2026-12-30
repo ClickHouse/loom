@@ -12653,7 +12653,8 @@ searches near rewritten documents then fall back to the scan.
   ([reading a document at a past time](#reading-a-document-at-a-past-time)). A labelled
   write stores its document in the shadow, and the purge deletes its replaced versions
   there too. A namespace whose imported documents were all written again under another
-  class lists no gap.
+  class lists no gap, though the versions the purge deleted while they were imported stay
+  gone.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
   pass sends at most 16 lists of deletes, each for one namespace. A list of versions

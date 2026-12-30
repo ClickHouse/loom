@@ -447,6 +447,68 @@ async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
     }
 
 
+@needs_clickhouse
+async def test_the_copy_that_answers_decides_what_the_caller_is_told(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a run wrote again under the other name keeps its id and leaves a tombstone
+    behind it. The live copy answers for the candidate, and whether the caller reads that
+    row decides the answer: a served copy over a hidden tombstone is named, and a hidden
+    copy over a served tombstone is a collision. Fails when the caller is judged by the
+    id, which both rows carry."""
+    served, hidden = "p/served-over-hidden-tombstone", "q/hidden-over-served-tombstone"
+    preview.ch = LocalCH(
+        *_setup(
+            _source(served),
+            _copy(served, status="proposed"),
+            _source(hidden),
+            _copy(hidden, tombstoned_at=_PAST),
+        ),
+        _labelled_copy(served, 8, tombstoned_at=_PAST),
+        _labelled_copy(hidden, 8, status="proposed"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
+    out = await run()
+    assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
+        served: ("noop", "pending", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{served}"))),
+        hidden: ("refused", "collision", ""),
+    }
+
+
+@needs_clickhouse
+async def test_a_copy_the_caller_reads_on_its_own_rows_is_named(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller reads label set 9 of the destination's shadow on the rows it wrote
+    alone, and wrote this rule's undecided copy there: the answer names the copy and
+    counts it in `pending`, as `memory.get` serves it. Fails when the condition of the
+    rows served is rendered without the table that names a row's writer."""
+    key = "r/own-copy"
+    copy = _copy(key, namespace=naming.shadow_of(TEAM), status="proposed")
+    preview.ch = LocalCH(
+        *_setup(_source(key)),
+        f"INSERT INTO loom.memory ({_COLUMNS}, label_set_id, actor, source_trace) VALUES "
+        f"{copy[:-1]}, 9, 'agent:feeder', 'copy_rule:runbooks@3')",
+    )
+
+    async def own_rows(org: str, targets: Any) -> label_scope.LabelScope:
+        if TEAM not in (targets or ()):
+            return label_scope.LabelScope(targets=targets)
+        return label_scope.LabelScope(
+            targets=targets,
+            own_only={naming.shadow_of(TEAM): frozenset({9})},
+            own_actor="agent:feeder",
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", own_rows)
+    out = await run()
+    named = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}"))
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        (key, "noop", "pending", named)
+    ]
+    assert out.pending == 1
+
+
 def _others(key: str, *deleted: bool) -> list[str]:
     """The destination's rows at `key` under three identities that are not a copy's,
     each deleted where `deleted` says so. The first two sort before a copy's identity in

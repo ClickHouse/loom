@@ -660,7 +660,7 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
     ]);
 
     // A refused save puts the row back and says why.
@@ -717,7 +717,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily; paused",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
     ]);
     // A paused rule with no schedule says what its owner does first.
     const off = await scheduleSwitch("idle");
@@ -728,7 +728,7 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines("hourly")).toEqual([
       "Runs every 6 hours; paused",
       `Last run by hand ${listTime(AGO())}: proposed 3`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
     ]);
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
     expect(await axeViolations(container)).toEqual([]);
@@ -758,7 +758,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
       "Next run: due now",
     ]);
   });
@@ -792,7 +792,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 0`,
-      "Undecided proposals every reader here sees: 23",
+      "Undecided proposals every reader here sees, with the ones it proposed: 23",
       "Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see. Decide some and the next run proposes more.",
       `Next run ${listTime(due)}`,
     ]);
@@ -809,7 +809,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3, 1 could not be written`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
       `Next run ${listTime(due)}`,
     ]);
     expect(await axeViolations(container)).toEqual([]);
@@ -829,7 +829,7 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([
       "Runs daily",
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
       `Next run ${listTime(due)}`,
     ]);
     // Pavel's own rule, paused and with no schedule, has his switch.
@@ -961,7 +961,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided proposals every reader here sees: 7",
+      "Undecided proposals every reader here sees, with the ones it proposed: 7",
     ]);
     expect(await axeViolations(container)).toEqual([]);
     // The switch still takes a consent, which takes effect when runs are turned on.

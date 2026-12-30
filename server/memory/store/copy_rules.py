@@ -351,7 +351,9 @@ async def copies(
         label_scope.every_row(namespace, naming.shadow_of(namespace)), params, prefix="every"
     )
     own = label_scope.namespaces_sql(label_scope.every_row(namespace), params, prefix="own")
-    served = label_scope.namespaces_sql(await label_scope.scope(org, [namespace]), params)
+    served = label_scope.namespaces_sql(
+        await label_scope.scope(org, [namespace]), params, table="loom.memory"
+    )
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""

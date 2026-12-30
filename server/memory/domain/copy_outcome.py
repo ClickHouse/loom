@@ -86,15 +86,24 @@ def _is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
     )
 
 
+def deciding_copy(
+    source: Any, rows_at_key: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """The row of `rows_at_key` that is `source`'s copy and answers for it, or None: a
+    live one before the tombstone a label change left under the other name, which carries
+    the same id."""
+    copies = [r for r in rows_at_key if _is_copy_of(source, r)]
+    return next((r for r in copies if r["tombstoned_at"] is None), copies[0] if copies else None)
+
+
 def destination_outcome(source: Any, rows_at_key: Sequence[Mapping[str, Any]]) -> Outcome:
     """What a run does with `source` given the destination's rows at its key, tombstones
     included: the namespace's own row under each name it stores a copy in (the namespace's
     and its derived shadow's) and, of the rows other identities hold, at least a live one
     when any exists. It reads no other row. A copy a run leaves as it is answers for
-    itself, a live one before the tombstone a label change left under the other name; a
-    run that would write is refused while another live row holds the key."""
-    copies = [r for r in rows_at_key if _is_copy_of(source, r)]
-    copy = next((r for r in copies if r["tombstoned_at"] is None), copies[0] if copies else None)
+    itself (`deciding_copy`); a run that would write is refused while another live row
+    holds the key."""
+    copy = deciding_copy(source, rows_at_key)
     target = str(copy["memory_id"]) if copy is not None else ""
     if copy is not None:
         hashed = hash_is_set(source.content_sha256)

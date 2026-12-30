@@ -321,8 +321,9 @@ async def test_a_time_older_than_the_purge_window_lists_retention_window(
 @needs_clickhouse
 async def test_a_namespace_holds_imported_while_a_document_has_the_class() -> None:
     """The statement on the real `loom.documents`: a document of class `imported` is
-    found, one a later write stored under another class is not, as the purge leaves its
-    versions, and another namespace's document is not."""
+    found, one a later write stored under another class is not, as the purge deletes no
+    more of its versions (one it deleted before stays gone, as the knowledge page says),
+    and another namespace's document is not."""
     insert = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
         " source_class) VALUES "

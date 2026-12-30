@@ -475,9 +475,10 @@ export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">):
 }
 
 /** The rule's undecided proposals the last run found that every reader of the namespace
- *  reads, and the ones it wrote: the same count whoever ran it and whoever reads it. */
+ *  reads, and the ones it wrote: a count that does not depend on who ran it or who reads
+ *  it. */
 export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) =>
-  `Undecided proposals every reader here sees: ${fmtInt(whole(run.pending))}`;
+  `Undecided proposals every reader here sees, with the ones it proposed: ${fmtInt(whole(run.pending))}`;
 
 /** Why a run was refused, by its code (`RUN_REASONS` in
  *  `server/memory/domain/copy_rules.py`; `copyRules.test.ts` reads the codes there). */

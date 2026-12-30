@@ -64,6 +64,9 @@ class UnattendedRun(NamedTuple):
     reason: str = ""
     next_due: datetime | None = None
     rule: dict[str, Any] | None = None
+    # `output` as the request that started the run is answered of the destination
+    # (`copy_rules.Evaluated.served`).
+    served: MemoryCopyRuleRunOutput | None = None
 
 
 async def run_unattended(
@@ -106,7 +109,7 @@ async def run_unattended(
         )
         if due is not None and now < due:
             return UnattendedRun("not_due", next_due=due)
-        output, outcome, reason = await _made(stored, trigger=trigger, requester=requester, now=now)
+        made, outcome, reason = await _made(stored, trigger=trigger, requester=requester, now=now)
         # The row below is stored under this claim, whose work time is bounded. Another
         # attempt starts only in the first statement's bound of it and gets one more,
         # which leaves the row its room; cut there, the failure already made is recorded.
@@ -117,15 +120,16 @@ async def run_unattended(
             await asyncio.sleep(RETRY_WAIT_S)
             try:
                 async with asyncio.timeout(bound):
-                    output, outcome, reason = await _made(
+                    made, outcome, reason = await _made(
                         stored, trigger=trigger, requester=requester, now=now
                     )
             except TimeoutError:
                 break
         await copy_rules.store_run(
-            stored, output, trigger=trigger, started_at=now, outcome=outcome, reason=reason
+            stored, made.whole, trigger=trigger, started_at=now, outcome=outcome, reason=reason
         )
-    answer = output.model_copy(update={"outcome": outcome, "reason": reason})
+    stated = {"outcome": outcome, "reason": reason}
+    answer = made.whole.model_copy(update=stated)
     if trigger == "schedule":
         await audit.emit(
             RUN_EVENT,
@@ -134,14 +138,15 @@ async def run_unattended(
             actor=requester,
             subject=copy_rules._whole_subject(answer, stored, trigger),
         )
-    return UnattendedRun("recorded", answer, outcome, reason, rule=stored)
+    served = made.served.model_copy(update=stated)
+    return UnattendedRun("recorded", answer, outcome, reason, rule=stored, served=served)
 
 
 async def _made(
     stored: dict[str, Any], *, trigger: str, requester: str, now: datetime
-) -> tuple[MemoryCopyRuleRunOutput, str, str]:
-    """One run of `stored`, a rule whose schedule is live: its whole answer and the
-    outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
+) -> tuple[copy_rules.Evaluated, str, str]:
+    """One run of `stored`, a rule whose schedule is live: its answer, whole and served,
+    and the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
     and an owner whose standing is not `ok` end the run before a memory is read. A rule
     that selects more than one evaluation judges is refused, and so is one that holds
     `served_to` while read receipts are off. Any other failure of the evaluation is the
@@ -166,7 +171,7 @@ async def _made(
         return _nothing(stored), "refused", verdict
     conditions = CopyRuleConditions.model_validate(body)
     try:
-        output = await copy_rules.evaluated(
+        made = await copy_rules.evaluated(
             stored,
             conditions,
             dry_run=False,
@@ -188,13 +193,13 @@ async def _made(
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
         code = "usage_unavailable" if conditions.served_to is not None else "error"
         return _nothing(stored), "failed", code
-    return output, *copy_rules.run_outcome(output)
+    return made, *copy_rules.run_outcome(made.whole)
 
 
-def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> MemoryCopyRuleRunOutput:
+def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.Evaluated:
     """The answer of a run that read no memory, or whose evaluation did not end: zeros
-    and no rows."""
-    return MemoryCopyRuleRunOutput(
+    and no rows, the same whole and served."""
+    answer = MemoryCopyRuleRunOutput(
         rule_id=str(stored["rule_id"]),
         revision=int(stored["revision"]),
         from_namespace=str(stored["from_namespace"]),
@@ -207,3 +212,4 @@ def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> MemoryCopyRu
         truncated=truncated,
         dry_run=False,
     )
+    return copy_rules.Evaluated(whole=answer, served=answer)

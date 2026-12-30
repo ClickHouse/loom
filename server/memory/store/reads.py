@@ -1825,7 +1825,8 @@ async def rows_at_keys(
     per_key = len(label_scope.read_names(label)) + 1
     admitted = ""
     if served is not None:
-        admitted = f", {label_scope.namespaces_sql(served, params, prefix='sv')} AS served"
+        term = label_scope.namespaces_sql(served, params, prefix="sv", table="loom.memory")
+        admitted = f", {term} AS served"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,

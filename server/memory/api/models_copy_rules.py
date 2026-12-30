@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from server.memory.domain.copy_rules import RULE_ID_PATTERN, CopyRuleConditions
 from server.operations.reply_shape import ReplyResume
@@ -277,7 +277,3 @@ class MemoryCopyRuleRunOutput(BaseModel):
     # for `refused` or `failed`. Null for a preview, for the owner's run and where
     # `source_counts` is `withheld`.
     reason: str | None = None
-    # What the caller is answered in place of the counts, the reasons, the rows and
-    # `pending` of the whole answer an evaluation built (`copy_rules.served_answer`);
-    # never sent.
-    _served: dict[str, Any] = PrivateAttr(default_factory=dict)

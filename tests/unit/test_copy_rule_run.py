@@ -945,26 +945,33 @@ def _hidden_copy(key: str) -> dict[str, Any]:
 async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrote(
     writes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two sources were edited over removed copies the caller does not read, and the rule
-    has room for one more proposal: the run writes the first, on its copy, and the answer
-    names that copy; it defers the second, whose row names no id, while the audit row
-    keeps the whole answer. Fails when the deferred row names the hidden copy, or the
+    """Three sources were edited over removed copies the caller does not read, and the
+    rule has room for two more proposals: the run writes the first, on its copy, and the
+    answer names that copy; the second's write finds the copy changed and writes nothing,
+    which answers as a collision; the third is deferred and names no id. The audit row
+    keeps the whole answer. Fails when a row names a hidden copy or its state, or the
     proposal written loses its id."""
-    writes.read = [_memory("a", content_sha256=H2), _memory("b", content_sha256=H2)]
-    writes.held = [_hidden_copy("a"), _hidden_copy("b")]
-    writes.copies.update(undecided=MAX_PENDING - 1)
+    writes.read = [_memory(key, content_sha256=H2) for key in ("a", "b", "c")]
+    writes.held = [_hidden_copy(key) for key in ("a", "b", "c")]
+    writes.copies.update(undecided=MAX_PENDING - 2)
 
     async def onto_the_copy(row: Any, **named: Any) -> Outcome:
         writes.written.append((row.memory_key, named["namespace"], named["origin"]))
+        if row.memory_key == "b":
+            # The write judged the key again: the hidden copy holds the text by now.
+            return Outcome("noop", "diverged", "hidden-b")
         return Outcome("applied", "", "")
 
     monkeypatch.setattr(copy_rules, "copy_one", onto_the_copy)
     out = await real()
     assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
         ("a", "applied", "", "hidden-a"),
-        ("b", "noop", "deferred", ""),
+        ("b", "refused", "collision", ""),
+        ("c", "noop", "deferred", ""),
     ]
-    assert "hidden-b" not in out.model_dump_json()
+    assert out.reasons == {"collision": 1, "deferred": 1}
+    for hidden in ("hidden-b", "hidden-c", "diverged"):
+        assert hidden not in out.model_dump_json()
     subject = copy_rules.run_audit_subject(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
         out.model_dump(mode="json"),
