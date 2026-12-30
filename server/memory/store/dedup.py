@@ -224,8 +224,8 @@ class DuplicatePair:
     user_id: str
     session_id: str
     duplicate_of: str
-    label_set_id: int = 0
-    reach_removed: tuple[str, ...] = ()
+    label_set_id: int
+    reach_removed: tuple[str, ...]
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> DuplicatePair:
@@ -752,8 +752,9 @@ async def find_duplicate_pairs(
     written under and its label columns — the worklist of `memory.dedup_collapse`. The rows
     of the derived shadow the request reads are among them. Each stored row is a pair of
     its own, so a kept version there and the row of the target whose memory_id it shares
-    are two, as are two keys of one name that hold one id. Ordered by key so a bounded pass
-    is deterministic; `key_prefix` narrows it."""
+    are two, as are two keys of one name that hold one id. Ordered by key, name and
+    identity, which `FINAL` makes unique, so a bounded pass is deterministic; `key_prefix`
+    narrows it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
@@ -772,7 +773,7 @@ async def find_duplicate_pairs(
                session_id, duplicate_of, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY memory_key ASC, version DESC
+        ORDER BY memory_key, namespace, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         """,
         params=params,

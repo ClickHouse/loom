@@ -21,7 +21,9 @@ from contextlib import suppress
 from typing import Any, Literal
 
 from server.core import label_scope, pg
+from server.core.ch import op_named
 from server.core.ch_params import fitting
+from server.core.diagnostics import private_work
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -684,16 +686,22 @@ async def handle_memory_dedup_collapse(
     live = [p for p in pairs if p.duplicate_of in canonical_key]
     # A row's mirror rows are stored under its own name, and a kept version in the derived
     # shadow shares the identity of the target's row: each pair's are read under its name.
-    # A document copies the label columns of the version it was built from, and one of
-    # another version (another model's, of an earlier text) can carry a set the request
-    # does not read: only those that carry the label columns of the row read are restamped.
+    # A document copies the label columns of the version it was built from, and labels
+    # decide who reads it: one of another version (another model's, of an earlier text) can
+    # carry a set the request does not read, so only those that carry the label columns of
+    # the row read are restamped. A relabel in place whose vector re-emit failed
+    # (`labels.relabel_in_place`) leaves the row's documents under the old label, and they
+    # are left too; `loom reconcile-status --apply` on the row's name mirrors its status
+    # onto them. The reads take every live document at the keys, those of a hidden version
+    # included, so they run as private work: what they read counts in no `Server-Timing`.
     stale: list[dict[str, Any]] = []
     for ns in sorted({p.namespace for p in live}):
         here = [p for p in live if p.namespace == ns]
         read = {(p.agent, p.user_id, p.session_id, p.memory_key): _label_columns(p) for p in here}
-        mirror = await memory_repo.embedding_mirror_for_keys(
-            input.org, ns, [p.memory_key for p in here]
-        )
+        with private_work(logs_after=True), op_named():
+            mirror = await memory_repo.embedding_mirror_for_keys(
+                input.org, ns, [p.memory_key for p in here]
+            )
         for r in mirror:
             ident = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
             if read.get(ident) == _label_columns(r) and str(r.get("status") or "") != "duplicate":
