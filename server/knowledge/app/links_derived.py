@@ -87,7 +87,10 @@ def rules_for(
     named every one, the first RULES_PER_READ (`rules_capped` for the rest). A rule this
     build cannot read is left out (`rule_unreadable`), and so is one whose path is longer
     than knowledge_derived_rule_max_path allows now, stored before the limit was lowered
-    (`rule_too_long`)."""
+    (`rule_too_long`), and one a step of which follows a relation that is no longer an
+    accepted stored one (`relation_retired`, naming the first such): it would read
+    nothing, so it neither takes a share of the node budget nor makes the read note the
+    rows of the links it served (`add`)."""
     entries = sorted(
         (
             d
@@ -111,6 +114,11 @@ def rules_for(
             warnings.append(DerivedWarning(rule=d.name, reason="rule_unreadable"))
         elif len(rule.path) > max_path:
             warnings.append(DerivedWarning(rule=d.name, reason="rule_too_long"))
+        elif retired := _retired(ix, rule):
+            metrics.record_derived_evaluation("relation_retired")
+            warnings.append(
+                DerivedWarning(rule=d.name, reason="relation_retired", relation=retired)
+            )
         else:
             rules.append(rule)
     if unreadable:
@@ -161,7 +169,11 @@ class DerivedGraph:
     """What derived rules computed, in rule order: their edges, the nodes they reached
     (each once), why a rule answered fewer links, whether a bound cut one, the
     admissions of the mirrored copies their paths rest on (`item_links_read.link_proofs`)
-    and the rows their paths draw on (`item_links_read.served_rows`)."""
+    and the rows an answer notes for them (`LinkWalk.note`): those each path draws on
+    (`item_links_read.served_rows`), those of every link a rule's reads gathered
+    (`counted_rows`) for a rule that warns or whose items a later wave's share counts
+    (`evaluate`), and, once a rule ran, those of every link the links read served, whose
+    nodes the rules' budget counted (`add`)."""
 
     edges: list[GraphEdge] = field(default_factory=list)
     nodes: list[GraphNode] = field(default_factory=list)
@@ -263,8 +275,8 @@ async def _walk(
 ) -> tuple[DerivedGraph, int, tuple[ServedRow, ...]]:
     """One rule's derived links from the item read, the budget it used, one of
     `nodes_left` per distinct item it reaches, and the rows every link its reads gathered
-    draws on (`_Walk.counted`). A rule over a relation that is no longer an accepted
-    stored relation reads nothing. A step from more items than a links read starts from
+    draws on (`_Walk.counted`). Every relation the rule's steps follow is an accepted
+    stored one (`rules_for`). A step from more items than a links read starts from
     (knowledge_links_traverse_max_seeds), or past the node budget, stops the walk and
     cuts it; past the first step an item with more than knowledge_links_hub_degree links
     is a hub that no path continues through, which warns but cuts nothing. Each (end,
@@ -272,11 +284,6 @@ async def _walk(
     links alone at the same length."""
     started = time.perf_counter()
     seed = seeded.seed
-    retired = next((s.relation for s in rule.path if not _stored(seeded.ix, s.relation)), None)
-    if retired is not None:
-        metrics.record_derived_evaluation("relation_retired")
-        warning = DerivedWarning(rule=rule.name, reason="relation_retired", relation=retired)
-        return DerivedGraph(warnings=[warning]), 0, ()
     end_at = derived_rules.end_steps(rule)
     start = Resolved(seed.address, seed.namespace, seed.shown_namespace, seed.source_uri, "live")
     walk = _Walk(
@@ -377,6 +384,12 @@ async def _step(
             walk.reasons["nodes"] = None
             walk.counted += counted_rows(seed, past, past.links)
     return reached
+
+
+def _retired(ix: RelationIndex, rule: DerivedRule) -> str:
+    """The first relation a step of `rule` follows that links are no longer read under
+    (`_stored`); '' when links are read under every one."""
+    return next((s.relation for s in rule.path if not _stored(ix, s.relation)), "")
 
 
 def _stored(ix: RelationIndex, name: str) -> bool:

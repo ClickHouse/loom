@@ -699,15 +699,16 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
             assert not any(word in message for word in named)
     assert world.reads == [] and world.record == {}
 
-    # The class check runs after the admin check: a caller who administers neither
-    # namespace gets that refusal, which names no class.
+    # The class check runs after the admin check, on a first call and on a later one: a
+    # caller who administers neither namespace gets that refusal, which names no class.
     world.admin_of = set()
     auth, bound = requests[0]
-    with acting_as(auth), reach.bound(bound, metered=False):
-        with pytest.raises(AuthInsufficientError) as no_admin:
-            await _preview(world, caller=auth, namespaces=both)
-    assert no_admin.value.extra.get("reason") != "field_class_not_granted"
-    assert "customer_id" not in no_admin.value.message
+    for later in ({}, {"preview_id": served.preview_id}):
+        with acting_as(auth), reach.bound(bound, metered=False):
+            with pytest.raises(AuthInsufficientError) as no_admin:
+                await _preview(world, caller=auth, namespaces=both, **later)
+        assert no_admin.value.extra.get("reason") != "field_class_not_granted"
+        assert "customer_id" not in no_admin.value.message
     world.admin_of = {"a", "b"}
 
     async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:

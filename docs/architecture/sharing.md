@@ -789,7 +789,11 @@ are read or a high row is audited as read. The other per-user sections and the r
 receipts answer no chunk and are not refused this way. The refusal says to send the call
 as an admin of the namespace alone, with no audience and through no bot or trusted
 caller. The erasure itself is not refused this way, and an erasure by speaker, which
-takes its preview's hash, is asked for once the preview was served.
+takes its preview's hash, is asked for once the preview was served. A preview call with
+`preview_id` asks for these classes before it adds a row to the record, in the namespaces
+searched, in those of the documents it adds and in those of the documents on the page it
+lists as recorded so far, and an export reads every section of a page before it writes
+the page's `memory.sensitive_read` rows.
 A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
