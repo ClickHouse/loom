@@ -29,16 +29,21 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
-def _run(handler: Any, input: Any, consumer: str = "codex") -> Any:
+def _run(handler: Any, input: Any, consumer: str = "codex", auth: Any = None) -> Any:
+    """`handler`'s answer to `input` once its background writes ran, under `consumer` and
+    the principal `auth`."""
+    from server.auth.context import set_current_auth
     from server.memory.app import after_write
 
     async def _go() -> Any:
         consumer_mod.set_current_consumer(consumer, SOURCE_SELF_REPORTED if consumer else "")
+        set_current_auth(auth)
         try:
             out = await handler(input)
             await after_write.drain()
             return out
         finally:
+            set_current_auth(None)
             consumer_mod.set_current_consumer("", "")
 
     return asyncio.run(_go())
@@ -80,8 +85,103 @@ def test_a_search_records_what_it_returned_credited_or_not(
             "ns_keys": {"n": ["a"], "m": ["b"]},
             "agent": "codex",
             "scope": WHOLE_NAMESPACE,
+            # No caller: the pick takes no label condition.
+            "label": None,
         }
     ]
+
+
+def test_the_pick_takes_the_callers_label_condition_over_the_names_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read with a caller records its served row without the caller's label
+    condition, or takes it over a shadow's name, whose condition holds none of the
+    shadow's label sets, or loads it as a read that serves: a background write would note
+    namespaces on the request's shared record while the reply is built. A read with no
+    caller takes none."""
+    from server.auth import context
+    from server.core import label_scope, request_work
+    from server.core.label_scope import LabelScope
+    from server.memory.app import recall_credit
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+    collecting: list[bool] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        collecting.append(request_work._served.get() is not None)
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    names = ["n~derived", "n", "m"]
+    assert asyncio.run(recall_credit.reader_label("o", names)) is None
+    assert asked == []
+    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="reader"))
+
+    async def collected() -> LabelScope | None:
+        with request_work.collect_served():
+            return await recall_credit.reader_label("o", names)
+
+    label = asyncio.run(collected())
+    assert asked == [("o", ("m", "n"))] and label == LabelScope(targets=("m", "n"))
+    assert collecting == [False]
+
+
+def test_a_read_with_a_caller_records_under_the_callers_label(
+    written: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the served write of a read whose request binds a principal passes no
+    label condition, or one other than the loader's scope over the targets of the
+    answer's names: the read would land on the newest copy of a key whatever its label."""
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.operations.base import Role
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        return LabelScope(targets=targets, shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    reader = AuthInfo(
+        subject="reader", org="o", namespaces=("*",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    out = SimpleNamespace(
+        results=[_hit("a", ns="n~derived"), _hit("b", ns="m")], reinforcement=None
+    )
+    _run(_wrapped(served_reads.ask_keys, out), _search_input(), auth=reader)
+    assert asked == [("o", ("m", "n"))]
+    assert [(w["ns_keys"], w["label"]) for w in written] == [
+        (
+            {"n~derived": ["a"], "m": ["b"]},
+            LabelScope(targets=("m", "n"), shadows={"n~derived": (7,)}),
+        )
+    ]
+
+
+def test_a_read_whose_label_state_cannot_be_read_records_nothing(
+    written: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the served row of a read with a caller is written once the loader raises
+    (a grant it cannot read): with no condition the pick would land on the newest copy of
+    the key whatever its label. The read still answers."""
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.operations.base import Role
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("grants unread")
+
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    reader = AuthInfo(
+        subject="reader", org="o", namespaces=("*",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    out = SimpleNamespace(results=[_hit("a", ns="n~derived")], reinforcement=None)
+    assert _run(_wrapped(served_reads.ask_keys, out), _search_input(), auth=reader) is out
+    assert written == []
 
 
 def test_a_search_without_usage_records_nothing(written: list[dict[str, Any]]) -> None:
@@ -344,6 +444,7 @@ def test_a_cut_search_walked_to_its_parked_page_records_each_key_once(
     monkeypatch.setattr(search_pages, "get_client", lambda: store)
     patch_handler_name(monkeypatch, "get_client", lambda: store)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     callers_namespaces(monkeypatch, ["n"])
     search = served_reads.records_served(served_reads.search_keys)
     first = cut_answer("a", "b", "c", "d")

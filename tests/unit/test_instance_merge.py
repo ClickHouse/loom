@@ -56,6 +56,10 @@ def test_memory_history_is_an_export_choice_bound_to_the_plan(
     with pytest.raises(merge.MergeRefused, match="run the dry run again"):
         merge._prepared(source, tmp_path, "")
     assert source.state("") == {**saved, "with_memory_history": True}
+    activity = merge.source_of(_parse(*args, "--with-activity"))
+    assert activity.state("") == {**saved, "with_activity": True}
+    with pytest.raises(merge.MergeRefused, match="run the dry run again"):
+        merge._prepared(activity, tmp_path, "")
     calls: list[list[str]] = []
 
     def run(argv: list[str], **kwargs: Any) -> Any:
@@ -65,6 +69,8 @@ def test_memory_history_is_an_export_choice_bound_to_the_plan(
     monkeypatch.setattr(subprocess, "run", run)
     merge.fetch(source, tmp_path / "bundle", None)
     assert "--with-memory-history" in calls[0]
+    merge.fetch(activity, tmp_path / "activity", None)
+    assert "--with-activity" in calls[1] and "--with-memory-history" not in calls[1]
     with pytest.raises(merge.MergeRefused, match="--from-env"):
         merge.source_of(_parse("--from-bundle", "bundle", "--with-memory-history"))
 

@@ -56,7 +56,11 @@ RESTRICTED = "restricted"
 async def deployment_on(org: str = "", namespace: str = "") -> bool:
     """The worker supervisor starts the curator: its row of the worker registry is
     enabled, which the operator's switch decides."""
-    return "curator" in enabled_worker_names()
+    if "curator" not in enabled_worker_names():
+        return False
+    if settings.curator_enabled == "findings" and namespace:
+        return await store.pass_mode(org, namespace) in (codes.MODE_OFF, codes.MODE_FINDINGS)
+    return True
 
 
 async def fleet_ready(org: str = "", namespace: str = "") -> bool:

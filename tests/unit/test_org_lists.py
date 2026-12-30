@@ -41,7 +41,7 @@ import numpy as np
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import ch, ch_params, pg
+from server.core import ch, ch_params, content_directory, pg
 from server.core.content_directory import Entry, ShardRange
 from server.erasure.app import content_masking
 from server.erasure.store import content_passes
@@ -883,8 +883,11 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     async def no_marks(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def placements(c: Any) -> content_masking.Placements:
+    async def placements(c: Any, *, pooled: bool) -> content_masking.Placements:
         return content_masking.Placements([_entry(NS, ("m",))], [])
+
+    async def get_shard(shard_id: int) -> content_directory.Shard:
+        return content_directory.Shard(shard_id, "dedicated", "o", "w", "db", "active", 1)
 
     async def now(c: Any) -> datetime:
         return datetime(2026, 6, 1, tzinfo=UTC)
@@ -897,9 +900,8 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
         calls.append(f"sum {sorted(orgs)}")
         return 0
 
-    from server.core import content_directory
-
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
     monkeypatch.setattr(content_passes, "dropped_below", nothing)
     monkeypatch.setattr(content_passes, "marks", no_marks)
     monkeypatch.setattr(content_passes, "now", now)
@@ -963,8 +965,6 @@ async def test_a_relist_starts_again_when_the_slices_training_replaces_its_sourc
 
     async def drop_versions(c: Any, *a: Any, summed: bool) -> None:
         gone_dropped.append((sorted(a[-1]), summed))
-
-    from server.core import content_directory
 
     inserted = Inserted()
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -1210,8 +1210,6 @@ async def test_a_check_deletes_what_a_cut_deletion_left_and_counts_a_shard_left_
 
     async def drop_generation(org: str, org_id: int, model: str, n: int) -> None:
         done.append(("generation", n))
-
-    from server.core import content_directory
 
     inserted = Inserted()
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
@@ -1460,7 +1458,7 @@ def _forked(monkeypatch: pytest.MonkeyPatch) -> tuple[GenerationState, int, list
     first = domain.list_id(1, 0)
     tops = [TopNode(0, [100, 0], 0.01), TopNode(1, [14, 99], 0.01)]
     mids = [MidNode(0, 0, first, 1, [100, 0], 0.01), MidNode(1, 1, first + 1, 2, [14, 99], 0.01)]
-    g = _generation(lists=3, top=tops, mid=mids)
+    g = _generation(lists=3, dim=2, top=tops, mid=mids)
     state = OrgState(ORG, {("m", 1): g}, {SHARD: 1000})
     centres = np.asarray([[1.0, 0.0], [0.8, 0.6], [-0.6, 0.8]])
     asked: list[list[int]] = []

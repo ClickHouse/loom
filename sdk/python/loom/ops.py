@@ -23363,6 +23363,7 @@ class GrantsInviteOutput(TypedDict, total=False):
     url: NotRequired[str]
     expires_at: NotRequired[Optional[str]]
     emailed: NotRequired[bool]
+    signs_up: NotRequired[bool]
 
 
 class GrantsListInput(TypedDict, total=False):
@@ -34662,12 +34663,14 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
     caller_counted: NotRequired[int]
+    caller_unchecked: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 
 class OriginProgress(TypedDict, total=False):
     precision_drawn: NotRequired[int]
     precision_reviewed: NotRequired[int]
+    precision_unread: NotRequired[int]
     documents_drawn: NotRequired[int]
     linked_drawn: NotRequired[int]
     claimed: NotRequired[int]
@@ -38424,6 +38427,7 @@ class MemoryCopyRuleListBody(TypedDict, total=False):
 class MemoryCopyRuleListOutput(TypedDict, total=False):
     rules: NotRequired[list["CopyRule"]]
     unattended_runs_enabled: NotRequired[bool]
+    project_rule_id: NotRequired[str]
 
 
 class CopyRule(TypedDict, total=False):

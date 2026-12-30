@@ -81,6 +81,7 @@ def sources(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {key: {"version": 1, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", guidance_heads)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     return state
 

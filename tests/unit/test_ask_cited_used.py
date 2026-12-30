@@ -49,7 +49,13 @@ def credit_spy(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
 
     async def fake(
-        org: str, ns_keys: dict[str, list[str]], *, event_type: str, agent: str = "", ch: Any = None
+        org: str,
+        ns_keys: dict[str, list[str]],
+        *,
+        event_type: str,
+        agent: str = "",
+        label: Any = None,
+        ch: Any = None,
     ) -> int:
         calls.append({"org": org, "ns_keys": ns_keys, "event_type": event_type, "agent": agent})
         return sum(len(v) for v in ns_keys.values())
@@ -141,6 +147,83 @@ class _FakeCH:
         assert "FROM loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
         self.params = dict(params or {})
         return self.rows
+
+
+def _labelled_res() -> SimpleNamespace:
+    """A synthesized answer citing `m1`, a labelled row the reply names under its target
+    `ns` while it is stored in the target's shadow, and `m2` of `other`; its consistency
+    judge found the answer contradicts `m1`."""
+    return SimpleNamespace(
+        answer="Blue [m1]; Friday [m2].",
+        source="synthesized",
+        abstain=False,
+        consistency="contradicted",
+        contradicted_key="m1",
+        results=[
+            SimpleNamespace(memory_key="m1", namespace="ns", row_namespace="ns~derived"),
+            _hit("m2", "other"),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mark", "keyed", "targets"),
+    [
+        (
+            ask_mod._schedule_cited_used,
+            {"ns~derived": ["m1"], "other": ["m2"]},
+            ("ns", "other"),
+        ),
+        (ask_mod._record_contradiction, {"ns~derived": ["m1"]}, ("ns",)),
+    ],
+)
+async def test_a_credit_with_a_caller_lands_on_the_cited_row_under_the_callers_label(
+    monkeypatch: pytest.MonkeyPatch,
+    mark: Any,
+    keyed: dict[str, list[str]],
+    targets: tuple[str, ...],
+) -> None:
+    """Fails when the cited-used credit or the contradicted mark of an ask whose request
+    binds a principal is keyed by the name the reply gives a labelled row (its target),
+    where it would land on the target's own copy of the key, which the answer did not cite
+    and every reader of the target sees; or when its pick is given no label condition, or
+    one other than the loader's scope over the targets of the cited rows."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.operations.base import Role
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+    credits: list[tuple[dict[str, list[str]], Any]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        return LabelScope(targets=targets)
+
+    async def fake(org: str, ns_keys: dict[str, list[str]], **kw: Any) -> int:
+        credits.append((ns_keys, kw["label"]))
+        return 1
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(usage, "record_usage_for_keys", fake)
+    set_current_auth(
+        AuthInfo(
+            subject="reader",
+            org="o",
+            namespaces=("*",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        mark(_input(), _labelled_res())
+        await _drain()
+    finally:
+        set_current_auth(None)
+    assert asked == [("o", targets)]
+    assert credits == [(keyed, LabelScope(targets=targets))]
 
 
 @pytest.mark.asyncio

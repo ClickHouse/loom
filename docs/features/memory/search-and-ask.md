@@ -192,6 +192,16 @@ A `page` call reads the rows the first page's filter kept: one whose hard tag fi
 (`tags` without `tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other
 rows than the first page's answers 422, and one that sends none reads the page as parked.
 
+`user_id`, `session_id` and `session_ids`, and the user and session a `read_scope` binds,
+are conditions of these legs' statements: the fact leg, the chunk leg, records, session
+digests, the current-state observation, a computed date difference and `derived_aggregate`
+each pick only rows of that user, session or set of sessions, and with no user named
+session digests, the observation and the date difference pick among the rows written for
+no user. An entity summary restates memories of every session and an entity vector names a
+memory's key, and neither stores a session to test, so a search bounded to a session or to
+a set of sessions serves no entity summary and adds no entity-vector match to a row's
+entity boost.
+
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
 and to the other spellings of it that the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see
@@ -1132,10 +1142,13 @@ there is more.
 number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
 default for their status or their time: a superseded, rejected, proposed or duplicate
 row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
-(`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
-finds: a mined decision holds the names its quotes write, and the `entity_extractor`
-worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+(`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A missing source, or one whose every row
+the caller reads is past its `expires_at`, answers `results=[]` with
+`reason="source_not_found"`, and a source row with no entities answers `results=[]` with
+`reason="source_has_no_entities"`.
+Decisions are among the rows it finds: a mined decision holds the names its quotes write,
+and the `entity_extractor` worker tags a recorded one
+([entity graph](../entity-graph.md#how-the-graph-is-built)). A
 decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
 them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)),
 and its people fields ([who decided, who owns it](../tasks-and-decisions.md#who-decided-who-owns-it)).

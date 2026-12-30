@@ -144,6 +144,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     monkeypatch.setattr(guidance, "guidance_heads", guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", guidance_heads)
     degradations.begin()
     return state
 
