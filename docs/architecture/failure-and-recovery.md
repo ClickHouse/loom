@@ -1925,9 +1925,11 @@ The gate passes on zero violations of these checks:
   ([backups](content-shards.md#backups)). The gate runs a look of the `content_backups`
   worker, which starts the backup a shard is due, then reads each shard until a backup is
   complete, one failed or 300 s passed. The second oracle makes every shard due and counts
-  only a backup newer than the one the first oracle found. It lists the store with the servers' settings and reads the failures from the
-  shard's `system.backups`; a shard or a store it cannot read fails the check too
-  (`scripts/gates/testsupport/fault_gate/shard_backups.py`).
+  only a backup newer than the one the first oracle found. The gate lists the store with the
+  servers' settings and reads the failures from the shard's `system.backups`. A look that
+  raised, a store the gate cannot list, and a shard that stops answering while the gate reads
+  it fail the check too (`scripts/gates/testsupport/fault_gate/shard_backups.py`). A shard
+  that is already down ends the run as a harness error (exit code 2) before this check looks.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.
@@ -2021,8 +2023,8 @@ The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
 pull request that changes the gate runs `--self-check` on each profile, which plants a
 violation of each invariant and of the store comparison the profile checks, a cold
-search included on content shards, and passes only when the gate names each of them and
-nothing else.
+search and a failed backup included on content shards, and passes only when the gate names
+each of them and nothing else.
 
 ### Hosted rungs
 

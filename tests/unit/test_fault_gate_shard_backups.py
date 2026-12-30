@@ -24,6 +24,7 @@ from server.core import content_directory
 from server.knowledge.app import content_backups
 from server.knowledge.store import content_backups as store
 from server.settings import settings
+from server.workers import pass_context
 
 FIRST, SECOND = (
     backups.backup_name(datetime(2030, 1, 1, hour, tzinfo=UTC), full=hour == 1) for hour in (1, 4)
@@ -71,6 +72,7 @@ class _Store:
         self.reads = {1: 0, 2: 0}
         self.looks = 0
         self.turned_away: list[content_backups.Result] = []  # what the first looks answer
+        self.noted: list[tuple[Exception, str]] = []  # what each look notes on its pass
         self.every: list[int] = []  # content_backup_hours at each look
         monkeypatch.setattr(settings, "content_backup_destination", "http://s3:5000/bucket")
         monkeypatch.setattr(settings, "content_backup_hours", 24)
@@ -83,6 +85,8 @@ class _Store:
     async def run(self) -> content_backups.Result:
         self.looks += 1
         self.every.append(settings.content_backup_hours)
+        for e, what in self.noted:
+            pass_context.note_failure(e, what)
         return self.turned_away.pop(0) if self.turned_away else content_backups.Result()
 
     async def listed(self, _dest: Any, path: str) -> list[Any]:
@@ -174,15 +178,35 @@ def test_no_interval_makes_a_shard_with_a_fresh_backup_due() -> None:
     assert backups.plan(fresh, (), now, every=timedelta(0), window=window).take
 
 
-@pytest.mark.parametrize("why", ["busy", "waiting"])
 async def test_a_look_turned_away_from_a_shard_is_taken_again(
-    monkeypatch: pytest.MonkeyPatch, why: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a shard whose backup the look did not start is read as missing one."""
     world = _Store(monkeypatch)
-    world.turned_away = [content_backups.Result(**{why: 1})]
+    world.turned_away = [content_backups.Result(busy=1)]
     assert (await _look())["pooled-2"].complete
     assert world.looks == 2
+
+
+@pytest.mark.parametrize("newer", [False, True])
+async def test_a_look_that_raised_is_named_unless_a_newer_backup_is_there(
+    monkeypatch: pytest.MonkeyPatch, newer: bool
+) -> None:
+    """Fails when a shard whose look raised is waited for: no backup of it was started, so
+    the wait ends at `WAIT_S` and the violation names no cause. What the look reports of the
+    other shard's schedule is no error of it."""
+    world = _Store(monkeypatch)
+    world.first = True
+    world.complete_after[2] = 0 if newer else 10**9
+    world.noted = [
+        (content_backups.BackupOverdue("late"), "content shard 1"),
+        (ConnectionError("reset"), "content shard 2"),
+    ]
+    found = await _look({"pooled-1": FIRST, "pooled-2": FIRST})
+    assert (found["pooled-1"].complete, found["pooled-1"].unread) == (True, "")
+    assert found["pooled-2"].complete is newer
+    assert found["pooled-2"].unread == ("" if newer else "its look raised ConnectionError: reset")
+    assert world.reads[2] == 1
 
 
 @pytest.mark.parametrize("healthy", [True, False])

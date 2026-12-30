@@ -21,7 +21,8 @@ from typing import Any, Final
 
 from scripts.gates.testsupport.fault_gate.oracle import Report
 
-# How long a shard's backup may take to complete: seconds for the few rows the cases write.
+# How long the looks and the wait for each shard's backup may take together: a backup of the
+# few rows the cases write takes seconds.
 WAIT_S: Final = 300.0
 _POLL_S: Final = 2.0
 # A shard keeps this table in memory, so it lists the backups since its container started,
@@ -85,24 +86,40 @@ async def look(shards: Mapping[str, int], over: Mapping[str, str]) -> list[dict[
     look may not have come yet. `over`: each shard's newest backup at the look before this
     one, which does not count again, so every shard is due one now, whatever
     `content_backup_hours` says. The worker looks again while another process looks at a
-    shard or a due backup waits for the others on its service. A shard is read until a backup
-    that counts is complete, or one failed, or `WAIT_S` passed."""
+    shard. A shard is read until a backup that counts is complete, or one failed, or `WAIT_S`
+    passed; one whose look raised is read once, since no backup of it may have started, and
+    without one that counts it answers the look's error as `unread`."""
     from server.knowledge.app import content_backups
     from server.settings import settings
+    from server.workers import pass_context
 
     if over:
         settings.content_backup_hours = 0  # this child's alone: it runs one command
     until = time.monotonic() + WAIT_S
     while True:
+        noted = pass_context.begin("content_backups")
         result = await content_backups.run()
-        if not (result.busy or result.waiting) or time.monotonic() >= until:
+        if not result.busy or time.monotonic() >= until:
             break
         await asyncio.sleep(_POLL_S)
-    reads = (_read(name, s, over.get(name, ""), until) for name, s in shards.items())
+    # What the look reports of a shard's backups is judged from the shard and the store.
+    reports = {
+        c.__name__
+        for c in (
+            content_backups.BackupFailed,
+            content_backups.BackupOverdue,
+            content_backups.BackupLate,
+        )
+    }
+    raised = {what: f"{cls}: {msg}" for what, cls, msg in noted.failures if cls not in reports}
+    reads = (
+        _read(name, s, over.get(name, ""), until, raised.get(f"content shard {s}", ""))
+        for name, s in shards.items()
+    )
     return list(await asyncio.gather(*reads))
 
 
-async def _read(name: str, shard: int, over: str, until: float) -> dict[str, Any]:
+async def _read(name: str, shard: int, over: str, until: float, raised: str) -> dict[str, Any]:
     from server.core import content_backups as backups
     from server.core import content_directory
     from server.knowledge.store import content_backups as store
@@ -120,7 +137,11 @@ async def _read(name: str, shard: int, over: str, until: float) -> dict[str, Any
             found["newest"] = max((b.name for b in listed if b.complete), default="")
             found["complete"] = found["newest"] > over
             found["failed"] = [f"{r['name']} {r['status']}: {r['why']}" for r in rows]
-            if found["complete"] or found["failed"] or time.monotonic() >= until:
+            if found["complete"] or found["failed"]:
+                return found
+            if raised:
+                return {**found, "unread": f"its look raised {raised}"}
+            if time.monotonic() >= until:
                 return found
             await asyncio.sleep(_POLL_S)
     except Exception as e:  # noqa: BLE001 — a shard or a store not read is a violation of I5

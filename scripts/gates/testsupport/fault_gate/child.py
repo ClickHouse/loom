@@ -16,7 +16,7 @@ directory a content directory case on the run's shards (directory_cases.py)
 access    an access groups case on the run's shards (access_cases.py)
 recount   the daily recount's case on the run's shards (recount_cases.py)
 feed      a permission feed case on the run's shards (feed_cases.py)
-backups   the state of each shard's backups after one look of the backup worker
+backups   the state of each shard's backups after a look of the backup worker
           (shard_backups.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
