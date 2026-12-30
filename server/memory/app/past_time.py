@@ -13,8 +13,9 @@ lists (`history_guard`). The versions are read with their label columns, those t
 request may not read too, and the request's label scope judges the version that
 decides: one it leaves out hides the key, and no version below it answers instead.
 The statements leave out another person's kept version (`label_scope.unkept_and`), so
-it decides nothing among the versions, while one that is the newest version of its row
-key is still that row key's hidden head, which the head check drops the key for.
+it decides nothing among the versions, and where it is its row key's stored head, the
+head is the row key's newest version in the history the statements keep
+(`store.past_time._heads_taken`).
 `read_scope` answers one page of a namespace's keys the same way: one statement names
 the page's keys in key order, and the keys are then read as `read_keys` reads them,
 under the caller-shaped row limit, so a scope too large to read is refused before it is

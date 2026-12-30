@@ -748,6 +748,7 @@ async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_versio
         return {}
 
     monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", no_heads)
+    monkeypatch.setattr("server.memory.store.pg_memory.label_heads_by_identity_keys", no_heads)
 
     async def bounds(ch: _Local) -> tuple[Any, list[Any]]:
         served_by(ch, READER)

@@ -1896,8 +1896,8 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
             for key in ids
         }
 
-    async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
-        return {}
+    async def _no_bounds(*_a: Any, **_k: Any) -> tuple[dict[Any, Any], dict[Any, Any]]:
+        return {}, {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
     monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
