@@ -195,11 +195,12 @@ def as_of_set(
     under one name stamped while the other held a version the request may read ends its
     own line alone. Only a delete above the bound can end a key whose head passes, so
     that test gathers the key's versions above the bound alone, of every life, as a read
-    by key reads them, and reads each name's version at the bound from its head; that
-    statement reads every partition of the key, where the one-name statement reads those
-    of the lives begun by the bound, and its other tests read those lives alone. A key
-    whose standing line turns on which of a version's rows the mirror keeps is
-    `head_differs`."""
+    by key reads them, and reads each name's version at the bound from its head. That
+    statement reads the partitions of the lives begun by the bound, as the one-name
+    statement does, and those of later lives only for a key held then with a delete above
+    the bound, found over the delete column of every partition; its other tests read the
+    lives begun by the bound alone. A key whose standing line turns on which of a
+    version's rows the mirror keeps is `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     two = _two_names(label, search.query.namespace, params)
@@ -249,19 +250,44 @@ def as_of_set(
                bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
                    AS head_differs"""
         newest_delete = "maxIf(version, tombstoned_at IS NOT NULL)"
-        lives, of_begun = f"\n              AND {begun}", ""
+        source = f"""loom.memory_versions
+            WHERE org = {{org:String}} AND /*key*/{where}
+              AND {begun}"""
+        of_begun = ""
     else:
         head_columns = _line_head_columns(state, passed)
         # A key deleted since is left out, as a read by key says `since: deleted`: under two
         # names, by the newest delete above the bound that ended the key
-        # (`past_time._ended`), read over every life, as a read by key reads it. Each
-        # name's newest row at the bound is its head (`placed_head_*`), whose bit of 4 says
+        # (`past_time._ended`), read over every life, as a read by key reads it: a later
+        # life's version decides a delete stamped beside it. Only a key with a delete above
+        # the bound has such a delete (`deleted`, read over the narrow delete column of
+        # every partition), so only its rows above the bound are gathered, and the
+        # partitions of the lives begun after the bound are read for those keys alone, of
+        # those held at the bound (`held`, a key with a row begun by then). Each name's
+        # newest row at the bound is its head (`placed_head_*`), whose bit of 4 says
         # whether the request may read it and it is no delete.
+        deleted = f"""(
+                SELECT {_KEY_COLS} FROM loom.memory_versions
+                WHERE org = {{org:String}} AND /*key*/{where}
+                  AND tombstoned_at IS NOT NULL AND NOT ({_COUNTED}))"""
+        held = f"""(
+                SELECT {_KEY_COLS} FROM loom.memory_versions
+                WHERE org = {{org:String}} AND /*key*/{where} AND {begun}
+                  AND ({_KEY_COLS}) IN {deleted})"""
+        source = f"""(
+            SELECT *, ({_KEY_COLS}) IN {deleted} AS deleted_above
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND /*key*/{where} AND {begun}
+            UNION ALL
+            SELECT *, 1 AS deleted_above
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND /*key*/{where} AND NOT {begun}
+              AND ({_KEY_COLS}) IN {held})"""
         seeds = ("bitAnd(placed_head_ns, 4) != 0", "bitAnd(placed_head_shadow, 4) != 0")
-        newest_delete = _ended("", "version > {k:UInt64}", seeds)
+        newest_delete = _ended("", f"NOT ({_COUNTED}) AND deleted_above", seeds)
         # The other facts are of the lives begun by the bound alone, which the one-name
         # statement reads.
-        lives, of_begun = "", f" AND {begun}"
+        of_begun = f" AND {begun}"
 
     def ever(test: str) -> str:
         return f"maxIf({test}, {begun})" if two else f"max({test})"
@@ -277,8 +303,7 @@ def as_of_set(
                {ever("has(tags, 'consolidated')")} AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}){of_begun})
                    AS anonymized_through
-            FROM loom.memory_versions
-            WHERE org = {{org:String}} AND /*key*/{where}{lives}
+            FROM {source}
             GROUP BY {_KEY_COLS}
             HAVING counted_rows > 0
                AND newest_delete < head_version AND anonymized_through < head_version

@@ -442,9 +442,8 @@ class MemoryChange(BaseModel):
     version_after_text: str = ""
     recorded_after: datetime
     # When the change took effect: the time a judged retirement names, or, where the
-    # version at `until` is older than the one at `since` and lies under the other name,
-    # the newest version of the before version's name at `until` the caller may read,
-    # which ended its stand, and never before `since`; else `recorded_after`.
+    # version at `until` lies under the other name, the time from which its name's version
+    # last stood in place of the other's, and never before `since`; else `recorded_after`.
     changed_at: datetime
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a

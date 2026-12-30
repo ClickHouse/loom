@@ -611,6 +611,92 @@ async def test_a_version_stored_unserved_is_superseded_by_one_of_the_other_name_
     )
 
 
+# A reader of set 25 reads the shadow's versions in that set, and a later version of the
+# shadow in a set it does not read hides the shadow's line from it: the shared version
+# stands again from that version on.
+HIDDEN_TURN = (
+    SHARED,
+    _row(SHADOW, V2, "B", label=OTHER),
+    _row(SHADOW, V3, "C", label=OTHER),
+    _row(SHADOW, V4, "D", label=LABELLED),
+)
+
+
+async def test_a_change_and_superseded_at_date_a_turn_at_a_hidden_version_alike(
+    served_by: Any,
+) -> None:
+    """The reader of set 25 is served V3 at V3+1, superseded at V4, where the version it may
+    not read ends the shadow's line for it, and the change feed from V2 dates the change
+    back to the shared version at V4 too: a read at V4+1 shows that stamp already. Fails
+    when the change is dated by the newest version the reader reads under the shadow, V3,
+    which `superseded_at` contradicts."""
+    assert _served(await _get(_store(HIDDEN_TURN), STRANGER, served_by, V3)) == (
+        V3,
+        "changed",
+        version_time(V4),
+    )
+    ch = served_by(_store(HIDDEN_TURN), STRANGER)
+    assert await _changed(ch, V2, V5) == [("revised", V2, V1, bound_time(V4))]
+
+
+# The holder's kept version, then a judged retirement of it stamped before V3 that takes
+# effect at V4: the shared version stands again from V4 on.
+RETIRED_LATER = (
+    SHARED,
+    KEPT_LIVE,
+    _row(
+        SHADOW,
+        V2 + 1_800_000_000_000,
+        "B",
+        label=KEPT,
+        status="superseded",
+        invalid_s=V4 // 1_000_000_000,
+    ),
+)
+
+
+async def test_a_judged_retirement_dates_a_turn_from_when_it_counts(served_by: Any) -> None:
+    """The retirement counts from its `invalid_at`, inside the window from V3: the change back
+    to the shared version is dated at V4, and the kept version read at V3+1 is superseded
+    then. Fails when the replay places the retirement at its stamp, before the window, so
+    the change is dated at `since`, or when the next version above the bound is chosen by
+    stamp, so the retirement supersedes nothing."""
+    assert _served(await _get(_store(RETIRED_LATER), HOLDER, served_by, V3)) == (
+        V2,
+        "changed",
+        version_time(V4),
+    )
+    ch = served_by(_store(RETIRED_LATER), HOLDER)
+    assert await _changed(ch, V3, V5) == [("revised", V2, V1, bound_time(V4))]
+
+
+# The same retirement beside a shared version stored as a duplicate at V3: from V4 the two
+# names' versions rank alike, and the duplicate stands as the newer by its stamp.
+RETIRED_TIE = (*RETIRED_LATER, _row(NS, V3, "A", status="duplicate"))
+
+
+async def test_a_judged_retirement_that_ranks_with_the_other_name_yields_to_the_newer_stamp(
+    served_by: Any,
+) -> None:
+    """The kept version stands at V3+1 over the duplicate and is superseded at V4, where its
+    retirement ranks with the duplicate stamped at V3, which is newer; the change from V3
+    is dated at V4 too. Fails when the replay compares the retirement by the time it counts
+    from rather than its stamp, so the shadow's line still stands and the change is dated at
+    `since`."""
+    assert _served(await _get(_store(RETIRED_TIE), HOLDER, served_by, V3)) == (
+        V2,
+        "changed",
+        version_time(V4),
+    )
+    assert _served(await _get(_store(RETIRED_TIE), HOLDER, served_by, V5)) == (
+        V3,
+        "current",
+        None,
+    )
+    ch = served_by(_store(RETIRED_TIE), HOLDER)
+    assert await _changed(ch, V3, V5) == [("retired", V2, V3, bound_time(V4))]
+
+
 async def test_a_name_whose_full_page_holds_the_newest_versions_leaves_the_other_read(
     served_by: Any,
 ) -> None:

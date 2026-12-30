@@ -424,9 +424,10 @@ world time ([typed records and definitions](past-time-reads.md#typed-records-and
 version at `since`. A key's version at a time is the one that stands then: its newest
 version, or, where the key has versions under both the namespace and its derived shadow
 (a person's kept version beside the shared one, or a key a labelled write moved to the
-other name), the newest of one name: the name whose newest version you may read and,
-between two such, the one whose newest version is served, as a read by key with no time
-field serves it ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)).
+other name), the newest of one name: the name whose newest version you may read, then,
+between two such, the one whose newest version is not a delete, then the one whose newest
+version is served, then the newer, as a read by key with no time field serves it
+([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)).
 Both are record times: `since` is exclusive, `until` is inclusive and is the time of
 the read when it is not sent. `agent`, `user_id` and
 `session_id` keep the list to one agent, user or session; without them, or with `*`,
@@ -438,10 +439,12 @@ Each entry names the key and its identity, the `kind` of the change, the version
 before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
 `versions_in_window`. `changed_at` is when the change took effect: the time a judged
-retirement names; for an after version older than the one before, under the other name,
-the time of the newest version you may read of the before version's name at `until`,
-which ended its stand (a delete, or a version stored as a duplicate), and never before
-`since`; else the time the after version was recorded. The `actor` is who wrote the value the after version holds: for a
+retirement names; for an after version under the other name, the time from which its
+name's version last stood in place of the other's, and never before `since` (the after
+version itself, or the version that ended the before version's stand: a delete, a version
+stored as a duplicate, a judged retirement from when it counts, or a version you may not
+read, whose time a read at a past time already gives as `superseded_at`); else the time
+the after version was recorded. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
 [the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
 text its writer sent, so the op is a content read: it takes `audience` and answers only

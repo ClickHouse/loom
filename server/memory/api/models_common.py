@@ -324,7 +324,8 @@ class PastTimeItem(BaseModel):
     # What happened to the key after the version served: `current` (its content and
     # status are still the key's), `changed`, or `deleted`.
     since: Literal["current", "changed", "deleted"] | None = None
-    # When the next version of the key was committed; None when there is none.
+    # When the next version of the key took effect: when it was committed, or the time a
+    # judged retirement names; None when there is none.
     superseded_at: datetime | None = None
     # False when the time the version's status took effect is not recorded.
     status_dated: bool | None = None

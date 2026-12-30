@@ -28206,10 +28206,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `superseded_at` of the served version's line. `memory.changes` on N lists such a key
       `revised` or `retired` where N-1 lists it `deleted` or, after the delete, `restored`,
       and dates a change to a version under the other name by when that version's line
-      began to stand, so `changed_at` can move to a later version than N-1's. A search at
-      a past time ranks the key at the version that stands. Neither build stores anything
-      for this, so a rollback restores N-1's answers and needs no step;
-      `tests/unit/test_past_time_name_lines.py` checks N's side.
+      began to stand, by the row that began it whatever its label, so `changed_at` can
+      move to a later version than N-1's. A search at a past time ranks the key at the
+      version that stands. N dates a judged retirement from its `invalid_at` in the
+      `superseded_at` of the version it supersedes, under one name too, where N-1 gives its
+      stamp. N probes a served version with the erasure-only refusal scope where a delete
+      under the version's own name is at or above it (`KeyBounds.retains`), where N-1 does
+      where the key was deleted since, so where a point deletion's refusal matches the
+      version's text one build can withhold it as `refused` while the other serves it. N
+      reads up to 256 versions of a key under each name, where N-1 reads 256 under both
+      names together: a key past 256 can answer whole on N and `cut` on N-1, and N answers
+      `cut` where a name's full page holds no version at the bound beside a name that does
+      (`lines_unread`). Neither build stores anything for this, so a rollback restores
+      N-1's answers and needs no step; `tests/unit/test_past_time_name_lines.py` checks N's
+      side.
 
 ## What checks them
 
