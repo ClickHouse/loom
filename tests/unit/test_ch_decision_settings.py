@@ -1440,8 +1440,8 @@ async def _speaker_added_step(client: _SettingsRecorder) -> None:
 async def _label_reached_release(client: _SettingsRecorder) -> None:
     """The release runner of a label namespace erasure's held document in a derived shadow,
     written again during the hold: it reads the holds and the versions stored, then the
-    labels of the named versions, runs the steps of those versions alone, and reads the
-    episodes of those labels no version left carries, deleting them."""
+    labels of the named versions and the episodes of those labels no other version
+    carries, deleting them, and runs the steps of those versions alone."""
     doc = "doc://acme/notes"
     rows = [{"source_uri": doc, "decision_keys": label_reach.version_keys([1])}]
     mark = "00000000-0000-4000-8000-000000000001"

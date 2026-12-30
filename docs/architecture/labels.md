@@ -5033,16 +5033,26 @@ left holds, through the purge of named revisions (`speaker_documents.purge_revis
 its parse, turn map, held values, anchors, datasets, extractor audit samples and published
 copies. A version that shares its revision with one that stays holds that one's text,
 which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
-versions from them. In a derived shadow, once its documents went, so does every version
-and the open row of each episode with a reached version the plan admits whose label no
-version left at its address carries (`label_reach._erase_episodes`): the step took that
-version, a tombstone or retired-version purge took it before, or a merge kept a newer one.
-Each episode version carries the label of the document version the episode describes,
-withheld or served, so the version a merge keeps still names it. An episode a version that
-stays carries stays. Left alone are an episode whose newest version an earlier build
-wrote, which carries no label, once a merge took its labelled versions, and the episodes
+versions from them. In a derived shadow, once its documents went, so do the open row and
+every version of each episode with a reached version the plan admits whose label no version
+left at its address carries (`label_reach._erase_episodes`): the step took that version, a
+tombstone or retired-version purge took it before, or a merge kept a newer one. The open
+rows go first, since a rerun finds the episodes by their versions. An open row goes by its
+episode's id: at its key the rows of an earlier episode end with that episode's tombstone,
+written below the next episode's first row, so no other episode's open mark is served
+again. Each episode version carries the label of the document version the episode
+describes, withheld or served, so the version a merge keeps still names it. An episode a
+version that stays carries stays. Left alone are an episode whose newest version an earlier
+build wrote, which carries no label, once a merge took its labelled versions; the episodes
 at an address a hold covers, which the step neither takes nor counts outside the
-requester's reach. A document a hold covers stays, with a `label_reached` wait row of the
+requester's reach; a withheld episode version that holds the text of a version other than
+the one it names (a later document's close, a carry's section path, a section of the
+replaced parse), which an erasure of that other version's label does not take; and a new
+episode raised from another text's parse once that version's row merged away and a
+retired-version purge took its chunks, which carries no label. None of them is served. A
+namespace erasure, a whole privacy purge of the address and a user erasure of the user one
+of its rows or its open mark names take each of them, and an erasure of the label a row
+carries takes it too. A document a hold covers stays, with a `label_reached` wait row of the
 erasure that carries the erasure's reference and whose `decision_keys` name the versions
 the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
 no hold of its own: every target of its target's holds keeps its documents, here as in the
@@ -5052,9 +5062,11 @@ release leg reads its stored versions and takes the named ones
 the named versions alone when it was written again during the hold, since the release
 cannot judge a version the step never read; a version written after the release's read
 goes with a whole document. A document it takes whole takes every episode at its address.
-In a derived shadow the versions it takes alone take, with their open rows, the episodes
-of their labels that no version left carries, and an episode there whose label neither a
-stored version nor a taken one carries stays. Their vector copies go at the leg's index
+In a derived shadow, before the versions it takes alone go, go the open rows and every
+version of the episodes of their labels that no other version carries: the labels are read
+from the versions' rows of `loom.documents`, which go last, so a release stopped part way
+reads them again while one is left, and none is lost once the episodes went. An episode
+there whose label neither a stored version nor a taken one carries stays. Their vector copies go at the leg's index
 rebuild, which keeps the row waiting until they are gone, as for every other runner.
 Meanwhile the receipt counts the document in `held_skipped` and `waiting_on_holds` for a
 caller who reads the holds of its namespace, a shadow's document under its target. The

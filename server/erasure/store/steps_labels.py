@@ -30,10 +30,11 @@ the document steps; one whose latest version stays loses its taken versions alon
 chunks and postings (`delete_version_chunks`), their vector copies (`version_copies`), the
 rows of the revisions only they hold (`taken_revisions`), and last their rows of
 `loom.documents` (`delete_version_documents`), with the originals only they name
-(`taken_originals`). In a derived shadow then go, each with every version and its open
-row, the episodes with a reached version the plan admits whose label no version left at
-their address carries (`reached_episodes`, `delete_episodes`), and at a release those of a
-taken version's label (`labelled_episodes`).
+(`taken_originals`). In a derived shadow then go, each with its open row and every
+version, the episodes with a reached version the plan admits whose label no version left at
+their address carries (`reached_episodes`, `delete_episodes`), and at a release, before the
+taken versions go, those of a taken version's label that no other version carries
+(`labelled_episodes`).
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
@@ -50,7 +51,7 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
@@ -615,35 +616,58 @@ async def labelled_episodes(
     namespace: str,
     labels: Sequence[tuple[str, int, Sequence[str]]],
     *,
+    leaving: Mapping[str, Sequence[int]] | None = None,
     ch: _CHClient | None = None,
 ) -> list[EpisodeKey]:
     """In a derived shadow: each episode with a version of one of `labels` (address, label
     set id, removals) at its address whose label no row of `loom.documents` there carries
-    (`_unborne`), the labels bound a slice at a time."""
+    but those of the versions `leaving` names (address -> versions), which the caller takes
+    after (`_unborne`). An address's labels and versions are bound in one statement, the
+    addresses a slice at a time."""
     client = ch or _default_client()
+    at: dict[str, tuple[list[Any], list[tuple[str, int]]]] = {}
+    for uri, set_id, removed in sorted((u, s, list(r)) for u, s, r in labels):
+        at.setdefault(uri, ([], []))[0].append((uri, set_id, removed))
+    for uri, version in _version_pairs(leaving or {}):
+        if uri in at:
+            at[uri][1].append((uri, version))
+
+    def widths(uri: str) -> tuple[int, int]:
+        labelled, pairs = at[uri]
+        return sum(map(rendered_width, labelled)), sum(map(rendered_width, pairs))
+
     out: list[EpisodeKey] = []
     term = f"(source_uri, label_set_id, reach_removed) IN {_LABELS}"
-    for part in chunks(sorted((uri, set_id, list(removed)) for uri, set_id, removed in labels)):
-        out += await _unborne(client, org, term, {"ns": namespace, "labels": list(part)})
+    for part in chunks_multi(sorted(at), widths=widths):
+        params = {
+            "ns": namespace,
+            "labels": [row for uri in part for row in at[uri][0]],
+            "pairs": [pair for uri in part for pair in at[uri][1]],
+        }
+        out += await _unborne(client, org, term, params, leaving=bool(params["pairs"]))
     return out
 
 
-async def _unborne(ch: _CHClient, org: str, hit: str, params: dict[str, Any]) -> list[EpisodeKey]:
+async def _unborne(
+    ch: _CHClient, org: str, hit: str, params: dict[str, Any], *, leaving: bool = False
+) -> list[EpisodeKey]:
     """Each episode of the namespace with a `hit` version whose label (its label set and
-    removals) no row of `loom.documents` at its address carries: no version that holds it
-    is left (the erasure took it, a tombstone or retired-version purge did, or a merge kept
-    a newer one). Each episode version this build writes carries the label of the document
-    version it describes, withheld or served, so the version a merge keeps still names it;
-    an older build's carries none. `hit` is a term of the label columns alone, so a row
-    the subquery leaves out carries no label the term matches. Read sequentially
-    consistent: a version written on another replica keeps the episodes of its label."""
+    removals) no row of `loom.documents` at its address carries, with `leaving` none of the
+    `pairs` either: no version that holds it is left (the erasure took it, a tombstone or
+    retired-version purge did, or a merge kept a newer one), or none once the caller takes
+    those. Each episode version this build writes carries the label of the document version
+    it describes, withheld or served, so the version a merge keeps still names it; an older
+    build's carries none. `hit` is a term of the label columns alone, so a row the subquery
+    leaves out carries no label the term matches. Read sequentially consistent: a version
+    written on another replica keeps the episodes of its label."""
     at = f"org = {{org:String}} AND {NS_EQ} AND {hit}"
+    kept = f" AND (source_uri, version) NOT IN {_PAIRS}" if leaving else ""
     with sequential_reads():
         rows = await ch.query_all(
             "SELECT DISTINCT source_uri, cause, toString(mark_id) AS mark "
             f"FROM {EPISODES} WHERE {at} AND (source_uri, label_set_id, reach_removed) "
             f"NOT IN (SELECT source_uri, label_set_id, reach_removed FROM {DOCUMENTS} "
-            f"WHERE {at}) ORDER BY source_uri, cause, mark",
+            f"WHERE {at}{kept}) ORDER BY source_uri, cause, mark",
             {"org": org, **params},
         )
     ns = str(params["ns"])
@@ -653,12 +677,15 @@ async def _unborne(ch: _CHClient, org: str, hit: str, params: dict[str, Any]) ->
 async def delete_episodes(
     org: str, namespace: str, keys: Sequence[EpisodeKey], *, ch: _CHClient | None = None
 ) -> None:
-    """Every version of each episode of `keys`, the namespace's, one an older build wrote
-    with no label included, then its open row, a tombstoned one too: the open row holds the
-    episode's section and parts, and one left with no episode would be served as the
-    document's open mark."""
+    """The open row of each episode of `keys`, the namespace's, a tombstoned one too, then
+    every version of it, one an older build wrote with no label included. The open row
+    holds the episode's section and parts, and one left with no episode would be served as
+    the document's open mark, so it goes first: the versions, which a rerun finds the
+    episodes by, go last. Each open row goes by its episode's id: at its key the rows of an
+    earlier episode end with its tombstone, written below the next episode's first row, so
+    none of them is served again."""
     client = ch or _default_client()
-    for table in (EPISODES, OPEN_MARKS):
+    for table in (OPEN_MARKS, EPISODES):
         for part in chunks(sorted(k[2:] for k in keys)):
             await delete_scoped(
                 table,

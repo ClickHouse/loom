@@ -28282,11 +28282,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       written before the rollout or by N-1. A target's episodes carry 0 on both builds and
       N's condition admits each to every reader of the target, so both builds serve them
       alike. On N the label upkeep and `loom reconcile` read the removals the table
-      carries. N's reach erasure takes, in a derived shadow after its documents, every
-      version and the open row of each episode with a reached version its plan admits
-      whose label no version left at its address carries (`label_reach._erase_episodes`),
-      and its release those of a taken version's label (`label_reach.release_reached`); an
-      address a hold covers keeps its episodes, uncounted. A namespace erasure whose plan
+      carries. N's reach erasure takes, in a derived shadow after its documents, the open
+      row and every version of each episode with a reached version its plan admits whose
+      label no version left at its address carries (`label_reach._erase_episodes`), and
+      its release, before the versions it takes go, those of a taken version's label
+      (`label_reach.release_reached`); an address a hold covers keeps its episodes,
+      uncounted. A namespace erasure whose plan
       reaches a row waits for every live build to run N (`label_reach.plan_detail`, 503
       `rollout_incomplete`), since a saga N-1 resumed would complete leaving them. A reach
       erasure N-1 starts and completes under its own gate leaves the episodes N labelled

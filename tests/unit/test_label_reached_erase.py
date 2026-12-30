@@ -988,12 +988,12 @@ async def test_on_the_real_tables_a_release_finds_the_episodes_of_its_taken_vers
     tmp_path: Path,
 ) -> None:
     """A release of a held document written again during the hold reads the labels of the
-    versions it takes before they go, then each episode at the address with a version of
-    one of those labels that no version left there carries. While the taken version is
-    stored, it finds none; once it went, marks 1 and 2 (set 9, the second withheld). Mark 3
-    (set 7, which the version that stays carries) and mark 4 (set 9 at another address,
-    whose version stays) are not found. Fails when the release leaves the taken version's
-    episodes, or takes one a version that stays carries."""
+    versions it takes, then, before they go, each episode at the address with a version of
+    one of those labels that no version left there once they go carries: marks 1 and 2
+    (set 9, the second withheld). Mark 3 (set 7, which the version that stays carries) and
+    mark 4 (set 9 at another address, whose version stays) are not found, and with no
+    version left out the taken version keeps its own. Fails when the release leaves the
+    taken version's episodes, or takes one a version that stays carries."""
     episodes = [("doc", 1, 9, 0), ("doc", 2, 9, 1), ("doc", 3, 7, 0), ("other", 4, 9, 0)]
     marks_sql = ", ".join(
         f"('o', 'c~derived', '{uri}', 'code', '00000000-0000-4000-8000-{n:012d}', 1, {set_id},"
@@ -1014,12 +1014,122 @@ async def test_on_the_real_tables_a_release_finds_the_episodes_of_its_taken_vers
     taken = await steps_labels.version_labels("o", "c~derived", {"doc": [1]}, ch=ch)
     assert taken == [("doc", 9, [])]
     assert await steps_labels.labelled_episodes("o", "c~derived", taken, ch=ch) == []
-    await ch.execute(
-        "ALTER TABLE loom.documents DELETE WHERE source_uri = 'doc' AND version = 1"
-        " SETTINGS mutations_sync = 2"
+    found = await steps_labels.labelled_episodes(
+        "o", "c~derived", taken, leaving={"doc": [1]}, ch=ch
     )
-    found = await steps_labels.labelled_episodes("o", "c~derived", taken, ch=ch)
     assert [(k[2], int(k[4][-2:])) for k in found] == [("doc", 1), ("doc", 2)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_sweep_stopped_part_way_leaves_no_open_row_after_its_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep deletes a reached episode's open row before its versions, the rows a
+    rerun finds it by, so a sweep stopped after its first delete leaves no open row once
+    the step runs again. Fails when the versions go first: the rerun then finds no episode,
+    and its open row, which holds the erased version's section and parts and carries no
+    label, is served to every reader of the address for good."""
+    mark = "00000000-0000-4000-8000-000000000001"
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id) VALUES ('o', 'c~derived', 'gone', 'code', '{mark}', 1, 7)",
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        f" mark_id, version) VALUES ('o', 'c~derived', 'gone', 's1', 'code', '{mark}', 1)",
+    )
+    calls: list[str] = []
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        calls.append(table)
+        if len(calls) == 2:
+            raise OverloadedError("the second delete fails")
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}} AND {scope_where}"
+            " SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    reached = Reached((7,), ())
+    with pytest.raises(OverloadedError):
+        await label_reach._erase_episodes("o", "c~derived", reached, None)
+    await label_reach._erase_episodes("o", "c~derived", reached, None)
+    for table in ("loom.document_open_marks", "loom.document_marks"):
+        assert await ch.query_all(f"SELECT mark_id FROM {table}") == [], table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_swept_open_row_uncovers_no_other_episodes_open_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open key holds in turn the rows of several episodes: an episode's last row there
+    is its tombstone, written below the next episode's first. At key `s1` episode 1 closed
+    and episode 2 opened, and the sweep takes episode 2; at key `s2` episode 3 closed and
+    episode 4 opened, and the sweep takes episode 3. Deleting a swept episode's rows by its
+    id leaves `s1` closed and `s2` open with episode 4, as before. Fails when the delete
+    uncovers an older open row of another episode, or takes one it did not sweep."""
+    ids = "00000000-0000-4000-8000-{:012d}"
+    open_rows = [
+        # (section, mark, version, tombstoned)
+        ("s1", 1, 1, False),
+        ("s1", 1, 2, True),
+        ("s1", 2, 3, False),
+        ("s2", 3, 1, False),
+        ("s2", 3, 2, True),
+        ("s2", 4, 3, False),
+    ]
+    rows = ", ".join(
+        f"('o', 'c~derived', 'doc', '{section}', 'code', '{ids.format(n)}', {v},"
+        f" {'toDateTime64(1767225600, 3)' if gone else 'NULL'})"
+        for section, n, v, gone in open_rows
+    )
+    episodes = ", ".join(
+        f"('o', 'c~derived', 'doc', 'code', '{ids.format(n)}', 1, {set_id})"
+        for n, set_id in ((1, 9), (2, 7), (3, 7), (4, 9))
+    )
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        " label_set_id) VALUES ('o', 'c~derived', 'doc', 'x', 2, toDateTime('2026-01-05'), 9)",
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id) VALUES {episodes}",
+        # Each version stored, as the rows of separate waves are.
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        f" mark_id, version, tombstoned_at) SETTINGS optimize_on_insert = 0 VALUES {rows}",
+    )
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}} AND {scope_where}"
+            " SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    await label_reach._erase_episodes("o", "c~derived", Reached((7,), ()), None)
+    served = await ch.query_all(
+        "SELECT section_key, toString(mark_id) AS mark FROM loom.document_open_marks FINAL"
+        " WHERE tombstoned_at IS NULL ORDER BY section_key"
+    )
+    assert [(r["section_key"], int(r["mark"][-2:])) for r in served] == [("s2", 4)]
 
 
 def _shadow_mark(section: str, at: datetime) -> marks.Mark:
@@ -1571,14 +1681,20 @@ def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def erase_versions(org: str, erasure_id: str, ns: str, versions: Any) -> int:
         seen["versions"].append(dict(versions))
         seen["order"].append("versions")
+        if seen.get("fail_versions"):
+            # The rows of `loom.documents` go last: some went before the failure.
+            seen["fail_versions"] = False
+            for uri, vs in versions.items():
+                seen["stored"][uri] = set(seen["stored"][uri]) - set(vs)
+            raise OverloadedError("the versions' delete fails part way")
         return sum(map(len, versions.values()))
 
     async def version_labels(org: str, ns: str, versions: Any) -> list[Any]:
         seen["order"].append(("labels", dict(versions)))
         return [(uri, 7, []) for uri in sorted(versions)]
 
-    async def labelled_episodes(org: str, ns: str, labels: Any) -> list[tuple[str, ...]]:
-        seen["order"].append(("episodes", list(labels)))
+    async def labelled_episodes(org: str, ns: str, labels: Any, **kw: Any) -> list[tuple[str, ...]]:
+        seen["order"].append(("episodes", list(labels), dict(kw.get("leaving", {}))))
         return [(org, ns, uri, "code", "m1") for uri, _set, _removed in labels]
 
     async def delete_episodes(org: str, ns: str, keys: Any) -> None:
@@ -1616,21 +1732,41 @@ async def test_a_release_takes_the_versions_its_wait_row_names_and_never_a_newer
     assert left.value.left == ("held",)
     assert released["docs"] == [["same", "gone"]]
     assert released["versions"] == [{"older": [1], "rewritten": [2]}]
-    # A shadow's taken versions' labels are read before they go, and the episodes no
-    # version left carries one of go after them.
+    # A shadow's taken versions' labels are read, and the episodes no version left once
+    # they go carries one of go, before the versions.
     taken = {"older": [1], "rewritten": [2]}
     labelled = [("older", 7, []), ("rewritten", 7, [])]
     at = ("acme", "c~derived")
     assert released["order"] == [
         ("labels", taken),
-        "versions",
-        ("episodes", labelled),
+        ("episodes", labelled, taken),
         ("deleted", [(*at, uri, "code", "m1") for uri in ("older", "rewritten")]),
+        "versions",
     ]
     released["order"].clear()
     with pytest.raises(hold_waits.ReleaseLeft):
         await label_reach.release_reached("acme", "c", docs, erasure_id="e", rows=rows)
     assert released["order"] == ["versions"]  # a target's episodes carry no label
+
+
+async def test_a_release_stopped_once_its_versions_began_to_go_has_taken_their_episodes(
+    released: dict[str, Any],
+) -> None:
+    """A release whose delete of the taken versions fails part way, after some of their
+    rows of `loom.documents` went, has taken their episodes already: their labels were read
+    and the sweep ran before any version went. Its rerun reads the stored versions again,
+    finds none of the named ones left and completes. Fails when the sweep runs after the
+    versions: the rerun reads no label, so their episodes stay."""
+    released["stored"] = {"rewritten": {2, 3}}
+    released["fail_versions"] = True
+    rows = _waits({"rewritten": [2]})
+    with pytest.raises(OverloadedError):
+        await label_reach.release_reached(
+            "acme", "c~derived", ["rewritten"], erasure_id="e", rows=rows
+        )
+    await label_reach.release_reached("acme", "c~derived", ["rewritten"], erasure_id="e", rows=rows)
+    deleted = [step for step in released["order"] if step[0] == "deleted"]
+    assert deleted == [("deleted", [("acme", "c~derived", "rewritten", "code", "m1")])]
 
 
 async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_rebuild(
