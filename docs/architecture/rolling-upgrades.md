@@ -27968,7 +27968,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1096. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
+1096. **A `user_id` erasure deletes the cached responses of `memory.ask` and the
+      precedents that list a row it deletes under the row's own key, and those that list a
+      current-state observation of one of the user's keys** (no migration, no wire field,
+      no stored form; the statements of seven steps of `USER_STEPS`): both builds delete
+      from `loom.llm_response_cache` and `loom.memory_ask_precedents` with their own
+      statements over columns of the baseline schema (`window_keys`, `cited_keys`), by key
+      within the org. On N `shared.tombstone`, `memory_chunks.tombstone`,
+      `summaries.tombstone` and `records.tombstone` read the key a window lists each of
+      their rows under (`predicates.USER_HIT_KEYS`; a copy's own key) and delete the rows
+      of the two tables that list one, before their own rows and again after, and
+      `memory.retire` does so around the copies and chunks it deletes again;
+      `llm_response_cache.delete` and `ask_precedents.delete` bind, beside each key of the
+      user's memories and of the summaries built from them, `observation:<key>`
+      (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
+      list. Rule 1080 says which keys a row lists on each build; a row either build stored
+      lists each hit under the hit's own key, which N's steps match. So those rows are
+      deleted by a step build N runs. One of the four row steps or an answer step that
+      either build recorded as completed is run again only when the saga's last census
+      counted a row of a table it owns in the user scope; a copy the census counted runs
+      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
+      erasure requested once every replica runs N deletes by every key. A rollback
+      restores N-1's statements, and nothing is left behind.
+      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
+      and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1097. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
       migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
@@ -27981,9 +28007,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `per_item_label_over_limit`, 503 `derivation_pending` or `rollout_incomplete`), with
       nothing stored and the refusal counted in the write outcomes. A move whose row
       would hold other kept entries than the source's, which the move retires, or land
-      under another user, is refused 422 (`labels.refuse_renamed_readers`), and so is a
-      kind row's value whose label would store it in the shadow (422
-      `derived_from_mirror`, or `label_too_wide` with cause `record`). Its receipt names
+      under another user, is refused 422 `renamed_readers`
+      (`labels.refuse_renamed_readers`), and so is a kind row's value whose label would
+      store it in the shadow (422 `derived_from_mirror`, or `label_too_wide` with cause
+      `record`). Where the destination's label is narrower than the source's, the old
+      key's redirect takes it (`move._redirect_source`): under the shadow, the source's
+      version under the target is tombstoned with `labels.SUPERSEDED_TRACE` in the same
+      insert, and no webhook names the redirect, so a reader of the source who does not
+      read the destination finds the old key missing; beside a kept version of the old
+      key in the shadow, the old key holds no redirect (`redirected: false`). Its receipt names
       the mover's writer rule, kind and declaration, the outcome is counted in
       `loom.write.derived_from_mirror`, and the stored label's counters name
       `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
@@ -27992,9 +28024,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `derivation_pending` for its row's items is counted in the write outcomes too. N-1
       stores no label of the mover's reads: beside N, a move with a `value` that N-1
       serves stores the mover's text readable to every reader of the source's label, as
-      before the upgrade. Either build reads the rows the other stores as the labelled
-      rows they are, so a rollback needs no step and a row N stored keeps its label on
-      N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py` checks
+      before the upgrade, and redirects the old key under the source's name. Either build
+      reads the rows the other stores as the labelled rows they are, a redirect in the
+      shadow and the tombstone under the target included, so a rollback needs no step and
+      a row N stored keeps its label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py` checks
       N's side; the mixed-version gate does not check this rule.
 
 1097. **A revision that sends content stores the writer's label joined with its row's**

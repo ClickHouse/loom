@@ -903,8 +903,10 @@ async def test_the_rewrite_waits_for_the_shards_bound_less_one_interval(
     assert "forget_done_waits" in names and names[-1] == "forced_merge"
 
 
-@pytest.mark.parametrize("since_days", [29, 30])
-@pytest.mark.parametrize(("share", "past"), [(0.2, ["3", "5", "6"]), (0.5, ["5"])])
+@pytest.mark.parametrize(
+    ("since_days", "share", "past"),
+    [(29, 0.2, []), (30, 0.2, ["3", "5", "6"]), (30, 0.5, ["5"])],
+)
 async def test_the_space_pass_rewrites_only_the_partitions_past_the_masked_share(
     shard: _Shard,
     compaction: _Compaction,
