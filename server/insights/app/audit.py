@@ -31,7 +31,7 @@ from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
-from server.memory.app.copy_rule_audit import audit_names, readable_names
+from server.memory.app.copy_rule_audit import audit_names, readable_names, source_counts_served
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -276,6 +276,7 @@ async def _answered(
     admin_of = await administered_namespaces(
         org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
     )
+    counted = await source_counts_served(org, events, readable, op="audit.list")
     rows = [
         AuditListRow(
             **{
@@ -288,10 +289,11 @@ async def _answered(
                     readable_names=readable | {r.namespace},
                     listed_namespaces=listed,
                     names_admins=r.namespace in admin_of,
+                    source_counts_served=served,
                 ),
             }
         )
-        for r in page
+        for r, served in zip(page, counted, strict=True)
     ]
     # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
     # or an error's text out answers none. The labels alone (`audit_label.without_labels`)

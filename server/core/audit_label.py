@@ -57,6 +57,14 @@ leaves the server keeps no document reference of either (`without_items`).
 A statement that counts audit rows reads each row's labels with `LABELS_SQL` and counts
 only the rows whose labels the request is served (`served_labels`), so a count tells a
 reader of no row it would not be served.
+
+An audit row that counts the rows of a namespace other than the one it is filed under, its
+source, without naming them (a copy rule run's) carries the label entries of the source
+rows it counts under `SOURCE_FIELD`, apart from `FIELD`: they decide who is served the
+counts, not who is served the row. The row is served by `FIELD` alone, and its reader
+projects the counts away for a caller that does not read the source or whose label scope
+of it leaves an entry out (`source_entries`); no reader is served the entries
+(`without_labels`).
 """
 
 from __future__ import annotations
@@ -83,6 +91,9 @@ log = logging.getLogger(__name__)
 
 # The subject field that holds the labels of the rows an audit row names.
 FIELD: Final = "row_labels"
+# The subject field that holds the labels of the rows of its source an audit row counts
+# without naming them, which decide whether its reader is served the counts.
+SOURCE_FIELD: Final = "source_labels"
 # The key of a label entry that holds the items a per-item decision is read through
 # (`item_entry`): each item's mirror and the keyed hash of its address there.
 ITEMS: Final = "items"
@@ -277,13 +288,15 @@ def stored_subject(org: str, namespace: str, subject: Any) -> Any:
 def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The labels the current request noted (`note`) of the rows of `namespace`'s target in
     `org` that `subject` names by a value, once each: what `stored_subject` gives a subject
-    that sets no `FIELD`, for one that sets it with labels of its own besides."""
+    that sets no `FIELD`, for one that sets it with labels of its own besides. The entries
+    under `SOURCE_FIELD` name no row of the target."""
     noted = request_work.row_labels()
     if not noted:
         return []
     target = naming.target_of(namespace)
+    named = {k: v for k, v in subject.items() if k != SOURCE_FIELD}
     mine: list[dict[str, Any]] = []
-    for value in sorted(_named(subject, set())):
+    for value in sorted(_named(named, set())):
         for label in noted.get((org, target, value), ()):
             if label not in mine:
                 mine.append(label)
@@ -332,6 +345,28 @@ def _entries(subject: str) -> _Entries | None:
         collection = naming.target_of(entry["namespace"])
         items.update(NamedItem(collection, mirror, key, digest) for mirror, digest in named)
     return _Entries(labels, frozenset(items))
+
+
+def source_entries(subject: str) -> list[Mapping[str, Any]] | None:
+    """The label entries a stored subject carries under `SOURCE_FIELD`, none for a subject
+    without the field. None for entries that cannot be read, and for one that holds items
+    (`ITEMS`), which a source row never carries: a reader serves the counts to nobody
+    then."""
+    if SOURCE_FIELD not in subject:
+        return []
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    entries = parsed.get(SOURCE_FIELD, [])
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("namespace"), str) and ITEMS not in entry
+        for entry in entries
+    ):
+        return None
+    return entries
 
 
 def _items(entries: Any) -> list[tuple[str, str]] | None:
@@ -627,15 +662,16 @@ def _without_documents(fields: Mapping[str, Any]) -> dict[str, Any] | None:
 def without_labels(subject: str) -> str:
     """A stored subject as a reader is served it: without `FIELD`, which names the shadow a
     row is stored in, the namespaces of its label and the mirror and keyed address hash of
-    an item a per-item decision is read through. A subject without the field is returned as
-    stored, byte for byte."""
-    if FIELD not in subject:
+    an item a per-item decision is read through, and without `SOURCE_FIELD`. A subject
+    without either field is returned as stored, byte for byte."""
+    if FIELD not in subject and SOURCE_FIELD not in subject:
         return subject
     try:
         parsed = json.loads(subject)
     except ValueError:
         return subject
-    if not isinstance(parsed, dict) or FIELD not in parsed:
+    if not isinstance(parsed, dict) or not {FIELD, SOURCE_FIELD} & parsed.keys():
         return subject
-    parsed.pop(FIELD)
+    parsed.pop(FIELD, None)
+    parsed.pop(SOURCE_FIELD, None)
     return json.dumps(parsed, sort_keys=True, default=str)

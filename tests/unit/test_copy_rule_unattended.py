@@ -12,6 +12,7 @@ record, so a run store that drops every row cannot pass it.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ import pytest
 from server.auth import authz, namespace_labels
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthorizationClaims
-from server.core import grant_cache, label_scope, request_work
+from server.core import audit_label, grant_cache, label_scope, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -703,7 +704,9 @@ async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does
     assert (event, stored_before) == ("memory.copy_rule.run", 2)
     subject = named.pop("subject")
     assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
-    assert subject == copy_rules._run_subject(done.output, world.rules["runbooks"], "schedule", [])
+    assert subject == copy_rules._run_subject(
+        done.output, world.rules["runbooks"], "schedule", [], []
+    )
     assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
         "trigger": "schedule",
         "executed_as": "copy_rule:runbooks@3",
@@ -1012,13 +1015,13 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     assert (out.source_counts, out.applied, out.failed) == ("withheld", 1, 0)
     assert [r.memory_key for r in out.rows] == ["a"] and mid("b") not in out.model_dump_json()
     assert world.runs[-1]["failed"] == 1
-    # The stored audit row counts both failures and carries `c`'s label; a caller that
-    # does not read the source is not told of them.
+    # The stored audit row counts both failures and carries `c`'s label apart; a caller
+    # that does not read the source is not told of them.
     subject = kept_subject(out)
     assert subject["failed"] == 2
     assert {"namespace": SOURCE, "input_namespaces": [], "label_set_id": 0} | {
         "reach_removed": list(REMOVED["reach_removed"])
-    } in subject["row_labels"]
+    } in subject[audit_label.SOURCE_FIELD]
     assert "failed" not in scoped_run_subject(subject)
     for auth, failed in ((SCHEDULER, 0), (VIEWER, 0), (READER, 1)):
         assert (await last_run(world, monkeypatch, auth)).failed == failed, auth.subject
@@ -1028,6 +1031,58 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     whole = await requested(READER)
     assert (whole.applied, whole.failed, whole.reasons) == (1, 2, {"backend_unavailable": 2})
     assert kept_subject(whole)["failed"] == 2
+
+
+@pytest.mark.parametrize(
+    ("auth", "reads_r9", "whole"),
+    [(VIEWER, False, False), (READER, False, False), (READER, True, True)],
+    ids=["viewer_of_the_destination", "reader_of_the_source", "reader_of_both"],
+)
+async def test_a_run_row_that_counted_a_memory_its_viewer_does_not_read_is_served_without_its_counts(
+    world: Any, monkeypatch: pytest.MonkeyPatch, auth: Any, reads_r9: bool, whole: bool
+) -> None:
+    """The run counts `c`, which carries a removal, and writes `a`'s copy, which every
+    viewer of the destination reads. Its audit row carries `c`'s entry apart from the
+    labels that decide who is served the row, so `audit.list` serves the row to a viewer
+    of the destination who reads neither the source nor the removed namespace, without
+    the counts over the source, as it serves any viewer who does not read the source; a
+    reader of the source whose label scope leaves `c` out is served the same, and one
+    whose label scope admits `c` reads the row whole. Fails when `c`'s entry withholds the
+    row from a viewer of the destination, or a count over `c` reaches a reader who does not
+    read it."""
+    from server.insights.app import audit, audit_pages
+    from server.insights.store.audit import AuditRow
+
+    world.read = [_memory("a"), _memory("c", **REMOVED)]
+    world.copies.update(undecided=MAX_PENDING - 1)
+    subject = kept_subject(await requested(READER))
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        unheld = {} if reads_r9 else {t: REMOVED["reach_removed"] for t in targets}
+        return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    row = AuditRow(
+        ts=NOW,
+        event_type=op.name,
+        org=ORG,
+        namespace=TEAM,
+        actor="sa:reader",
+        subject=json.dumps(subject),
+        request_id="r",
+    )
+    with acting_as(auth):
+        assert await audit_pages.served(ORG, [row]) == [row]
+        [answered] = await audit._answered(ORG, [row])
+    stored = audit_label.without_labels(row.subject)
+    if whole:
+        assert answered.subject == stored
+    else:
+        projected = {**scoped_run_subject(subject), "from_namespace": ""}
+        assert json.loads(answered.subject) == projected
+        assert (projected["applied"], projected["applied_rows"][0]["memory_key"]) == (1, "a")
+    # `c`'s entry rides apart from the labels that decide who is served the row.
+    assert audit_label.FIELD not in subject and subject[audit_label.SOURCE_FIELD]
 
 
 @pytest.mark.parametrize(
@@ -1064,23 +1119,27 @@ async def test_a_full_bound_is_waiting_for_every_viewer(
         assert (seen.outcome, seen.reason) == said, auth.subject
 
 
-async def test_a_match_that_carries_a_removal_can_take_the_bounds_last_place(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The rule has room for one more proposal. `a`, which carries a lapsed removal, comes
-    first by key and takes it, and `b`, which every reader of the source reads, is
-    deferred: the run is `ran` and the record counts no proposal and no failed write. Had
-    `a` been left out, `b` would have been written and counted in `applied`, so what the
-    record says of `b` depends on `a` through the bound, as `applied` does, which every
-    viewer of the destination reads. Fails when the bound is judged on plain matches
-    alone."""
+def _labelled_copies(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `copy_one` that records the key it writes and answers `applied`, read by every
+    reader of the destination only for a source memory that carries no removal entry."""
 
     async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
-        world.written.append(row.memory_key)
-        outcome = Outcome("applied", "", f"copy-of-{row.memory_key}")
+        world.written.append((row.memory_key, row.agent))
+        outcome = Outcome("applied", "", f"copy-of-{row.memory_key}-{row.agent}")
         return copy_ops.Proposed(outcome, everyone=not row.reach_removed)
 
     monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+
+
+async def test_a_plain_match_takes_the_bounds_last_place_ahead_of_one_that_carries_a_removal(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for one more proposal. `a`, which carries a lapsed removal, comes
+    first by key, and `b`, which every reader of the source reads, takes the place: `b` is
+    written and counted in `applied`, and `a` is deferred. What the record says of `b`, which
+    every viewer of the destination reads, is what it would say with `a` left out. Fails
+    when a match that carries a removal takes the place in candidate order."""
+    _labelled_copies(world, monkeypatch)
     world.copies.update(undecided=MAX_PENDING - 1, pending=0, shared=0)
     world.read = [_memory("a", **REMOVED), _memory("b")]
     out = await requested(READER)
@@ -1088,9 +1147,45 @@ async def test_a_match_that_carries_a_removal_can_take_the_bounds_last_place(
         "ran",
         1,
         {"deferred": 1},
-        ["a"],
+        [("b", "writer")],
     )
-    assert _recorded(world.runs[-1]) == ("ran", "", 0, 0, 0)
+    assert {r.memory_key: r.status for r in out.rows} == {"a": "noop", "b": "applied"}
+    assert _recorded(world.runs[-1]) == ("ran", "", 1, 0, 1)
+    # Without `a` the record is the same.
+    world.runs.clear()
+    world.written.clear()
+    world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
+    world.read = [_memory("b")]
+    await requested(READER)
+    assert (world.written, _recorded(world.runs[-1])) == ([("b", "writer")], ("ran", "", 1, 0, 1))
+
+
+async def test_a_plain_match_keeps_its_key_ahead_of_one_that_carries_a_removal(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two matches share the key `k`: the one written by `ann`, which carries a lapsed
+    removal, comes first in candidate order, and the one by `bob`, which every reader of
+    the source reads, keeps the key. `bob`'s is written and `ann`'s is refused with
+    `collision`, so what the record says of `bob`'s is what it would say with `ann`'s left
+    out, and in the same order of writes the plain matches take. Fails when a match that
+    carries a removal takes the key in candidate order."""
+    _labelled_copies(world, monkeypatch)
+    world.read = [
+        _memory("a"),
+        _memory("k", agent="ann", memory_id=mid("k", "ann"), **REMOVED),
+        _memory("k", agent="bob", memory_id=mid("k", "bob")),
+        _memory("z", **REMOVED),
+    ]
+    out = await requested(READER)
+    assert world.written == [("a", "writer"), ("k", "bob"), ("z", "writer")]
+    assert [(r.memory_key, r.agent, r.status, r.reason) for r in out.rows] == [
+        ("a", "writer", "applied", ""),
+        ("k", "ann", "refused", "collision"),
+        ("k", "bob", "applied", ""),
+        ("z", "writer", "applied", ""),
+    ]
+    assert (out.applied, out.refused, out.reasons) == (3, 1, {"collision": 1})
+    assert _recorded(world.runs[-1]) == ("ran", "", 2, 0, 2)
 
 
 async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any) -> None:
@@ -1464,10 +1559,11 @@ async def test_a_scheduled_run_copies_no_row_whose_removal_lapsed_for_its_owner(
     copied = ["a/plain", "f/lapsed", "g/standing"] if owner_reads else ["a/plain", "g/standing"]
     assert (done.state, done.outcome, labels.written) == ("recorded", "ran", copied)
     assert (done.output.matched, done.output.applied) == (len(copied), len(copied))
-    # Its audit row carries the label of each source row it counts that carries a removal.
+    # Its audit row carries the label of each source row it counts that carries a removal,
+    # apart from the labels that decide who is served the row.
     entries = [LAPSED.entry, STANDING.entry] if owner_reads else [STANDING.entry]
     [subject] = labels.audits
-    assert subject["row_labels"] == [
+    assert subject[audit_label.SOURCE_FIELD] == [
         {"namespace": SOURCE, "input_namespaces": [], "label_set_id": 0, "reach_removed": [e]}
         for e in entries
     ]

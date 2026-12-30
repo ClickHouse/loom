@@ -28071,8 +28071,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1098. **A copy rule's run with nobody present reads its source as the rule's owner reads it
-      now** (no migration, no setting; no wire field added or removed; no stored row changes
-      shape). On N, a run with nobody present reads its candidates, and its write reads each
+      now** (no migration, no setting; no wire field added or removed; a stored form: the
+      audit subject key `source_labels`). On N, a run with nobody present reads its candidates, and its write reads each
       source again, in the owner's label scope (`copy_rule_standing.owner_scope`): a row
       whose removal lapsed is a candidate only where the gate admits the owner to the
       removed namespace, and no row that carries a removal is one while the org's removals
@@ -28084,9 +28084,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source's or the destination's default label names, refused `owner_lost_access` when
       the owner lacks one, and a restricted one answers `restricted`. The
       `memory.copy_rule.run` audit row of every call carries the label of each candidate
-      that carries a removal, and a requester who does not read the source is answered only
-      the proposals every reader of the destination reads (`rows`, `applied`), and its
-      `failed` is zero. A requested run whose label scope or label state is unverified, the
+      that carries a removal under `source_labels`, apart from `row_labels`: N's
+      `audit.list`, namespace snapshot audit tail and `erasure.export` answer the row's
+      counts over the source only to a reader of the source whose label scope of it admits
+      every entry, serve every other reader of the destination the row without them, and
+      serve no reader the key. A match that carries no removal entry takes its key and its
+      place in the rule's bound before one that carries a removal. A requester who does not
+      read the source is answered only the proposals every reader of the destination reads
+      (`rows`, `applied`), and its `failed` is zero. A requested run whose label scope or label state is unverified, the
       requester's of the source or the destination's, is recorded `failed`,
       `standing_unverified`. The run record's `failed` counts only the failed writes of
       memories that carry no removal entry, and `memory.copy_rule.list` answers it only to a
@@ -28098,7 +28103,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source in the plain filter, a requested run on an N-1 replica reads it in the
       requester's label scope alone and names that requester every proposal it wrote, and an
       audit row N-1 writes carries no candidate's label, so a run N-1 makes can propose a
-      row that N leaves out. An N-1 replica answers a requester who does not read the source
+      row that N leaves out. N-1 takes keys and places in the bound in candidate order
+      alone. An N-1 replica serves a reader of the source the run rows N wrote as stored,
+      `source_labels` included, whatever its label scope of the source admits. No release
+      before N stores the key, and N is the first release after 1.4, whose upgrade is a full
+      stop (rule 825), so no released build serves it. An N-1 replica answers a requester who does not read the source
       the run's whole `failed`. It records a requested run whose requester's label scope is
       unverified as `ran`, and one whose label state went unread as `failed`, `error` or
       `usage_unavailable`, where N records `failed`, `standing_unverified`. An N-1 run
@@ -28107,8 +28116,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       audit projection serve `failed` to every viewer of the destination, from a row either
       build wrote. A run's copy keeps each removal its source carries on both builds
       (`labels.label_for_copy`), so the copy is served to no reader the removal leaves out.
-      Every run follows the rule once every process runs N. The change stores nothing, no
-      operator step is needed and a rollback needs none.
+      Every run follows the rule once every process runs N. No operator step is needed, and
+      a rollback needs none: the build rolled back to serves the rows N wrote as N-1 does.
       `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_copy_rule_standing.py`,
       `tests/unit/test_copy_rule_preview.py`,
       `tests/unit/test_copy_rule_audit_projection.py` and `tests/unit/test_label_scope.py`

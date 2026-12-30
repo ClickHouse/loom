@@ -57,8 +57,9 @@ rest as `deferred`. Two callers run a rule, and the server refuses any other:
   schedule that is live and due. It runs without `--revision`; one it passes is checked.
   The run is made on the owner's authority and recorded: the command prints `outcome:`
   with what it was recorded as, and exits 1 for `refused` and `failed`. An account
-  that does not read the rule's source is printed the proposals written and no count
-  over the source.
+  that does not read the rule's source is printed no count over the source, and only
+  the proposals written that every reader of the destination reads: a labelled one is
+  neither listed nor counted in `applied`.
 
 `schedule` stores your consent that the rule may run unattended every `--every` hours
 or days (`1h` to `720h`, `1d` to `30d`) at the revision you previewed, named with

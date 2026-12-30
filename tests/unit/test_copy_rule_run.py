@@ -488,7 +488,9 @@ def test_a_copy_of_a_rule_made_copy_carries_no_rule_origin() -> None:
 async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> None:
     """A copy computes its own label from the row it copies, so the evaluation judges a
     candidate that carries a label or a removal as any other: it takes a slot under the
-    bound and is proposed. Fails when a labelled candidate is left out of the run."""
+    bound, after every match that carries no removal entry, and is proposed, in candidate
+    order. Fails when a labelled candidate is left out of the run, or takes a slot ahead of
+    a plain one."""
     writes.read = [
         _memory("a1", reach_removed=["r1#0:everyone"]),
         _memory("a2", reach_removed=[f"{TEAM}#2:everyone"]),
@@ -498,7 +500,7 @@ async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> Non
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.reasons) == (2, 1, {"deferred": 1})
     out = await real()
-    assert [key for key, _, _ in writes.written] == ["a1", "a2"]
+    assert [key for key, _, _ in writes.written] == ["a1", "b1"]
     assert (out.applied, out.refused) == (2, 0)
     assert ("rows_at_keys", ORG, TEAM, ["a1", "a2", "b1"]) in writes.calls
 

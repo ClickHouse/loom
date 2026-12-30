@@ -397,15 +397,19 @@ async def _serves_set_7(org: str, targets: Any) -> label_scope.LabelScope:
 
 
 @needs_clickhouse
-async def test_the_audit_row_carries_the_label_of_each_source_row_it_counts_that_carries_a_removal(
+async def test_the_audit_row_carries_apart_the_label_of_each_source_row_it_counts_that_carries_a_removal(
     preview: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The audit row counts the candidates its caller reads, and another reader of the
     source may not read each of them: one whose removal lapsed for that reader. So the row
-    carries the label of each source row it counts that carries a removal, and is served
-    only to a reader whose label scope admits every one, as the row of a read of that
-    memory would be. Fails when the row counts such a row and carries no label of it."""
+    carries the label of each source row it counts that carries a removal, apart from the
+    labels that decide who is served the row: every viewer of the destination is served
+    it, and only a reader of the source whose label scope admits every such label is
+    answered its counts. Fails when the row counts such a row and carries no label of it,
+    or when the label withholds the row itself."""
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
+    from server.memory.app.copy_rule_audit import source_counts_served
+    from server.memory.domain.copy_rules import RUN_EVENT
 
     removal = "finance#0:default_label"
     preview.ch = LocalCH(
@@ -418,7 +422,7 @@ async def test_the_audit_row_carries_the_label_of_each_source_row_it_counts_that
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
         out.model_dump(mode="json"),
     )
-    assert (subject["matched"], subject[audit_label.FIELD]) == (
+    assert (subject["matched"], subject[audit_label.SOURCE_FIELD]) == (
         2,
         [
             {
@@ -429,14 +433,22 @@ async def test_the_audit_row_carries_the_label_of_each_source_row_it_counts_that
             }
         ],
     )
+    assert audit_label.FIELD not in subject
     stored = json.dumps(subject)
+    readers = frozenset({SOURCE})
     assert await audit_label.served(ORG, [stored]) == [True]
+    assert await source_counts_served(ORG, [(RUN_EVENT, stored)], readers, op="audit.list") == [
+        True
+    ]
 
     async def finance_lapsed(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={SOURCE: (removal,)})
 
     monkeypatch.setattr(label_scope, "_loader", finance_lapsed)
-    assert await audit_label.served(ORG, [stored]) == [False]
+    assert await audit_label.served(ORG, [stored]) == [True]
+    assert await source_counts_served(ORG, [(RUN_EVENT, stored)], readers, op="audit.list") == [
+        False
+    ]
 
 
 def _labelled_copy(key: str, label_set_id: int, **over: Any) -> str:
@@ -856,8 +868,8 @@ async def test_the_audit_row_carries_the_label_of_a_row_past_the_bound_that_it_c
 ) -> None:
     """A preview that reads one row more than its bound answers `truncated`, which that row
     decides though no outcome names it. So the row past the bound counts too: when it
-    carries a removal, its label rides the audit row. Fails when the row carries the labels
-    of the evaluated rows alone."""
+    carries a removal, its label rides the audit row, apart. Fails when the row carries the
+    labels of the evaluated rows alone."""
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 
     removal = "finance#0:default_label"
@@ -869,7 +881,7 @@ async def test_the_audit_row_carries_the_label_of_a_row_past_the_bound_that_it_c
         out.model_dump(mode="json"),
     )
     assert (subject["matched"], subject["truncated"]) == (1, True)
-    assert [e["reach_removed"] for e in subject[audit_label.FIELD]] == [[removal]]
+    assert [e["reach_removed"] for e in subject[audit_label.SOURCE_FIELD]] == [[removal]]
 
 
 async def test_a_newer_head_the_caller_does_not_read_is_no_candidate(

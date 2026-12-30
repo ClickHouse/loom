@@ -99,6 +99,7 @@ def caller_audit_subject(
     readable_names: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
     names_admins: bool = False,
+    source_counts_served: bool = False,
     withhold_items: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
@@ -120,12 +121,15 @@ def caller_audit_subject(
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
-    namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). Each is answered as stored,
-    byte for byte, when its source is in `readable_names`, the namespaces the caller
-    reads among those the answer's rows name, and a save's or a copy's also when it
-    names none. Otherwise the fields that name the source are blank (`unnamed_source`)
-    and a run's counts are withheld (`scoped_run_subject`); a run subject that is not a
-    JSON object is withheld whole, since its source cannot be read from it. A label
+    namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). A save's or a copy's is
+    answered as stored, byte for byte, when its source is in `readable_names`, the
+    namespaces the caller reads among those the answer's rows name, or when it names
+    none. A run's is answered so when `source_counts_served` says the caller is served
+    its counts: it reads the source and its label scope of the source admits every
+    source row the run counted (`copy_rule_audit.source_counts_served`). Otherwise the
+    fields that name the source are blank (`unnamed_source`) and a run's counts are
+    withheld (`scoped_run_subject`); a run subject that is not a JSON object is withheld
+    whole, since its source cannot be read from it. A label
     settings change's subject names in its default label, before and after, only the
     namespaces in `readable_names` and counts the others beside each list, and with a
     name left out carries the hash that confirmed the change as its length alone
@@ -149,7 +153,7 @@ def caller_audit_subject(
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
-        return _copy_subject(event_type, subject, readable_names)
+        return _copy_subject(event_type, subject, readable_names, source_counts_served)
     if event_type == LABEL_SETTINGS_EVENT:
         return scoped_label_subject(subject, readable_names, admins=names_admins)
     if event_type in NAMING_EVENTS:
@@ -204,7 +208,9 @@ def _kept(was: Any, now: Any) -> Iterator[str]:
         yield json.dumps(now, sort_keys=True)
 
 
-def _copy_subject(event_type: str, subject: str, readable_names: frozenset[str]) -> str:
+def _copy_subject(
+    event_type: str, subject: str, readable_names: frozenset[str], counts_served: bool
+) -> str:
     """`caller_audit_subject` of a row of `SOURCE_NAMING_EVENTS`."""
     try:
         parsed = json.loads(subject)
@@ -219,7 +225,9 @@ def _copy_subject(event_type: str, subject: str, readable_names: frozenset[str])
     source = parsed.get("from_namespace")
     if source in ("", None) and event_type != RUN_EVENT:
         return subject
-    if isinstance(source, str) and source in readable_names:
+    if event_type != RUN_EVENT and isinstance(source, str) and source in readable_names:
+        return subject
+    if event_type == RUN_EVENT and counts_served and source in readable_names:
         return subject
     if event_type == RUN_EVENT:
         parsed = scoped_run_subject(parsed)

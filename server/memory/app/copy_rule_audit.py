@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from server.auth.context import admitted, resolve_org_scope
+from server.core import audit_label, label_scope, naming
 from server.core.errors import LoomServerError
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.domain.label_settings_audit import label_namespaces
@@ -38,6 +39,7 @@ from server.memory.domain.copy_rules import (
     LEDGER_SOURCE_EVENTS,
     LEDGER_SOURCE_FIELDS,
     LEDGER_SOURCE_ORG,
+    RUN_EVENT,
     SOURCE_NAMING_EVENTS,
     unnamed_source,
 )
@@ -178,6 +180,56 @@ async def held_names_shown(
             type(e).__name__,
         )
         return frozenset()
+
+
+async def source_counts_served(
+    org: str, rows: Sequence[tuple[str, str]], readable: frozenset[str], *, op: str
+) -> list[bool]:
+    """For each audit row of `rows`, `(event_type, subject)` pairs of `org` that `op`
+    answers, whether the caller is served the counts a copy rule run's row holds over its
+    source (`caller_audit_subject`): the source is in `readable` (`readable_names`) and
+    the caller's label scope of it admits the entry of every source row the run counted
+    that carries a removal (`audit_label.SOURCE_FIELD`). False for any other row, and for
+    entries that cannot be read.
+
+    The scope is taken once for each source in `readable` that a run row names, whatever
+    the row carries, so the statements the check makes, and what the scope notes on the
+    request (`namespace_labels._note_taken`), follow the rows answered and the names the
+    caller reads, never whether a run counted a row that carries a removal. No scope is
+    taken for a source the caller does not read, which is served none of the counts. A
+    scope that cannot be read serves none of its source's counts and marks the request,
+    and the rows still go out."""
+    from server.auth.fail_closed import note_answered_unverified
+
+    sources = [
+        _audit_source(event, subject) if event == RUN_EVENT else "" for event, subject in rows
+    ]
+    scopes: dict[str, label_scope.LabelScope] = {}
+    for source in sorted({s for s in sources if s} & readable):
+        try:
+            scopes[source] = await label_scope.scope(org, [source])
+        except LoomServerError as e:
+            note_answered_unverified()
+            log.warning(
+                "%s: the label scope of a copy rule's source could not be read (%s); its "
+                "runs' counts are withheld",
+                op,
+                type(e).__name__,
+            )
+    served: list[bool] = []
+    for (_, subject), source in zip(rows, sources, strict=True):
+        scope = scopes.get(source)
+        entries = audit_label.source_entries(subject) if scope is not None else None
+        served.append(
+            scope is not None
+            and entries is not None
+            and all(
+                naming.target_of(str(entry["namespace"])) == source
+                and label_scope.admits(entry, scope)
+                for entry in entries
+            )
+        )
+    return served
 
 
 def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str], org: str) -> dict[str, Any]:

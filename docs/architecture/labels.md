@@ -93,8 +93,8 @@ before a row is read. A run a service account requests reads in the requester's 
 too. Under the Postgres memory authority a newer head the scope does not admit is no
 candidate either. A row of the source's shadow is never one, since a rule never copies it.
 The `memory.copy_rule.run` row of every call carries the entry of each candidate that
-carries a removal, every row the candidate read returned and every head that replaced one
-([audit rows](#audit-rows-of-labelled-rows)), since it counts them. A run's write reads its
+carries a removal, every row the candidate read returned and every head that replaced one,
+under `source_labels` ([audit rows](#audit-rows-of-labelled-rows)), since it counts them. A run's write reads its
 source again in the run's label scope: a read that finds no row there, or another row under
 the key than the one evaluated, such as a newer row of the shadow at the same identity, is
 `refused`, reason `changed`. `memory.move_to_team` refuses a note stored in the home's
@@ -2409,8 +2409,13 @@ name a read presented it under. A receipt that names its rows sets the entries i
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of an
 export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
-candidate that carries a removal and of each labelled copy whose state it counts, beside
-those the request noted of the proposals it wrote. The row of a preview, the owner's run or
+labelled copy whose state it counts, beside those the request noted of the proposals it
+wrote. It carries the entry of each candidate that carries a removal apart, under
+`source_labels`: the row counts those candidates without naming them, so they decide
+whether a reader is answered the counts over the source, and only for a reader of the
+source, whose label scope of it must admit every entry; any other reader of the
+destination is served the row without those counts ([copy
+rules](copy-rules.md#who-reads-a-runs-record)). No op serves `source_labels`. The row of a preview, the owner's run or
 a requested run counts what its caller was answered. A scheduled run's row, which has no
 caller, counts what each copy at a candidate's key decided, a copy no request reads
 included. Its count of stopped copies covers those under the destination's own name. Either

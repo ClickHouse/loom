@@ -167,12 +167,15 @@ def _run_busy() -> OverloadedError:
 
 
 def run_outcome(made: Evaluated) -> tuple[str, str]:
-    """The outcome and reason of a run that evaluated its rule: `waiting` when nothing was
-    proposed and the rule held its bound of undecided proposals when the run started
-    (`Evaluated.bound_full`), else `ran`. The bound counts proposals in the destination,
-    which the Waiting line and `applied` tell every viewer of it, so the outcome is the
-    same for every reader."""
-    if not made.whole.applied and made.bound_full:
+    """The outcome and reason of a run that evaluated its rule: `waiting` when the rule
+    held its bound of undecided proposals when the run started (`Evaluated.bound_full`),
+    so nothing could be proposed, else `ran`. The outcome is the same for every viewer.
+    The bound counts every undecided proposal of the rule, labelled ones a viewer does not
+    read among them, and a full one is disclosed as a write's draft limit is
+    (`repo.copies`): `waiting` beside a `pending` below `MAX_PENDING` tells a viewer that
+    at least `MAX_PENDING` less that `pending` proposals it does not read exist, and
+    nothing of what they hold."""
+    if made.bound_full:
         return "waiting", "deferred"
     return "ran", ""
 
@@ -588,9 +591,11 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # destination.
     if input.dry_run:
         subject = _answer_subject(made.told.model_dump(mode="json"))
-        _RUN_SUBJECT.set(_labelled_subject(subject, stored, made.told_labels))
+        _RUN_SUBJECT.set(_labelled_subject(subject, stored, made.told_labels, made.source_labels))
     else:
-        _RUN_SUBJECT.set(_run_subject(made.told, stored, "manual", made.told_labels))
+        _RUN_SUBJECT.set(
+            _run_subject(made.told, stored, "manual", made.told_labels, made.source_labels)
+        )
     return made.served.model_copy(update={"rows": _listed_rows(made.served.rows, input.limit)})
 
 
@@ -634,7 +639,9 @@ async def _run_on_request(
         raise _run_busy()
     whole, made = run.output, run.made
     # The rule read under the claim: the one that ran, whatever `stored` held.
-    _RUN_SUBJECT.set(_run_subject(made.told, run.rule, "request", made.told_labels))
+    _RUN_SUBJECT.set(
+        _run_subject(made.told, run.rule, "request", made.told_labels, made.source_labels)
+    )
     # The run is made and recorded: this check decides what the answer shows, not
     # whether it is given, and one that cannot be made withholds.
     source = whole.from_namespace
@@ -794,10 +801,9 @@ async def evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
         told=served.model_copy(update={"pending": judged.shared}),
-        labels=audit_label.subject_field(*judged.sources, *counted, *judged.stopped_labels)[field],
-        told_labels=audit_label.subject_field(*judged.sources, *read, *judged.stopped_labels)[
-            field
-        ],
+        labels=audit_label.subject_field(*counted, *judged.stopped_labels)[field],
+        told_labels=audit_label.subject_field(*read, *judged.stopped_labels)[field],
+        source_labels=audit_label.subject_field(*judged.sources)[field],
         applied_shared=len(shared),
         replaced=sum(
             1
@@ -828,26 +834,31 @@ class Evaluated(NamedTuple):
     names no copy the caller does not read, so no such copy withholds it from the caller's
     own `audit.list`, and counts no labelled proposal it carries no label of.
 
-    `labels` and `told_labels` hold the label entry of each candidate that carries a
-    removal, which every answer counts, and of each labelled copy whose state `whole` and
-    `told` count, a copy that decided an outcome other than a collision or a stopped copy,
-    which the audit row carries (`_labelled_subject`). `shared_copies` holds the copy ids
-    of the proposals written that every reader of the destination reads, which a requester
-    who does not read the source is named (`_withheld`); `applied_shared` counts them, which
-    the run record keeps, and `replaced` the proposals written over an undecided one
-    `whole.pending` counts. `failed_plain` counts the failed writes of the candidates that
-    carry no removal entry, which every reader of the source reads, and the run record
-    keeps it: no write of a memory that carries a removal is counted there. It still
-    depends on the source's other memories through the bound, as `applied_shared` does: a
-    match that carries a removal can take the bound's last place ahead of a plain one,
-    which is then deferred and neither written nor failed. `bound_full` holds when the rule
-    held its bound of undecided proposals as the run started (`run_outcome`)."""
+    `labels` and `told_labels` hold the label entry of each labelled copy whose state
+    `whole` and `told` count, a copy that decided an outcome other than a collision or a
+    stopped copy, which the audit row carries (`_labelled_subject`). `source_labels` holds
+    the entry of each source row the evaluation read that carries a removal, which every
+    answer counts: the row carries them apart, so they withhold the source's counts from a
+    reader of the source who does not read such a row, and the row from no viewer of the
+    destination. `shared_copies` holds the copy ids of the proposals written that every
+    reader of the destination reads, which a requester who does not read the source is
+    named (`_withheld`); `applied_shared` counts them, which the run record keeps, and
+    `replaced` the proposals written over an undecided one `whole.pending` counts.
+    `failed_plain` counts the failed writes of the candidates that carry no removal entry,
+    which every reader of the source reads, and the run record keeps it: no write of a
+    memory that carries a removal is counted there. A plain match takes its key and its
+    place in the bound ahead of any match that carries a removal (`_plain_first`), so
+    within a run neither count depends on a memory some reader of the source does not
+    read. Across runs one can: the bound counts the labelled proposals earlier runs wrote,
+    which can fill it. `bound_full` holds when the rule held its bound of undecided
+    proposals as the run started (`run_outcome`)."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
     told: MemoryCopyRuleRunOutput
     labels: list[dict[str, Any]]
     told_labels: list[dict[str, Any]]
+    source_labels: list[dict[str, Any]]
     applied_shared: int
     replaced: int
     shared_copies: frozenset[str] = frozenset()
@@ -969,7 +980,7 @@ class _Evaluation(NamedTuple):
     # Every source row the candidate read returned and each head that replaced one: every
     # answer counts them (`truncated` counts the read), and a reader of the source whose
     # label scope leaves one out does not read it, so the label of each that carries a
-    # removal rides the audit row.
+    # removal rides the audit row apart (`Evaluated.source_labels`).
     sources: list[Any]
     # Whether the rule held its bound of undecided proposals, labelled ones included, when
     # the destination was read: no match could be proposed.
@@ -1073,8 +1084,9 @@ async def _evaluate(
     # The bound counts every undecided proposal of the rule, the ones the caller does not
     # read too, so an outcome shows it when the bound is full, as a write's draft limits
     # do; the answer counts only the ones the caller reads in `pending`.
-    judged, deciding = _outcomes(rows, excluded, held)
-    outcomes = _bounded(judged, MAX_PENDING - mine["undecided"])
+    order = _plain_first(rows)
+    judged, deciding = _outcomes(rows, excluded, held, order)
+    outcomes = _bounded(judged, MAX_PENDING - mine["undecided"], order)
     return _Evaluation(
         rows,
         outcomes,
@@ -1119,16 +1131,26 @@ async def _served(
     ]
 
 
-def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
-    """`outcomes` with every new match after the first `room` deferred, in candidate
-    order: a rule holds at most `MAX_PENDING` undecided proposals."""
-    out: list[Outcome] = []
-    for outcome in outcomes:
-        if outcome.status == "would_apply":
+def _plain_first(rows: Sequence[Any]) -> list[int]:
+    """The positions of `rows`, the candidates, those of the rows that carry no removal
+    entry (`audit_label.label_of`) first, each part in candidate order: the order the
+    candidates take a key (`_outcomes`) and a place in the bound (`_bounded`) in. Every
+    reader of the source reads a plain row, so what a run decides of one does not depend
+    on a row some reader does not read, within the run: a plain match takes its key and
+    its place ahead of any that carries a removal."""
+    return sorted(range(len(rows)), key=lambda n: audit_label.label_of(rows[n]) is not None)
+
+
+def _bounded(outcomes: list[Outcome], room: int, order: Sequence[int]) -> list[Outcome]:
+    """`outcomes` with every new match after the first `room` in `order` deferred
+    (`_plain_first`), each in its own place: a rule holds at most `MAX_PENDING` undecided
+    proposals."""
+    out = list(outcomes)
+    for n in order:
+        if out[n].status == "would_apply":
             if room <= 0:
-                outcome = Outcome("noop", "deferred", outcome.target_memory_id)
+                out[n] = Outcome("noop", "deferred", out[n].target_memory_id)
             room -= 1
-        out.append(outcome)
     return out
 
 
@@ -1174,32 +1196,34 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
 
 
 def _outcomes(
-    rows: list[Any], excluded: Sequence[str | None], held: list[dict[str, Any]]
+    rows: list[Any],
+    excluded: Sequence[str | None],
+    held: list[dict[str, Any]],
+    order: Sequence[int],
 ) -> tuple[list[Outcome], list[Mapping[str, Any] | None]]:
     """Each candidate's outcome, in candidate order, and the row of `held` that answers for
-    it (`deciding_copy`), None for none. Of two candidates with one key the first a run
-    would write keeps the key, and every later one collides with it."""
+    it (`deciding_copy`), None for none. Of two candidates with one key the first in
+    `order` (`_plain_first`) a run would write keeps the key, and every later one collides
+    with it."""
     at_key: dict[str, list[dict[str, Any]]] = {}
     for h in held:
         at_key.setdefault(str(h["memory_key"]), []).append(h)
     taken: set[str] = set()
-    outcomes: list[Outcome] = []
-    deciding: list[Mapping[str, Any] | None] = []
-    for row, why in zip(rows, excluded, strict=True):
+    judged: dict[int, tuple[Outcome, Mapping[str, Any] | None]] = {}
+    for n in order:
+        row, why = rows[n], excluded[n]
         if why is not None:
-            outcomes.append(Outcome("refused", why, ""))
-            deciding.append(None)
+            judged[n] = Outcome("refused", why, ""), None
             continue
         rows_at_key = at_key.get(row.memory_key, [])
         copy = deciding_copy(row, rows_at_key)
         outcome = outcome_with(row, rows_at_key, copy)
-        deciding.append(copy)
         if row.memory_key in taken:
             outcome = Outcome("refused", "collision", outcome.target_memory_id)
         elif outcome.status == "would_apply":
             taken.add(row.memory_key)
-        outcomes.append(outcome)
-    return outcomes, deciding
+        judged[n] = outcome, copy
+    return [judged[n][0] for n in range(len(rows))], [judged[n][1] for n in range(len(rows))]
 
 
 def _row(row: Any, outcome: Outcome) -> CopyRuleRow:
@@ -1267,23 +1291,27 @@ def _run_subject(
     stored: Mapping[str, Any],
     trigger: str,
     labels: Sequence[Mapping[str, Any]],
+    source_labels: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """The audit subject of a run that was made, from `answer`, its whole answer for a
     scheduled run and what its caller was told for any other (`Evaluated`): the subject
     of `run_audit_subject`, and what started the run (`manual`, `request` or `schedule`),
     the trace its proposals carry and the owner on whose authority it ran, with `labels`
-    (`_labelled_subject`)."""
+    and `source_labels` (`_labelled_subject`)."""
     subject = {
         **_answer_subject(answer.model_dump(mode="json")),
         "trigger": trigger,
         "executed_as": copy_rule_trace(str(stored["rule_id"]), int(stored["revision"])),
         "authorized_by": str(stored["owner"]),
     }
-    return _labelled_subject(subject, stored, labels)
+    return _labelled_subject(subject, stored, labels, source_labels)
 
 
 def _labelled_subject(
-    subject: dict[str, Any], stored: Mapping[str, Any], labels: Sequence[Mapping[str, Any]]
+    subject: dict[str, Any],
+    stored: Mapping[str, Any],
+    labels: Sequence[Mapping[str, Any]],
+    source_labels: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """`subject`, the audit subject of a call of the rule `stored`, carrying `labels`, the
     label entries of the labelled copies whose state it counts (`Evaluated.labels`,
@@ -1292,8 +1320,15 @@ def _labelled_subject(
     served only to a reader whose label scope admits every one (`audit_label.served`), as
     any audit row of a labelled row is. A call with a caller counts no copy the caller
     does not read, so no such copy withholds its row from the caller. With no such copy
-    the subject is as given, and the row takes the labels the request noted
-    (`audit_label.stored_subject`)."""
+    the row takes the labels the request noted (`audit_label.stored_subject`).
+
+    `source_labels` (`Evaluated.source_labels`), the entries of the source rows the call
+    counted that carry a removal, ride apart (`audit_label.SOURCE_FIELD`): they withhold
+    the source's counts from a reader of the source whose label scope leaves one out
+    (`copy_rule_audit.source_counts_served`), and the row itself from no reader of the
+    destination, who is served what the run did there."""
+    if source_labels:
+        subject = {**subject, audit_label.SOURCE_FIELD: [dict(e) for e in source_labels]}
     if not labels:
         return subject
     field = [dict(label) for label in labels]
