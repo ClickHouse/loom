@@ -638,7 +638,7 @@ server/memory/app/auto_resolution.py::refuse_outranked::1                       
 server/memory/app/auto_resolution.py::unrecorded::1                                    write
 server/memory/app/blacklist.py::add::1                                                 write
 server/memory/app/blacklist_guard.py::_write_hits::1                                   write
-server/memory/app/blacklist_sweep.py::_Tombstoner.tombstone::1                         write  # unread matches stay for the next sweep; an error would say they exist
+server/memory/app/blacklist_sweep.py::_Tombstoner._tombstone::1                        write  # unread matches stay for the next sweep; an error would say they exist
 server/memory/app/blacklist_sweep.py::sweep_pattern::2                                 write
 server/memory/app/bulk_labels.py::_write_keys.one_key::1                               answer  # the failed entry's own result, or the call's error: `write_refused` with the code, or stored with the code of the later step
 server/memory/app/bulk_labels.py::_write_plain::1                                      answer  # each entry's own result says what the batch stored, refused or cannot say, and the code of the step that failed
@@ -711,6 +711,7 @@ server/memory/app/copy_rule_unattended.py::run_unattended::timeout::1           
 server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/copy_rules.py::handle_copy_rule_run::1                               write  # the owner's run record; its proposals are written and answered
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings
+server/memory/app/curation.py::handle_memory_redact::1                                 write  # a hidden version's redaction; the answer must not reveal a hidden version
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
 server/memory/app/curator_corrections.py::_abandoned::1                                write  # the curator pass's correction step: a cancel that fails leaves the correction open, a later pass cancels it as interrupted, and the pass notes a failed leg
 server/memory/app/curator_corrections.py::_ask::1                                      logged_only_nonanswer  # the curator pass's correction step: the fact gets no plan in this pass, and the pass row's code for the fact says why
@@ -767,6 +768,7 @@ server/memory/app/decision_extract.py::symbol_definitions::1                    
 server/memory/app/decision_lineage_links.py::_relink_holders::gather::1                write  # a decision purge's read of the decisions linking to a purged one: those links name a key no read resolves, and each holder's next lineage event sends its set
 server/memory/app/decision_lineage_links.py::after_rewrite::1                          logged_only_nonanswer  # decision.outcome and a reviewer's correction or accept: the version is written, and a lineage link set not sent waits for its decision's next lineage event
 server/memory/app/decision_lineage_links.py::erase_purged::gather::1                   write  # a decision purge's link erase: the key is left out of those answered gone, so the purge reads it again
+server/memory/app/decision_lineage_links.py::key_named::1                              fail_closed  # whether a decision's link names a mirror key a decision would be written at: unread, the key is kept (`busy`), as when a link names it
 server/memory/app/decision_lineage_write.py::_search_scopes::gather::1                 logged_only_nonanswer  # the extract run's scope search: a link scope that cannot be searched defers the comparison, and the document is left for a mining of the same revision
 server/memory/app/decision_lineage_write.py::link_scopes::1                            logged_only_nonanswer  # the extract run's link scopes: unread, every comparison is deferred, and the document is left for a mining of the same revision
 server/memory/app/decision_moves.py::_link::1                                          noted_by_caller  # a moved decision's lineage link set: a set not sent leaves the key unpurged and named `busy` in `Widened.left`, which knowledge.source.worker_assign notes as `decisions_left`, and a repeat sends it
@@ -779,7 +781,8 @@ server/memory/app/decision_moves.py::_write_target::2                           
 server/memory/app/decision_moves.py::mine_again::1                                     write  # a narrowing's ask that another source's documents be mined again: an ask not sent answers its documents, which the narrowing counts in `Narrowed.unasked`, and leaves the decision it took off to each document's next change
 server/memory/app/decision_narrowing.py::_join::1                                      write  # a split decision's restates or revises link to its mirror copy: a link not sent waits for the decisions' next lineage event, and the split stands
 server/memory/app/decision_narrowing.py::_links::1                                     write  # a split decision's lineage link set: a set not sent waits for its decision's next lineage event, and the split stands
-server/memory/app/decision_narrowing.py::_narrow::gather::1                            noted_by_caller  # a narrowing's split: the key is named `failed` in `Narrowed.left`, which knowledge.source.worker_assign notes as `decisions_left`
+server/memory/app/decision_narrowing.py::_split_all.in_turn::1                         noted_by_caller  # one decision's split within its base key's turn: its error is its outcome, which `_narrow` names `failed` in `Narrowed.left`, noted by knowledge.source.worker_assign as `decisions_left`
+server/memory/app/decision_narrowing.py::_split_all::gather::1                         noted_by_caller  # a base key's turn of splits: each of its keys without an outcome takes the error, which `_narrow` names `failed` in `Narrowed.left`, noted by knowledge.source.worker_assign as `decisions_left`
 server/memory/app/decision_purge.py::_downgrade_and_announce::1                        write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
 server/memory/app/decision_purge.py::_send_mutations::1                                logged_only_nonanswer  # the lineage worker's derived purge: the rows' mutations were not sent; it is noted on the pass and the rows, found again by their history, wait for the next
@@ -860,6 +863,7 @@ server/memory/app/handlers.py::_retire_searched::1                              
 server/memory/app/handlers.py::_retire_summaries::1                                    write
 server/memory/app/handlers.py::_touch::1                                               write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
+server/memory/app/handlers.py::rerun_delete_check::1                                   fail_closed  # a retry's run before its caller is known to be served the removed version: it answers found=false, as for no check, and the worker runs the check
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
@@ -888,6 +892,8 @@ server/memory/app/names_replaced.py::_refresh::1                                
 server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
+server/memory/app/namespace_rollback.py::_roll_back_apart::1                           write  # a page of the rollback, once the call answered, of the derived shadow's keys with a row the caller does not read: the answer and the audit row the caller is served are of what it sees change; a failed page leaves its keys as they were, is logged, and the next page goes on
+server/memory/app/namespace_rollback.py::_roll_back_apart::2                           write  # the same pass's read of the next page: a failure leaves the keys past it as they were and is logged, and the next rollback to the instant writes them
 server/memory/app/namespace_types.py::get_type_config::1                               settings
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
 server/memory/app/observe.py::_write_durably::1                                        full_answer_fallback  # the capture is written before the answer instead
@@ -974,8 +980,9 @@ server/memory/app/rerank.py::_host_of::1                                        
 server/memory/app/restates.py::_mark_locked::1                                         write  # flags restaters in a task after the response: a failure is logged and recorded as a drop
 server/memory/app/restore.py::_insert_restore::1                                       write
 server/memory/app/restore.py::_mirror_landed::1                                        write
+server/memory/app/restore.py::_record_erasure_reversal::1                              write
 server/memory/app/restore.py::_restore_landed::1                                       write
-server/memory/app/restore.py::handle_memory_restore::1                                 write
+server/memory/app/restore.py::_supersede_other_name::1                                 write  # the version under the other name after a restore; the restored row stands, and reads resolve the pair
 server/memory/app/retrieval/memory_vector_leg.py::_clustered::1                        noted_by_caller  # a failed clustered read of a scope's coded copy: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page; a write's conflict read whose count fails ranks the scope by its scan, in full

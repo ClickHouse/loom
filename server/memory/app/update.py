@@ -589,7 +589,13 @@ async def live_rows_for_key(
     params: dict[str, Any] = {"org": input.org, "key": input.memory_key}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=input.org, targets=[input.namespace]),
+        await label_scope.where(
+            params,
+            org=input.org,
+            targets=[input.namespace],
+            table="loom.memory",
+            requested=False,
+        ),
         "memory_key = {key:String}",
         "tombstoned_at IS NULL",
         "status IN ('active', 'duplicate', 'conflicted')",
@@ -692,7 +698,12 @@ def _update_embedding_row(
 
 def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
     """The checks a revision of `existing` runs before it reads or writes anything more: a
-    lock on its value, an expired row revised without `revive`, a stale hash precondition."""
+    kind's or a decision's row stored in a derived shadow, which a previous build,
+    memory.move or a copy stored there (`labels.refuse_kind_row_in_shadow`, the
+    revision's tags judged), a lock on its value, an expired row revised without
+    `revive`, a stale hash precondition."""
+    tags = _revised_tags(input, existing)
+    labels.refuse_kind_row_in_shadow(op, existing.namespace, existing.memory_type, tags)
     _lock.assert_unlocked(existing, "value", op=op)
     _refuse_blind_revival(input, existing)
     check_update_precondition(input, existing)

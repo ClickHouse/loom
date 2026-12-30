@@ -1972,8 +1972,10 @@ stops counting once its own row names another owner, as when a correction or the
 that recorded it records it again with its new owner as the same agent, user and session,
 or once it is superseded, rejected, conflicted, deleted, expired or past its stated
 validity, or has a known outcome; a decision of the same key another writer records is a
-row of its own and leaves it counted. When the directory cannot be read the kind is in
-`not_listed` with `cause: unavailable`. After each `decision_cascade` pass, the gauge
+row of its own and leaves it counted. A decision a labelled write stored in the
+namespace's derived shadow is not counted, since `decision.review` corrects no decision
+stored there. When the directory cannot be read the kind is in `not_listed` with
+`cause: unavailable`. After each `decision_cascade` pass, the gauge
 `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
 in every org of the namespace directory, and
@@ -2386,8 +2388,10 @@ by its kind and status (`experiment (done)`) and a link by its relation's words 
 key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
 the row). `waiting_since` is when the suggestion was made or last refreshed. A
 suggestion the caller may not be shown, because a row it names is unreadable or changed,
-is counted and never listed. An entry carries no text of either row, nor the model's
-reason or quote.
+is counted and never listed. The entries are the first `limit` the caller may be shown
+among the newest 500 pending suggestions: an older one is counted and not listed, and
+`memory.suggestions` reads on to it from its `next_cursor`. An entry carries no text of
+either row, nor the model's reason or quote.
 
 An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
 carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
@@ -2656,20 +2660,21 @@ or, while the bound is what holds the cadence below a day, an operator raises th
 #### Bindings that need an accountable person in the worklist
 
 The `accountable_person_needed` kind lists the bindings of the bots enrolled on the
-namespace's sources ([per-item content under an audience bound to a
-bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
+namespace's sources
+([per-item content under an audience bound to a bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
 whose accountable person is no longer an active person of the org: their account has no
 verified address, SCIM deactivated one, or a user erasure wrote `<erased>` in their place.
 While a binding's accountable person is inactive the bot reads none of the source's per-item
-items under that binding's group audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
-writer or a viewer gets it in `not_listed` with `cause: role`.
+items under that binding's group audience. The kind is listed to an admin of the namespace
+(`listing_role: admin`); a writer or a viewer gets it in `not_listed` with `cause: role`.
 
-Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
-bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
-`waiting_since` when the source's registration was last written. No entry names the
-person. A binding leaves the kind when an admin names a new accountable person for it or
-removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
-run; `settle_role: admin`).
+Each source, bot and group audience with such a binding is one entry, with `target_kind`
+`binding`, the source as `target_key`, the bot as `ref`, the group audience as `label`,
+`state` `accountable_person_inactive`, and `waiting_since` when the source's registration
+was last written. Two such bindings of a bot under one group audience on a source are one
+entry, counted once. No entry names the person. A binding leaves the kind when an admin
+names a new accountable person for it or removes it (`settle_op: knowledge.source.update`
+with `audience_admission`, after its dry run; `settle_role: admin`).
 
 #### Sources due an acknowledgement in the worklist
 
