@@ -85,6 +85,8 @@ class Space:
                 f"/v1/{op}",
                 json={"org": self.org, "namespace": namespace or self.ns, **body},
                 headers={"Authorization": f"Bearer {token or self.writer}"},
+                # Erasure can wait out a publisher's lease before removing history.
+                timeout=300 if op == "erasure.request" else self.http.timeout,
             )
         )
 
@@ -614,6 +616,8 @@ async def test_erasing_the_namespace_leaves_no_reference(space: Space) -> None:
             ).result_rows
             found[table.split()[0]] = int(rows[0][0])
         return found
+
+    await space.published("window")
 
     # A Postgres write can reach the live table before its history view.
     async def published() -> bool:
