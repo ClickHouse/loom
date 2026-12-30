@@ -1945,7 +1945,7 @@ async def links_wider_than_heads(
     head that reads it wider. So the row keeps them only beside a live head it reads them
     no wider than (`links_wider`, one read of items for them all), whose readers it adds
     none to. A deleted head serves no reader, and one an older build stored may read them
-    wider than their turns' label (rolling upgrade rule 1120), so it keeps nothing. With
+    wider than their turns' label (rolling upgrade rule 1123), so it keeps nothing. With
     no live head, as where the memory retention window removed a key's versions and left
     its links and turns, which no window reaches, or a write gave the key another id, the
     row reads them wider. A head of another id reads them wider too (`links_wider`)."""
