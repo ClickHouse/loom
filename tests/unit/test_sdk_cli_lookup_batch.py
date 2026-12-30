@@ -172,6 +172,10 @@ def test_definition_and_path_requests_keep_the_repository_search(
         "Please locate Reader.",
         "Where can I find Reader?",
         "Where is  Reader?",
+        "Where does the source file for checkout live?",
+        "Where is the source file for checkout stored?",
+        "Where does the invoice service live?",
+        "Where does checkout apply the tariff and show me the file path?",
     )
     status, out, err = _run(
         capsys, "batch", "--extension", ".py", "--search-misses", "--json", *questions

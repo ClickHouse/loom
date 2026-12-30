@@ -134,15 +134,37 @@ _BEHAVIOR = re.compile(
     r"generated|handled|normalized|parsed|processed|read|removed|rounded|saved|sent|set|"
     r"sorted|stored|updated|validated|written)"
 )
+_LOCATION_PREDICATE = re.compile(
+    r"\b(?:live|reside|belong|sit|exist|stored|saved)(?: (?:in|on|under|within) .+)?$", re.I
+)
+_FOLLOW_UP = re.compile(rf"\b(?:and|then|also|plus) (?:please )?{_COMMAND.pattern}", re.I)
+_PRESENT = {"did": "does", "was": "is", "were": "are"}
+
+
+def _operation(question: str) -> bool:
+    # "Where is the file stored?" asks for a location. "How is the file
+    # stored?" asks about the operation.
+    if question.lower().startswith("where ") and (
+        _LOCATION_PREDICATE.search(question) or _DEFINITION.search(question)
+    ):
+        return False
+    return bool(_BEHAVIOR.fullmatch(question))
 
 
 def _asks_about_behavior(query: str) -> bool:
-    query = " ".join(query.split())
+    # The question splitter recognizes "when" with a present auxiliary.
+    # Normalize only the text used for intent. Search keeps the original.
+    query = re.sub(
+        r"\bwhen (did|was|were)\b",
+        lambda m: "when " + _PRESENT[m[1].lower()],
+        " ".join(query.split()),
+        flags=re.I,
+    )
+    if file_passages._DIRECTIVE.search(query) or _FOLLOW_UP.search(query):
+        return False
     parts = sentences(query)
     if len(parts) == 1:
-        return len(file_passages._ASK.findall(query)) == 1 and bool(
-            _BEHAVIOR.fullmatch(parts[0].text)
-        )
+        return len(file_passages._ASK.findall(query)) == 1 and _operation(parts[0].text)
     if not parts:
         return False
     report = parts[0]
@@ -150,7 +172,6 @@ def _asks_about_behavior(query: str) -> bool:
         report.asked
         or len(report.words) < 4
         or _COMMAND.search(report.text)
-        or file_passages._DIRECTIVE.search(report.text)
         or file_passages.restricted_report(query)
     ):
         return False
@@ -158,10 +179,11 @@ def _asks_about_behavior(query: str) -> bool:
     # parser's exclusions to the requests themselves.
     from loom.file_linked_preview import _questions
 
-    questions = _questions(query[len(report.text) + 1 :].strip())
-    if not questions:
+    pair = _questions(query[len(report.text) + 1 :].strip())
+    if not pair:
         return False
-    operations = [q for q in questions if _BEHAVIOR.fullmatch(q)]
+    questions = [q.strip() for q in pair]
+    operations = [q for q in questions if _operation(q)]
     # A question about the outcome can accompany an action. A request
     # for the location of another name cannot.
     return bool(operations) and all(
@@ -185,7 +207,6 @@ def _retry_paths(
         and not _OTHER_INTENT.search(query)
         and (DOC_WORDS | TEST_WORDS).isdisjoint(_intent_lexemes(query))
         and not re.search(r"[/\\]|\.[A-Za-z_]|::|`|\(\)", query)
-        and not _DEFINITION.search(query)
         and not _requested_count(query)
         and _asks_about_behavior(query)
     ):

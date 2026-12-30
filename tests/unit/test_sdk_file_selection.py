@@ -171,6 +171,15 @@ def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
         "Where is the output path calculated?",
         "How is the   input file normalized.",
         "Where is the parcel weight added?",
+        "Where does checkout calculate the output path?",
+        "How does checkout implement the rounding rule?",
+        "How does checkout define the minimum amount?",
+        "When did checkout round the amount?",
+        "When was the final amount calculated?",
+        "When were the package weights added?",
+        "How is the file path stored?",
+        _QUERY.replace(", and how", " and how"),
+        "A receipt shows two totals. When did checkout add the charge? Which rates qualify?",
         "A report appears on the console but not in the archive. "
         "When does the output writer switch destinations? Which channels qualify?",
     ],
@@ -195,7 +204,7 @@ async def test_only_a_blocked_preview_retries_and_keeps_both_traces(
         query, namespace=catalog.namespace, sources=index
     )
     one, two = agent.transport.post.await_args_list
-    assert "path_globs" not in one.args[1]
+    assert one.args[1]["query"] == query and "path_globs" not in one.args[1]
     assert two.args == ("/v1/code.search", {**one.args[1], "path_globs": ["**/*.py"]})
     assert choice.preview is retry
     assert choice.previews == (first, retry)
@@ -303,6 +312,14 @@ async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
         ("Where is  Reader?", {}),
         ("Where is the Reader class located?", {}),
         ("Where does the reader live?", {}),
+        ("Where does the source file for checkout live?", {}),
+        ("Where is the source file for checkout stored?", {}),
+        ("Where does the invoice service live?", {}),
+        ("Where does the invoice service reside?", {}),
+        ("Where does checkout apply the tariff and show me the file path?", {}),
+        ("How does checkout apply the tariff then list the source files?", {}),
+        ("Why does checkout round the amount and locate the source file?", {}),
+        ("Where does the service define the invoice class?", {}),
         ("A report shows a failure. How does checkout add the charge? Where is Reader?", {}),
         ("The response is unexpectedly empty. Where is Reader? Please locate Parser.", {}),
         ("Where is the Reader class defined?", {}),
