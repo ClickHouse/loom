@@ -746,13 +746,12 @@ async def stale_page(
         "c_uri": after[3],
         "lim": int(limit),
     }
-    where = _repo_term(params, repo_id) + _cause_term(params, cause)
-    where += prefixes_sql(params, uri_prefixes, contains=uri_contains)
-    where += excluded_sql(params, documents_term)
+    marked = _repo_term(params, repo_id) + _cause_term(params, cause)
+    marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
     if not scope.plain and documents_term is None:
         admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-        marked = _repo_term(params, repo_id) + _cause_term(params, cause)
         where += (
             " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
             f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"

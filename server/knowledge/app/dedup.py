@@ -122,10 +122,10 @@ async def handle_knowledge_dedup_resolve(
         # head read under the claim, as every other write judges it. The served document
         # is noted for the call's audit rows as it is read.
         pair = await source_claims.document_pair(input.org, input.namespace, target_uri)
-        stored_in, head, retire = input.namespace, pair.served, True
-        if head is not None:
-            stored_in = head.namespace
-        else:
+        head = pair.served
+        stored_in = head.namespace if head is not None else input.namespace
+        retire = True
+        if head is None:
             heads = await source_claims.heads_under_claim(
                 input.org, input.namespace, {target_uri: None}
             )

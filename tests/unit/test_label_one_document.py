@@ -903,6 +903,75 @@ async def test_a_metadata_edit_of_a_hidden_document_answers_as_for_a_missing_one
     assert (edits.stored, edits.reindexed) == ([], [])
 
 
+def _person_or_agent(monkeypatch: pytest.MonkeyPatch, actor: str) -> None:
+    """The call's actor, over HTTP, where a person may protect a document or show its
+    hidden passages; the fleet runs the migration that stores the passages shown."""
+
+    async def fleet() -> None:
+        return None
+
+    monkeypatch.setattr(document_rules, "review_actor", lambda: actor)
+    monkeypatch.setattr(document_rules.invocation, "call_transport", lambda: "http")
+    monkeypatch.setattr(writes.hidden_visible, "require_fleet", fleet)
+
+
+async def _answered(**fields: Any) -> tuple[Any, ...]:
+    """What the caller of the edit sees: the answer, or the refusal's class, status and
+    text."""
+    try:
+        out = await _edit(**fields)
+    except Exception as e:  # noqa: BLE001 — every refusal is compared whole
+        status = getattr(e, "status_code", None) or getattr(e, "http_status", None)
+        return (type(e).__name__, status, getattr(e, "detail", None), str(e))
+    return ("answer", out.model_dump())
+
+
+@pytest.mark.parametrize("actor", [AGENT, PERSON], ids=["agent", "person"])
+@pytest.mark.parametrize(
+    "sent",
+    [{"protected": True}, {"protected": False}, {"hidden_visible": "all_current"}],
+    ids=["protect", "unprotect", "hidden_visible"],
+)
+async def test_a_protection_or_visibility_edit_of_a_hidden_document_answers_as_a_missing_one(
+    world: World,
+    edits: Edits,
+    monkeypatch: pytest.MonkeyPatch,
+    actor: str,
+    sent: dict[str, Any],
+) -> None:
+    """`protected` and `hidden_visible` refuse an agent and check a person's right on the
+    document: fails when either answers a document the caller's labels hide (a target
+    document carrying a removal it does not hold, a shadow document of a set it does not
+    read) other than as an address with no document, which would confirm it exists."""
+    _person_or_agent(monkeypatch, actor)
+    _scope(monkeypatch, served=False, unheld="r9")
+    missing = await _answered(**sent)
+    for doc in (_doc(NS, 2, removed="r9"), _doc(SHADOW, 3, protected_by=PERSON)):
+        world.live.clear()
+        world.put(doc)
+        assert await _answered(**sent) == missing
+    assert edits.stored == []
+
+
+@pytest.mark.parametrize("protected", ["prefix", "document"])
+async def test_an_agents_metadata_edit_of_a_protected_shadow_document_is_refused(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, protected: str
+) -> None:
+    """A document stored in the shadow is judged by its target's rules: fails when an
+    agent's edit of one under a protected prefix of the target, or protected one by one,
+    is stored, or is judged by the shadow's rules, which no one sets."""
+    if protected == "prefix":
+        world.prefixes[NS] = ["docs://"]
+        world.put(_doc(SHADOW, 2))
+    else:
+        world.put(_doc(SHADOW, 2, protected_by=PERSON))
+    _scope(monkeypatch, served=True)
+    with pytest.raises(DocumentLockedError) as refused:
+        await _edit(title="New")
+    assert refused.value.status_code == 423
+    assert edits.stored == [] and world.rules_read and all(r == {NS} for r in world.rules_read)
+
+
 async def test_a_metadata_edit_of_a_shadow_document_refuses_a_replaces_entry(
     world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
 ) -> None:

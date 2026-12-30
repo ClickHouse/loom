@@ -224,6 +224,26 @@ async def test_a_stale_since_page_with_a_document_filter_reads_the_documents_onc
 
 
 @needs_clickhouse
+async def test_a_stale_since_pages_label_read_takes_the_pages_address_filter() -> None:
+    """With no document filter the page reads the label condition over the documents that
+    hold a mark it keeps: fails when that read leaves the address filter out, so it reads
+    the documents of every marked address, or the page keeps a document the scope hides."""
+    ch = RecordedCH(*_local(*_every_document()).setup)
+    page = await document_marks.stale_page(
+        ORG,
+        [NS],
+        repo_id="",
+        after=document_marks.STALE_START,
+        limit=10,
+        uri_prefixes=["b", "c"],
+        ch=ch,
+    )
+    assert {(k.namespace, k.source_uri) for k in page} == {(SHADOW, "b.md")}
+    [(sql, _, _)] = ch.answers
+    assert sql.count("startsWith(source_uri, {pfx0:String})") == 2
+
+
+@needs_clickhouse
 async def test_a_page_read_at_shadow_addresses_serves_only_what_the_scope_admits() -> None:
     """The stale_since order reads its page's rows at the addresses it found (`list_rows_at`):
     fails when a shadow's address is read under a scope that names the shadow as its target,

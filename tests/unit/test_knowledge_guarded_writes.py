@@ -516,6 +516,35 @@ def test_a_bulk_entry_conflict_names_no_head_the_caller_does_not_read(
     assert current is not None and (current.revision, current.content_sha256) == (0, "")
 
 
+@pytest.mark.parametrize(("how", "named"), [("hidden", 0), ("served", 2)])
+def test_a_redelete_written_again_meanwhile_names_no_head_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, how: str, named: int
+) -> None:
+    """A delete of a deleted document whose chunks stayed retires them, unless a writer
+    that takes no claim (an older build's) wrote the address again meanwhile: then it
+    answers the head read now. Fails when that head carries a removal the caller does not
+    hold and the answer names its revision, where a head the caller reads is named."""
+    _delete()
+    store.retired = {pair for pair in store.retired if pair[0] != URI}  # its chunks stayed
+    _caller_lacks_the_removal(monkeypatch)
+
+    async def written_again(org: str, namespace: str, uri: str, **_: Any) -> None:
+        held = store.documents[uri]
+        again: dict[str, Any] = {"version": held.version + 100, "revision": 2}
+        again |= {"superseded_at": None, "reach_removed": [REMOVAL] if how == "hidden" else []}
+        store.documents[uri] = held.model_copy(update=again)
+
+    monkeypatch.setattr(kh, "_retire_leftovers", written_again)
+    out = _delete()
+    assert (out.outcome, out.revision, out.deleted, out.conflict) == (
+        "unchanged",
+        named,
+        False,
+        False,
+    )
+    assert store.documents[URI].revision == 2
+
+
 @pytest.mark.parametrize("bulk", [False, True])
 def test_a_delete_with_no_tombstone_records_before_it_retires_orphans(
     monkeypatch: pytest.MonkeyPatch, store: _Claimed, bulk: bool

@@ -3636,27 +3636,26 @@ tombstoned one included.
   cannot be read (503), a head that moved since its read or one ClickHouse does not hold
   (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
   removing it. `knowledge.update_metadata` edits the served document under the name it is
-  stored under, judged by the target's rules and held by the target's required suites,
-  and answers a document the caller is not served, before the claim or under it, as
-  missing; an edit of one stored in the shadow that names a document in `replaces` is
-  refused 422, as a labelled write is, and an empty `replaces` there changes nothing.
-  `knowledge.dedup_resolve` retires the served document under the name it is stored
-  under, and leaves a live document the caller is not served as it is. A guarded
-  `knowledge.delete` or `knowledge.bulk_add` entry whose commit a head moved since refused
-  names that head in its conflict as none, as a deleted one, when the caller is not served
-  it. A list reads the
-  parse records and open marks of its documents, which hold no label column, under
-  `label_scope.read_names`, keeps a mark only when the condition admits its document, and
-  matches protection rules, `protected_prefix` and the items under stewardship of a
-  stale or `mine` list by the document's target. A document
+  stored under, judged by the target's rules and held by the target's required suites, and
+  answers a document the caller is not served, before the claim or under it, as missing;
+  an edit of one stored in the shadow that names a document in `replaces` is refused 422,
+  as a labelled write is, and an empty `replaces` there changes nothing.
+  `knowledge.dedup_resolve` retires the served document under the name it is stored under,
+  and leaves a live document the caller is not served as it is. A guarded
+  `knowledge.delete` or `knowledge.bulk_add` entry refused at commit because another
+  writer moved the head names that head as none, as a deleted one is, when the caller is
+  not served it. A list reads the parse records and open marks of its documents, which
+  hold no label column, under `label_scope.read_names`, keeps a mark only when the
+  condition admits its document, and matches protection rules, `protected_prefix` and the
+  items under stewardship of a stale or `mine` list by the document's target. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the
-  caller is not served is written over as none: the write settles, is judged, inherits
-  and answers as over no document, and under the claim the head is removed unserved
-  before the row is stored. Its revision still numbers the write's, as the side tables
-  of a document are keyed by revision, and a legal hold on its source tags still refuses
-  a write that changes them.
+  caller is not served is written over as none: the write settles, is judged, inherits and
+  answers as over no document, and under the claim the head is removed unserved before the
+  row is stored. Its revision still numbers the write's, as the side tables of a document
+  are keyed by revision, and a legal hold on its source tags still refuses a write that
+  changes them.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

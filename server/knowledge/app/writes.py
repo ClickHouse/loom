@@ -1266,7 +1266,7 @@ def settle_text(
 
 
 async def _settled_after_head_moved(
-    org: str, namespace: str, source_uri: str, *, scope: LabelScope | None = None
+    org: str, namespace: str, source_uri: str, *, scope: LabelScope | None
 ) -> write_outcome.Settled:
     """The conflict of a guarded write a Postgres commit refused (`HeadMoved`). A head
     moves under a claim holder through a writer that takes no claim, an older build's
@@ -3272,8 +3272,10 @@ async def _delete_found(
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(org, namespace, uri)
         if left is None:  # written again meanwhile: nothing of it is deleted
+            # A head the caller's labels hide answers as none.
+            scope = await label_scope.scope(org, [naming.target_of(namespace)])
             again = await documents_repo.get_one(org, namespace, uri, own_write=True)
-            return _delete_answer(again, deleted=False, chunks=0)
+            return _delete_answer(_seen(again, scope), deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.
     await datasets_repo.forget_published(org, namespace, {uri: doc.version})
