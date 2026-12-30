@@ -6,6 +6,7 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from enum import Enum, auto
 from functools import cache, partial
 from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
@@ -23,7 +24,11 @@ if TYPE_CHECKING:
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _Terms = Callable[[str], Iterator[bytes]]
-_RUNTIME_INPUT = object()
+
+
+class _Runtime(Enum):
+    INPUT = auto()
+    BOOLEAN = auto()
 
 
 class Site(NamedTuple):
@@ -132,8 +137,22 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
     return bound
 
 
+def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
+    if isinstance(operator, (ast.Eq, ast.NotEq)):
+        return (left == right) != isinstance(operator, ast.NotEq)
+    if isinstance(operator, (ast.Is, ast.IsNot)) and (
+        left is None or right is None or isinstance(left, bool) or isinstance(right, bool)
+    ):
+        return (left is right) != isinstance(operator, ast.IsNot)
+    return None
+
+
+def _literal(expr: ast.expr, known: Mapping[str, object]) -> object:
+    return expr.value if isinstance(expr, ast.Constant) else known.get(_name(expr), expr)
+
+
 def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
-    """Decide simple tests on unchanged literals. A runtime input leaves both paths open."""
+    """Decide simple tests on literals and comparisons that hold for either boolean."""
     if depth > 8:
         return None
     match test:
@@ -150,23 +169,21 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
                 unknown |= result is None
             return None if unknown else not decisive
 
-    def literal(expr: ast.expr) -> object:
-        return expr.value if isinstance(expr, ast.Constant) else known.get(_name(expr), expr)
-
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
-        left, right = literal(test.left), literal(test.comparators[0])
+        left, right = _literal(test.left, known), _literal(test.comparators[0], known)
         if isinstance(left, ast.expr) or isinstance(right, ast.expr):
             return None
         operator = test.ops[0]
-        if isinstance(operator, (ast.Eq, ast.NotEq)):
-            return (left == right) != isinstance(operator, ast.NotEq)
-        if isinstance(operator, (ast.Is, ast.IsNot)) and (
-            left is None or right is None or isinstance(left, bool) or isinstance(right, bool)
-        ):
-            return (left is right) != isinstance(operator, ast.IsNot)
-        return None
-    value = literal(test)
-    return None if isinstance(value, ast.expr) else bool(value)
+        if right is _Runtime.BOOLEAN:
+            left, right = right, left
+        if left is _Runtime.BOOLEAN:
+            if right is _Runtime.BOOLEAN:
+                return None
+            yes, no = _compare(True, operator, right), _compare(False, operator, right)
+            return yes if yes is no else None
+        return _compare(left, operator, right)
+    value = _literal(test, known)
+    return None if isinstance(value, ast.expr) or value is _Runtime.BOOLEAN else bool(value)
 
 
 class _ExitReads(NamedTuple):
@@ -270,7 +287,9 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
     if depth > 3:
         return False
     match value:
-        case ast.Name(name) | ast.Attribute(ast.Name(name), _):
+        case ast.Name(name):
+            return name not in known or known[name] is _Runtime.BOOLEAN
+        case ast.Attribute(ast.Name(name), _):
             return name not in known
         case ast.Call(ast.Attribute(ast.Name(name), _), [], []):
             return name not in known
@@ -281,29 +300,45 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
     return False
 
 
-def _runtime_expression(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
+def _runtime_expression(
+    value: ast.expr, known: Mapping[str, object], depth: int = 0
+) -> _Runtime | None:
     """An unresolved exit needs a runtime choice, even through a local assignment."""
     if depth > 8:
-        return False
+        return None
     match value:
+        case ast.Name(name) if known.get(name) is _Runtime.BOOLEAN:
+            return _Runtime.BOOLEAN
         case ast.UnaryOp(ast.Not(), operand):
-            return _runtime_expression(operand, known, depth + 1)
-        case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], [right]):
+            return _Runtime.BOOLEAN if _runtime_expression(operand, known, depth + 1) else None
+        case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() as op], [right]):
             if isinstance(left, ast.Constant):
                 left, right = right, left
-            return isinstance(right, ast.Constant) and _runtime_read(left, known)
+            if not isinstance(right, ast.Constant) or not _runtime_read(left, known):
+                return None
+            # User-defined equality can return an arbitrary value.
+            if isinstance(op, (ast.Is, ast.IsNot)) or _literal(left, known) is _Runtime.BOOLEAN:
+                return _Runtime.BOOLEAN
+            return _Runtime.INPUT
         case ast.BoolOp(op, parts):
             decisive = isinstance(op, ast.Or)
             live = []
             for part in parts:
                 result = _truth(part, known)
                 if result is decisive:
-                    return False
+                    return None
                 if result is None:
                     live.append(part)
             # A local can be the negation of another operand.
-            return len(live) == 1 and _runtime_expression(live[0], known, depth + 1)
-    return _runtime_read(value, known)
+            if len(live) != 1:
+                return None
+            kind = _runtime_expression(live[0], known, depth + 1)
+            # A short circuit returns the operand itself, including a non-boolean fallback.
+            if kind is _Runtime.BOOLEAN and live[0] is not parts[-1]:
+                if not isinstance(_literal(parts[-1], known), bool):
+                    return _Runtime.INPUT
+            return kind
+    return _Runtime.INPUT if _runtime_read(value, known) else None
 
 
 def _blocked(
@@ -325,7 +360,7 @@ def _blocked(
                 and (result := _truth(value, known)) is not None
             ):
                 known[name] = result
-            elif _runtime_expression(value, known) or (
+            elif (kind := _runtime_expression(value, known)) or (
                 # A lookup may supply a data value before a named fallback is read.
                 isinstance(value, ast.BoolOp)
                 and isinstance(value.op, ast.Or)
@@ -334,7 +369,10 @@ def _blocked(
                 and isinstance(value.values[1], ast.Name)
                 and all(_runtime_read(part, known) for part in value.values)
             ):
-                known.pop(name, None)
+                if kind is _Runtime.BOOLEAN:
+                    known[name] = kind
+                else:
+                    known.pop(name, None)
             else:
                 known[name] = value
         if not isinstance(step, ast.If):
@@ -399,7 +437,7 @@ def _setup(
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
     # A fixed default outside the supported literal forms cannot stand for live input.
-    known = {k: v for k, v in values.items() if v is not _RUNTIME_INPUT}
+    known = {k: v for k, v in values.items() if v is not _Runtime.INPUT}
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
@@ -623,7 +661,7 @@ def _forwarded_values(
         actual = (
             argument.value
             if isinstance(argument, ast.Constant)
-            else known.get(_name(argument), _RUNTIME_INPUT)
+            else known.get(_name(argument), _Runtime.INPUT)
         )
         if (
             key != flag

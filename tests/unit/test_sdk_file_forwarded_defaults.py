@@ -1779,6 +1779,17 @@ def test_an_unsupported_default_cannot_prove_an_exit_is_open(
         ("False", "strict if order.active else False", "not enabled", ()),
         ("False", "(strict and order.active) == True", "not enabled", ()),
         ("False", "strict and order.active", "order.extra", _PAIR),
+        ("False", "not order.active", "enabled is not None", ()),
+        ("False", "order.active is None", "None != enabled", ()),
+        ("False", "strict or order.active is not None", "enabled is not None", ()),
+        ("False", "not order.active or strict", "enabled is not None", ()),
+        ("False", "not order.active", "enabled is None", _PAIR),
+        ("False", "not order.active", "enabled is True", _PAIR),
+        ("1", "not order.active", "enabled is strict", _PAIR),
+        ("False", "not order.active", "enabled != 1", _PAIR),
+        ("False", "order.active", "enabled is not None", _PAIR),
+        ("False", "order.active == 1", "enabled is not None", _PAIR),
+        ("False", "not order.active or None", "enabled is not None", _PAIR),
     ],
 )
 def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
@@ -1803,6 +1814,22 @@ def test_a_wrapper_can_pass_a_short_circuited_value_to_a_direct_exit() -> None:
         .replace("if verify:", "if not active: raise RuntimeError\n    if verify:")
     )
     _check_bindings(source)
+
+
+@pytest.mark.parametrize("guard,expected", [("is not None", ()), ("is False", _PAIR)])
+def test_a_forwarded_alias_keeps_the_boolean_result_of_negation(
+    guard: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace(
+            "return ship_order",
+            "inactive = not order.active\n    flag = inactive\n    return ship_order",
+        )
+        .replace("verify=verify)", "verify=verify, enabled=flag)")
+        .replace("verify=False", "verify=False, *, enabled")
+        .replace("if verify:", f"if enabled {guard}: raise RuntimeError\n    if verify:")
+    )
+    _check_bindings(source, expected=expected)
 
 
 @pytest.mark.parametrize(
