@@ -6,9 +6,10 @@ turned on only where it holds: on a server that requires sign-in, or that answer
 single user, and once every live replica enforces it. It is removed by the person who
 set it, under any spelling the directory ties to them, or by an admin of the namespace.
 A labelled document stored in its namespace's derived shadow is administered in that
-namespace, the one a grant names, and its removal is accepted only from a caller its label
-scope serves the document to. A repository's document is read-only in Loom already:
-protecting it is refused, and the repository is where it is protected.
+namespace, the one a grant names. The edit reaches these checks only over a document the
+caller's label scope serves (`writes._edit_under_claim`), so no refusal confirms one the
+caller may not read. A repository's document is read-only in Loom already: protecting it
+is refused, and the repository is where it is protected.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 
 from server.auth import aliases, authz, fail_closed
 from server.auth.single_user import single_user_person
-from server.core import label_scope, naming
+from server.core import naming
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -60,23 +61,21 @@ async def protection_fields(
     actor: str,
     channel: str,
     at: datetime,
-    missing: Exception,
 ) -> Mapping[str, Any]:
     """The protection columns the edit writes over `doc`; {} when it sends no
     `protected` or `doc` is already as sent. Refused, in this order: 403 `person_only`
     for an agent or a call not over HTTP; 409 `mirrored_from_repository` for protecting a
     repository's document; 422 `signed_out` or 503 `rollout_incomplete` where protection
-    would not hold yet; `missing`, the call's answer for no document, for a removal of a
-    labelled document the caller's label scope leaves out; 403 `protection_owner` for a
-    removal by neither its setter nor an admin of the namespace, or 503
-    `BACKEND_UNAVAILABLE` when a check cannot be read and none allows it."""
+    would not hold yet; 403 `protection_owner` for a removal by neither its setter nor an
+    admin of the namespace, or 503 `BACKEND_UNAVAILABLE` when a check cannot be read and
+    none allows it."""
     if input.protected is None:
         return {}
     document_rules.require_person("protection", actor=actor)
     if input.protected == bool(doc.protected_by):
         return {}
     if not input.protected:
-        await _require_remover(doc, actor, missing)
+        await _require_remover(doc, actor)
         return UNPROTECTED
     owner = document_rules.text_owner_of(doc, uri=doc.source_uri)
     if owner.kind == "repository":
@@ -92,15 +91,11 @@ async def protection_fields(
     return {"protected_by": actor, "protected_at": at, "protected_channel": channel}
 
 
-async def _require_remover(doc: DocumentRow, actor: str, missing: Exception) -> None:
-    """`missing` when `doc` is labelled and the caller's label scope of its target leaves
-    it out (`label_scope.hides`), so no answer tells a document it may not read from none;
-    then 403 `protection_owner` unless `actor` set the protection on `doc` or administers
+async def _require_remover(doc: DocumentRow, actor: str) -> None:
+    """403 `protection_owner` unless `actor` set the protection on `doc` or administers
     its target, the namespace a grant names and a reply shows (the gate refuses every
     caller a derived shadow); 503 when a check cannot be read and none allows it."""
     namespace = naming.target_of(doc.namespace)
-    if label_scope.is_labelled(doc) and await label_scope.hides(doc.org, namespace, doc):
-        raise missing
     setter, setter_unread = trust.subject_of(doc.protected_by), False
     if setter:
         fail_closed.reset()

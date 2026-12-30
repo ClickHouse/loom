@@ -9,10 +9,8 @@ administers the namespace, a removal refused as theirs when its setter or admin 
 could not be read, a removal answered as an outage because an earlier read failed, a
 refusal that names an erased protector, an admin check of a labelled document asked of
 the derived shadow that stores it (which the gate refuses everyone) or a refusal naming
-that shadow, a removal of a labelled document the caller's label scope leaves out
-answered otherwise than a missing document, a call that sends the stored state rewriting
-the row, a stored change without its audit row, or a route whose row drops the protection
-of the row it replaces."""
+that shadow, a call that sends the stored state rewriting the row, a stored change without
+its audit row, or a route whose row drops the protection of the row it replaces."""
 
 from __future__ import annotations
 
@@ -22,18 +20,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
 
 from server.auth import fail_closed
 from server.code.domain.index.repo_documents import KIND_TAG
-from server.core import label_scope, naming
+from server.core import naming
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     OverloadedError,
     PreconditionFailedError,
 )
-from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
@@ -51,8 +47,7 @@ ORG, NS = "acme", "docs"
 SHADOW = naming.shadow_of(NS)
 PERSON, OTHER = "human:dana", "human:bo"
 AT = datetime(2026, 1, 2, 3, 4, 5)
-# A labelled document's label set, and a removal entry a row of NS itself may carry.
-LABEL, ENTRY = 7, "finance#0:default_label"
+LABEL = 7  # a labelled document's label set
 
 
 def _doc(uri: str = "a.md", **fields: Any) -> DocumentRow:
@@ -123,9 +118,8 @@ def server(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 async def _fields(protected: bool | None, doc: DocumentRow, actor: str = PERSON) -> Any:
-    body = _input(protected)
     return await protection.protection_fields(
-        body, doc, actor=actor, channel="http", at=AT, missing=kh._not_found(body)
+        _input(protected), doc, actor=actor, channel="http", at=AT
     )
 
 
@@ -255,47 +249,26 @@ async def test_the_single_user_removes_any_protection(
     assert (await _fields(False, _doc(protected_by=OTHER), actor="human:you"))["protected_by"] == ""
 
 
-def _labelled(stored: str, **fields: Any) -> DocumentRow:
-    """A labelled document at a.md: stored in NS's derived shadow under LABEL, or in NS
-    itself carrying the removal ENTRY."""
-    if stored == "shadow":
-        return _doc(namespace=SHADOW, label_set_id=LABEL, input_namespaces=["finance"], **fields)
-    return _doc(reach_removed=[ENTRY], **fields)
+def _shadowed(**fields: Any) -> DocumentRow:
+    """A labelled document at a.md, stored in NS's derived shadow under LABEL."""
+    return _doc(namespace=SHADOW, label_set_id=LABEL, input_namespaces=["finance"], **fields)
 
 
-def _label_scope(read: str) -> None:
-    """The caller's label scope of NS: it reads the labelled document (`holds`), lost
-    its set and the removal's grant (`lost`), or its label state could not be read
-    (`unread`), which admits no shadow row and no row carrying a removal."""
-
-    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        if read == "holds":
-            return LabelScope(targets=targets, shadows={SHADOW: (LABEL,)})
-        if read == "lost":
-            return LabelScope(targets=targets, unheld={NS: (ENTRY,)})
-        return LabelScope(targets=targets, summary_unread=True, shadows_unread=True)
-
-    label_scope.install(loader)
-
-
-@pytest.mark.parametrize("stored", ["shadow", "removal"])
-async def test_an_admin_removes_the_protection_of_a_labelled_document_it_reads(
-    server: dict[str, Any], stored: str
+async def test_an_admin_removes_the_protection_of_a_labelled_document(
+    server: dict[str, Any],
 ) -> None:
     """A labelled document stored in the derived shadow is administered in its target,
     the namespace a grant names: the gate refuses every caller the shadow itself."""
-    _label_scope("holds")
     server["admin"] = True
-    assert await _fields(False, _labelled(stored, protected_by=OTHER)) == UNPROTECTED
+    assert await _fields(False, _shadowed(protected_by=OTHER)) == UNPROTECTED
     assert server["reached"] == [NS]
 
 
 async def test_a_refusal_over_a_labelled_document_names_its_namespace(
     server: dict[str, Any],
 ) -> None:
-    _label_scope("holds")
     with pytest.raises(AuthInsufficientError) as refused:
-        await _fields(False, _labelled("shadow", protected_by=OTHER))
+        await _fields(False, _shadowed(protected_by=OTHER))
     assert refused.value.extra == {
         "reason": "protection_owner",
         "can_remove": [OTHER, f"admins of {NS}"],
@@ -303,34 +276,10 @@ async def test_a_refusal_over_a_labelled_document_names_its_namespace(
     assert SHADOW not in refused.value.message
     server["admin"] = None
     with pytest.raises(BackendUnavailableError) as unread:
-        await _fields(False, _labelled("shadow", protected_by=OTHER))
+        await _fields(False, _shadowed(protected_by=OTHER))
     assert (
         unread.value.message == f"whether you administer {NS} could not be verified; retry shortly"
     )
-
-
-@pytest.mark.parametrize("read", ["lost", "unread"])
-@pytest.mark.parametrize("stored", ["shadow", "removal"])
-@pytest.mark.parametrize("who", ["admin", "setter", "neither"])
-async def test_a_removal_over_a_labelled_document_the_caller_does_not_read_answers_missing(
-    server: dict[str, Any], read: str, stored: str, who: str
-) -> None:
-    """A caller its label scope does not serve the document, its admin and its setter
-    included, is answered as for no document at the address, with no check asked whose
-    answer could tell the two apart: never a refusal that names who can remove it."""
-    _label_scope(read)
-    server["admin"] = who == "admin"
-    actor = OTHER if who == "setter" else PERSON
-    with pytest.raises(HTTPException) as refused:
-        await _fields(False, _labelled(stored, protected_by=OTHER), actor=actor)
-    # What `knowledge.update_metadata` answers at an address that holds no document.
-    missing = {
-        "code": "NOT_FOUND",
-        "message": f"no live document with source_uri='a.md' in {ORG}/{NS}",
-    }
-    detail: Any = refused.value.detail  # the answer's body, typed `str` by FastAPI
-    assert (refused.value.status_code, detail) == (404, missing)
-    assert server["reached"] == []
 
 
 def test_protection_is_hidden_from_mcp() -> None:
