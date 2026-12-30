@@ -269,34 +269,49 @@ def event_times(
 
 
 def standing_lines(versions: Sequence[Version]) -> list[Version]:
-    """`versions` (any rows, any order) less, for each row, the versions of a name whose
-    newest version is a delete while the row's newest under its other name is not, from
-    just above that standing version on. A kept version and the shared one beside it hold
-    one memory id, each name's versions a line of their own, and a delete ends only its own
-    line: a person's delete of their kept version leaves them the shared one, a delete of
-    the shared one leaves the kept one beside it, and the tombstone a keyed write leaves
-    under the other name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. The ended
-    line's versions below the standing one stay the row's history; those above it, the
-    delete among them, no read serves any more, so a change they made is not heard. A row
-    whose every name's newest version is a delete, or that one name holds, keeps its
-    versions whole."""
-    heads: dict[tuple[str, str], Version] = {}
-    for v in versions:
-        head = heads.get((v.memory_id, v.namespace))
-        if not v.correction and (head is None or v.version > head.version):
-            heads[(v.memory_id, v.namespace)] = v
-    top: dict[str, int] = {}
-    ended: set[tuple[str, str]] = set()
-    for line, head in heads.items():
-        if head.tombstoned_at is None:
-            top[line[0]] = max(top.get(line[0], 0), head.version)
-        else:
-            ended.add(line)
-    return [
-        v
-        for v in versions
-        if (v.memory_id, v.namespace) not in ended or v.version <= top.get(v.memory_id, v.version)
-    ]
+    """`versions` (any rows, any order) in version order per row, each name's line of a row
+    ended by its own delete alone. A kept version and the shared one beside it hold one
+    memory id, each name's versions a line of their own. Walking a row's versions in
+    order, a delete under one name while the row's newest version under the other name
+    stands is left out, with that name's versions above the standing one: a person's
+    delete of their kept version leaves them the shared one, a delete of the shared one
+    leaves the kept one beside it, and the tombstone a keyed write leaves under the other
+    name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. The ended line's versions
+    below the standing one stay the row's history, and a version written under that name
+    later starts its line again. A delete while no other name's line stands is kept: it
+    ends the row.
+
+    The trade-off: the ended line's versions above the standing one held the key for a
+    reader of both names until the delete (a kept version newer than the shared one, or a
+    shared version newer than the kept one beside it), and they are left out, so a
+    dependent that stood behind that newer, deleted text hears `unchanged` when the row's
+    text goes back to the standing version's, where the row read as one line would answer
+    `retired`."""
+    out: list[Version] = []
+    by_id: dict[str, list[Version]] = {}
+    for v in sorted(versions, key=lambda v: v.version):
+        by_id.setdefault(v.memory_id, []).append(v)
+    for rows in by_id.values():
+        kept: list[Version] = []
+        # Each name's newest version walked so far, a delete left out included.
+        heads: dict[str, Version] = {}
+        for v in rows:
+            if v.correction:
+                kept.append(v)
+                continue
+            others = [
+                h.version
+                for name, h in heads.items()
+                if name != v.namespace and h.tombstoned_at is None
+            ]
+            if v.tombstoned_at is not None and others:
+                top = max(others)
+                kept = [k for k in kept if k.namespace != v.namespace or k.version <= top]
+            else:
+                kept.append(v)
+            heads[v.namespace] = v
+        out += kept
+    return out
 
 
 def standing(v: Version) -> bool:

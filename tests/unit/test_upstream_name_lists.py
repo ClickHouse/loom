@@ -5,13 +5,13 @@ table (docs/architecture/labels.md).
 A person's kept version sits beside the shared row in the shadow, under the shared row's
 identity and memory id. A reader who may not read the kept version is answered over the
 shared row's own versions: the kept version answers as missing, so it neither hides the
-shared row, nor cuts its list, nor changes what the reader's statements are. Under a label
-state the request read short, a version it leaves out may be one it reads, so it is never
-taken for missing: it cuts the identity under both names, and an edge into its key answers
-unknown, while a write counts the identity as holding a live row. Under the Postgres
+shared row, nor cuts its list, nor changes what the reader's statements are. A version
+left out under a label state the request read short is missing in the same way, on a
+read and on a write alike: whether it exists changes no answer. Under the Postgres
 authority a head the request may not read is judged by the name it is under in the same
 way. The worklist's change read finds a change between an identity's versions under one
-name and between its versions under both names taken together.
+name and between its versions under both names taken together. A delete under one name
+ends only that name's line of a row, judged at the version it lands.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -27,7 +28,8 @@ from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decision_targets, upstream, upstream_settle
-from server.memory.domain.upstream import Edge, Successor
+from server.memory.app.labels import SUPERSEDED_TRACE
+from server.memory.domain.upstream import Edge, Successor, standing_lines
 from server.memory.store import operator_edges, past_time, records, upstream_reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
@@ -37,11 +39,14 @@ pytestmark = [
 ]
 
 ORG, NS, KEY, DEP = "acme", "team", "plan", "rollout"
+DECISION = "decision:" + "a" * 16
 SHADOW = naming.shadow_of(NS)
 # The shadow's label set the reader reads, and the set of the kept version, which it does not.
 READ_SET, KEPT_SET = 7, 8
 START = datetime(2026, 1, 1, tzinfo=UTC)
-V0, V1, V2, V3 = (int((START + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in range(4))
+V0, V1, V2, V3, V4, V5 = (
+    int((START + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in range(6)
+)
 # The dependent's edge into `KEY`, written between `V1` and `V2`.
 WRITTEN = START + timedelta(hours=1, minutes=30)
 SHARED_ID = "00000000-0000-0000-0000-00000000000a"
@@ -56,6 +61,8 @@ _SHORT: dict[str, dict[str, Any]] = {
     "items_unchecked": {"items_unchecked": True},
     "items_past_bound": {"items_past_bound": True},
 }
+# The reader's label state read whole, or short in each way.
+_READS = ("whole", *sorted(_SHORT))
 # A removal entry the reader does not hold: a version carrying it is hidden while the
 # removals are unread.
 ENTRY = "finance#0:default_label"
@@ -110,13 +117,17 @@ def _setup(*rows: str) -> list[str]:
     ]
 
 
-# The shared row is written at V1 and deleted by a reader served it; the person's kept
-# version of the same memory, which that delete leaves live, is written after the shared
-# row's delete ("newer") or between its write and its delete ("between").
-_KEPT_AT = {
-    "newer": (_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True), _row(SHADOW, V3, "K")),
-    "between": (_row(NS, V1, "A"), _row(SHADOW, V2, "K"), _row(NS, V3, "A", deleted=True)),
-}
+def _kept_at(order: str, key: str = KEY, kind: str = "semantic") -> tuple[str, ...]:
+    """The shared row at `key`, written at V1 and deleted by a reader served it, and the
+    person's kept version of the same memory, which that delete leaves live, written after
+    the shared row's delete ("newer") or between its write and its delete ("between")."""
+    row = partial(_row, key=key, memory_type=kind)
+    if order == "newer":
+        return (row(NS, V1, "A"), row(NS, V2, "A", deleted=True), row(SHADOW, V3, "K"))
+    return (row(NS, V1, "A"), row(SHADOW, V2, "K"), row(NS, V3, "A", deleted=True))
+
+
+_KEPT_ORDERS = ("between", "newer")
 _DELETED_AT = {"newer": V2, "between": V3}
 
 
@@ -136,9 +147,10 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
-def _read_short(monkeypatch: pytest.MonkeyPatch, flag: str = "shadows_unread") -> None:
-    """The reader's scope, its label state read short as `flag` marks it (`_SHORT`)."""
-    monkeypatch.setattr(label_scope, "_loader", _loader(replace(READER, **_SHORT[flag])))
+def _read_as(monkeypatch: pytest.MonkeyPatch, read: str) -> None:
+    """The reader's scope, its label state read whole or short as `_SHORT[read]` marks it."""
+    marks = {} if read == "whole" else _SHORT[read]
+    monkeypatch.setattr(label_scope, "_loader", _loader(replace(READER, **marks)))
 
 
 def _on(monkeypatch: pytest.MonkeyPatch, ch: LocalCH | KeptCH, edges: list[Edge]) -> None:
@@ -154,7 +166,7 @@ def _on(monkeypatch: pytest.MonkeyPatch, ch: LocalCH | KeptCH, edges: list[Edge]
 
 
 def _dependent(*history: str) -> LocalCH:
-    """`history` at `KEY`, and a live row at `DEP` resting on `KEY` since `WRITTEN`."""
+    """`history`, and a live row at `DEP` resting on `KEY` since `WRITTEN`."""
     dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
     return LocalCH(*_setup(dep, *history))
 
@@ -168,15 +180,31 @@ def _changes(notes: dict[upstream.RowRef, upstream.RowNotes]) -> tuple[str, list
     return found.state, [c.kind for n in found.notes for c in n.changes]
 
 
-@pytest.mark.parametrize("kept_at", sorted(_KEPT_AT))
+def _no_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No decision record at any key."""
+
+    async def no_records(*_: Any, **__: Any) -> Any:
+        return {}
+
+    async def no_active(*_: Any, **__: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(records, "decision_record_history", no_records)
+    monkeypatch.setattr(records, "active_decision_records", no_active)
+
+
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize("kept_at", _KEPT_ORDERS)
 async def test_a_hidden_kept_version_leaves_the_shared_rows_list_as_it_reads_alone(
-    reader: None, kept_at: str
+    reader: None, monkeypatch: pytest.MonkeyPatch, kept_at: str, read: str
 ) -> None:
     """Fails when the kept version the reader may not read ends the shared row's list
-    under the target: read as one list with it, the identity reads as cut with no version
-    when the kept version is the newer, or with the shared delete alone when it lies
-    between the shared row's write and its delete."""
-    ch = LocalCH(*_setup(*_KEPT_AT[kept_at]))
+    under the target, on label state read whole or short in any way: read as one list
+    with it, or taken for a version the request may read, the identity reads as cut with
+    no version when the kept version is the newer, or with the shared delete alone when
+    it lies between the shared row's write and its delete."""
+    _read_as(monkeypatch, read)
+    ch = LocalCH(*_setup(*_kept_at(kept_at)))
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
@@ -187,15 +215,19 @@ async def test_a_hidden_kept_version_leaves_the_shared_rows_list_as_it_reads_alo
     assert cut == set()
 
 
-@pytest.mark.parametrize("kept_at", sorted(_KEPT_AT))
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize("kept_at", _KEPT_ORDERS)
 async def test_the_shared_rows_delete_reaches_its_dependent_beside_a_hidden_kept_version(
-    reader: None, monkeypatch: pytest.MonkeyPatch, kept_at: str
+    reader: None, monkeypatch: pytest.MonkeyPatch, kept_at: str, read: str
 ) -> None:
     """The dependent rests on the shared row, which was deleted after the edge. Fails when
     the hidden kept version decides the reader's note: read as one list with the shared
     row, it hides the shared row and the note reads unchanged, or cuts its list and the
-    note reads unknown."""
-    _on(monkeypatch, _dependent(*_KEPT_AT[kept_at]), _INTO_KEY)
+    note reads unknown. Under the summary read short (`summary_unread`) the kept version is
+    hidden by its label set, not by a removal the request could not read, and is missing
+    all the same."""
+    _read_as(monkeypatch, read)
+    _on(monkeypatch, _dependent(*_kept_at(kept_at)), _INTO_KEY)
     notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
     assert _changes(notes) == ("changed", ["retired"])
 
@@ -218,43 +250,19 @@ async def test_the_shared_row_is_judged_beside_its_hidden_kept_version(
     assert [c.kind for n in found.notes for c in n.changes] == ["retired"]
 
 
-@pytest.mark.parametrize("flag", sorted(_SHORT))
-@pytest.mark.parametrize("kept_at", sorted(_KEPT_AT))
-async def test_under_a_label_state_read_short_a_hidden_version_answers_unknown(
-    reader: None, monkeypatch: pytest.MonkeyPatch, kept_at: str, flag: str
-) -> None:
-    """Fails when a version left out under a label state read short, whichever part of it
-    was read short, is taken for missing, or ends the shared row's list unnoticed: the
-    request may read it, so the identity reads as cut under both names at its version, and
-    the note on an edge into its key answers unknown, never unchanged."""
-    _read_short(monkeypatch, flag)
-    ch = _dependent(*_KEPT_AT[kept_at])
-    versions, cut = await upstream_reads.ladder_versions(
-        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
-    )
-    assert [v.version for v in versions[KEY]] == {"newer": [], "between": [V3]}[kept_at]
-    assert cut == {SHARED}
-    _on(monkeypatch, ch, _INTO_KEY)
-    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
-    assert notes[_DEP_REF].state == "unknown"
-
-
-async def test_a_target_head_hidden_while_the_removals_are_unread_answers_unknown(
+async def test_a_target_head_hidden_while_the_removals_are_unread_leaves_no_version_standing(
     reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The shared row's head carries a removal entry the reader does not hold, and the
-    removals could not be read. Fails when the hidden head is taken for missing, which
-    would leave the key as never written: the request may hold the entry, so the identity
-    reads as cut with no version and the note on an edge into its key answers unknown."""
-    _read_short(monkeypatch, "summary_unread")
+    removals could not be read. Fails when the version below the hidden head stands for
+    the key, or when the identity reads as cut: the head answers as missing, as it does
+    to a request that read the removals, and the key reads as never written."""
+    _read_as(monkeypatch, "summary_unread")
     ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "B", removed=(ENTRY,)))
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
-    assert versions[KEY] == [] and cut == {SHARED}
-    _on(monkeypatch, ch, _INTO_KEY)
-    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
-    assert notes[_DEP_REF].state == "unknown"
+    assert versions[KEY] == [] and cut == set()
 
 
 async def test_a_hidden_version_below_a_readable_one_cuts_the_identity_under_both_names(
@@ -296,7 +304,7 @@ async def test_a_hidden_kept_version_changes_no_statement_the_reader_sends(reade
 
 
 def _postgres(monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]]) -> None:
-    """The Postgres authority, holding `heads` at `KEY`."""
+    """The Postgres authority, holding `heads`."""
 
     async def head_versions_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> Any:
         return [dict(h) for h in heads if h["memory_key"] in keys]
@@ -305,81 +313,174 @@ def _postgres(monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]]) -> N
     monkeypatch.setattr(upstream_reads.pg_memory, "head_versions_at_keys", head_versions_at_keys)
 
 
-def _head(namespace: str, version: int, label_set: int) -> dict[str, Any]:
+def _head(
+    namespace: str, version: int, label_set: int, *, key: str = KEY, removed: tuple[str, ...] = ()
+) -> dict[str, Any]:
     return {
         "namespace": namespace,
         "agent": "a",
         "user_id": "-",
         "session_id": "-",
-        "memory_key": KEY,
+        "memory_key": key,
         "memory_id": SHARED_ID,
         "version": version,
         "label_set_id": label_set,
-        "reach_removed": [],
+        "reach_removed": list(removed),
         "input_namespaces": [],
     }
 
 
-# Postgres holds the shared row's delete and the kept version committed after it, which the
-# history has not received yet.
-_PG_HEADS = [_head(NS, V2, 0), _head(SHADOW, V3, KEPT_SET)]
+def _kept_heads(order: str, key: str = KEY) -> list[dict[str, Any]]:
+    """The Postgres heads of `_kept_at(order, key)`: the shared row's delete and the kept
+    version."""
+    deleted, kept = (_DELETED_AT[order], V3 if order == "newer" else V2)
+    return [_head(NS, deleted, 0, key=key), _head(SHADOW, kept, KEPT_SET, key=key)]
 
 
+@pytest.mark.parametrize("read", _READS)
 async def test_under_postgres_a_hidden_kept_head_leaves_the_shared_row_as_it_reads(
-    reader: None, monkeypatch: pytest.MonkeyPatch
+    reader: None, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
-    """Fails when the kept head the reader may not read drops the shared row's versions
-    and cuts its identity: the shared row, whose delete the history holds, then reads as
-    never written and the note on an edge into it unchanged. The hidden head is named with
-    the name it is under."""
-    _postgres(monkeypatch, _PG_HEADS)
+    """Postgres holds the shared row's delete and the kept version committed after it,
+    which the history has not received yet. Fails when the kept head the reader may not
+    read, on label state read whole or short, drops the shared row's versions or cuts its
+    identity: the shared row, whose delete the history holds, then reads as never written
+    or unknown, and the note on an edge into it unchanged or unknown. The hidden head is
+    named with the name it is under."""
+    _read_as(monkeypatch, read)
+    _postgres(monkeypatch, _kept_heads("newer"))
     heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
     assert heads == {SHARED: (SHARED_ID, V2)} and hidden == {(SHADOW, SHARED)}
     ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True))
     _on(monkeypatch, ch, _INTO_KEY)
-    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert [v.version for v in read.versions[KEY]] == [V2, V1] and read.cut == set()
+    found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert [v.version for v in found.versions[KEY]] == [V2, V1] and found.cut == set()
     notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
     assert _changes(notes) == ("changed", ["retired"])
 
 
-@pytest.mark.parametrize("flag", sorted(_SHORT))
-async def test_under_postgres_a_head_hidden_under_a_label_state_read_short_cuts_both_names(
-    reader: None, monkeypatch: pytest.MonkeyPatch, flag: str
-) -> None:
-    """Fails when a head left out under a label state read short, whichever part of it was
-    read short, is taken for missing: it is named under no one name, so the identity's
-    versions under both names are dropped and it reads as cut, and the note on an edge
-    into its key answers unknown."""
-    _read_short(monkeypatch, flag)
-    _postgres(monkeypatch, _PG_HEADS)
-    _, hidden = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert hidden == {("", SHARED)}
-    ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True))
-    _on(monkeypatch, ch, _INTO_KEY)
-    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert read.versions[KEY] == [] and read.cut == {SHARED}
-    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
-    assert notes[_DEP_REF].state == "unknown"
-
-
-async def test_under_postgres_a_target_head_hidden_while_the_removals_are_unread_cuts_it(
+async def test_under_postgres_a_target_head_hidden_while_the_removals_are_unread_leaves_it_none(
     reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The shared row's Postgres head carries a removal entry the reader does not hold, and
-    the removals could not be read. Fails when the head is named under the target, whose
-    versions would then read as missing: it is named under no one name, and the identity
-    reads as cut with no version."""
-    _read_short(monkeypatch, "summary_unread")
-    _postgres(monkeypatch, [_head(NS, V2, 0) | {"reach_removed": [ENTRY]}])
+    """The shared row's Postgres head carries a removal entry the reader does not hold,
+    the removals could not be read, and the history holds only the version below it.
+    Fails when that version stands for the key, or when the identity reads as cut: the
+    head is named under the target, whose list keeps no version."""
+    _read_as(monkeypatch, "summary_unread")
+    _postgres(monkeypatch, [_head(NS, V2, 0, removed=(ENTRY,))])
     heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert heads == {} and hidden == {("", SHARED)}
+    assert heads == {} and hidden == {(NS, SHARED)}
     _on(monkeypatch, _dependent(_row(NS, V1, "A")), _INTO_KEY)
-    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert read.versions[KEY] == [] and read.cut == {SHARED}
+    found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert found.versions[KEY] == [] and found.cut == set()
 
 
 # --- the writes ---------------------------------------------------------------------------
+
+# A key whose only row the reader may not read: another person's kept version in the
+# shadow, hidden under any label state, or a shared row carrying a removal entry the reader
+# does not hold, hidden while the removals are unread. Each as (name, label set, removals).
+_HIDDEN_ONLY: dict[str, tuple[str, int, tuple[str, ...]]] = {
+    "kept": (SHADOW, KEPT_SET, ()),
+    "removed": (NS, 0, (ENTRY,)),
+}
+_HIDDEN_CASES = [(read, "kept") for read in sorted(_SHORT)] + [("summary_unread", "removed")]
+_AUTHORITIES = ("clickhouse", "postgres")
+
+
+async def _answers(
+    monkeypatch: pytest.MonkeyPatch,
+    authority: str,
+    history: tuple[str, ...],
+    heads: list[dict[str, Any]],
+) -> tuple[Any, ...]:
+    """What the reader is answered about `DECISION` with `history` and, under Postgres,
+    `heads`: the key's rows a write reads, a `memory.link` into it, its state, a reference
+    to it a write resolves, and the note on an edge into it."""
+    if authority == "postgres":
+        _postgres(monkeypatch, heads)
+    edges = [Edge(DEP, DECISION, "depends_on", WRITTEN)]
+    _on(monkeypatch, _dependent(*history), edges)
+
+    async def watched_edge_rows(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
+    _no_records(monkeypatch)
+    read = await upstream.read_keys(ORG, NS, [DECISION], scope=WHOLE_NAMESPACE)
+    link = {
+        "org": ORG,
+        "namespace": NS,
+        "from_key": DEP,
+        "to_key": DECISION,
+        "relation": "depends_on",
+        "author": "d",
+        "tombstoned_at": None,
+    }
+    plan = await upstream_settle.plan_link(link, reaffirm=False, successor_key=None)
+    states = await decision_targets.key_states(ORG, NS, [DECISION], now=NOW)
+    refs = await decision_targets.resolve_refs(ORG, [(NS, DECISION)], home_ns=NS, may_read_ns=None)
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    return (
+        upstream_settle.key_rows(read, DECISION, NOW),
+        (plan.writes, plan.upstream_unknown, plan.upstream_not_live, plan.kept_old_edge),
+        states,
+        refs,
+        _changes(notes),
+    )
+
+
+@pytest.mark.parametrize("authority", _AUTHORITIES)
+@pytest.mark.parametrize(("read", "hidden"), _HIDDEN_CASES)
+async def test_under_a_label_state_read_short_a_key_whose_only_row_is_hidden_has_no_row(
+    reader: None, monkeypatch: pytest.MonkeyPatch, authority: str, read: str, hidden: str
+) -> None:
+    """Fails when whether a row the reader may not read exists decides any answer, under a
+    label state read short in any way and on either authority: a write that counts the
+    hidden row as written or live, links into its key without calling it unknown, or
+    resolves a reference to it, or a read that notes its key unknown, tells the reader the
+    row is there. The key answers as one no row was ever written at."""
+    _read_as(monkeypatch, read)
+    name, label_set, removed = _HIDDEN_ONLY[hidden]
+    row = _row(
+        name,
+        V1,
+        "H",
+        key=DECISION,
+        memory_type="decision",
+        label_set=label_set,
+        removed=removed,
+    )
+    head = _head(name, V1, label_set, key=DECISION, removed=removed)
+    held = await _answers(monkeypatch, authority, (row,), [head])
+    unwritten = await _answers(monkeypatch, authority, (), [])
+    assert held == unwritten
+    assert held[0] == upstream_settle.KeyRows(written=False, live=False, replaced=())
+    assert held[1][1] and held[3][(NS, DECISION)].code == "unknown"
+
+
+@pytest.mark.parametrize("authority", _AUTHORITIES)
+@pytest.mark.parametrize("read", _READS)
+async def test_a_write_reads_a_shared_delete_beside_a_hidden_kept_version_on_both_authorities(
+    reader: None, monkeypatch: pytest.MonkeyPatch, authority: str, read: str
+) -> None:
+    """The kept version lies between the shared row's write and its delete. Fails when a
+    write reads the key apart on the two authorities, or reads the hidden kept version, on
+    label state read whole or short, as keeping the row live or its key unknown: the key
+    holds a row, none live, and its last live row was retired."""
+    _read_as(monkeypatch, read)
+    if authority == "postgres":
+        _postgres(monkeypatch, _kept_heads("between", DECISION))
+    _on(monkeypatch, LocalCH(*_setup(*_kept_at("between", DECISION, "decision"))), [])
+    _no_records(monkeypatch)
+    found = await upstream.read_keys(ORG, NS, [DECISION], scope=WHOLE_NAMESPACE)
+    assert [(v.namespace, v.version) for v in found.versions[DECISION]] == [(NS, V3), (NS, V1)]
+    assert upstream_settle.key_rows(found, DECISION, NOW) == upstream_settle.KeyRows(
+        written=True, live=False, replaced=()
+    )
+    state = (await decision_targets.key_states(ORG, NS, [DECISION], now=NOW))[DECISION]
+    assert (state.exists, state.live, state.departure) == (True, False, "retired")
+
 
 # The key's shared row, live, and another person's newer kept version beside it; and another
 # writer's row at the key, superseded by a row at `NEXT`.
@@ -393,30 +494,21 @@ _LIVE_BESIDE_KEPT = (
 )
 
 
-async def _short_read_of_a_live_row(
-    monkeypatch: pytest.MonkeyPatch, flag: str
-) -> upstream.KeysRead:
-    """`_LIVE_BESIDE_KEPT` read under a label state read short as `flag` marks it: the
-    shared row's identity reads as cut with no version."""
-    _read_short(monkeypatch, flag)
-    _on(monkeypatch, LocalCH(*_setup(*_LIVE_BESIDE_KEPT)), [])
-    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert {v.agent for v in read.versions[KEY]} == {"b"}
-    assert upstream.unread_ids(read) == {SHARED}
-    return read
-
-
-@pytest.mark.parametrize("flag", sorted(_SHORT))
-async def test_a_write_counts_an_identity_read_short_as_holding_a_live_row(
-    reader: None, monkeypatch: pytest.MonkeyPatch, flag: str
+@pytest.mark.parametrize("read", _READS)
+async def test_a_write_reads_the_live_shared_row_beside_a_hidden_kept_version(
+    reader: None, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
-    """Fails when a write reads the key of a live row whose identity a label state read
-    short left unread as written by no live row: `memory.link` would answer
-    `upstream_unknown` or `upstream_not_live`, a re-point to the other writer's successor
-    would remove every author's edge to the key, and a record op would list the key unknown
-    or gone. The write counts the identity live, as it counts a lagging Postgres head."""
-    read = await _short_read_of_a_live_row(monkeypatch, flag)
-    rows = upstream_settle.key_rows(read, KEY, NOW)
+    """Fails when the hidden kept version, newer than the live shared row, decides what a
+    write reads, on label state read whole or short: read as one list with the shared
+    row, it hides the shared row, `memory.link` answers `upstream_not_live`, and a
+    re-point to the other writer's successor removes every author's edge to a key that
+    holds a live row."""
+    _read_as(monkeypatch, read)
+    _on(monkeypatch, LocalCH(*_setup(*_LIVE_BESIDE_KEPT)), [])
+    found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert {(v.agent, v.namespace) for v in found.versions[KEY]} == {("a", NS), ("b", NS)}
+    assert found.cut == set()
+    rows = upstream_settle.key_rows(found, KEY, NOW)
     assert rows == upstream_settle.KeyRows(written=True, live=True, replaced=(NEXT_ID,))
     assert upstream_settle.not_live(KEY, rows, []) is None
     plan = upstream_settle.LinkPlan([])
@@ -442,32 +534,22 @@ async def test_a_write_counts_an_identity_read_short_as_holding_a_live_row(
     assert [(w["to_key"], w["tombstoned_at"]) for w in plan.writes] == [(NEXT, None), (KEY, None)]
 
 
-@pytest.mark.parametrize("flag", sorted(_SHORT))
-async def test_a_decision_whose_identity_reads_short_stays_live(
-    reader: None, monkeypatch: pytest.MonkeyPatch, flag: str
+@pytest.mark.parametrize("read", _READS)
+async def test_a_decision_beside_a_hidden_kept_version_stays_live(
+    reader: None, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
     """The shared decision row is live and another person's newer kept version of it is
-    hidden from the reader. Fails when, under a label state read short, the key's state
-    reads as never written or not live: a write resolving a reference to it would call it
-    unknown or gone."""
-    key = "decision:" + "a" * 16
+    hidden from the reader. Fails when, on label state read whole or short, the key's
+    state reads as never written or not live: a write resolving a reference to it would
+    call it unknown or gone."""
     history = (
-        _row(NS, V1, "A", key=key, memory_type="decision"),
-        _row(SHADOW, V2, "K", key=key, memory_type="decision"),
+        _row(NS, V1, "A", key=DECISION, memory_type="decision"),
+        _row(SHADOW, V2, "K", key=DECISION, memory_type="decision"),
     )
-    _read_short(monkeypatch, flag)
+    _read_as(monkeypatch, read)
     _on(monkeypatch, LocalCH(*_setup(*history)), [])
-
-    async def no_records(*_: Any, **__: Any) -> Any:
-        return {}
-
-    async def no_active(*_: Any, **__: Any) -> Any:
-        return []
-
-    monkeypatch.setattr(records, "decision_record_history", no_records)
-    monkeypatch.setattr(records, "active_decision_records", no_active)
-    found = await decision_targets.key_states(ORG, NS, [key], now=NOW)
-    state = found[key]
+    _no_records(monkeypatch)
+    state = (await decision_targets.key_states(ORG, NS, [DECISION], now=NOW))[DECISION]
     assert (state.exists, state.live, state.team_live, state.departure) == (
         True,
         True,
@@ -618,3 +700,70 @@ async def test_a_row_every_line_of_which_a_delete_ended_reads_retired(
     assert upstream.live_identities(read, KEY, NOW) == set()
     notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
     assert _changes(notes) == ("changed", ["retired"])
+
+
+# When the dependent's edge into the key was written: between the row's third and fourth
+# versions.
+GAP = START + timedelta(hours=3, minutes=30)
+# A row's versions under both names in turn, each delete judged as it lands, the versions
+# that stand, and what a reader of both names resting on the row since `GAP` hears. The
+# holder deletes the kept version and a reader then deletes the shared one ("both_deleted"),
+# or the shared row is written again with its text ("written_again"); or a label moves the
+# row into the shadow and back, each keyed write tombstoning the row under the name it
+# left (`SUPERSEDED_TRACE`, "round_trip").
+_TURNS: dict[str, tuple[tuple[str, ...], list[tuple[str, int]], tuple[str, list[str]]]] = {
+    "both_deleted": (
+        (
+            _row(NS, V1, "A"),
+            _row(SHADOW, V2, "K"),
+            _row(SHADOW, V3, "K", deleted=True),
+            _row(NS, V4, "A", deleted=True),
+        ),
+        [(NS, V1), (NS, V4)],
+        ("changed", ["retired"]),
+    ),
+    "written_again": (
+        (
+            _row(NS, V1, "A"),
+            _row(SHADOW, V2, "K"),
+            _row(SHADOW, V3, "K", deleted=True),
+            _row(NS, V4, "A"),
+        ),
+        [(NS, V1), (NS, V4)],
+        ("unchanged", []),
+    ),
+    "round_trip": (
+        (
+            _row(NS, V1, "A"),
+            _row(SHADOW, V2, "K"),
+            _row(NS, V3, "A", deleted=True, trace=SUPERSEDED_TRACE),
+            _row(NS, V4, "K"),
+            _row(SHADOW, V5, "K", deleted=True, trace=SUPERSEDED_TRACE),
+        ),
+        [(NS, V1), (SHADOW, V2), (NS, V4)],
+        ("unchanged", []),
+    ),
+}
+
+
+@pytest.mark.parametrize("turn", sorted(_TURNS))
+async def test_a_delete_is_judged_against_the_line_that_stands_when_it_lands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, turn: str
+) -> None:
+    """Fails when each name's line is judged by its final version alone. A delete that
+    lands while the other name's line stands ends its own line there, and one that lands
+    after the other line ended ends the row: the kept version's delete then leaves the
+    shared row's later delete to retire the row, and the shared row written again after it
+    continues the text the dependent read. A label's round trip leaves none of its
+    tombstones inside the row's history."""
+    monkeypatch.setattr(label_scope, "_loader", _loader(BOTH))
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    history, standing, heard = _TURNS[turn]
+    dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
+    _on(monkeypatch, _kept(tmp_path, dep, *history), [Edge(DEP, KEY, "depends_on", GAP)])
+    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    lines = sorted(standing_lines(read.versions[KEY]), key=lambda v: v.version)
+    assert [(v.namespace, v.version) for v in lines] == standing
+    assert bool(upstream.live_identities(read, KEY, NOW)) is (turn != "both_deleted")
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    assert _changes(notes) == heard

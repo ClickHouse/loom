@@ -119,9 +119,10 @@ def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
     """`key`'s rows in `read`, each name's line of a row ended by its own delete alone
     (`standing_lines`). Under the Postgres authority a row whose head the ClickHouse
     history does not hold yet (a write answers at its commit, before its publication)
-    counts as written and live (`upstream.live_identities`), and so does an identity whose
-    versions a label state read short left unread (`upstream.unread_ids`): such a key is
-    never called unknown or gone, and an edge to it is never removed."""
+    counts as written and live (`upstream.live_identities`): such a key is never called
+    unknown, and an edge to it is never removed. A version the request's label scope
+    leaves out, read whole or short, is no row of the key (`upstream_reads.ladder_versions`):
+    a write acts on the key as its caller sees it."""
     versions = standing_lines(read.versions.get(key, []))
     heads: dict[str, Version] = {}
     for v in versions:
@@ -131,8 +132,7 @@ def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
         (v for v in heads.values() if not alive(v, now)), key=lambda v: v.version, reverse=True
     )
     named = (v.superseded_by or v.duplicate_of for v in departed)
-    unread = any(key_id[3] == key for key_id in upstream.unread_ids(read))
-    live = unread or bool(upstream.live_identities(read, key, now))
+    live = bool(upstream.live_identities(read, key, now))
     return KeyRows(
         written=bool(versions) or live,
         live=live,

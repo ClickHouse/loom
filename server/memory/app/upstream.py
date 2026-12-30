@@ -281,29 +281,23 @@ async def read_ladder(
 ) -> KeysRead:
     """The ladder of `keys` and the Postgres heads of `head_keys`, under `label` (the
     request's label scope of the namespace when None) and, with `states`, the versions'
-    kind states. An identity whose head under one name the label scope hides keeps no
-    version under that name, as the ladder reads a list whose hidden head the history
-    holds: a version the history holds below it would otherwise stand for the key. Its
-    versions under the other name stand as the ladder left them: as they read alone once
-    the history holds that head, while before it a cut the ladder made under the head's
-    name (a hidden version below a readable one, or the end of the list) still holds under
-    both names, so the key may read unknown until the history catches up. If the scope
-    read the hidden head's label state short (`pg_head_versions` names it under ''), the
-    identity keeps no version under either name and reads as cut."""
+    kind states. An identity whose head under one name the label scope hides, on label
+    state read whole or short, keeps no version under that name, as the ladder reads a
+    list whose hidden head the history holds: a version the history holds below it would
+    otherwise stand for the key. Its versions under the other name stand as the ladder
+    left them: as they read alone once the history holds that head, while before it a cut
+    the ladder made under the head's name (a hidden version below a readable one, or the
+    end of the list) still holds under both names, so the key may read unknown until the
+    history catches up."""
     (versions, cut), (heads, hidden) = await asyncio.gather(
         upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
         ),
         upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
     )
-    unread = {key_id for name, key_id in hidden if not name}
     for key in {key_id[3] for _, key_id in hidden} & versions.keys():
-        versions[key] = [
-            v
-            for v in versions[key]
-            if v.identity not in unread and (v.namespace, v.identity) not in hidden
-        ]
-    return KeysRead(versions, cut | unread, heads)
+        versions[key] = [v for v in versions[key] if (v.namespace, v.identity) not in hidden]
+    return KeysRead(versions, cut, heads)
 
 
 async def _namespace_notes(
@@ -343,7 +337,6 @@ async def _judge(
     the successors of departed rows (`_fill_successors`); a row whose history or an
     upstream's cannot be read whole answers unknown, and `progress` says why."""
     lagging = lagging_ids(read.versions, read.heads)
-    unread = unread_ids(read)
     states, corrections = _states(read.versions)
     edges_of: dict[str, list[Edge]] = {}
     for e in edges:
@@ -357,9 +350,7 @@ async def _judge(
     for attempt in range(_TEXT_ROUNDS + 1):
         same.missing = set()
         found = {
-            r: _row_notes(
-                r, edges_of[r.memory_key], states, corrections, same, now, cut, lagging, unread
-            )
+            r: _row_notes(r, edges_of[r.memory_key], states, corrections, same, now, cut, lagging)
             for r in dependents
         }
         if not same.missing:
@@ -483,17 +474,6 @@ def _rows(versions: Mapping[str, list[Version]]) -> list[list[Version]]:
     return [sorted(vs, key=lambda v: v.version) for vs in by_id.values()]
 
 
-def unread_ids(read: KeysRead) -> set[KeyId]:
-    """The identities and keys in `read` cut with no version listed: a version the
-    request's label state, read short, left out ended their lists under both names
-    (`upstream_reads.ladder_versions`, `read_ladder`). The request may read that version,
-    so the key's rows cannot be judged whole: a reader notes the key unknown, and a write
-    counts the identity as holding a live row, as a lagging Postgres head counts, so that
-    it removes no edge and calls no key unknown or gone on a row it did not read."""
-    listed = {v.identity for vs in read.versions.values() for v in vs}
-    return {key_id for key_id in read.cut if key_id not in listed}
-
-
 def lagging_ids(
     versions: Mapping[str, list[Version]], heads: Mapping[KeyId, tuple[str, int]]
 ) -> set[KeyId]:
@@ -607,19 +587,18 @@ def _row_notes(
     now: datetime,
     cut: set[KeyId],
     lagging: set[KeyId],
-    unread: set[KeyId],
 ) -> RowNotes:
     """One row's notes over its watched edges, or unknown when its history or an upstream
-    key's cannot be read whole: a key with a lagging head, or one of `unread_ids`."""
+    key's cannot be read whole."""
     claim = _own_claim(ref, states, same, cut, lagging)
     if claim is None:
         return _UNKNOWN
     own, run, own_start = claim
-    held_back = {key_id[3] for key_id in lagging | unread}
+    lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:
         rows = rows_at(edge.to_key, states)
-        if held_back & {edge.to_key, *(vs[-1].memory_key for vs in rows.values())}:
+        if lagging_keys & {edge.to_key, *(vs[-1].memory_key for vs in rows.values())}:
             return _UNKNOWN
         since = reference_time(edge, run, own_start)
         cut_rows = {mid for mid, vs in rows.items() if vs[-1].identity in cut}

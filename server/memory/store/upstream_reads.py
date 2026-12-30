@@ -32,12 +32,14 @@ not read is not dropped from the run, which would give its time to the version b
 the identity's list ends above it and reads as cut there, and the rule answers unknown
 where it would need the versions below. An identity's list under the target and its list
 under the derived shadow are judged apart. A list whose newest version is hidden answers
-as missing, on label state read whole, and leaves the other as it reads alone, so another
-person's newer kept version beside the shared one decides nothing for a reader who may
-not read it. A hidden version below a readable one ends its list there and cuts the
-identity under both names: the versions of both at or below it are left out. Under the
+as missing and leaves the other as it reads alone, so another person's newer kept version
+beside the shared one decides nothing for a reader who may not read it. A hidden version
+below a readable one ends its list there and cuts the identity under both names: the
+versions of both at or below it are left out. A version left out under a label state read
+short is judged as any other the condition leaves out: a read serves fewer rows. Under the
 Postgres authority the heads read beside the ladder are judged the same way, so a list
-whose head is hidden answers as missing even before the history holds that head.
+whose head is hidden keeps no version even before the history holds that head, though a
+cut the ladder made under that name below it stands until then (`upstream.read_ladder`).
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple, cast
 from uuid import UUID
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, pg
 from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
@@ -231,16 +233,21 @@ async def ladder_versions(
     (`label_scope.every_row`). An identity's list under each name, the target and its
     derived shadow, ends above the newest version `label` leaves out there, or past
     `LADDER_VERSIONS`; the lists are judged apart, since a kept version and the shared one
-    beside it can hold one identity and one memory id. A list that a hidden head ends, on
-    label state the scope read whole (`_read_whole`), answers as missing, and the identity
-    reads as its list under the other name reads. Any other end cuts the identity there
-    under both names, its versions at or below that version left out: the rule runs an
-    identity's versions under both names as one history (`upstream.event_times`), so a
-    hidden version below a readable one never lets the version below it stand for its
-    time, under either name, and a version left out under a label state read short, which
-    the request may read, is never taken for missing. The state statement is sent for the
-    kind versions each name's list holds, so a version a list never reaches sends none. A
-    scope with nothing to leave out selects and judges no label column."""
+    beside it can hold one identity and one memory id. A list that a hidden head ends
+    answers as missing, and the identity reads as its list under the other name reads. Any
+    other end cuts the identity there under both names, its versions at or below that
+    version left out: the rule runs an identity's versions under both names as one history
+    (`upstream.event_times`), so a hidden version below a readable one never lets the
+    version below it stand for its time, under either name. A version left out under a
+    label state the scope read short (`summary_unread`, `shadows_unread`, `capped`,
+    `items_unchecked`, `items_past_bound`) is judged as any other the scope leaves out, as
+    every read of it serves fewer rows: whether it exists changes no answer a hidden head
+    gives. A head left out for a set the request reads only on its own rows or by an open
+    publication request (`LabelScope.own_only`, `LabelScope.requested`) answers as missing
+    too: the ladder judges fetched rows with no writer or table named. The state statement
+    is sent for the kind versions each name's list holds, so a version a list never
+    reaches sends none. A scope with nothing to leave out selects and judges no label
+    column."""
     read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
@@ -282,8 +289,8 @@ async def ladder_versions_by_name(
     scope reads. Each list stands as it was read and its end cuts it alone, named by the
     name it is under and the identity, a hidden head's too: such a reader times and judges
     a row by its own name's versions (`chain._facts`), never as one history with the
-    other name's, so an end there, a hidden version below a readable one or one left out
-    under a label state read short, says nothing of the other name's row. A version hidden
+    other name's, so an end there, a hidden head's or a hidden version's below a readable
+    one, says nothing of the other name's row. A version hidden
     under one name leaves the other's list as it reads without it, so a reader is served a
     row's versions as if a row it cannot read, another person's kept version beside the
     shared one, were not there. Each row's oldest admitted version is read beside the
@@ -309,9 +316,9 @@ async def _ladder(
     """The ladder both reads share: each identity's list under each name ends at the
     newest version `label` leaves out there, or past `LADDER_VERSIONS`. With `by_name`
     each end cuts its own list, named by its name; else it cuts the identity under both
-    names, named under '', unless it is a hidden head on label state read whole, which
-    answers as missing (`ladder_versions`). Only `by_name` reads each row's oldest
-    admitted version beside it."""
+    names, named under '', unless it is a hidden head, which answers as missing
+    (`ladder_versions`). Only `by_name` reads each row's oldest admitted version beside
+    it."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return NamedLadder(out, set(), {})
@@ -340,8 +347,8 @@ async def _ladder(
     rows, *firsts = await gather_or_cancel(*reads)
     judged = label.reads_labels
     # Each identity's list under each name, by (namespace, identity), and where each list
-    # that ended did: the version that ended it, or None for a hidden head that answers as
-    # missing (`_read_whole`).
+    # that ended did: the version that ended it, or None for a hidden head, which answers
+    # as missing.
     lists: dict[tuple[str, KeyId], list[Version]] = {}
     ends: dict[tuple[str, KeyId], int | None] = {}
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
@@ -356,7 +363,7 @@ async def _ladder(
         listed = lists.setdefault(held, [])
         hidden = judged and not label_scope.admits(r, label)
         if hidden or len(listed) >= LADDER_VERSIONS:
-            missing = hidden and not listed and _read_whole(label, held[0])
+            missing = hidden and not listed
             ends[held] = None if missing else int(r["version"])
             continue
         listed.append(_version(r))
@@ -395,27 +402,6 @@ async def _ladder(
         for r in read
     }
     return NamedLadder(out, cut, oldest)
-
-
-def _read_whole(label: LabelScope, name: str) -> bool:
-    """Whether `label` judges the versions stored under `name`, a target or its derived
-    shadow, on label state it read whole: no removal went unread (`summary_unread`) and,
-    for a shadow, no label set, grant or item check either (`shadows_unread`, `capped`,
-    `items_unchecked`, `items_past_bound`). A version left out there is then one the
-    request may not read, or one it reads only on its own rows or by an open publication
-    request (`LabelScope.own_only`, `LabelScope.requested`): the ladder judges fetched rows
-    with no writer or table named (`label_scope.admits`), which admits neither, so it reads
-    such a version as missing too, as a reader of the readable sets alone reads it."""
-    if label.summary_unread:
-        return False
-    if not naming.is_shadow(name):
-        return True
-    return not (
-        label.shadows_unread
-        or label.items_unchecked
-        or label.items_past_bound
-        or name in label.capped
-    )
 
 
 async def version_states(
@@ -460,14 +446,13 @@ async def pg_head_versions(
 ) -> tuple[dict[KeyId, tuple[str, int]], set[tuple[str, KeyId]]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
     inside `scope` that `label` admits, by identity and key, and each identity whose head
-    it hides, with the name that head is under, or '' when `label` read that name's label
-    state short (`_read_whole`); both empty under ClickHouse. `label` defaults to the
-    request's label scope of the namespace; a write that decides on every row passes the
-    plain filter of the names it decides on (`label_scope.every_row`). A caller reads the
-    identity's list under a named head's name as missing, as `ladder_versions` reads a
-    list a hidden head ends, and an identity named under '' as cut with no version under
-    either name, whatever version of it the history holds yet: one the history has not
-    received would otherwise leave its older version standing for the key."""
+    it hides, with the name that head is under; both empty under ClickHouse. `label`
+    defaults to the request's label scope of the namespace; a write that decides on every
+    row passes the plain filter of the names it decides on (`label_scope.every_row`). A
+    caller reads the identity's list under that name as missing, as `ladder_versions`
+    reads a list a hidden head ends, on label state read whole or short, whatever version
+    of it the history holds yet: one the history has not received would otherwise leave
+    its older version standing for the key."""
     if not pg.enabled():
         return {}, set()
     if label is None:
@@ -481,11 +466,10 @@ async def pg_head_versions(
             str(r["session_id"]),
             str(r["memory_key"]),
         )
-        name = str(r["namespace"])
         if label_scope.admits(r, label):
             heads[key_id] = (str(r["memory_id"]), int(r["version"]))
         else:
-            hidden.add((name if _read_whole(label, name) else "", key_id))
+            hidden.add((str(r["namespace"]), key_id))
     return heads, hidden
 
 
