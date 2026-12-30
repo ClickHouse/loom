@@ -5882,7 +5882,10 @@ _BULK_ENTRY_FIELDS: Final[set[str]] = set(KnowledgeUpsertInput.model_fields) & s
 
 
 async def handle_knowledge_bulk_delete(
-    input: KnowledgeBulkDeleteInput, *, review_route: str = "knowledge.bulk_delete"
+    input: KnowledgeBulkDeleteInput,
+    *,
+    review_route: str = "knowledge.bulk_delete",
+    over: Mapping[str, int] | None = None,
 ) -> KnowledgeBulkDeleteOutput:
     """Delete the listed sources: one tombstone row per live document in a single
     commit, whose publication retires each source's chunks up to its tombstone, as
@@ -5895,7 +5898,13 @@ async def handle_knowledge_bulk_delete(
     `knowledge.delete` holds one, and every read is sequentially consistent, as
     `knowledge.delete`'s. A document under legal hold refuses the whole call first, and
     an agent's call naming a protected document is refused whole before anything goes
-    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
+    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s.
+    `over` is, for an in-process deleter that decided on a read of its own before the
+    call, the version of each source's newest row it read, a deleted one included, as
+    `insert_many`'s `over` names it; a source `over` does not name counts 0, as one with
+    no row does. A source whose newest row under the claim is at another version refuses
+    the call (`HeadMoved`, 409, the least such address) before anything is recorded,
+    retired or deleted. Never a field of the op."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     writer = writer_actor()
     for uri in uris:  # a live source's schema card refuses the whole call
@@ -5903,11 +5912,14 @@ async def handle_knowledge_bulk_delete(
     await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
         async with source_claims.holding_sources(input.org, input.namespace, uris):
-            return await _bulk_delete(input, uris, review_route)
+            return await _bulk_delete(input, uris, review_route, over)
 
 
 async def _bulk_delete(
-    input: KnowledgeBulkDeleteInput, uris: list[str], review_route: str
+    input: KnowledgeBulkDeleteInput,
+    uris: list[str],
+    review_route: str,
+    over: Mapping[str, int] | None,
 ) -> KnowledgeBulkDeleteOutput:
     # not served: a write's prior row; the write serves no text
     # Each source's latest row before this delete, superseded or not: the datasets
@@ -5921,6 +5933,9 @@ async def _bulk_delete(
     # Every source of the call, live ones too: a head over an older live row would
     # refuse the tombstones only after the retirements and the record below.
     read = dict.fromkeys(uris, 0) | {d.source_uri: d.version for d in latest}
+    if over is not None and (moved := [u for u in uris if read[u] != over.get(u, 0)]):
+        # At another version than its caller read: the call deletes and records nothing.
+        raise HeadMoved(min(moved))
     if kept := await unpublished_head(input.org, input.namespace, read):
         # A head above the row this delete read: the call deletes and records nothing.
         raise await head_refusal(input.org, input.namespace, kept)
