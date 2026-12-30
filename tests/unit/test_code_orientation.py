@@ -455,3 +455,144 @@ async def test_limited_pack_reserves_space_for_revision_and_call_path(
     assert answer.context.startswith(f"Indexed commit {project.head}\n")
     assert answer.context.count("context truncated") == 1
     assert "22→write" in answer.context and project.impl in answer.context
+
+
+def test_import_walk_keeps_shared_implementations_among_many_small_importers() -> None:
+    from server.code.domain import orientation as tour
+
+    edges = [
+        dict(path=f"src/{parent}.ts", to_qualified_name=f"src/{target}.ts", confidence=1.0)
+        for parent, target in (
+            ("a", "options"),
+            ("a", "store"),
+            ("b", "store"),
+            ("b", "options"),
+            ("c", "tag"),
+            ("d", "flags"),
+            ("e", "defaults"),
+        )
+    ]
+    files = {edge["to_qualified_name"]: {"chunk_count": 1, "index_error": ""} for edge in edges}
+    files["src/store.ts"]["chunk_count"] = 40
+    for order in (edges, list(reversed(edges))):
+        selected = tour.neighbors(order, set(), files, limit=3)
+        assert "src/store.ts" in selected
+        assert "src/options.ts" in selected
+
+
+def test_named_test_beats_unrelated_tests_importing_the_same_barrel() -> None:
+    from server.code.domain import orientation as tour
+
+    paths = ["src/index.ts", "src/connection/RequestQueue.ts"]
+    links = [
+        dict(path=f"tests/functional/{name}.test.ts", to_qualified_name=paths[0])
+        for name in ["alpha", "batch", "request-queue"]
+    ]
+    first = tour.examples(links, [], paths, {})[0]
+    assert first == dict(path=links[-1]["path"], relation="imports", to_qualified_name=paths[0])
+
+
+def test_tour_keeps_modules_behind_an_entry_factory() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    root, factory, work = "src/index.ts", "src/factory.ts", "src/impl/run.ts"
+    stubs = [f"src/types{i}.ts" for i in range(14)]
+    paths = [root, factory, *stubs, work]
+    imports = [dict(path=root, to_qualified_name=p, confidence=1.0) for p in paths[1:-1]]
+    imports.append(dict(path=factory, to_qualified_name=work, confidence=1.0))
+    symbols = [
+        dict(name=name, path=p, symbol_id=name, qualified_name=name, start_line=1, end_line=16)
+        for name, p in (("make", factory), ("execute", work))
+    ]
+    sites = [dict(path=factory, from_symbol_id="make", to_symbol_id="execute", line=2)]
+    lines = tour.render(
+        [root],
+        (),
+        paths,
+        imports,
+        symbols,
+        sites,
+        {s["name"]: s for s in symbols},
+        [],
+        {factory: {2: "return execute()"}},
+        Counter(),
+    )
+    assert any("execute:1-16" in line for line in lines)
+
+
+def test_factory_locals_include_called_callbacks_and_ignore_unrelated_assignments() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    source = {i: f"other.fn{i} = build{i}()" for i in range(1, 10)}
+    source.update(
+        {
+            11: "const dispatch: Dispatch = (event) => {",
+            12: "return apply(event)",
+            13: "}",
+            14: "const send = () => dispatch(current)",
+            15: "return { send }",
+        }
+    )
+    snippets = tour._snippets(source, Counter(), 4)
+    assert "11 " + source[11] in snippets
+    assert "14 " + source[14] in snippets
+
+
+def test_large_factory_lists_bindings_inside_its_span_without_inventing_edges() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "src/start.ts"
+    factory = dict(
+        path=path, name="start", symbol_id="s", qualified_name="start", start_line=3, end_line=61
+    )
+    source = {n: f"const run{n} = () => send({n})" for n in range(10, 21)}
+    source[1] = "const outside = () => ignore()"
+    source[50] = "const dispatch: Dispatch = ("
+    lines = tour.render(
+        [path], (), [path], [], [factory], [], {"s": factory}, [], {path: source}, Counter()
+    )
+    bindings = next(line for line in lines if "Local bindings" in line)
+    assert "run10:10" in bindings and "dispatch:50" in bindings
+    assert "outside" not in bindings and "→" not in bindings
+
+
+def test_a_tested_method_keeps_its_place_when_call_targets_are_known() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    root, impl = "src/main.ts", "src/worker.ts"
+    rows = [
+        dict(
+            name=name, symbol_id=name, path=path, qualified_name=name, start_line=n, end_line=n + 4
+        )
+        for n, (name, path) in enumerate(
+            [(f"wrapper{i}", root) for i in range(5)]
+            + [("save", impl)]
+            + [(f"inner{i}", impl) for i in range(5)],
+            1,
+        )
+    ]
+    sites = [
+        dict(path=root, from_symbol_id=f"wrapper{i}", to_symbol_id=f"inner{i}", line=i + 1)
+        for i in range(5)
+    ]
+    lines = tour.render(
+        [root],
+        (),
+        [root, impl],
+        [],
+        rows,
+        sites,
+        {r["name"]: r for r in rows},
+        [],
+        {},
+        Counter(save=5, inner0=1, inner1=1, inner2=1, inner3=1, inner4=1),
+    )
+    assert any("save:6-10" in line for line in lines)

@@ -96,8 +96,25 @@ def neighbors(rows: list[Row], seen: set[str], present: dict[str, Row], *, limit
     for target in sorted(parents, key=rank):
         groups[min(parents[target])].append(target)
     position = {p: i for items in groups.values() for i, p in enumerate(items)}
-    ordered = sorted(parents, key=lambda p: (p not in direct, position[p], rank(p)))
-    return ordered[:limit]
+
+    # Reserve part of the budget for dependencies that a broad public API
+    # shares. The remaining slots still give small packages a turn.
+    def weight(p: str) -> int:
+        return int(present[p].get("loc") or present[p]["chunk_count"]) * len(parents[p])
+
+    reserved = (
+        sorted(direct, key=lambda p: (-weight(p), rank(p)))[: limit // 2] if len(groups) > 1 else []
+    )
+    ordered = sorted(
+        parents, key=lambda p: (p not in direct, position[p] - int(len(parents[p]) > 1), rank(p))
+    )
+    # Keep discovery order stable for the bounded symbol and source reads.
+    picked = set(reserved)
+    for path in ordered:
+        if len(picked) >= limit:
+            break
+        picked.add(path)
+    return [p for p in ordered if p in picked]
 
 
 def _name(row: Row) -> str:
@@ -232,12 +249,16 @@ def examples(
     tests: list[Row], files: list[Row], paths: list[str], outlines: dict[str, list[Row]]
 ) -> list[Row]:
     """Pair imports with name matches. A package may import only its barrel in tests."""
-    by_name: dict[str, list[str]] = defaultdict(list)
+    by_name: dict[str, set[str]] = defaultdict(set)
     for path in paths:
         if _stem(path) != "index":
-            by_name[_stem(path)].append(path)
+            by_name[_stem(path)].add(path)
         for row in outlines.get(path, []):
-            by_name[row["name"].lstrip("_").casefold()].append(path)
+            by_name[row["name"].lstrip("_").casefold()].add(path)
+
+    def matches(test: str) -> set[str]:
+        name = _stem(test)
+        return by_name.get(name) or by_name.get(name.replace("-", ""), set())
 
     def distance(test: str, target: str) -> int:
         source_dir = target.split("/")[:-1]
@@ -256,8 +277,8 @@ def examples(
         if row["to_qualified_name"] in paths:
             imports[row["path"]].add(row["to_qualified_name"])
 
-    def partner_for(test: str, options: list[str] | set[str]) -> str:
-        named = by_name.get(_stem(test), [])
+    def partner_for(test: str, options: set[str]) -> str:
+        named = matches(test)
         return min(
             options, key=lambda target: (target not in named, distance(test, target), target)
         )
@@ -266,16 +287,19 @@ def examples(
     candidates = dict(linked)
     for f in files:
         test = f["path"]
-        if options := by_name.get(_stem(test)):
+        if options := matches(test):
             partner = partner_for(test, options)
             # Name alone cannot connect unrelated workspace packages.
             if distance(test, partner) <= 3:
                 candidates.setdefault(test, partner)
 
-    def priority(path: str) -> tuple[bool, bool, int, bool, str]:
-        names = by_name.get(_stem(path), [])
+    def priority(path: str) -> tuple[bool, bool, bool, int, bool, str]:
+        names = matches(path)
+        # A dashed test name can refer to a camel-case symbol in a package.
+        # Prefer literal matches when choosing which tests to excerpt.
         return (
             not names,
+            _stem(path) not in by_name,
             not path.endswith((".ts", ".tsx")),
             min(
                 (distance(path, target) for target in names),
@@ -369,10 +393,37 @@ def _modules(
     symbols: list[Row],
     usage: Counter[str],
     excerpts: Excerpts,
+    calls: dict[str, list[Row]],
+    targets: dict[str, Row],
 ) -> list[str]:
     score: Counter[str] = Counter()
+    # Follow calls from the primary package and the public modules it
+    # re-exports. A barrel may also import many unrelated helpers.
+    root = entries[0] if entries else ""
+    primary = {root} | {
+        r["to_qualified_name"] for r in imports if r["confidence"] >= 1 and r["path"] == root
+    }
+    delegates: set[str] = set()
+    for caller_id, sites in calls.items():
+        caller = targets[caller_id]
+        path = caller["path"]
+        if path not in primary:
+            continue
+        public = re.fullmatch(ENTRY_FILES, path) or usage[caller["name"]]
+        for site in sites[:2]:
+            target = targets[site["to_symbol_id"]]
+            dest = target["path"]
+            line = excerpts.get(path, {}).get(site["line"], "").lstrip()
+            if path == dest:
+                continue
+            if line.startswith(_DELEGATION) or (
+                public
+                and (site["to_symbol_id"] in calls or _stem(dest) == target["name"].casefold())
+            ):
+                delegates.update((path, dest))
     for row in symbols:
         score[row["path"]] += 4 * usage[row["name"].lstrip("_")]
+
     for path in paths:
         names = {
             name
@@ -398,7 +449,7 @@ def _modules(
             parent.setdefault(target, edge["path"])
     selected = dict.fromkeys(entries)
     inbound = Counter(r["to_qualified_name"] for r in imports)
-    for p in sorted(paths, key=lambda path: (-score[path], -inbound[path])):
+    for p in sorted(paths, key=lambda path: (path not in delegates, -score[path], -inbound[path])):
         branch = []
         while p not in selected and p not in branch:
             branch.append(p)
@@ -411,8 +462,30 @@ def _modules(
     return list(selected)[:14]
 
 
+_LOCAL = re.compile(r"^const ([$\w]+)(?:: [^=]+)? = (?:async )?\(")
 _BINDING = re.compile(r"([\w.$]+) = (?![=])")
 _TRANSFER = re.compile(r"(?:^| )(?:return|throw|await|new) |\.\w+\(")
+
+
+def _local_bindings(source: dict[int, str], members: list[Row]) -> list[str]:
+    """Large factories often define their callbacks inside the outer symbol.
+    These are source locations, not additional edges in the call graph."""
+    bindings = []
+    for n, raw in source.items():
+        line = raw.strip()
+        if len(line) > 150 or not ("=>" in line or line.endswith("(")):
+            continue
+        if (match := _LOCAL.match(line)) and any(
+            row["start_line"] < n < row["end_line"] for row in members
+        ):
+            bindings.append((n, match[1]))
+    if len(bindings) <= 5:
+        return []
+    # A factory can define its public callbacks just before returning them.
+    bindings.sort()
+    if len(bindings) > 24:
+        bindings = bindings[:20] + bindings[-4:]
+    return [f"{name}:{n}" for n, name in bindings]
 
 
 def _snippets(
@@ -424,6 +497,10 @@ def _snippets(
     focus = [row for row in (members or []) if usage[row["name"].lstrip("_")] and _span(row) > 4][
         :2
     ]
+    # Nested callbacks may have no individual symbol in the index.
+    local_calls = Counter(
+        name for raw in source.values() if len(raw) <= 150 for name in _CALL.findall(raw)
+    )
     for n, raw in source.items():
         line = raw.strip()
         if (
@@ -436,10 +513,13 @@ def _snippets(
             continue
         calls = _CALL.findall(line)
         binding = _BINDING.match(line)
+        local = _LOCAL.match(line) if "=>" in line or line.endswith("(") else None
         public = line.startswith(("export *", "export default ", "export {", "<"))
-        if not (calls or binding or public or _TRANSFER.search(line)):
+        if not (calls or local or binding or public or _TRANSFER.search(line)):
             continue
         score = max((usage[w.lstrip("_")] for w in calls), default=0)
+        if local:
+            score += 6 + min(6, local_calls[local[1]]) + usage[local[1]]
         if binding and "." in binding[1]:
             score += 3 + usage[binding[1].split(".")[-1]]
             if "=>" in line:
@@ -472,7 +552,7 @@ def _snippets(
         chosen[n] = line
         if len(chosen) >= limit:
             break
-        if line.endswith(("=>", "=> {", " =", "(")):
+        if not _LOCAL.match(line) and line.endswith(("=>", "=> {", " =", "(")):
             following = source.get(n + 1, "").strip()
             if (
                 following
@@ -521,7 +601,7 @@ def render(
     token_budget: int = 0,
 ) -> list[str]:
     calls = _calls(sites, targets, excerpts)
-    selected = _modules(paths, entries, imports, symbols, usage, excerpts)
+    selected = _modules(paths, entries, imports, symbols, usage, excerpts, calls, targets)
     lines = [
         "## Runtime tour",
         "Numbered excerpts come from indexed source. Imports include re-exports. "
@@ -546,7 +626,9 @@ def render(
         )
         line = f"- {_label(path)} ({label})"
         if links:
-            line += " imports " + ", ".join(_label(p) for p in list(links)[:5])
+            line += " imports " + ", ".join(
+                _label(p) for p in list(links)[: 5 if path in entries else 3]
+            )
         lines.append(line)
         members = [r for r in symbols if r["path"] == path]
         source = excerpts.get(path, {})
@@ -564,7 +646,9 @@ def render(
                         (path not in entries, not delegates, depth < 2, len(lines), path, line)
                     )
             lines.append("  * " + line)
-        for snippet in _snippets(source, usage, 8 if path in entries else 5, members):
+        if bindings := _local_bindings(source, members):
+            lines.append("  Local bindings " + _label(" ".join(bindings)))
+        for snippet in _snippets(source, usage, 7 if path in entries else 4, members):
             lines.append(f"  {_label(snippet)}")
     if tests:
         lines.append("## Test examples")

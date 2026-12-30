@@ -147,7 +147,10 @@ parentheses stays in the caller's file. A file and line switch to that
 file for the next step. Each path shows up to three static calls.
 If the tour exceeds the token budget, Loom moves up to three call paths
 ahead of the module excerpts.
-A test can import the module or share its name. Neither link proves coverage.
+For large factory functions, the tour also lists selected local bindings
+with their declaration lines. These locations do not imply a call.
+A test can import the module or match a file or symbol name. For example,
+`request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
