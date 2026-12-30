@@ -3559,10 +3559,14 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
 async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the Postgres authority today's rows are the authority's heads. Fails when
-    a head of another user is returned to a caller whose scope is their own rows, when
-    a row is filed under another key than its `(agent, user_id, session_id,
-    memory_key)`, or when a ClickHouse statement is sent."""
+    """Under the Postgres authority today's rows are the authority's heads, read for the
+    exact keys asked inside the caller's read scope and under its label scope of the
+    namespace (`pg_memory.first_live_heads`, which
+    `tests/integration/test_past_time_heads_pg.py` runs on a Postgres). Fails when the read
+    gets no read scope, so a token narrowed to one user would get another's row, when a row
+    is filed under another key than its `(agent, user_id, session_id, memory_key)`, or when
+    a ClickHouse statement is sent."""
+    from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
     from tests.unit.ch_fake import RecordingCH
@@ -3587,17 +3591,16 @@ async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
             "created_at": datetime(2030, 1, 1, tzinfo=UTC),
         }
 
-    asked: list[list[Any]] = []
+    asked: list[Any] = []
 
-    async def heads_by_keys(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
-        asked.append(list(keys))
-        return {
-            ("o", "ns", *mine): head(mine, "my text"),
-            ("o", "ns", *theirs): head(theirs, "their text"),
-        }
+    async def first_live_heads(
+        org: str, ids: Any, *, label: Any, scope: Any
+    ) -> dict[Any, dict[str, Any]]:
+        asked.append((org, list(ids), label, scope))
+        return {mine: head(mine, "my text")}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(store.pg_memory, "first_live_heads", first_live_heads)
     # Strict: a statement sent to ClickHouse fails the test.
     ch = RecordingCH()
     own_user = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
@@ -3607,7 +3610,7 @@ async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     row = rows[mine]
     assert (row.agent, row.user_id, row.session_id, row.memory_key) == mine
     assert row.value == "my text"
-    assert asked == [[("o", "ns", *mine), ("o", "ns", *theirs)]]
+    assert asked == [("o", [mine, theirs], LabelScope(targets=("ns",)), own_user)]
     assert ch.calls == []
 
 

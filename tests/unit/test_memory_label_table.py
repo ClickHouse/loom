@@ -83,9 +83,11 @@ NO_TABLE: frozenset[str] = frozenset(
         # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
         # with one of them (a write's guard, a decision record's head), take their table
         # together so both authorities read the same rows.
+        "server.memory.store.pg_memory:first_live_heads",
         "server.memory.store.pg_memory:holds_readable_fact",
         "server.memory.store.pg_memory:live_keys",
         "server.memory.store.pg_memory:live_versions_by_ids",
+        "server.memory.store.pg_memory:readable_key_heads",
         "server.memory.store.pg_memory:update_key_candidates",
         "server.memory.store.pg_records:_hidden",
         "server.memory.store.reads:key_holds_established_fact",

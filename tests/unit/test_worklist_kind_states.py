@@ -174,11 +174,11 @@ async def test_the_postgres_heads_keep_the_served_rows_at_most_a_hundred_a_key(
     ]
     many = [pg_row(f"a{i:03d}", "exp:many") for i in range(reads.KIND_HEADS_PER_KEY + 1)]
 
-    async def live_key_heads(org: str, namespace: str, keys: list[str], **kw: Any):
+    async def readable_key_heads(org: str, keys: list[str], **kw: Any):
         return [h for h in [*heads, *many] if h["memory_key"] in keys]
 
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(reads.pg_memory, "readable_key_heads", readable_key_heads)
     key = [HYP["memory_key"]]
     served = await reads.kind_heads("o", "n", key, scope=WHOLE_NAMESPACE)
     assert [h.agent for h in served] == ["demoted", "live", "unexpired"]

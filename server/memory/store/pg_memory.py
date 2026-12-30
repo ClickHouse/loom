@@ -3605,6 +3605,33 @@ async def served_key_heads(
     return {key_in_namespace(r): _counted(r) for r in rows}
 
 
+async def first_live_heads(
+    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+) -> dict[KeyInNamespace, dict[str, Any]]:
+    """`past_time.rows_today` from the authority: of each exact key's live heads, expired
+    ones included, in the names `label` reads and kept by its condition, inside `scope`,
+    the first in `WILDCARD_KEY_ORDER`, as the ClickHouse statement keeps one
+    (`past_time._HEAD_BY_KEY`). The condition names no table, as that statement's does, so
+    a key's kept version and its shared one answer as one head. A key with none is
+    absent."""
+    ids = [i for i in ids if not pg.unstorable(i)]
+    if not ids or pg.unstorable((org, *(label.targets or ()))):
+        return {}  # no head holds what Postgres cannot store
+    args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
+    where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    pick = (
+        "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
+        "FROM loom.memory_current c "
+        "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
+        "AS k(agent, user_id, session_id, memory_key) "
+        "USING (agent, user_id, session_id, memory_key) "
+        f"WHERE {where} AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)} "
+        f"ORDER BY agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
+    )
+    rows = await pg.fetch(_counted_pick(pick), *args)
+    return {key_in_namespace(r): _counted(r) for r in rows}
+
+
 async def label_heads_by_identity_keys(
     keys: Sequence[IdentityKey], *, include_tombstoned: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
@@ -5458,6 +5485,27 @@ async def live_key_heads(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
         f"AND memory_key = ANY($3::text[]){kept}{pg_scope_and(scope, args)}",
+        *args,
+    )
+    return [_counted(r) for r in rows]
+
+
+async def readable_key_heads(
+    org: str, keys: Sequence[str], *, label: LabelScope, scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`reads.kind_heads` from the authority: the live heads of `keys` in the names `label`
+    reads and kept by its condition, of every identity `scope` may read. The condition
+    names no table, as the ClickHouse statement's does, so a key's kept version and its
+    shared one are two heads."""
+    wanted = sorted({k for k in keys if not pg.unstorable(k)})
+    if not wanted or pg.unstorable((org, *(label.targets or ()))):
+        return []  # no head holds what Postgres cannot store
+    args: list[Any] = [org, wanted]
+    where = label_scope.pg_namespaces(label, label_scope.binder(args))
+    rows = await pg.fetch(
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
+        f"WHERE org = $1 AND {where} AND memory_key = ANY($2::text[]) "
+        f"AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)}",
         *args,
     )
     return [_counted(r) for r in rows]

@@ -1763,13 +1763,13 @@ async def kind_heads(
     the identity `first` names leads its key, so the cut never drops it. A row the
     namespace's label scope leaves out is not read; a write that derives what it sets from
     the rows it reads calls `kind_heads_for_write`.
-    Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
-    the same way. A caller that writes after reading wraps it in `sequential_reads()`.
+    Under the Postgres authority, the heads it holds in the same names under the same
+    condition (`pg_memory.readable_key_heads`), filtered the same way. A caller that writes
+    after reading wraps it in `sequential_reads()`.
     Each row served is noted for the request's audit rows that name it
     (`audit_label.note`)."""
     return await _kind_heads(
         org,
-        namespace,
         keys,
         label=await label_scope.scope(org, [namespace]),
         scope=scope,
@@ -1795,7 +1795,6 @@ async def kind_heads_for_write(
     (`record_kinds.assesses`). A read that serves rows calls `kind_heads`."""
     return await _kind_heads(
         org,
-        namespace,
         keys,
         label=label_scope.every_row(namespace),
         scope=WHOLE_NAMESPACE,
@@ -1808,7 +1807,6 @@ async def kind_heads_for_write(
 
 async def _kind_heads(
     org: str,
-    namespace: str,
     keys: Sequence[str],
     *,
     label: LabelScope,
@@ -1818,8 +1816,9 @@ async def _kind_heads(
     ch: _CHClient | None,
     served: bool,
 ) -> list[record_kinds.KindHead]:
-    """`kind_heads`' read under `label`; `served` notes each row (`audit_label.note`), for a
-    read whose rows the request is served."""
+    """`kind_heads`' read under `label`, in the names it reads: its namespace and the shadow
+    whose sets it reads. `served` notes each row (`audit_label.note`), for a read whose rows
+    the request is served."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
@@ -1831,10 +1830,8 @@ async def _kind_heads(
         kept = sorted(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
-                for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
-                if r.get("status") in statuses
-                and (held or _current(r, now))
-                and label_scope.admits(r, label)
+                for r in await pg_memory.readable_key_heads(org, wanted, label=label, scope=scope)
+                if r.get("status") in statuses and (held or _current(r, now))
             ),
             key=lambda r: (r["memory_key"], identity(r) != first, identity(r)),
         )

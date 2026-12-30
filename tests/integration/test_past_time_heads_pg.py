@@ -144,6 +144,41 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
 
 
+async def test_today_s_rows_and_a_kind_s_rows_are_read_in_the_shadow_the_reader_reads(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Today's row of a key (`past_time.rows_today`) is the newest live head of the key in
+    the namespace and the shadow under the reader's condition, and the rows at a kind's
+    keys (`reads.kind_heads`) are every live head there, as the ClickHouse statements read
+    them. Fails when either reads the namespace alone (no shadow head), or serves a deleted
+    head, one of a label set the reader may not read, or one outside its read scope."""
+    from server.memory.store import reads
+
+    org = unique_org("today-kind-heads-pg")
+    await _write(heads, org, _HEADS)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ids = [("a", r.get("user_id", "-"), "-", r["key"]) for r in _HEADS]
+    today = await past_time.rows_today(org, NS, ids, scope=WHOLE_NAMESPACE)
+    assert {k[3]: (r.namespace, r.version) for k, r in today.items()} == {
+        "shadow_only": (SHADOW, 5),
+        "stamped": (SHADOW, 6),
+        "both": (NS, 8),
+        "theirs": (NS, 2),
+    }
+    keys = sorted({r["key"] for r in _HEADS})
+    kinds = await reads.kind_heads(org, NS, keys, scope=WHOLE_NAMESPACE)
+    assert sorted((h.memory_key, h.namespace, h.version) for h in kinds) == [
+        ("both", NS, 8),
+        ("both", SHADOW, 7),
+        ("shadow_only", SHADOW, 5),
+        ("stamped", SHADOW, 6),
+        ("theirs", NS, 2),
+    ]
+    own = ReadFilters(scope="own_user", user_id="-", session_id=None)
+    assert "theirs" not in {k[3] for k in await past_time.rows_today(org, NS, ids, scope=own)}
+    assert "theirs" not in {h.memory_key for h in await reads.kind_heads(org, NS, keys, scope=own)}
+
+
 @pytest.mark.parametrize("deleted_shadow", [False, True])
 async def test_a_newer_deletion_does_not_hide_a_published_duplicate_from_review(
     heads: Any, monkeypatch: pytest.MonkeyPatch, deleted_shadow: bool

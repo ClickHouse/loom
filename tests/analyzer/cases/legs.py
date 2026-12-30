@@ -1109,7 +1109,6 @@ async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     first = (AGENT, "-", "-") if held else None
     await reads._kind_heads(
         ORG,
-        NS,
         ["k1", "k2"],
         label=label_for([NS]),
         scope=pinned if held else WHOLE_NAMESPACE,

@@ -44,7 +44,7 @@ from server.erasure.domain.ledger_sql import (
     UNFINISHED_SINCE,
     unfinished_reaching_params,
 )
-from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -384,7 +384,9 @@ _LADDER_SQL = """
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
 
-# Today's row of each key, a live one, whole: a primary-key range a key.
+# Today's row of each key, a live one, whole: a primary-key range a key. A key may hold a
+# live row in the namespace and one in each shadow the request reads (a person's kept
+# version beside the shared one), and the read keeps the one a read by key serves.
 _TODAY_SQL = (
     _MEMORY_FINAL_PROJECTION
     + """
@@ -393,6 +395,7 @@ _TODAY_SQL = (
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
         WHERE tombstoned_at IS NULL AND /*label*/
         """
+    + _HEAD_BY_KEY
 )
 
 
@@ -442,20 +445,17 @@ async def rows_today(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, MemoryRow]:
-    """Today's row of each of `ids` inside `scope`, whole and with its text; a key that
-    is deleted or holds no row is absent. Under the Postgres authority the rows are the
-    authority's heads."""
+    """Today's row of each of `ids` inside `scope`, whole and with its text: of the key's
+    live rows in the namespace and the shadows the request reads, under its label
+    condition, the one a read by key serves (`_HEAD_BY_KEY`). A key that is deleted or
+    holds no row the request reads is absent. Under the Postgres authority the rows are the
+    authority's heads, read under the same condition (`pg_memory.first_live_heads`)."""
     if not ids:
         return {}
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
-        found = await pg_memory.heads_by_keys([(org, namespace, *i) for i in ids])
-        rows = [_hydrate(raw) for raw in found.values()]
-        return {
-            (r.agent, r.user_id, r.session_id, r.memory_key): r
-            for r in rows
-            if row_in_read_scope(scope, r.user_id, r.session_id) and label_scope.admits(r, label)
-        }
+        found = await pg_memory.first_live_heads(org, ids, label=label, scope=scope)
+        return {key: _hydrate(raw) for key, raw in found.items()}
     ch = ch or _default_client()
     params = _base(org, ids)
     sql = await scope_filled(_TODAY_SQL, scope, params, org=org, namespace=namespace)

@@ -28292,6 +28292,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1104. **Today's row of a key and the rows at a kind's keys are read in the shadow the
+      reader reads under either authority, and today's row of a key with a kept version is
+      the one a read by key serves** (no migration, no setting, no stored form, no wire
+      field). Under the Postgres memory authority N reads `past_time.rows_today` and
+      `reads.kind_heads` from the heads of the namespace and of each derived shadow the
+      request's label scope reads, under the condition the ClickHouse statements take
+      (`pg_memory.first_live_heads`, `pg_memory.readable_key_heads`). N-1 reads the
+      namespace's heads alone, so a labelled row its caller reads, the caller's own
+      included, answers there as one that is not stored: `memory.set_aside` does not find
+      such a row, `experiment.record` writes no outcome edge to a hypothesis stored in the
+      shadow, `memory.link` stores an outcome over a planned experiment stored there that
+      N refuses, `namespace.worklist` and `memory.chain` leave such a row out, and
+      `run.reliance` with `include_content` serves no text of today's version of such a
+      key. Under ClickHouse, of a key's live row in the namespace and a person's kept
+      version in the shadow, N reads today's row as the one a read by key serves
+      (`past_time._HEAD_BY_KEY`): for its person the newer of the two. N-1 keeps whichever
+      of the two its statement returned last, so `run.reliance` can serve the person the
+      shared version's text, or no text where its version is not the one the head check
+      judged, and the worklist's `names_replaced` kind can judge the key by the version
+      its reader is not served. Neither build serves a row its caller's scope does not
+      admit, so during the upgrade the same call answers by the build that serves it until
+      every replica runs N, and an outcome edge N-1 stored over such an experiment stays
+      stored. A rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_shadow_rows_both_authorities.py` and
+      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
