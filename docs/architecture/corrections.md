@@ -1014,32 +1014,14 @@ the ClickHouse step, a page per transaction that holds the org's corrections loc
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, plans
 included, so such a writer waits for one bounded page. A user's pages, and the residue
 census and `loom reconcile` when they count a user's corrections, read only the corrections
-that name the user, through the GIN index on `person_keys`: `<org>/<name>` for each person
-in `people`, the user id and `decided_by`, lower-cased, which every write of a row sets. The
-read stays on that index whatever share of the table names the user. The Postgres row is the
-newest version alone, and a stage only adds to `people`, so the row names everyone a
-correction rests on. A cleared correction keeps its version. A correction whose keys name
-the user while none of its names does (a newer build's, under a name this build does not
-read, or a corrupt one) would match every page of the user: the page that reads one deletes
-and clears its other corrections, and then the step fails. The erasure's `failure_reason`,
-its `erasure.failed` audit row and, once the saga is abandoned, the `last_error` of its
-`erasure.abandoned` audit row count such corrections of the page and name none, and the
-server log names each by its namespace and id, as many as one line holds, with a count of
-the rest. A run on a build that reads a newer build's correction reaches it. A corrupt one
-fails every later run the same way after its page, until its `person_keys` are the keys of
-its names again. A later write of the correction sets them, as every write does
-(`write_version` in `server/knowledge/app/corrections.py`), and so can an operator. The keys
-are what `person_keys` in `server/erasure/domain/person_keys.py` makes of each person in
-`people`, the user id and `decided_by`: `<org>/<name>` with the org as stored and the name
-lower-cased by Python's `str.lower()` and otherwise unchanged, `''` and `-` left out. A
-repair written in SQL cannot make every key: those columns are `COLLATE "C"`, under which
-Postgres's `lower()` lowers ASCII letters alone whatever the database's locale, so
-`JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io` on the server. Such a repair takes the
-key of a name beyond ASCII from that function. An erasure looks a correction up by the keys
-the function makes of the user's spellings, so a correction whose key is folded another way
-stays when that person is erased, and no census counts it. For either kind the erasure then
-completes when the recovery worker runs it again, or
-`loom erasure-re-verify --id <id> --resume` does once recovery has stopped retrying it.
+that name the user, through the GIN index on `person_keys`, the keys of each person in
+`people`, the user id and `decided_by`, which every write of a row sets (`write_version` in
+`server/knowledge/app/corrections.py`). The read stays on that index whatever share of the
+table names the user. The Postgres row is the newest version alone, and a stage only adds to
+`people`, so the row names everyone a correction rests on. A cleared correction keeps its
+version. [Person keys](knowledge-reports.md#person-keys) says how a key is made, how the
+step fails on a correction whose keys name the user while none of its names does, how such a
+row is repaired, and what a change that adds a name to the keys needs.
 
 ## Rolling upgrades
 
