@@ -2152,9 +2152,7 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
-- A `number` or `integer` value is a finite number: an infinity, a NaN and an integer past
-  a float's range are refused (400 `BAD_FIELD_VALUE`), sent as a number or as its text. A
-  `memory.record.write` that a field's type, enum or constraint refuses stores no record
+- A `memory.record.write` that a field's type, enum or constraint refuses stores no record
   and supersedes none.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such
   as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
