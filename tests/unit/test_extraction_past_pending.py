@@ -411,7 +411,7 @@ async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
         error_message="insert failed",
         payload={"evidence_ids": ["ev-1"], "session_id": "s1", "memory_ids": ["m1", "m2"]},
     )
-    rows = [{"memory_key": f"k-{m}", "memory_id": m} for m in published]
+    rows = [{"memory_key": f"k-{m}", "memory_id": m, "session_id": "s1"} for m in published]
     ch = SimpleNamespace(query_all=AsyncMock(return_value=rows))
     ended = await projection_failures._retry(failure, ch=ch)
     assert (ended.resolved, ended.abandoned) == (resolved, False)

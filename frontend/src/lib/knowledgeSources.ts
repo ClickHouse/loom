@@ -421,7 +421,8 @@ export interface DependencyHold {
 }
 
 /** A source's failed items: given up for their own failure (`item`), given up while a
- *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+ *  dependency did not answer or while an unfinished erasure held back their write
+ *  (`dependency`), and waiting for another try (`queued`). */
 export interface FailedCounts {
   item: number;
   dependency: number;

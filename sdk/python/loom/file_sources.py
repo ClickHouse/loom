@@ -36,6 +36,7 @@ from loom import (
     file_encoders,
     file_factory_defaults,
     file_field_writes,
+    file_forwarded_defaults,
     file_generators,
     file_go_settings,
     file_java_conditions,
@@ -1355,7 +1356,7 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if all(p.endswith(".py") for p in verified) else {}
     validators, trees = validator_checks(catalog, python_files)
-    local_calls = file_local_calls.candidates(catalog, python_files, trees)
+    local_calls, method_scope = file_local_calls.candidates(catalog, python_files, trees)
     hooks = hook_sites(catalog, python_files, trees)
     go = go_loader(catalog, scripts)
     library = file_rust_reports.library_root(catalog, verified)
@@ -1374,7 +1375,11 @@ def source_catalog(
         _errors=MappingProxyType(errors),
         _interfaces=MappingProxyType(interfaces),
         _orders=MappingProxyType(orders),
-        _copies=MappingProxyType(returned_copies(python_files, names, trees)),
+        _copies=MappingProxyType(
+            returned_copies(
+                python_files, names, trees, share=bool(passage_docs) and can_verify(catalog)
+            )
+        ),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
         _queries=MappingProxyType(query_sites(catalog, scripts, go, _digest)),
         _intervals=MappingProxyType(interval_sites(catalog, python_files, trees)),
@@ -1391,6 +1396,9 @@ def source_catalog(
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
         _converters=file_converters.entries(catalog, python_files, trees, _terms),
+        _forwarded_defaults=file_forwarded_defaults.sites(
+            catalog, python_files, trees, _subject_terms, method_scope
+        ),
         _factory_defaults=file_factory_defaults.defaults(catalog, python_files, trees),
         _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
@@ -1992,6 +2000,7 @@ class SourceCatalog:
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _converters: tuple[file_converters.Entry, ...] = field(repr=False)
+    _forwarded_defaults: tuple[file_forwarded_defaults.Site, ...] | None = field(repr=False)
     _factory_defaults: frozenset[file_factory_defaults.Default] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
@@ -2783,6 +2792,12 @@ class SourceCatalog:
             )
         ):
             return ()
+        if not paths:
+            forwarded = file_forwarded_defaults.paths(
+                query, self._forwarded_defaults, _subject_terms
+            )
+            if forwarded is not None:
+                return () if _claimed(query, self.catalog) else forwarded
         pair = None if paths else file_passages.actions(query)
         question = "" if pair else _report_question(query)
         aligned = "" if paths or pair or question else _aligned_question(query)
