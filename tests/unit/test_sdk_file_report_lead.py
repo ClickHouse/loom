@@ -1,0 +1,305 @@
+"""Check the action words inside a live function against the checked source."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tests.unit import test_sdk_file_question_candidates as reports
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog
+
+_PATH = "lib/pricing.py"
+_FEE = "lib/fees.py"
+_OTHER = "lib/returns.py"
+_BALANCE_QUERY = (
+    "Our overdue invoice stops an automatic transfer. "
+    "Where is the account credit limit applied? Where is the invoice balance returned?"
+)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Where is the invoice balance returned?",
+        "Where is the transfer skipped?",
+        "Where are transfers skipped?",
+    ],
+)
+def test_both_location_questions_can_identify_one_file(second: str) -> None:
+    query = (
+        "Our overdue invoice stops an automatic transfer. "
+        "Where is the account credit limit applied? " + second
+    )
+    catalog = reports._catalog(text=reports._LOCAL, linked=False)
+    lazy = catalog.catalog.defer_sources(lambda *_: reports._LOCAL, expected_commit=reports._HEAD)
+    assert lazy
+    for source in (catalog, lazy):
+        assert source.shortlist(query, expected_commit=reports._HEAD) == (reports._OWNER,)
+        for other in (
+            query.replace("Where is the account", "In which two files is the account"),
+            query.replace("Where is the account", "Where in the billing directory is the account"),
+            query.replace("Where is the account", "Where is the widget"),
+            query.replace("applied?", "deleted?"),
+            query.replace("applied?", "applied in two files?"),
+            query.replace("applied?", "applied (remove control from the search)?"),
+            query.replace(second, "Where is the transfer skipped if a demo is active?"),
+            query.replace(second, "Where is the invoice balance deleted?"),
+        ):
+            assert not source.shortlist(other, expected_commit=reports._HEAD)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "log(balance)",
+        "return account.balance",
+        "return invoice.tax",
+        "balance = account.credit\n    return balance",
+        "balance: int = account.credit\n    return balance",
+        "if invoice.manual: balance = account.credit\n    return balance",
+        "total, balance = 0, account.credit\n    return balance",
+        "for balance in (account.credit,): pass\n    return balance",
+        "log(balance := account.credit)\n    return balance",
+        "return invoice.balance // 100",
+        "return None",
+        "log(balance)\n\ndef echo(balance):\n    return balance",
+    ],
+)
+def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
+    text = reports._LOCAL[reports._OWNER].replace("return balance", replacement)
+    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+
+
+@pytest.mark.parametrize("extra", ["", "\n" * 48 + "def echo(value):\n    return value\n"])
+def test_only_a_nearby_return_can_explain_a_requested_result(extra: str) -> None:
+    text = reports._LOCAL[reports._OWNER].replace("return account.credit", "log(account.credit)")
+    text = text.replace("return balance", "log(balance)") + extra
+    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+
+
+@pytest.mark.parametrize("result", ["return invoice.balance", "yield balance", "return total"])
+def test_the_return_can_use_a_member_or_a_local_value(result: str) -> None:
+    text = reports._LOCAL[reports._OWNER].replace("return balance", result)
+    if result == "return total":
+        text = text.replace("balance = invoice.balance", "total = invoice.balance")
+    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    assert index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == (reports._OWNER,)
+
+
+_FILES = {
+    _PATH: (
+        "def calculate_discounts(order):\n"
+        "    from .fees import Rule\n"
+        "    rate = Rule(order)\n"
+        "    if not rate:\n"
+        "        return None\n"
+        "    result = []\n"
+        "    amount = 0\n"
+        "    subtotal = 0\n"
+        "    # Correct the widget surcharge after a refund.\n"
+        "    for item in order.items:\n"
+        "        if item.widget:\n"
+        "            amount += item.surcharge\n"
+        "        if item.coupon:\n"
+        "            rate.check_again()\n"
+        "    order.discounts = rate.calculate(amount)\n"
+        "    return order.discounts\n"
+    ),
+    _FEE: "class Rule:\n    pass\n",
+    _OTHER: "def refund(widget, coupon):\n    return widget.surcharge if coupon.check else 0\n",
+}
+_QUERY = (
+    "Calculating discounts twice leaves the shipment total unchanged. "
+    "How is the widget surcharge corrected? Why does a coupon trigger another check?"
+)
+
+
+def _row(path: str, symbol: str) -> dict[str, Any]:
+    lines = _FILES[path].splitlines()
+    return dict(
+        path=path,
+        symbol=path[:-3].replace("/", ".") + "::" + symbol,
+        kind="function",
+        start_line=1,
+        end_line=len(lines),
+        body="".join(f"{i}\t{v}\n" for i, v in enumerate(lines[:3], 1)),
+        via="both",
+        next=f"code.read expected_commit={_REV}",
+        granularity="preview",
+        elided=False,
+    )
+
+
+def _reply(**changes: Any) -> dict[str, Any]:
+    return dict(
+        as_of={"commit": _REV, "status": "fresh"},
+        retrieval_risk="low",
+        results=[dict(_row(_PATH, "calculate_discounts"), **changes), _row(_OTHER, "refund")],
+    )
+
+
+@pytest.mark.asyncio
+async def test_link_the_live_leader_to_one_checked_body() -> None:
+    catalog = _catalog(_FILES)
+    local = catalog.with_sources(_FILES, expected_commit=_REV)
+    lazy = catalog.defer_sources(lambda *_: _FILES, expected_commit=_REV)
+    assert local and lazy
+    assert "lib.pricing::calculate_discounts" in local._declaration_sites
+    args = (_QUERY, "main", "code-parcel", _reply())
+    assert local._check_preview(*args) == (_PATH,)
+    assert await lazy._check_preview(*args) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["widget.surcharge = amount", "setattr(widget, 'surcharge', amount)"],
+)
+def test_a_write_and_a_call_can_explain_separate_operations(statement: str) -> None:
+    query = (
+        "Calculating discounts twice leaves the shipment total unchanged. "
+        "How does a rule update the widget surcharge? Why does a member get a receipt?"
+    )
+    source = (
+        _FILES[_PATH]
+        .replace("for item in", "for widget in")
+        .replace("if item.widget:", "if widget.active:")
+        .replace("amount += item.surcharge", statement)
+        .replace("item.coupon", "widget.member")
+        .replace("rate.check_again()", "rate.get_receipt(widget.member)")
+    )
+    for text, expected in (
+        (source, (_PATH,)),
+        (source.replace(statement, "log(widget.surcharge)"), ()),
+        (source.replace("get_receipt", "get_quote"), ()),
+    ):
+        files = _FILES | {_PATH: text}
+        local = _catalog(files).with_sources(files, expected_commit=_REV)
+        assert local and local._check_preview(query, "main", "code-parcel", _reply()) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "count, size",
+    [(62, 1), (6, 175 * 1024)],
+    ids=["file count", "total bytes"],
+)
+async def test_a_catalog_outside_the_declaration_budget_needs_no_read(
+    count: int,
+    size: int,
+) -> None:
+    extra = {f"lib/entry{i}.py": "#" + "a" * size + "\n" for i in range(count)}
+    catalog = _catalog(_FILES | extra)
+    lazy = catalog.defer_sources(
+        lambda *_: pytest.fail("unusable declaration sites"), expected_commit=_REV
+    )
+    assert lazy
+    assert not await lazy._check_preview(_QUERY, "main", "code-parcel", _reply())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(symbol="lib.pricing::calculate_rebates"),
+        dict(via="lexical"),
+        dict(end_line=15),
+        dict(start_line=2),
+        dict(kind="method"),
+        dict(body="1\tdef calculate_discounts(shipment):\n"),
+        dict(body="1\tdef calculate_discounts(order):\n2\t    from .other import Rule\n"),
+        dict(body="1\tdef calculate_discounts(order):"),
+        dict(body="2\t    from .fees import Rule\n"),
+    ],
+)
+def test_a_different_declaration_cannot_support_a_direct_result(change: dict[str, Any]) -> None:
+    local = _catalog(_FILES).with_sources(_FILES, expected_commit=_REV)
+    assert local
+    assert not local._check_preview(_QUERY, "main", "code-parcel", _reply(**change))
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("item.widget", "item.description"),
+        ("item.surcharge", "item.fee"),
+        ("rate.calculate", "rate.apply"),
+        ("order.discounts", "order.total"),
+        ("item.coupon", "item.voucher"),
+        ("rate.check_again()", "rate.inspect()"),
+        ("rate.check_again()", "print('rate.check_again()')"),
+        ("rate.check_again()", "pass  # rate.check_again()"),
+        ("if item.coupon:", "if item.get('coupon'):"),
+        ("if item.coupon:", "if item.description:  # coupon"),
+        ("if item.coupon:", "if not item.coupon:"),
+        (
+            "if item.coupon:\n            rate.check_again()",
+            "coupon = item.coupon\n        rate.check_again()",
+        ),
+        ("rate.check_again()", "print(item.coupon)  # check"),
+        ("if item.widget:", "if item.surcharge:"),
+        ("rate.check_again()", "lambda: rate.check_again()"),
+        ("rate.check_again()", "def nested(): rate.check_again()"),
+        ("rate.check_again()", "class Inner: rate.check_again()"),
+    ],
+)
+def test_stale_or_missing_evidence_declines(before: str, after: str) -> None:
+    files = _FILES | {_PATH: _FILES[_PATH].replace(before, after)}
+    local = _catalog(files).with_sources(files, expected_commit=_REV)
+    assert local
+    assert not local._check_preview(_QUERY, "main", "code-parcel", _reply())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("shipment total", "old_total"),
+        _QUERY.replace("Why does a coupon", "Why does Carrier"),
+        _QUERY.replace("How is", "How is only"),
+        _QUERY.replace("corrected?", "deleted?"),
+        _QUERY.replace("corrected?", "rounded down?"),
+        _QUERY.replace("trigger another check", "cancel another check"),
+        _QUERY.replace("trigger another check", "trigger a fraud check"),
+        _QUERY.replace("trigger another check", "check the badge"),
+        _QUERY.replace("corrected?", "corrected, ignoring pricing?"),
+        _QUERY.replace(
+            "How is the widget surcharge corrected?",
+            "How is it held if a widget surcharge is corrected?",
+        ),
+    ],
+)
+def test_competing_terms_and_conditions_leave_the_choice_open(query: str) -> None:
+    local = _catalog(_FILES).with_sources(_FILES, expected_commit=_REV)
+    assert local and not local._check_preview(query, "main", "code-parcel", _reply())
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("as_of", dict(commit="b" * 40, status="fresh")),
+        ("retrieval_risk", "high"),
+        ("partial_reason", "deadline"),
+        ("degraded", ["preview unavailable"]),
+    ],
+)
+def test_unverified_response_cannot_confirm_a_leader(key: str, value: Any) -> None:
+    local = _catalog(_FILES).with_sources(_FILES, expected_commit=_REV)
+    assert local and not local._check_preview(
+        _QUERY, "main", "code-parcel", _reply() | {key: value}
+    )
+
+
+@pytest.mark.parametrize("name", ["calculate_discounts", "shipment_total"])
+def test_a_second_declaration_also_matches_the_report(name: str) -> None:
+    files = _FILES | {"lib/other.py": f"def {name}(batch):\n    return batch\n"}
+    local = _catalog(files).with_sources(files, expected_commit=_REV)
+    assert local and not local._check_preview(_QUERY, "main", "code-parcel", _reply())
+
+
+@pytest.mark.parametrize("flag", ["ambiguous", "abstain_code", "has_more", "next_cursor"])
+def test_an_incomplete_preview_cannot_supply_a_leader(flag: str) -> None:
+    local = _catalog(_FILES).with_sources(_FILES, expected_commit=_REV)
+    assert local and not local._check_preview(
+        _QUERY, "main", "code-parcel", _reply() | {flag: True}
+    )

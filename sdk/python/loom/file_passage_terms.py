@@ -84,6 +84,10 @@ _ROUTINES = {
 _TRANSFER = 2
 # A bare return or a constant status does not establish data flow.
 _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined)\b)[A-Za-z_]\w*")
+_VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*;?[ \t]*(?:#.*)?\r?$")
+_RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
+_BINDING = re.compile(r"([ \t]*)([A-Za-z_]\w*)[ \t]*")
+_IDENTIFIER = re.compile(r"\w+")
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -319,6 +323,7 @@ class Document:
     routines: tuple[Routine, ...] = ()
     header: bytes = b""
     accesses: frozenset[bytes] = frozenset()
+    returned: frozenset[tuple[int, bytes]] = frozenset()
 
 
 def _accesses(
@@ -425,6 +430,74 @@ def _layout(
     )
 
 
+def _returned(
+    lines: list[str], line: int, offset: int, mask: bytearray, digest: _Digest
+) -> Iterator[tuple[int, bytes]]:
+    """Index the windows that return a named value, including a simple local alias."""
+    text = lines[line]
+    prefix = _RETURN.match(text)
+    if (
+        not prefix
+        or mask[offset + len(prefix[1])] != 1
+        or not (value := _VALUE.match(text, prefix.end()))
+    ):
+        return
+    section = line // passages.SECTION_LINES
+    first = section
+    name = value[1]
+    if "." not in name:
+        # Only follow a direct assignment in the same block. A dedent
+        # crosses a scope or a branch, and another write hides the source.
+        for i in range(line - 1, max(0, section - 1) * passages.SECTION_LINES - 1, -1):
+            previous = lines[i]
+            offset -= len(previous) + 1
+            if len(previous) > _MAX_LINE:
+                return
+            if not previous.strip() or mask[offset] != 1:
+                continue
+            if not previous.startswith(prefix[1]):
+                break
+            if (binding := _BINDING.match(previous)) and binding[2] == name:
+                rhs = previous[binding.end() :]
+                if (
+                    binding[1] != prefix[1]
+                    or not rhs.startswith("=")
+                    or not (source := _VALUE.fullmatch(rhs[1:].lstrip()))
+                ):
+                    return
+                name = source[1]
+                first = i // passages.SECTION_LINES
+                break
+            # A loop target or unpacking can replace a local without
+            # starting the line with its name. Only trace a simple alias.
+            if name in previous and any(
+                word[0] == name and mask[offset + word.start()] == 1
+                for word in _IDENTIFIER.finditer(previous)
+            ):
+                return
+    parts = _parts(name)
+    if len(parts) >= 2:
+        key = digest(" ".join(parts))
+        for start in range(max(0, section - 1), first + 1):
+            yield start, key
+
+
+def _line_activity(
+    line: str, mask: bytearray, start: int, reserved: frozenset[str]
+) -> tuple[int, int]:
+    """Count a control line once and mark whether it can return a value."""
+    control = activity = 0
+    for match in _CONTROL.finditer(line, 0, _MAX_LINE):
+        if mask[start + match.start()] != 1:
+            continue
+        control = 1
+        if _control(line, match, reserved):
+            activity = 1
+            if match[0] in {"yield", "return"} and _RESULT.match(line, match.end()):
+                return control, _TRANSFER
+    return control, activity
+
+
 def _build(
     verified: Mapping[str, str],
     masks: dict[str, bytearray],
@@ -450,22 +523,18 @@ def _build(
         declarations = headers.get(path)
         header = bytearray()
         start = 0
-        for n, line in enumerate(text.split("\n"), 1):
+        returned: set[tuple[int, bytes]] = set()
+        lines = text.split("\n")
+        for n, line in enumerate(lines, 1):
             if (n - 1) % passages.SECTION_LINES == 0:
                 active.append(0)
+            if len(line) <= _MAX_LINE and ("return" in line or "yield" in line):
+                returned.update(_returned(lines, n - 1, start, mask, digest))
             if active[-1] < _TRANSFER or control < 3:
-                first = True
-                for match in _CONTROL.finditer(line, 0, _MAX_LINE):
-                    if mask[start + match.start()] != 1:
-                        continue
-                    if first:
-                        control = min(3, control + 1)
-                        first = False
-                    if _control(line, match, reserved):
-                        active[-1] = max(active[-1], 1)
-                        if match[0] in {"yield", "return"} and _RESULT.match(line, match.end()):
-                            active[-1] = _TRANSFER
-                            break
+                seen, level = _line_activity(line, mask, start, reserved)
+                if seen:
+                    control = min(3, control + seen)
+                    active[-1] = max(active[-1], level)
             for term, i in _tokens(line, memo):
                 if remaining <= 0:
                     return ()
@@ -502,6 +571,7 @@ def _build(
                 _role_evidence(path, source, digest),
                 bytes(header),
                 _accesses(text, mask, declarations, digest),
+                frozenset(returned),
             )
         )
     return tuple(docs)
@@ -564,7 +634,43 @@ def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bo
     return False
 
 
-def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest: _Digest) -> str:
+def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _Digest) -> bool:
+    # Generic use can be implicit. A result also needs a return or yield
+    # alongside the code that handles the requested value.
+    operation = re.search(r"\s(applied|returned)$", part, re.I)
+    subject = part[: operation.start()] if operation else part
+    required = terms(subject, digest)
+    if not required or not required <= hit.code_terms or (operation and len(required) < 2):
+        return False
+    result = (
+        digest(" ".join(_parts(subject)))
+        if operation and operation[1].lower() == "returned"
+        else None
+    )
+    ends = doc.layout.ends
+    for start in hit.supported:
+        if result and (start, result) not in doc.returned:
+            continue
+        lo = ends[start - 1] if start else 0
+        hi = ends[min(start + 1, len(ends) - 1)]
+        if all(
+            any(
+                _body_word(doc, i)
+                for i in indexes[bisect_left(indexes, lo) : bisect_left(indexes, hi)]
+            )
+            for indexes in (doc.positions[word] for word in required)
+        ):
+            return True
+    return False
+
+
+def agreed_owner(
+    docs: tuple[Document, ...],
+    parts: tuple[str, str, str],
+    digest: _Digest,
+    *,
+    confirm_locations: bool = False,
+) -> str:
     """A single answer needs independent code evidence for both operations."""
     context, left, right = parts
     observed = terms(context, digest)
@@ -601,6 +707,7 @@ def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest
         if (
             first.path != owner
             or first.score <= second.score
+            or (confirm_locations and not _location_evidence(doc, part, first, digest))
             or not in_body(doc, first, context_words & support, active=True)
             or (action != part and not in_body(doc, first, distinct, active=True))
         ):

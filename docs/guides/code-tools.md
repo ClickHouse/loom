@@ -273,6 +273,23 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+A report with two questions can point to one top-level Python function.
+The first preview hit must have both lexical and vector support. Its
+opening and line range must match the function in the catalog. The SDK
+checks for a unique name that matches the report, then looks for both
+actions near that name in the body. Each action needs separate evidence
+in code. A comment can corroborate that evidence. A nested function or a
+competing declaration prevents this suggestion. The check requires a
+linked catalog with 2 to 64 Python files totaling at most 1 MiB and up
+to 4,096 declarations. The SDK checks these limits before reading files
+for this suggestion.
+
+Two questions that ask where operations happen can also have one answer
+in the local catalog. The same file must lead both searches, and each
+operation needs its own evidence in the body. For a question about a
+returned value, the SDK checks what the code returns or yields, including
+a simple local alias. A request for two files still rules out one result.
+
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a
 Python or Go function or method, or a TypeScript module function. The
