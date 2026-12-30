@@ -4438,7 +4438,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "kb://acme/notes.md",
-        document={},
+        document=SimpleNamespace(label_set_id=0, reach_removed=[], revision=1, content=""),  # type: ignore[arg-type]
         ch=c,  # type: ignore[arg-type]
     ),
     # A relabel in place moves the document's held rows, and their decisions, to its label.

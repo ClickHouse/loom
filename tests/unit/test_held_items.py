@@ -190,7 +190,9 @@ async def test_an_insert_stamps_one_version_past_the_namespace_and_waits_for_the
     ch = _Client()
     await held_items.insert_held(_rows(), ch=ch)  # type: ignore[arg-type]
     (_, table, (rows, ins_settings)) = ch.calls[0]
-    assert table == held_items.TABLE and rows[0]["version"] == 41
+    # one past `next_version`: above the version + 1 a relabel stores a row the namespace
+    # held at, which `next_version` can equal behind the clock
+    assert table == held_items.TABLE and rows[0]["version"] == 42
     assert ins_settings == {"async_insert": 0}
     assert keys == [(held_items.TABLE, {"org": "acme", "namespace": "eng"})]
     await held_items.insert_held([], ch=ch)  # type: ignore[arg-type]
@@ -265,7 +267,7 @@ async def test_a_restore_puts_the_replaced_rows_back_and_deletes_the_new_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def version(*_: Any) -> int:
-        return 42
+        return 41
 
     monkeypatch.setattr(held_items, "next_version", version)
     (new,) = _rows()
@@ -288,7 +290,7 @@ async def test_a_restore_puts_the_replaced_rows_back_and_deletes_the_new_ones(
 
 async def test_a_moved_documents_rows_are_read_whole() -> None:
     ch = _Client([{"match_hmac": "h1", "state": "released"}])
-    doc = {"label_set_id": 7, "reach_removed": ["ops#5:public"]}
+    doc = SimpleNamespace(label_set_id=7, reach_removed=["ops#5:public"], revision=4, content="")
     out = await held_items.rows_of("acme", "eng", "docs/a.md", document=doc, ch=ch)  # type: ignore[arg-type]
     assert out == [{"match_hmac": "h1", "state": "released"}]
     ((_, sql, (params, query_settings)),) = ch.calls
@@ -306,7 +308,7 @@ async def test_a_moved_documents_rows_are_read_whole() -> None:
     assert (params["set"], params["removed"]) == (7, ["ops#5:public"])
     # in a namespace, an older build's held row its live revision placed, by its references
     held = "[secret held: cloud_key 0a1b2c3d]"
-    placed = {**doc, "revision": 4, "content": f"a {held} b {held}"}
+    placed = SimpleNamespace(**{**vars(doc), "content": f"a {held} b {held}"})
     await held_items.rows_of("acme", "eng", "docs/a.md", document=placed, ch=ch)  # type: ignore[arg-type]
     (_, sql, (params, _)) = ch.calls[-1]
     assert "OR (label_carried = 0 AND state = 'held' AND revision = {rev:UInt64}" in sql
@@ -350,7 +352,8 @@ async def test_every_read_pages_past_its_bound_and_misses_no_row(
     monkeypatch.setattr(held_items, "_PAGE", 2)
     rows = _values(5) + _values(3, "docs/b.md")
     ch = _Pages(rows)
-    moved = await held_items.rows_of("acme", "eng", "docs/a.md", document={}, ch=ch)  # type: ignore[arg-type]
+    doc = SimpleNamespace(label_set_id=0, reach_removed=[], revision=1, content="")
+    moved = await held_items.rows_of("acme", "eng", "docs/a.md", document=doc, ch=ch)  # type: ignore[arg-type]
     assert [r["match_hmac"] for r in moved] == [f"h{i:03}" for i in range(5)]
     # three pages, each after the last key of the one before
     assert [c[2][0]["after_key"] for c in ch.calls] == ["", "h001", "h003"]
@@ -378,6 +381,7 @@ async def test_a_move_and_a_carried_revision_keep_every_value_past_a_page(
     monkeypatch.setattr(held_items, "_default_client", lambda: ch)
     monkeypatch.setattr(held_items, "stored_rows", replaced)
     doc = SimpleNamespace(org="acme", namespace="eng", source_uri="docs/a.md", label_set_id=7)
+    doc.revision, doc.content = 4, ""
     # a relabel's copy: the rows of label set 7 go where it goes, with its new label
     copy = await move._copy_held(doc, {"namespace": "ops", "revision": 9, "label_set_id": 4})  # type: ignore[arg-type]
     assert [(r["match_hmac"], r["namespace"], r["revision"]) for r in copy.rows] == [
@@ -388,7 +392,8 @@ async def test_a_move_and_a_carried_revision_keep_every_value_past_a_page(
     } == {(4, (), 1)}
     text = " ".join(f"[secret held: cloud_key {r['placeholder_ref']}]" for r in stored)
     s = screening.Screened(text, "", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
-    args = {"org": "acme", "namespace": "eng", "source_uri": "docs/a.md", "revision": 4}
+    args: dict[str, Any] = {"org": "acme", "namespace": "eng", "source_uri": "docs/a.md"}
+    args["revision"] = 4
     label = held_items.label_of(DOC_LABEL)
     rows = await screening.held_rows(
         s, chunk_of=lambda _: 0, author=AUTHOR, actor="sync", at=AT, label=label, scope=None, **args

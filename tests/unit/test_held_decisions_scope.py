@@ -11,8 +11,12 @@ removals are unread. Past the ids one statement binds, and in a capped shadow, a
 is judged by its entries in SQL. A release, a purge, a write taken back and a purge's
 carried decisions keep a row's label, and a relabel in place or a move takes the rows that
 carry the document's label set and no removal it lacks; a move of a namespace's document
-also takes the held rows an older build wrote that its live revision placed. A decision
-that took its version before a relabel landed stays the row's newest version.
+also takes the held rows an older build wrote that its live revision placed, and never
+an older build's release or purge, so the copy screens that value by its policy. A
+decision that took its version before a relabel landed stays the row's newest version,
+also behind the clock, and a purge then leaves no stored version that holds the value;
+while a relabelled row's two versions are stored, a reader of the old label alone reads
+no decision.
 
 A defect these fail on: a value stored raw, held where the policy refuses or masks, or
 masked where it refuses, because a document the writer cannot read decided on it; a
@@ -21,8 +25,10 @@ that binds every readable set of a shadow, or reads none of a capped one's; a ro
 label a decision, a take-back or a relabel drops or leaves behind; a relabel or a move
 that gives the document's label to another document's row at the address, of its set
 under a removal it lacks, or to an older build's row it did not place; a move that leaves
-a document's own older held values to the source's purge; and a relabel stored over a
-decision, which takes back a release or keeps a purged value.
+a document's own older held values to the source's purge, or copies an older build's
+release or purge, which may be another document's; a relabel stored over a decision, or
+at the decision's version, which takes back a release or keeps a purged value; and a read
+that judges the label of a version older than a row's newest.
 
 The credential-shaped value is joined from parts while a test runs.
 """
@@ -448,8 +454,11 @@ _DOCUMENTS = [
 ]
 
 
-def _document(own_set: int, removed: bool) -> dict[str, Any]:
-    return {"label_set_id": own_set, "reach_removed": [REMOVAL] if removed else []}
+def _document(own_set: int, removed: bool) -> Any:
+    """The document's row at URI as stored: its label, revision 1 and a text that holds no
+    placeholder."""
+    removals = [REMOVAL] if removed else []
+    return SimpleNamespace(label_set_id=own_set, reach_removed=removals, revision=1, content="")
 
 
 def _its_rows(removed: bool) -> set[str]:
@@ -474,7 +483,8 @@ async def test_a_relabel_in_place_moves_the_rows_of_the_document_alone(
     Fails when a relabel takes the rows by label set alone, or takes an older build's."""
     await _world(tmp_path / "w", monkeypatch, _beside(namespace, own_set))
     await held_items.relabel(ORG, namespace, URI, was=_document(own_set, removed), label=NEW_LABEL)
-    rows = await held_items.rows_of(ORG, namespace, URI, document=NEW_LABEL)
+    relabelled = SimpleNamespace(**NEW_LABEL, revision=1, content="")
+    rows = await held_items.rows_of(ORG, namespace, URI, document=relabelled)  # type: ignore[arg-type]
     assert {r["match_hmac"] for r in rows} == _its_rows(removed)
     assert all(_label(r) == (3, ["fin#1:y"], 1) for r in rows)
     for key in sorted({"h-older", "h-other", "h-removed"} - _its_rows(removed)):
@@ -525,6 +535,60 @@ async def test_a_move_keeps_the_held_values_an_older_build_placed_in_its_live_re
         assert (row["revision"], row["sealed_span"], _label(row)) == (3, "sealed", (0, [], 1))
 
 
+_MASKED = f"deploy with {screen.mask('cloud_key')} now"
+
+
+@pytest.mark.parametrize(
+    ("state", "text", "policy"),
+    [
+        pytest.param("released", TEXT, "hold", id="a-release-held-again"),
+        pytest.param("released", TEXT, "redact", id="a-release-masked"),
+        pytest.param("released", TEXT, "refuse", id="a-release-refused"),
+        pytest.param("purged", _MASKED, "refuse", id="a-purge-refused"),
+    ],
+)
+async def test_a_move_leaves_an_older_builds_decision_and_the_copy_screens_by_its_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, text: str, policy: str
+) -> None:
+    """A release or a purge an older build stored on a namespace's document is not
+    copied by a move: nothing ties it to the document, since a purge's carry moves a
+    decided row to each floor at the address whatever document it was decided on, and
+    the text holds no placeholder of it. The copy keeps no row of the value, the source
+    keeps the row for its purge, and the copy's next write of the value, even one that
+    reads every row, is screened by the policy alone: held, masked or refused where a
+    person had released it, and refused where a purge had it masked (fail closed).
+    Fails when a move copies an untied decided row, which could be another document's
+    decision."""
+    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, state, carried=False)])
+    doc = SimpleNamespace(org=ORG, namespace=TARGET, source_uri=URI, revision=1, content=text)
+    doc.label_set_id, doc.reach_removed = 0, []
+    copy = await move._copy_held(doc, {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
+    await copy.insert()
+    assert list(copy.rows) == []
+    assert await held_items.item(ORG, "ops", "", held_items.item_id(URI, _key())) is None
+    assert (await _item())["state"] == state
+    answer = await _answer("ops", policy, [(URI, TEXT)], None)
+    held = [(TEXT.replace(CLOUD, _placeholder("ops")), [_key()])]
+    expected = {"hold": held, "redact": [(_MASKED, [])]}
+    assert answer[0] == "refused" if policy == "refuse" else answer == expected[policy]
+
+
+# A version past ClickHouse's clock: a row a host whose clock ran ahead stored.
+AHEAD = 9_000_000_000_000_000_000
+
+
+async def _versions(ch: _Sent) -> list[tuple[str, str, int]]:
+    """Every stored version of CLOUD's row at URI in the target, merged or not (no
+    FINAL): its state, sealed value and label set."""
+    rows = await ch.query_all(
+        f"SELECT state, sealed_span, label_set_id FROM {held_items.TABLE} "
+        "WHERE namespace = {ns:String} AND source_uri = {uri:String} ORDER BY version",
+        {"ns": TARGET, "uri": URI},
+    )
+    return [(r["state"], r["sealed_span"], int(r["label_set_id"])) for r in rows]
+
+
+@pytest.mark.parametrize("version", [5, AHEAD], ids=["clock-past-the-row", "clock-behind-the-row"])
 @pytest.mark.parametrize(
     ("state", "changed", "sealed"),
     [("released", {}, "sealed"), ("purged", {"sealed_span": "", "preview": ""}, "")],
@@ -535,27 +599,76 @@ async def test_a_decision_that_took_its_version_before_a_relabel_stays_the_rows_
     state: str,
     changed: dict[str, Any],
     sealed: str,
+    version: int,
 ) -> None:
     """A relabel in place of the document lands between a release's or a purge's read of
-    its version (`next_version`) and its insert. The decision is still the row's newest
-    version: a release reads `released`, and a purge keeps no sealed value, on the old
-    label, whose readers alone follow it (the order the relabel's race leaves). Fails
-    when the relabel stores its rows past every version the decision could take: the
-    released row reads `held` again, and the purged one keeps its sealed value."""
-    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, "held")])
+    the row and its decision: after the decision took its version (`next_version`), and
+    with its insert stored again after the decision's, as when its read runs before the
+    decision and its insert commits after. The decision is still the row's newest
+    version, also where the row is the namespace's newest and ClickHouse's clock reads
+    behind it: a release reads `released`, and a purge keeps no sealed value, on the old
+    label, whose readers alone follow it. The purge's delete of the versions older than
+    its decision then leaves no stored version that holds the value. Fails when the
+    relabel stores its rows past every version the decision could take, or when the
+    decision takes `next_version` itself, which a relabelled row equals behind the clock
+    and then outranks as the later insert: the released row reads `held` again, and the
+    purged one keeps its sealed value in a version the delete does not reach."""
+    ch = await _world(tmp_path / "w", monkeypatch, [{**_row(TARGET, "held"), "version": version}])
     row = await _item()
-    taken = held_items.next_version
+    taken = held_items.next_version  # type: ignore[attr-defined]
 
-    async def relabelled_after(ch: Any, table: str, key: dict[str, str]) -> int:
-        version = await taken(ch, table, key)
+    async def relabelled_after(client: Any, table: str, key: dict[str, str]) -> int:
+        took = await taken(client, table, key)
         await held_items.relabel(ORG, TARGET, URI, was={}, label=NEW_LABEL)
-        return version
+        return took
 
     monkeypatch.setattr(held_items, "next_version", relabelled_after)
     decided = held_items.decided(held_app._stored(row), state, at=datetime(2026, 1, 5), **changed)  # type: ignore[arg-type]
-    await held_items.insert_held([decided])
+    decision = await held_items.insert_held([decided])
+    await ch.execute(
+        f"INSERT INTO {held_items.TABLE} SELECT * FROM {held_items.TABLE} "
+        "WHERE label_set_id = {moved:UInt64}",
+        {"moved": NEW_LABEL["label_set_id"]},
+    )
     final = await _item()
     assert (final["state"], final["sealed_span"], _label(final)) == (state, sealed, (0, [], 1))
+    if state == "purged":
+        await held_items.drop_superseded(ORG, TARGET, URI, _key(), decision)
+        assert await _versions(ch) == [("purged", "", 0)]
+
+
+@pytest.mark.parametrize(
+    ("namespace", "was", "label", "reader"),
+    [
+        pytest.param(SHADOW, (READ, ()), (UNREAD, ()), _scope(), id="in-a-shadow"),
+        pytest.param(TARGET, (0, ()), (0, (REMOVAL,)), _scope(unheld=(REMOVAL,)), id="in-a-target"),
+    ],
+)
+async def test_after_a_relabel_a_reader_of_the_old_label_alone_reads_no_decision(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: str,
+    was: tuple[int, tuple[str, ...]],
+    label: tuple[int, tuple[str, ...]],
+    reader: LabelScope,
+) -> None:
+    """A relabel in place stores the document's rows again at a later version, and the
+    old version stays stored until a merge. A writer who reads the old label and not the
+    new one reads no decision on the value while both versions are stored: a read takes
+    each row's newest version (FINAL) before it judges the label, so the old version,
+    which that writer could read, is never served. Fails when a read judges the label of
+    every stored version."""
+    old: dict[str, Any] = {"label_set_id": was[0], "reach_removed": was[1]}
+    ch = await _world(tmp_path / "w", monkeypatch, [_row(namespace, "released", **old)])
+    ch.create(
+        f"ALTER TABLE {held_items.TABLE} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+    )
+    new = {"label_set_id": label[0], "reach_removed": list(label[1])}
+    await held_items.relabel(ORG, namespace, URI, was=_document(was[0], bool(was[1])), label=new)
+    stored = await ch.query_all(f"SELECT version FROM {held_items.TABLE}")
+    assert len(stored) == 2
+    ((content, held),) = await _answer(namespace, "redact", [(URI, TEXT)], reader)
+    assert CLOUD not in content and screen.mask("cloud_key") in content and held == []
 
 
 ENTRY, OTHER_ENTRY = "eng#1", "ops#2"

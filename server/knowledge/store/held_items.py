@@ -26,6 +26,7 @@ from server.core.versions import next_version
 from server.knowledge.domain import screen
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.screen import Decision, SecretSpan
+from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.sensitivity import mask_high
 
 TABLE: Final = "loom.knowledge_held_items"
@@ -54,7 +55,10 @@ _OF_DOCUMENT = (
 # `{rev}` placed: held at that revision, under a placeholder `{refs}` its text holds. A
 # write over another document at the address numbers its revision past that document's,
 # and a purge's carry moves decided rows alone, so no other document's held row stands at
-# that revision under that reference (`rows_of`).
+# that revision under that reference (`rows_of`). A released or purged row an older build
+# wrote is not taken: the carry moves it to each floor at the address, whatever document
+# it was decided on, and its text holds no placeholder of it, so nothing ties it to the
+# document; it stays, and the copy screens the value by its policy.
 _PLACED_UNTIED = (
     "(label_carried = 0 AND state = 'held' AND revision = {rev:UInt64} "
     "AND placeholder_ref IN {refs:Array(String)})"
@@ -224,12 +228,14 @@ def decided(
 async def insert_held(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> int:
     """The held rows of one write (one namespace's documents), each a new version of its
     key past every row of the namespace, in one insert; the version they took, 0 for
-    none."""
+    none. One past `next_version`: a relabel stores a row at its version + 1
+    (`relabel`), which `next_version` can equal when that row is the namespace's newest
+    and the clock reads behind it, so a decision that read the row stays above it."""
     if not rows:
         return 0
     client = ch or _default_client()
     key = {c: rows[0][c] for c in ("org", "namespace")}
-    version = await next_version(client, TABLE, key)
+    version = await next_version(client, TABLE, key) + 1
     await client.insert(
         TABLE, [{**r, "version": version} for r in rows], settings={"async_insert": 0}
     )
@@ -296,18 +302,12 @@ def _of_document(document: object) -> dict[str, Any]:
     return {"set": label["label_set_id"], "removed": label["reach_removed"]}
 
 
-def _column(row: object, name: str) -> Any:
-    """Column `name` of `row`, a mapping of column to value or an object with the columns
-    as attributes ('' when it has none)."""
-    return (row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)) or ""
-
-
 async def rows_of(
     org: str,
     namespace: str,
     source_uri: str,
     *,
-    document: object,
+    document: DocumentRow,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every row at the address of the document whose live version `document` is (its
@@ -316,21 +316,21 @@ async def rows_of(
     older build wrote that the write of that version placed (`_PLACED_UNTIED`, by the
     references of the placeholders its text holds), so a move keeps the document's own
     held values. Any other row an older build wrote stays, and goes with the source's
-    purge: in a derived shadow it may be another label's document's, and is no decision
-    for a writer with a scope there. One read per list of references a parameter carries.
+    purge: a released or purged one, which nothing ties to the document, so the copy's
+    next write screens its value by the policy (fail closed), and in a derived shadow
+    every one, which may be another label's document's and is no decision for a writer
+    with a scope there. One read per list of references a parameter carries.
     A decision statement: a row it misses leaves a placeholder with no value, or drops a
     person's decision."""
     client = ch or _default_client()
     params = {"org": org, "ns": namespace, "uri": source_uri, **_of_document(document)}
-    placed = (
-        {} if naming.is_shadow(namespace) else screen.placeholders(_column(document, "content"))
-    )
+    placed = {} if naming.is_shadow(namespace) else screen.placeholders(document.content)
     out: dict[str, dict[str, Any]] = {}
     for part in list(ch_params.chunks(sorted(placed))) or [[]]:
         where, more = _OF_DOCUMENT, {}
         if part:
             where = f"({_OF_DOCUMENT} OR {_PLACED_UNTIED})"
-            more = {"rev": int(_column(document, "revision") or 0), "refs": part}
+            more = {"rev": document.revision, "refs": part}
         rows = await _paged(
             client,
             _ROW_COLUMNS,
@@ -587,12 +587,13 @@ async def relabel(
     itself with `label`, that of the version the relabel stored (`label_of` its row):
     their decisions follow the document to its new readers, and leave those it no longer
     has. One statement, run in ClickHouse. A row an older build wrote keeps no label.
-    Each row is stored one version past itself, below any version `next_version` gives,
-    so a release or a purge of a row that this statement moves stores its decision over
-    the moved row, whenever it read the row or took its version: it puts the row back on
-    the old label, the new readers then read no decision on its value, and the screen
-    applies the policy to it. A decision statement: a row it misses keeps its decision
-    from the document's readers."""
+    Each row is stored one version past itself, below the version a decision on a row
+    the namespace held takes (`insert_held`, past every row of the namespace and one
+    more). So a release or a purge that this relabel lands between the op's read of the
+    row and its decision stores its decision over the moved row: the decision puts the
+    row back on the old label, the new readers read no decision on its value, and the
+    screen applies the policy to it. A decision statement: a row it misses keeps its
+    decision from the document's readers."""
     client = ch or _default_client()
     columns = label_of(label)
     # Sequential: a decision inserted just before, on another replica, is read too.

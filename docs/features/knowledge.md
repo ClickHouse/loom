@@ -10884,9 +10884,16 @@ A move of a namespace's document still copies such a row when it is held at the
 document's live revision under a placeholder the document's text holds, since the write
 of that revision placed it. A move leaves every other such row at the source, where the
 source's purge deletes it with its value, and a placeholder of it in the copy stays text.
-A release or a purge stores its decision over a relabel in place that lands while it
-runs: the row keeps the decision on its old label, so the document's new readers follow
-no decision on that value and their writes screen it by the policy.
+That includes a release or a purge stored before held rows carried a label: a purge of
+older versions carries a decided row to its floor at the address whatever document it
+was decided on, and the text holds no placeholder of it, so nothing ties it to the
+document, and copying it could bring another document's decision. It fails closed: the
+copy's next write screens a value a person had released by the namespace's policy, so
+holds, masks or refuses it, and a value a purge had masked is held or refused instead.
+A release or a purge stores its decision over a relabel in place that lands between the
+op's read of the row and its decision: the row keeps the decision on its old label, so
+the document's new readers follow no decision on that value and their writes screen it
+by the policy.
 
 A row stored before held rows carried a label is a decision in no derived shadow, and in
 a namespace only for a writer whose label scope leaves out none of its rows, so for none
@@ -10902,9 +10909,10 @@ text keeps its placeholder. The held list shows only rows at the document's live
 revision, so the value leaves the list, and a person cannot release it, until a write
 that reads every row at the address carries it to the live revision again. It happens to
 a row stored before held rows carried a label, for a writer whose scope lacks one of the
-namespace's removals and for any writer with a scope in the derived shadow, and to the
-rows a relabel in place failed to move, for a writer of the new label who does not read
-the old one; that failure is logged, and the relabelled document stands.
+namespace's removals, for any writer with a scope in the derived shadow, and for every
+writer while the org's removals cannot be read, and to the rows a relabel in place failed
+to move, for a writer of the new label who does not read the old one; that failure is
+logged, and the relabelled document stands.
 
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
