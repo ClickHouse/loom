@@ -546,8 +546,9 @@ async def run(src: KnowledgeSource) -> Probe | None:
 
 
 async def _run_noted(src: KnowledgeSource) -> None:
-    # The org's work, which no request holds: its key in the pools' tenant reserve.
-    # `run` names the org for its quota key (`customer.for_org`).
+    # The org's work, which no request holds: its key in the pools' tenant reserve. `run`
+    # names the org (`customer.for_org`), so under the Postgres authority every statement
+    # of it carries the org's quota key.
     tenant_pool.set_key(src.org)
     # A work bag of its own, as a worker pass binds: a search marks the bag of a read
     # that may reach a mirror, and one without a bag serves no mirror.

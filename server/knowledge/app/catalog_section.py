@@ -832,7 +832,8 @@ async def _write(
 
 async def _refresh_noted(org: str, namespace: str) -> None:
     # The org's work, which no request holds: its key in the pools' tenant reserve.
-    # `refresh_index` names the org for its quota key (`customer.for_org`).
+    # `refresh_index` names the org (`customer.for_org`), so under the Postgres authority
+    # every statement of it carries the org's quota key.
     tenant_pool.set_key(org)
     key = (org, namespace)
     while True:

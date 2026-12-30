@@ -121,8 +121,8 @@ async def _settle_owed(org: str, namespace: str) -> None:
     """Settle the retired rows owed for the namespace until none is left: one settle
     at a time a namespace, each for every row retired since the one before began. Every
     write of the namespace shares it, so it is the org's work: it counts under the org's
-    key in the pools' tenant reserve and names the org for its quota key
-    (`customer.for_org`)."""
+    key in the pools' tenant reserve and names the org (`customer.for_org`), so under the
+    Postgres authority every statement of it carries the org's quota key."""
     from server.core import tenant_pool
     from server.core.ch import set_query_tag
     from server.llm import customer

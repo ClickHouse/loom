@@ -740,9 +740,9 @@ def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -
     """A cards run for the registration, beside the caller, which does not wait. It runs
     with an empty context: no caller's token, request or worker pass reaches it, so a run
     a worker's re-check scheduled outlives the pass that stopped. It counts under the org's
-    key in the pools' tenant reserve. With `catalogue`, for a
-    change of the registration's id or approved spec (an add, an approval), the run first
-    refreshes the namespace's catalogue index, whose lines hold nothing else of it."""
+    key in the pools' tenant reserve. With `catalogue`, for a change of the registration's
+    id or approved spec (an add, an approval), the run first refreshes the namespace's
+    catalogue index, whose lines hold nothing else of it."""
     register_deferred_task(
         detached_task(_refresh_soon(org, ns, name, catalogue=catalogue), name="live-cards")
     )
