@@ -1129,18 +1129,19 @@ The other labelled tables follow the same placement:
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. The change feed judges the two versions a change
   compares and counts only the versions the condition admits. It compares the versions
-  that stand at each bound, so a delete under one name stamped while the other name's
-  version stood changes nothing and restores nothing after it, and dates a change back to
-  an older version under the other name by the newest version of the newer one's name at
-  `until` the request may read, which ended its stand, and never before `since`. The
-  upstream ladder ends a key's list above its first hidden version, which then reads as
-  cut, and selects and judges the label columns only while the condition reads them. An
-  identity's list there holds its versions under the target and the derived shadow
-  together; `memory.chain`, which shows one row, reads each name's list apart and selects
-  the label columns whatever the condition reads, since it notes each version
-  (`ladder_versions_by_name`), so a version hidden under one name leaves a row under the
-  other as it reads without it. Under the Postgres authority the heads the ladder is
-  checked against are read by the names alone and judged by their label fields
+  that stand at each bound, so a delete under one name stamped while the other name held a
+  version the request may read that is no delete changes nothing and restores nothing
+  after it, and dates a change to a version under the other name by when that version's
+  line last began to stand, and never before `since`: by the row that began it, or, where
+  the request may not read that row, by the newest version of the before version's name at
+  `until` it may read. The upstream ladder ends a key's list above its first hidden
+  version, which then reads as cut, and selects and judges the label columns only while
+  the condition reads them. An identity's list there holds its versions under the target
+  and the derived shadow together; `memory.chain`, which shows one row, reads each name's
+  list apart and selects the label columns whatever the condition reads, since it notes
+  each version (`ladder_versions_by_name`), so a version hidden under one name leaves a
+  row under the other as it reads without it. Under the Postgres authority the heads the
+  ladder is checked against are read by the names alone and judged by their label fields
   (`upstream_reads.pg_head_versions`): an identity whose head is hidden reads as cut with
   no version, never as lagging, even while the history holds only an older, readable
   version. A statement that only names keys or versions, or reads a fact of a key's whole
@@ -1190,18 +1191,20 @@ The other labelled tables follow the same placement:
   A key's versions under the namespace and under a shadow the request reads are two lines,
   one row of the key under each name, and a delete ends its own line alone. At a bound, of
   each name's newest version, the one the request may read stands first, then the one it
-  may read that is served (not a delete or a version stored unserved, such as a
-  `duplicate`), then the newer (`domain.past_time.standing_lines`), as a read with no time
-  field leaves out a head the request may not read and serves a served head first
-  (`reads.WILDCARD_KEY_ORDER`). So a holder who deleted their kept version reads the
-  shared one, a holder whose shared version was deleted or stored as a duplicate reads
-  their kept one, and the tombstone a labelled write stamps on the version it moved away
-  from, above the version it wrote (`labels.supersede_other_name`), is no delete of the
-  key for a reader of the moved version. A delete ended the key only where the other
-  name's version at its stamp was not one the request may read and is served
+  may read that is not a delete, then the one it may read that is served (not a version
+  stored unserved, such as a `duplicate`), then the newer
+  (`domain.past_time.standing_lines`), as a read with no time field leaves out a head the
+  request may not read and a delete, and serves a served head first (`reads.get_by_key`).
+  So a holder who deleted their kept version reads the shared one, stored as a duplicate
+  or not, a holder whose shared version was deleted or stored as a duplicate reads their
+  kept one, and the tombstone a labelled write stamps on the version it moved away from,
+  above the version it wrote (`labels.supersede_other_name`), is no delete of the key for
+  a reader of the moved version. A delete ended the key only where the other name's
+  version at its stamp was not one the request may read that is no delete
   (`past_time._ended`): only such a delete makes an earlier version read as `deleted`
-  since, a later one `restored`, and a key leave a search's set at an earlier time; a
-  version below a delete under its own name is probed for refusals as retained history. A
+  since, a later one `restored`, and a key leave a search's set at an earlier time, the
+  search reading a key's every life as a read by key does. A version below a delete under
+  its own name is probed for refusals as retained history. A
   reader who does not read the moved version's set, a reader of another set of the shadow
   or of none, reads that tombstone as the key's delete, as a read with no time field finds
   no version it may read: a version the request may not read decides which line stands

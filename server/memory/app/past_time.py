@@ -383,13 +383,13 @@ def judge(
     leaves out answers as a key that never existed. A delete decides as the delete it
     is, which serves no version, so a hidden version never gives its place to the
     version below it. Of the key's two names, one whose newest version at the bound the
-    request may not read, or which is not served, decides nothing beside one whose
-    newest version it may read, or which is served and readable (`standing_lines`), as a
-    read with no time field leaves out a head the request may not read and serves a
-    served one first; a read of one exact version reads every name's. The statements
-    read at most `VERSIONS_PER_KEY` versions of each name: a full page cuts the answer
-    where its name stands, or where it holds no version at the bound beside a name that
-    does (`lines_unread`)."""
+    request may not read, or which is a delete, or which is not served, decides nothing
+    beside one whose newest version ranks above it on those (`standing_lines`), as a read
+    with no time field leaves out a head the request may not read and a delete, and
+    serves a served one first; a read of one exact version reads every name's. The
+    statements read at most `VERSIONS_PER_KEY` versions of each name: a full page cuts
+    the answer where its name stands, or where it holds no version at the bound beside a
+    name that does (`lines_unread`)."""
     standing = (
         rows
         if instants.version is not None

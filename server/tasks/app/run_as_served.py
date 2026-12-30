@@ -232,9 +232,10 @@ def _served_shared(found: SharedServed) -> RunRelianceServed:
 
 def _since(answer: KeyAnswer, head: Any, bounds: Any, now: datetime) -> str:
     """The served version against today: `deleted` when today's read serves no head of
-    the key, `current` when the key's newest version has its content and status,
-    `changed` otherwise. A key deleted and written again since is judged by what it
-    holds today."""
+    the key, `current` when the version a read with no time field serves has its content
+    and status (`KeyBounds.newest_sha256`: of two names, the newest version of the line
+    that stands), `changed` otherwise. A key deleted and written again since is judged by
+    what it holds today."""
     row = answer.row
     assert row is not None
     if not _live(head, now):

@@ -130,8 +130,8 @@ def _line_head_columns(state: str, passed: str) -> str:
         return f"(maxIf({number}, {_COUNTED} AND {line}) AS placed_{name})"
 
     def rank(top: str, again: str) -> str:
-        # Of a name's head, its readable and served bits, then its version.
-        return f"(bitAnd(bitShiftRight({top}, 1), 3), bitShiftRight({again}, 72))"
+        # Of a name's head, its `_STANDS_BITS`, then its version.
+        return f"(bitAnd(bitShiftRight({top}, 1), 7), bitShiftRight({again}, 72))"
 
     def sha(line: str) -> str:
         return f"argMaxIf(toStringCutToZero(content_sha256), row_head, {_COUNTED} AND {line})"
@@ -192,10 +192,12 @@ def as_of_set(
     are the namespace and its shadow, the head is that of the name whose line stands at
     the bound (`past_time._shadow_stands`), and the delete tested is one that ended the
     key (`past_time._ended`), which a read by key reads as `since: deleted`: a delete
-    under one name stamped while the other stood ends its own line alone. That test
-    gathers a key's versions under the shadow and its deletes, and its other versions
-    under the namespace only where the key holds a delete under the shadow, the one
-    delete that reads them: one more read of the shadow's deletes names those keys. A key
+    under one name stamped while the other held a version the request may read ends its
+    own line alone. Only a delete above the bound can end a key whose head passes, so
+    that test gathers the key's versions above the bound alone, of every life, as a read
+    by key reads them, and reads each name's version at the bound from its head; that
+    statement reads every partition of the key, where the one-name statement reads those
+    of the lives begun by the bound, and its other tests read those lives alone. A key
     whose standing line turns on which of a version's rows the mirror keeps is
     `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
@@ -238,6 +240,7 @@ def as_of_set(
     state = _state(tested)
     head, lowest = _ORDER.format(state=state), _ORDER.format(state=f"bitNot({state})")
     passed = " AND ".join(passes)
+    begun = "created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
     if not two:
         head_columns = f"""maxIf(version, {_COUNTED}) AS head_version,
                argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED})
@@ -246,23 +249,23 @@ def as_of_set(
                bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
                    AS head_differs"""
         newest_delete = "maxIf(version, tombstoned_at IS NOT NULL)"
+        lives, of_begun = f"\n              AND {begun}", ""
     else:
         head_columns = _line_head_columns(state, passed)
         # A key deleted since is left out, as a read by key says `since: deleted`: under two
-        # names, by the newest delete that ended the key (`past_time._ended`), which reads
-        # the key's other rows under the namespace only for a key with a delete under the
-        # shadow. A delete under the shadow of a key the set read does not name is one
-        # written between the two reads, and counts for nothing.
-        shadow_deleted = f"""(({_KEY_COLS}) IN (
-                SELECT {_KEY_COLS}
-                FROM loom.memory_versions
-                WHERE org = {{org:String}} AND /*key*/{where}
-                  AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
-                  AND {_IN_SHADOW} AND tombstoned_at IS NOT NULL) AS shadow_deleted_key)"""
-        newest_delete = _ended(
-            f"({_IN_NAMESPACE} OR {shadow_deleted})",
-            f"{_IN_SHADOW} OR tombstoned_at IS NOT NULL OR shadow_deleted_key",
-        )
+        # names, by the newest delete above the bound that ended the key
+        # (`past_time._ended`), read over every life, as a read by key reads it. Each
+        # name's newest row at the bound is its head (`placed_head_*`), whose bit of 4 says
+        # whether the request may read it and it is no delete.
+        seeds = ("bitAnd(placed_head_ns, 4) != 0", "bitAnd(placed_head_shadow, 4) != 0")
+        newest_delete = _ended("", "version > {k:UInt64}", seeds)
+        # The other facts are of the lives begun by the bound alone, which the one-name
+        # statement reads.
+        lives, of_begun = "", f" AND {begun}"
+
+    def ever(test: str) -> str:
+        return f"maxIf({test}, {begun})" if two else f"max({test})"
+
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
@@ -270,13 +273,12 @@ def as_of_set(
                {head_columns},
                countIf({_COUNTED}) AS counted_rows,
                {newest_delete} AS newest_delete,
-               max(sensitivity = 'high') AS ever_high,
-               max(has(tags, 'consolidated')) AS ever_consolidated,
-               maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
+               {ever("sensitivity = 'high'")} AS ever_high,
+               {ever("has(tags, 'consolidated')")} AS ever_consolidated,
+               maxIf(version, startsWith(redaction_reason, {{anonymized:String}}){of_begun})
                    AS anonymized_through
             FROM loom.memory_versions
-            WHERE org = {{org:String}} AND /*key*/{where}
-              AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+            WHERE org = {{org:String}} AND /*key*/{where}{lives}
             GROUP BY {_KEY_COLS}
             HAVING counted_rows > 0
                AND newest_delete < head_version AND anonymized_through < head_version

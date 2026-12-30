@@ -1092,6 +1092,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.past_time:_bounds_legs": _BUILDER,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -1206,13 +1207,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
-    ),
-    "server.memory.store.past_time:_bounds_legs": (
-        "picks the bounds, heads and directory statements of a read by key and runs none: "
-        "its callers (`_bounds`, `bounds_and_heads`) fill each with the request's condition "
-        "(`scope_filled`), and the namespace term of the statements for two names tells a "
-        "key's line under the namespace from its line under the shadow inside the aggregates, "
-        "leaving out no row"
     ),
     "server.knowledge.store.documents:uris_at_address_sha256": (
         "locates the addresses at the hashes its caller names and serves none of them: "

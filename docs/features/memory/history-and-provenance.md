@@ -461,9 +461,11 @@ holds, where in force means the status is `active` or `conflicted`:
 | `revised`  | Any other change.                                                              |
 
 For a key with versions under both names, a labelled write's move included, a delete
-under one name stamped while the other name's version stood, served and one you may
-read, deletes nothing of the key: the other stands, and a later version is not
-`restored`. A version you may not read never stands, so for a reader who does not read
+under one name stamped while the other name's newest version was one you may read and
+not a delete deletes nothing of the key: the other stands, and a later version is not
+`restored`. A change to the other name's version is dated by when it began to stand. A
+version you may not read stands only where the other name's newest version is one you
+may not read either, and the key is then not listed; so for a reader who does not read
 the moved version the tombstone a move leaves is the key's delete.
 
 A key stored again with the text and status it had has a newer version, so it is listed

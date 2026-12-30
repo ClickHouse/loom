@@ -41,6 +41,7 @@ from server.memory.domain import refusals
 from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.past_time import ChangeQuery, HeadFilters, ScopeQuery
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.memory.store.rows import read_memory_value, version_time
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -92,15 +93,18 @@ def _row(
     status: str = "active",
     memory_type: str = "semantic",
     invalid_s: int | None = None,
+    born: bool = False,
 ) -> str:
     """A version of `KEY` under `IDENTITY`, in `namespace` under the label set `label`,
     whose content hash is its value's first letter, repeated; `invalid_s` is the second its
-    judged retirement took effect, None for none."""
+    judged retirement took effect, None for none. A version `born` begins a life of the
+    key, whose `created_at` is its own time; every other version's is the first."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     invalid_at = "NULL" if invalid_s is None else f"toDateTime({invalid_s}, 'UTC')"
+    created = f"toDateTime({version // 1_000_000_000}, 'UTC')" if born else _WRITTEN
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}', '{MEMORY_ID}', '{memory_type}',"
-        f" '{value}', '{value[0].lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
+        f" '{value}', '{value[0].lower() * 64}', {version}, {created}, {_WRITTEN}, {_WRITTEN},"
         f" {deleted_at}, {label}, '{trace}', '{status}', {invalid_at})"
     )
 
@@ -176,6 +180,15 @@ MOVED = (
     SHARED,
     _row(SHADOW, V2, "B", label=LABELLED),
     _row(NS, V3, "A", deleted=True, trace=SUPERSEDED_TRACE),
+)
+# The shared version written again and stored as a duplicate above the holder's kept
+# version, then the holder's delete of the kept version: a read with no time field leaves
+# out the delete and serves the duplicate (`reads.get_by_key`).
+RETIRED_KEPT_GONE = (
+    SHARED,
+    KEPT_LIVE,
+    _row(NS, V3, "A", status="duplicate"),
+    _row(SHADOW, V4, "B", label=KEPT, deleted=True),
 )
 
 
@@ -349,8 +362,13 @@ async def test_the_change_feed_lists_a_delete_under_both_names(served_by: Any) -
 
 @pytest.mark.parametrize(
     ("history", "label"),
-    [(KEPT_GONE, HOLDER), (SHARED_GONE, HOLDER), (MOVED, READER)],
-    ids=["own_kept_deleted", "shared_deleted_kept_lives", "moved"],
+    [
+        (KEPT_GONE, HOLDER),
+        (SHARED_GONE, HOLDER),
+        (MOVED, READER),
+        (RETIRED_KEPT_GONE, HOLDER),
+    ],
+    ids=["own_kept_deleted", "shared_deleted_kept_lives", "moved", "retired_kept_deleted"],
 )
 async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
     history: tuple[str, ...], label: LabelScope, served_by: Any, monkeypatch: pytest.MonkeyPatch
@@ -364,9 +382,9 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
     ids = [KEY_ID]
     alone = await store.bounds_and_heads(ORG, NS, ids, V4 + 1, scope=WHOLE_NAMESPACE, ch=ch)
     expected = await _get(ch, label, served_by, V4)
-    # The head a read by key serves: a live one first, then the newest.
+    # The head the authority answers, deletes included: a served one first, then the newest.
     held = await ch.query_all(
-        "SELECT * FROM loom.memory FINAL ORDER BY tombstoned_at IS NULL DESC, version DESC LIMIT 1"
+        f"SELECT * FROM loom.memory FINAL ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1"
     )
 
     async def authority(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
@@ -417,6 +435,54 @@ async def test_since_reads_a_delete_by_whether_the_other_name_stood_when_it_was_
     judged by where its line stands now: a delete before a labelled write would read as no
     delete, and a holder's delete of a kept version kept again would read as one."""
     assert _served(await _get(_store(history), label, served_by, at)) == expected
+
+
+# The moved key written again in the namespace after its tombstone, a new life of the
+# key, then the moved version deleted: the delete left the key to the new life's version.
+LIVED_AGAIN = (
+    *MOVED,
+    _row(NS, V4, "C", born=True),
+    _row(SHADOW, V5, "B", label=LABELLED, deleted=True),
+)
+# The moved version deleted while the namespace held only the tombstone of the move.
+MOVED_GONE = (*MOVED, _row(SHADOW, V4, "B", label=LABELLED, deleted=True))
+
+
+@pytest.mark.parametrize(
+    ("history", "at", "expected"),
+    [
+        (LIVED_AGAIN, V3, (V2, "changed", version_time(V4))),
+        (MOVED_GONE, V3, (V2, "deleted", version_time(V4))),
+        (DELETED_THEN_LABELLED, V1, (V1, "deleted", version_time(V2))),
+    ],
+    ids=["lived_again", "moved_gone", "deleted_then_labelled"],
+)
+async def test_a_search_leaves_out_a_key_as_a_read_by_key_reads_it_deleted_since(
+    history: tuple[str, ...], at: int, expected: tuple[Any, ...], served_by: Any
+) -> None:
+    """The set a search at a past time ranks holds the key at the version a read by key
+    serves, and leaves it out where that read says the version was deleted since, by a
+    delete above the bound that ended the key. Fails when the set judges a delete above
+    the bound by another name's versions than a read by key does: those of the lives begun
+    by the bound alone, so a delete stamped beside a later life ends the key, or each
+    name's versions above the bound alone, so a delete beside a tombstone at the bound, or
+    beside no version, leaves it."""
+    assert _served(await _get(_store(history), READER, served_by, at)) == expected
+    ch = served_by(_store(history), READER)
+    as_of = past_time_search.as_of_set(
+        past_time_search.SearchSet(
+            query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
+        ),
+        at + 1,
+        scope=WHOLE_NAMESPACE,
+        label=READER,
+        since_s=0,
+        margin_s=0,
+    )
+    rows = await ch.query_all(as_of.sql, as_of.params)
+    sha = {V1: "a", V2: "b"}[expected[0]] * 64
+    listed = [(*KEY_ID, expected[0], sha)] if expected[1] != "deleted" else []
+    assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == listed
 
 
 @pytest.mark.parametrize(
@@ -494,6 +560,55 @@ async def test_a_name_whose_version_is_not_served_leaves_the_key_to_the_other(
     )
     ch = served_by(_store(SHARED_RETIRED), HOLDER)
     assert await _changed(ch, V1, V4) == [("revised", V1, V2, bound_time(V2))]
+
+
+async def test_a_delete_leaves_the_key_to_a_readable_version_of_the_other_name_unserved(
+    served_by: Any,
+) -> None:
+    """The holder deletes their kept version above a shared version stored as a duplicate,
+    which a read with no time field then serves (with `duplicate_of`): at a past time after
+    the delete the holder is served the duplicate, the kept version read before it reads
+    as changed, not deleted, and the change feed lists the key retired at the delete,
+    which made the duplicate stand, though it was written before it. Fails when a delete
+    ranks with a readable version stored unserved, so the newer delete decides the key,
+    when a delete ends the key beside a readable version of the other name that is not
+    served, or when the change is dated by the duplicate's own version, before `since`
+    for a window that begins between the two."""
+    assert _served(await _get(_store(RETIRED_KEPT_GONE), HOLDER, served_by, V4)) == (
+        V3,
+        "current",
+        None,
+    )
+    assert _served(await _get(_store(RETIRED_KEPT_GONE), HOLDER, served_by, V2)) == (
+        V2,
+        "changed",
+        version_time(V4),
+    )
+    for since in (V2, V3):
+        ch = served_by(_store(RETIRED_KEPT_GONE), HOLDER)
+        assert await _changed(ch, since, V5) == [("retired", V2, V3, bound_time(V4))]
+
+
+# The shared version written again and stored as a duplicate, then the holder's kept
+# version stored as a duplicate too: they rank alike, so the kept one stands as the newer.
+RETIRED_TWICE = (
+    SHARED,
+    _row(NS, V2, "A", status="duplicate"),
+    _row(SHADOW, V3, "B", label=KEPT, status="duplicate"),
+)
+
+
+async def test_a_version_stored_unserved_is_superseded_by_one_of_the_other_name_that_ranks_alike(
+    served_by: Any,
+) -> None:
+    """The shared duplicate stands at V2, and the holder's kept duplicate stands from V3 on:
+    the shared one was superseded then. Fails when only a served version of the other name
+    supersedes the version that stands, so `superseded_at` is None."""
+    assert _served(await _get(_store(RETIRED_TWICE), HOLDER, served_by, V2)) == (
+        V2,
+        "changed",
+        version_time(V3),
+    )
 
 
 async def test_a_name_whose_full_page_holds_the_newest_versions_leaves_the_other_read(
