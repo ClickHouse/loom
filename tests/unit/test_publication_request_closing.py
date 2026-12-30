@@ -40,6 +40,7 @@ from server.core import ch, naming, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LabelTooWideError,
     OverloadedError,
     PreconditionFailedError,
 )
@@ -87,6 +88,8 @@ def _head(**more: Any) -> SimpleNamespace:
         "reach_removed": [],
         "user_id": "-",
         "session_id": "-",
+        "memory_type": "semantic",
+        "tags": [],
     }
     return SimpleNamespace(**{**fields, **more})
 
@@ -360,6 +363,41 @@ async def test_a_request_opens_once_every_replica_withdraws_on_a_revision(
     out = await publish_requests.handle_publish_request(sent)
     (opened,) = opening["inserted"]
     assert out.requested and (opened.label_set_id, opened.content_sha256) == (7, SHA)
+
+
+# Fails when a request opens, or its dry run answers, on the person's kept decision, or kept
+# row tagged a decision, whose copy would be stored apart, before the row's requests are
+# read: every holder's disclosure of it is refused. One whose label names only its person,
+# copied into the target, is asked as any row.
+@pytest.mark.parametrize(
+    ("memory_type", "tags"), [("decision", []), ("semantic", ["decision"])], ids=["kind", "tagged"]
+)
+async def test_a_request_on_a_kind_row_stored_apart_is_refused(
+    opening: dict[str, Any],
+    requests: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
+    tags: list[str],
+) -> None:
+    opening["fleet"] = True
+    held = {"row": _head(memory_type=memory_type, tags=tags)}
+
+    async def own_kept_row(org: str, memory_id: str) -> Any:
+        return held["row"]
+
+    monkeypatch.setattr(publish_requests, "_own_kept_row", own_kept_row)
+    for dry_run in (True, False):
+        sent = MemoryPublishRequestInput(org="acme", memory_id=ROW, target="t", dry_run=dry_run)
+        with pytest.raises(LabelTooWideError) as refused:
+            await publish_requests.handle_publish_request(sent)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["t"])
+    assert opening["inserted"] == [] and requests["reads"] == 0
+    held["row"] = _head(memory_type=memory_type, tags=tags, input_namespaces=[f"user:{X}#kept"])
+    sent = MemoryPublishRequestInput(org="acme", memory_id=ROW, target="t")
+    assert (await publish_requests.handle_publish_request(sent)).requested
+    (opened,) = opening["inserted"]
+    assert (opened.memory_id, opened.target) == (ROW, "t")
 
 
 # Fails when an open request on the same label set but another content is kept in place of

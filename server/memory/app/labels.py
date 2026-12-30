@@ -3668,6 +3668,8 @@ async def view_of(
             int(rules.column(row, "label_set_id", 0) or 0),
             str(rules.column(row, "memory_id", "") or ""),
             hash_text(rules.column(row, "content_sha256", "")),
+            memory_type=str(rules.column(row, "memory_type", "") or ""),
+            tags=list(rules.column(row, "tags", ()) or ()),
         )
         if disclosable
         else disclosure.NO_FACTS

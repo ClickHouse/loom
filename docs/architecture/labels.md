@@ -4908,9 +4908,11 @@ target it was computed for, set exactly when `can_disclose` is; and `can_share`,
 person of a kept row of their own in a target's shadow who writes the target, while its
 items are within `write_label_max_items`. A row carrying an audience person entry offers
 neither, and so does a row whose target's writer check cannot be read, which is still
-served whole; the writer check marks nothing there. The drawer offers Publish from
-`can_disclose`, never from `whoami.declassifies`, which keys on the label namespaces a
-per-item label does not carry.
+served whole; the writer check marks nothing there. A kept decision's or another kind's
+row whose copy would be stored apart offers no `can_disclose`, since its disclosure is
+refused ([disclosure](#disclosure)), and no `can_request_publication`. The drawer offers
+Publish from `can_disclose`, never from `whoami.declassifies`, which keys on the label
+namespaces a per-item label does not carry.
 
 ### Publication requests
 
@@ -4936,25 +4938,28 @@ holds no grant on a collection is not named. With no holder the call is refused 
 last request to the target; only a dry run may leave `target` out, which answers the last
 request to any target and, while it is open, who could publish the row to its target now,
 as the drawer reads it for a row kept in a personal collection, which has no target of its
-own. A row any other caller sends is answered `found: false`, as
-a missing row is, and a row carrying an audience person entry is refused
-`audience_person_entry`. A request opens only once every live replica runs migration 493
-(`machines.require_fleet`); until then the call is refused 503 `rollout_incomplete`, after
-its dry run is answered. One request is open per row and target: its id derives from the
-row, the target, the version and the row's last request there, so two calls that read the
-same last request store one request, which Postgres inserts once and ClickHouse keeps once
-under its sort key, and a request asked again after it closed is a new one. ClickHouse stores
-an open request at the lowest version and each close at its insert time, so the second of
-those calls, landing after a holder declined or published the request, never opens it again.
-A call on the version an open request names, when the people who could publish it are no
-longer those the request names, withdraws it and opens a new one naming them, so no request
-is left naming only people who cannot act on it; the drawer offers **Request publication…**
-then. A call that finds the row's open request on another version than the row's, which a
-path that closes none leaves open (a rollback that brings back another version, a
-withdrawal that failed), answers it as withdrawn, so the drawer offers **Request
-publication…** again. Only a call that opens the next request, past every refusal, closes it
-as `withdrawn` first: a dry run stores nothing, and until then a holder's Requests list or
-worklist closes it (below), so its holders stop counting it.
+own. A row any other caller sends is answered `found: false`, as a missing row is, a row
+carrying an audience person entry is refused `audience_person_entry`, and a kept
+decision's or another kind's row whose copy would be stored apart is refused 422
+`label_too_wide` with `cause: record`, its dry run too, since no holder could publish it
+(`disclosure.kind_copy_refusal`). A request opens only once every live replica runs
+migration 493 (`machines.require_fleet`); until then the call is refused 503
+`rollout_incomplete`, after its dry run is answered. One request is open per row and
+target: its id derives from the row, the target, the version and the row's last request
+there, so two calls that read the same last request store one request, which Postgres
+inserts once and ClickHouse keeps once under its sort key, and a request asked again after
+it closed is a new one. ClickHouse stores an open request at the lowest version and each
+close at its insert time, so the second of those calls, landing after a holder declined or
+published the request, never opens it again. A call on the version an open request names,
+when the people who could publish it are no longer those the request names, withdraws it
+and opens a new one naming them, so no request is left naming only people who cannot act
+on it; the drawer offers **Request publication…** then. A call that finds the row's open
+request on another version than the row's, which a path that closes none leaves open (a
+rollback that brings back another version, a withdrawal that failed), answers it as
+withdrawn, so the drawer offers **Request publication…** again. Only a call that opens the
+next request, past every refusal, closes it as `withdrawn` first: a dry run stores
+nothing, and until then a holder's Requests list or worklist closes it (below), so its
+holders stop counting it.
 
 A request names one version of the row: `loom.publication_requests` (Postgres under its
 authority) holds the shadow, the memory id, the label set, the content hash, the target,

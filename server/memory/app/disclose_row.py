@@ -9,16 +9,15 @@ unless an open publication request naming the caller lets it read that version
 that the call names, else the row's own (`disclosure.own_target`), else the newest such
 request's. A caller who reads the row through requests alone and names another target is
 answered as for a missing row, and the requests stay open. A kept row's disclosure, once
-recorded, closes its open requests to the target. A labelled row is
-rewritten in place without its items (`declassify.drop_items`); a kept row is copied into
-the target as a write of its key over memory.set's path, which stores the copy's label
-without the items or the kept entry once it is settled over the version it revises, and
-retires no kept row, so the kept row stays as it was; a copy the target already states in
-another row stores nothing and is refused (409 `already_stated`), and a copy of a kind's
-row that would be stored apart is refused (422 `label_too_wide`), at the preview too. The
-call publishes the row
-as it is: a change to the row beside the disclosure is refused, and `dry_run` previews a
-disclosure, or a share (`share.asks_share`), never a revision.
+recorded, closes its open requests to the target. A labelled row is rewritten in place
+without its items (`declassify.drop_items`); a kept row is copied into the target as a write
+of its key over memory.set's path, which stores the copy's label without the items or the
+kept entry once it is settled over the version it revises, and retires no kept row, so the
+kept row stays as it was; a copy the target already states in another row stores nothing
+and is refused (409 `already_stated`), and a copy of a kind's row that would be stored apart
+is refused (422 `label_too_wide`), at the preview too. The call publishes the row as it is:
+a change to the row beside the disclosure is refused, and `dry_run` previews a disclosure,
+or a share (`share.asks_share`), never a revision.
 """
 
 from __future__ import annotations
@@ -38,12 +37,7 @@ from server.memory.api.models_labels import Disclosure
 from server.memory.app import declassify, disclosure, labels, publish_requests, share
 from server.memory.app.get_output import set_input_from_row
 from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row, requested_only
-from server.memory.app.write import (
-    KIND_ROW_ITEMS_TEXT,
-    KIND_ROW_LABEL_TEXT,
-    handle_memory_set,
-    nested_value_refusal,
-)
+from server.memory.app.write import handle_memory_set, nested_value_refusal
 from server.memory.domain import labels as label_rules
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.provenance import (
@@ -112,15 +106,17 @@ async def handle_disclosure_by_id(
     preview = await disclosure.decide(
         subject, sent, dry_run=input.dry_run, preview_sha256=input.preview_sha256
     )
-    if revised.kept and serves_unread_text(row):
-        # A copy writes the value back as it is, which a value whose text the read did
-        # not carry cannot be: refused once the disclosure's own checks pass, at the
-        # preview too, which no later preview changes.
-        raise nested_value_refusal()
     if revised.kept:
-        # At the preview too, as memory.set's dry run refuses the same write; the copy's
-        # write judges again the version it is served, for one that moved since this read.
-        _refuse_kind_row_apart(row)
+        # Refused once the disclosure's own checks pass, at the preview too, which no later
+        # preview changes: a copy writes the value back as it is, which a value whose text
+        # the read did not carry cannot be; and a kind's row whose copy would be stored
+        # apart, as memory.set's dry run refuses the same write. The copy's write judges
+        # again the version it is served, for one that moved since this read.
+        if serves_unread_text(row):
+            raise nested_value_refusal()
+        refused = disclosure.kind_copy_refusal(row.memory_type, row.tags, entries)
+        if refused is not None:
+            raise refused
     if preview is not None:
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, disclosure_preview=preview)
     subject = await disclosure.with_item_set(subject)
@@ -225,24 +221,6 @@ def _copy_trace(row: MemoryRow, target: str) -> str:
     return _CLASS_TRACES[row.source_class]
 
 
-def _copy_label(row: MemoryRow) -> label_rules.LabelSet:
-    """The label a kept row's copy is written under: the row's own, without its items or
-    its kept entry (`disclosure.disclosed_label`)."""
-    entries, removed = label_rules.row_label(row)
-    return disclosure.disclosed_label(label_rules.LabelSet(entries, removed, "person", "person"))
-
-
-def _refuse_kind_row_apart(row: MemoryRow) -> None:
-    """422 `label_too_wide`, cause `record`, for a kept decision's or another kind's row
-    whose copy would be stored apart, in the target's shadow (`_copy_label` still names a
-    namespace), as memory.set refuses the copy's write: its typed record is stored in the
-    namespace. The names are those of the row the caller reads."""
-    label = _copy_label(row)
-    if labels.is_kind_row(row.memory_type, row.tags) and label.stored_apart:
-        text = KIND_ROW_LABEL_TEXT if label.names else KIND_ROW_ITEMS_TEXT
-        raise labels.not_carried(text, label.names, cause="record")
-
-
 async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...]) -> dict[str, Any]:
     """A kept row's disclosure of `items`: a write of its key into `target`, its content
     as it is, over memory.set's path. The write settles its label over the version it is
@@ -256,7 +234,7 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
     another kind's row whose copy would be stored there is refused 422 `label_too_wide`,
     cause `record`, as memory.set refuses one (`MemorySetInput._kind_row`): its typed
     record is stored in the namespace. The preview and the confirm refuse the row they
-    read (`_refuse_kind_row_apart`); this judges the version the write is served."""
+    read (`disclosure.kind_copy_refusal`); this judges the version the write is served."""
     held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,
@@ -270,7 +248,7 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
         valid_to=row.valid_to,
         sensitivity=row.sensitivity or "",
     )
-    copy._label = _copy_label(row)
+    copy._label = disclosure.copy_label(*label_rules.row_label(row))
     copy._disclosed = items
     copy._kind_row = labels.is_kind_row(copy.memory_type, copy.tags)
     out = await handle_memory_set(copy, op=OP, retry_what="the publication")

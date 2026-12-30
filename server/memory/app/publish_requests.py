@@ -7,11 +7,13 @@ answered as for a missing row. It names the holders (`holders_for`): the people 
 declassify role on every item's collection whom every item's list admits, who write the
 target and whom every other namespace entry of the row's label admits. With none it is
 refused 409 `no_publisher`. A row carrying a person entry an audience read put there is
-refused 422 `audience_person_entry` before any holder is chosen. One request is open per row
-and target, on the row's version as it was opened (its `label_set_id` and
-`content_sha256`) and naming the holders it was opened for: asked again of other holders,
-it is opened anew. Two calls that read the same last request open the same one
-(`_request_id`). None is opened until every live replica withdraws requests on a revision
+refused 422 `audience_person_entry` before any holder is chosen, and a decision's or
+another kind's row whose copy would be stored apart 422 `label_too_wide`, since every
+disclosure of it is refused (`disclosure.kind_copy_refusal`). One request is open per row
+and target, on the row's version as it was opened (its `label_set_id` and `content_sha256`)
+and naming the holders it was opened for: asked again of other holders, it is opened anew.
+Two calls that read the same last request open the same one (`_request_id`). None is opened
+until every live replica withdraws requests on a revision
 (`PUBLICATION_REQUESTS_MIGRATION`).
 
 A holder reads that version of that row alone while the request is open, and every read
@@ -521,6 +523,11 @@ async def handle_publish_request(input: MemoryPublishRequestInput) -> MemoryPubl
     entries = list(row.input_namespaces)
     if label_scope.holds_audience_entry(entries):
         raise AudiencePersonEntryError()
+    # A kind's row whose copy would be stored apart: every holder's disclosure of it is
+    # refused, so no request asks one, its dry run included.
+    refused = disclosure.kind_copy_refusal(row.memory_type, row.tags, entries)
+    if refused is not None:
+        raise refused
     label_set_id, content = int(row.label_set_id), hash_text(row.content_sha256)
     found = state_of(await store.of_row(org, memory_id), target)
     # Open on a version the row moved on from: answered as withdrawn, and closed only by the

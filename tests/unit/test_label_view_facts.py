@@ -121,12 +121,25 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 def _facts(
-    namespace: str, entries: list[str], label_set_id: int = 7, *, content: str = SHA
+    namespace: str,
+    entries: list[str],
+    label_set_id: int = 7,
+    *,
+    content: str = SHA,
+    memory_type: str = "semantic",
+    tags: tuple[str, ...] = (),
 ) -> disclosure.RowFacts:
     async def run() -> disclosure.RowFacts:
         with request_work.bind(request_work.RequestWork()):
             return await disclosure.row_facts(
-                "acme", namespace, entries, label_set_id, MEMORY_ID, content
+                "acme",
+                namespace,
+                entries,
+                label_set_id,
+                MEMORY_ID,
+                content,
+                memory_type=memory_type,
+                tags=tags,
             )
 
     return asyncio.run(run())
@@ -186,6 +199,28 @@ def test_a_kept_row_of_ones_own_in_a_target(world: World, monkeypatch: pytest.Mo
     facts = _facts("t~derived", KEPT_X)
     assert facts.can_disclose and not facts.can_share
     world.writes = {"eng"}
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_request_publication=True)
+
+
+# Fails when the person's kept decision, or kept row tagged a decision, whose copy would be
+# stored apart is offered Publish or Request publication, which every disclosure of it
+# refuses; Share, which copies nothing, stays. One whose label names only its person, copied
+# into the target, is offered Publish.
+@pytest.mark.parametrize(
+    ("memory_type", "tags"), [("decision", ()), ("semantic", ("decision",))], ids=["kind", "tagged"]
+)
+def test_a_kept_kind_row_stored_apart_offers_no_publication(
+    world: World, memory_type: str, tags: tuple[str, ...]
+) -> None:
+    world.person = X
+    kind = {"memory_type": memory_type, "tags": tags}
+    assert _facts("t~derived", KEPT_X, **kind) == disclosure.RowFacts(can_share=True)
+    alone = [f"user:{X}#kept"]
+    assert _facts("t~derived", alone, **kind) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="t", can_share=True
+    )
+    world.writes = {"eng"}
+    assert _facts("t~derived", KEPT_X, **kind) == disclosure.NO_FACTS
     assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_request_publication=True)
 
 
