@@ -29416,7 +29416,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needed. `tests/unit/test_label_one_document.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1124. **A blacklist sweep says nothing of the matches its caller cannot read** (no
+1133. **A blacklist sweep says nothing of the matches its caller cannot read** (no
       migration, no setting, no stored form, no wire field;
       `blacklist_sweep.sweep_pattern`, `blacklist_sweep._Tombstoner.tombstone`). N's
       `blacklist.sweep`, and `blacklist.add` with `sweep`, hold their store figures back:
