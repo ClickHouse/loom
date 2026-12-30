@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { act, cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MyNamespaceEntry } from "../api";
@@ -79,6 +79,17 @@ describe("NamespaceNoAccess", () => {
     expect(useStore.getState()).toMatchObject({ deniedNamespace: null, identity: team, view: "memories" });
     expect(location.pathname + location.search).toBe("/memories?namespace=team");
     expect(history.length).toBe(before);
+  });
+
+  it("keeps the original link available when the picker confirms access", async () => {
+    useStore.setState({ myNamespaces: null, whoami: { authenticated: true, org: "dev", subject: "ada" } });
+    const { container } = render(<NamespaceNoAccess namespace="group-b-shared" />);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    act(() => useStore.getState().setMyNamespaces([{ ...pending, status: "active" }]));
+    expect(screen.getByRole("button", { name: "Open original link" })).toBeVisible();
+    expect(screen.queryByText(/cannot read|No access|couldn't check/i)).toBeNull();
+    expect(location.pathname + location.search).toBe("/memories?namespace=group-b-shared&memory=k");
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("when the membership read failed, says the access could not be checked, never that it is refused", async () => {

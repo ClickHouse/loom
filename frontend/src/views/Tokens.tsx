@@ -55,7 +55,7 @@ import {
 } from "../lib/tokenScope";
 import { TokenReadScopePanel } from "../components/TokenReadScope";
 import { CopyButton } from "../components/CopyButton";
-import { invalidateShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
+import { forgetShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
 import {
   collectionPlace,
   collectionTitleOf,
@@ -880,7 +880,7 @@ function TokenForm({
       const answer = await registerNamespace(place, { owner_email: owner, description: "Namespace for a token" });
       // The new admin grant must reach every reader of list_mine at once: the store's
       // copy and the shared cache.
-      invalidateShared("mine:");
+      forgetShared(`mine:${identity.org}`);
       const fresh = await sharedMine(identity.org);
       useStore.getState().setMyNamespaces(fresh);
       setRows(fresh);

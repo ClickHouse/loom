@@ -9495,6 +9495,30 @@ describe("ReviewQueue", () => {
       expect(readReviewWork).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps focus when checking the replacement sign-in fails again", async () => {
+      const { retry, mine } = await open();
+      mine.mockRejectedValueOnce(new Error("Verification still pending"));
+      const signIn = await import("../../lib/tokenElsewhere");
+      let finish!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const check = vi.spyOn(signIn, "retrySignInCheck").mockReturnValueOnce(waiting);
+      onTestFinished(() => {
+        check.mockRestore();
+      });
+      await userEvent.click(retry);
+      expect(retry).toHaveFocus();
+      await act(async () => {
+        useStore.setState({ whoami: { authenticated: true, subject: person.subject, org: ORG } });
+      });
+      await act(async () => {
+        finish();
+      });
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry access check" })).toHaveFocus();
+    });
+
     it("asks again after a delegated token gets an active row without a role answer", async () => {
       const { mine, retry } = await open({ ...person, delegated: true });
       const row = member("ns-a", "admin");

@@ -1,7 +1,7 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { arriveAt } from "../lib/place";
-import { canAdministerOrgs } from "../lib/role";
+import { canAdministerOrgs, heldRole } from "../lib/role";
 import { useStore } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "./EmptyState";
@@ -25,57 +25,79 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   // which found nothing live or refused it (a restricted namespace, or a repository past an
   // org admin's reach).
   const refused = useStore((s) => s.reachRefused === namespace);
-  const copy = orgFree
+  const granted = useStore((s) => {
+    const row = s.myNamespaces?.find((m) => m.namespace === namespace);
+    if (!s.whoami || !row || row.added || row.status !== "active") return false;
+    const role = heldRole(s.whoami, s.myNamespaces, namespace);
+    return role !== null && role !== "none";
+  });
+  const ready = granted && !orgFree && !refused;
+  const reopen = unchecked || ready;
+  const copy = ready
     ? {
-        title: "This token is of org *, not of one org",
-        why: `It works across orgs over the API, but the dashboard opens one org at a time. ${
-          platform
-            ? `Open the org that holds ${namespace} from Admin → Orgs, with Open in dashboard.`
-            : `To open ${namespace}, sign in, or use a token, of the org that holds it.`
-        }`,
-        lead: "Until then you",
+        title: "You can open the original link",
+        why: "Loom confirmed your access. Open the link to return to the page you requested.",
+        lead: "You",
       }
-    : unchecked
+    : orgFree
       ? {
-          title: "Try again in a moment",
-          why: "Loom could not read your memberships just now.",
+          title: "This token is of org *, not of one org",
+          why: `It works across orgs over the API, but the dashboard opens one org at a time. ${
+            platform
+              ? `Open the org that holds ${namespace} from Admin → Orgs, with Open in dashboard.`
+              : `To open ${namespace}, sign in, or use a token, of the org that holds it.`
+          }`,
           lead: "Until then you",
         }
-      : pending
+      : unchecked
         ? {
-            title: "Your request to join is waiting for approval",
-            why: "It opens once one of its admins approves your request.",
+            title: "Try again in a moment",
+            why: "Loom could not read your memberships just now.",
             lead: "Until then you",
           }
-        : refused
+        : pending
           ? {
-              title: "Loom finds no namespace by this name that your role reaches",
-              why: "Check the name. A restricted namespace or a repository needs a grant: ask one of its admins.",
-              lead: "You",
-            }
-          : {
-              title: "Your account cannot read this namespace",
-              why: "Ask one of its admins for a grant, or join a public namespace from the namespace picker.",
+              title: "Your request to join is waiting for approval",
+              why: "It opens once one of its admins approves your request.",
               lead: "Until then you",
-            };
+            }
+          : refused
+            ? {
+                title: "Loom finds no namespace by this name that your role reaches",
+                why: "Check the name. A restricted namespace or a repository needs a grant: ask one of its admins.",
+                lead: "You",
+              }
+            : {
+                title: "Your account cannot read this namespace",
+                why: "Ask one of its admins for a grant, or join a public namespace from the namespace picker.",
+                lead: "Until then you",
+              };
   return (
     <PageContainer>
-      <PageHeader title={unchecked ? `Couldn't check your access to ${namespace}` : `No access to ${namespace}`} />
+      <PageHeader
+        title={
+          ready
+            ? `Access to ${namespace}`
+            : unchecked
+              ? `Couldn't check your access to ${namespace}`
+              : `No access to ${namespace}`
+        }
+      />
       <EmptyState
-        icon={unchecked ? "warning" : pending ? "clock" : "lock"}
+        icon={ready ? "check" : unchecked ? "warning" : pending ? "clock" : "lock"}
         title={copy.title}
         description={current ? `${copy.why} ${copy.lead} can keep working in ${current}.` : copy.why}
         action={
-          unchecked || orgFree || (identity && current)
+          reopen || orgFree || (identity && current)
             ? undefined
             : { label: "Find public namespaces to join", onClick: () => setView("browse") }
         }
       >
-        {(unchecked || (orgFree && platform) || (identity && current)) && (
+        {(reopen || (orgFree && platform) || (identity && current)) && (
           <div className="mt-6 flex flex-wrap justify-center gap-2">
-            {unchecked && (
+            {reopen && (
               <Button type="primary" htmlType="button" onClick={() => window.location.reload()}>
-                Retry
+                {ready ? "Open original link" : "Retry"}
               </Button>
             )}
             {orgFree && platform && (
@@ -85,7 +107,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
             )}
             {identity && current && (
               <Button
-                type={unchecked || (orgFree && platform) ? "secondary" : "primary"}
+                type={reopen || (orgFree && platform) ? "secondary" : "primary"}
                 htmlType="button"
                 aria-label={`Continue in ${current}`}
                 onClick={() => {

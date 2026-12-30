@@ -16,7 +16,6 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/membership";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withReached } from "../lib/namespace";
@@ -349,7 +348,6 @@ export function NamespacePickerList({
     try {
       await withdrawRequest(identity.org, ns);
       toast(`Withdrew ${word} request`, "ok");
-      invalidateShared("mine:");
       // A read that lands ends a failed one's fallback to the stored rows; one that fails
       // leaves the list as it is.
       const n = ++reads.current.started;

@@ -316,6 +316,31 @@ describe("useNamespaceRoleRead", () => {
       myNamespaces: null,
     });
 
+  it.each(["unavailable", "absent", "missing row"])(
+    "keeps a verified denial when the next gate answer is %s",
+    async (reason) => {
+      signIn();
+      const admin = { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true };
+      const sealed = { ...row("sealed", "jwt"), token_role: null };
+      useStore.setState({ whoami: admin, myNamespaces: listed([sealed, row("team", "admin")], true) });
+      const held = (name: string) => roleOnNamespace(admin, useStore.getState().myNamespaces, name);
+      expect(held("sealed")).toBe("none");
+      for (let i = 0; i < 2; i++) {
+        resetNamespaceRoleCache();
+        const rows = reason === "missing row" ? [] : [sealed];
+        listMine.mockResolvedValueOnce(reason === "absent" ? rows : listed(rows, false));
+        const refreshed = await recoverMemberships("dev");
+        expect(held("sealed")).toBe("none");
+        expect(roleOnNamespace(admin, refreshed, "sealed")).toBe("none");
+        expect(refreshed.some((r) => r.namespace === "team")).toBe(false);
+      }
+      resetNamespaceRoleCache();
+      listMine.mockResolvedValueOnce(listed([{ ...sealed, token_role: "viewer" as const }], true));
+      await recoverMemberships("dev");
+      expect(held("sealed")).toBe("viewer");
+    },
+  );
+
   it("checks again under a narrower token even before the same person's identity check answers", async () => {
     signIn();
     vi.mocked(storedToken).mockReturnValue("first");

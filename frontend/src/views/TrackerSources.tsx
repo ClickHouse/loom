@@ -24,7 +24,7 @@ import { useAbortableEffect } from "../lib/hooks";
 import { humanizeError } from "../lib/errorWords";
 import { forgetSavedNamespace, getSavedNamespace, listTrackerSources, setSavedNamespace } from "../api";
 import { recoverMemberships } from "../lib/recoverMemberships";
-import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { forgetShared } from "../lib/sharedReads";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
@@ -114,7 +114,7 @@ export function useTrackerSources(org: string): {
     async (opts: { fresh?: boolean } = {}) => {
       if (opts.fresh) freshNext.current = true;
       setNonce((n) => n + 1);
-      resetNamespaceRoleCache();
+      forgetShared(`mine:${org}`);
       try {
         await recoverMemberships(org);
       } catch {

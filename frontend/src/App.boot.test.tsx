@@ -559,14 +559,20 @@ describe("boot order", () => {
     expect(localStorage.getItem(key)).toBe("[]");
   });
 
-  it.each([false, true])(
-    "keeps a request withdrawn or filed while it reads the membership list (same role again %s)",
-    async (again) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const)(
+    "keeps a request withdrawn or filed while it reads the membership list (same role again %s, another tab %s)",
+    async (again, anotherTab) => {
       // The earlier request for beta has already ended when the new one is filed.
       localStorage.setItem(
         pendingKey("alice", ORG),
         JSON.stringify(["lab::writer", "ops::writer", ...(again ? ["beta::writer"] : [])]),
       );
+      let reads = 0;
       const mineGate = deferred();
       const read = vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -576,7 +582,13 @@ describe("boot order", () => {
           .replace("/v1/", "");
         if (path === "whoami")
           return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
-        if (path === "namespace.list_mine") return mineGate.promise;
+        if (path === "namespace.list_mine") {
+          if (++reads === 1) return mineGate.promise;
+          return json({
+            ...GENERIC,
+            rows: [...MINE, member("lab", "writer"), { ...member("beta", "viewer"), pending_role: "writer" }],
+          });
+        }
         if (path === "grants.list")
           return json({
             ...GENERIC,
@@ -598,10 +610,14 @@ describe("boot order", () => {
       render(<App />);
       // The deep link paints before the membership list answers.
       await until(() => useStore.getState().identity !== null);
-      await act(async () => {
-        await withdrawRequest(ORG, "ops");
-        await joinMembership(ORG, "beta", { role: "writer" });
-      });
+      if (anotherTab) {
+        localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "beta::writer::request::new"]));
+      } else {
+        await act(async () => {
+          await withdrawRequest(ORG, "ops");
+          await joinMembership(ORG, "beta", { role: "writer" });
+        });
+      }
       // The answer was read before both: ops waits there, and beta has no row.
       mineGate.resolve(
         json({
@@ -610,6 +626,8 @@ describe("boot order", () => {
         }),
       );
       expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+      // A local edit invalidates the list. Another tab only changes the waiting entries.
+      expect(reads).toBe(anotherTab ? 1 : 2);
       expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual([
         expect.stringMatching(/^beta::writer::request::.+/),
       ]);
@@ -652,6 +670,22 @@ describe("boot order", () => {
   it("announces an approval on a session with no subject, whose granter it cannot read", async () => {
     bootWith([member("lab", "writer")], { lab: 503 }, ["lab::writer"], "");
     expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
+  });
+
+  it("stops reading grant pages when the token changes during the grant read", async () => {
+    const read = bootWith(
+      [member("lab", "writer")],
+      { lab: { role: "writer", by: "ann", later: true } },
+      ["lab::writer"],
+      "alice",
+      () => localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: ORG, namespaces: [NS], roles: ["VIEWER"] })),
+    );
+    await until(() => grantsRead(read, "lab"));
+    expect(read.mock.calls.filter(([u]) => String(u).includes("grants.list"))).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual([
+      expect.stringMatching(/^lab::writer::notice::.+/),
+    ]);
+    expect(screen.queryByText(/approved your writer request on lab/)).toBeNull();
   });
 
   it("finds the caller's grant on a later page of grants.list", async () => {

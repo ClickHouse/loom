@@ -1,7 +1,6 @@
 // Another tab's sign-in, sign-out or refused token, heard through the storage event. It
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
-import { canReadNamespace } from "./namespace";
 import { openedOrg } from "./openedOrg";
 import { hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
@@ -79,11 +78,11 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     reloadPage();
     return;
   }
-  // A wildcard role must not open the old link before namespace.get answers.
+  // Even a named claim may have no access to a restricted namespace.
   // On refusal let boot choose the landing namespace behind the no-access page.
   const linked = s().identity?.namespace;
   let reached: MyNamespaceEntry | null = null;
-  if (linked && readsOrg(now) && !canReadNamespace(linked, now.namespaces ?? [], null)) {
+  if (linked && readsOrg(now)) {
     try {
       const reach = await import("./ownReach");
       if (!pending()) return;
@@ -101,7 +100,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     }
   }
   s().setWhoami(now);
-  if (reached) s().addReachedNamespace(reached);
+  if (reached && !now.namespaces?.includes(reached.namespace)) s().addReachedNamespace(reached);
   s().setSessionExpired(false);
   sessionEndedNote();
   const current = () => s().whoami === now && sameOrg() && !s().sessionExpired;

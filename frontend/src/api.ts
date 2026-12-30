@@ -1636,6 +1636,8 @@ export interface CompletableEntry {
 export type MineRows = MyNamespaceEntry[] & {
   completes_registration?: CompletableEntry[];
   token_roles_read?: boolean;
+  /** Denials already confirmed in this tab when a later list could not check roles. */
+  denied?: ReadonlySet<string>;
 };
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:

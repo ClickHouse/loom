@@ -596,18 +596,15 @@ export default function App() {
             localStorage.setItem(PENDING_KEY, JSON.stringify([...waiting, ...notices.map((n) => n.key)]));
             if (!notices.length) return;
             window.addEventListener("pagehide", onHide);
-            const { requestNotice } = await import("./lib/grantPages");
-            for (const item of notices) {
-              const { key } = item;
-              const notice = await requestNotice(effectiveOrg, w.subject || "", item);
-              // A cancelled fetch can still settle as the browser closes the page.
-              if (leaving || signIn !== latestSignIn.current || storedToken() !== sent) return;
-              // Another tab may have withdrawn this request or filed a new one.
-              const remaining = readWaiting(PENDING_KEY);
-              if (!remaining?.includes(key)) continue;
-              localStorage.setItem(PENDING_KEY, JSON.stringify(remaining.filter((e) => e !== key)));
-              if (notice) toast(notice.message, notice.tone);
-            }
+            const { announceRequests } = await import("./lib/grantPages");
+            await announceRequests(
+              effectiveOrg,
+              w.subject || "",
+              PENDING_KEY,
+              notices,
+              () => !leaving && signIn === latestSignIn.current && storedToken() === sent,
+              toast,
+            );
           } catch {
             /* notification check is best-effort */
           } finally {

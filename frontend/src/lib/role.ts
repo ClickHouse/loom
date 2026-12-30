@@ -177,6 +177,7 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *  the row carries no classification, so the dashboard cannot tell, and `heldRole` reads
  *  the reach. */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly MyNamespaceEntry[]): HeldRole | null {
+  if ((mine as MineRows).denied?.has(row.namespace)) return "none";
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
   const own = rolePerRow(whoami);
@@ -246,6 +247,7 @@ export function tokenRolesUnread(whoami: WhoAmI, mine: readonly MyNamespaceEntry
  *  what else the row answers (`rowRole`); null where none of them says. */
 export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | null, namespace: string): HeldRole | null {
   const row = mine?.find((m) => m.namespace === namespace);
+  if (!row && (mine as MineRows | null)?.denied?.has(namespace)) return "none";
   const held = mine && row ? rowRole(whoami, row, mine) : null;
   if (held && (held === "none" || row?.token_role)) return held;
   return adminOn(whoami, namespace) ? "admin" : held;

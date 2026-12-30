@@ -1,6 +1,7 @@
 // The calls that file or end a membership request, apart from lib/waitingRequests.ts: the shell
 // reads the waiting list at boot, and these load with the pages that offer them.
 import { cancelNamespaceRequest, joinNamespace, leaveNamespace } from "../api";
+import { forgetShared } from "./sharedReads";
 import { useStore } from "./state";
 import { markEntry, namespaceOf, pendingKey } from "./waitingRequests";
 
@@ -31,6 +32,7 @@ export async function joinMembership(
   opts: Parameters<typeof joinNamespace>[2],
 ): ReturnType<typeof joinNamespace> {
   const out = await joinNamespace(org, ns, opts);
+  forgetShared(`mine:${org}`);
   if (out.status === "pending") {
     const asked = out.requested_role || out.role;
     editWaiting(org, (entries) => [...without(entries, ns), markEntry(ns, asked, "request")]);
@@ -43,6 +45,7 @@ export async function joinMembership(
  *  request approved meanwhile is still announced. */
 export async function withdrawRequest(org: string, ns: string): ReturnType<typeof cancelNamespaceRequest> {
   const out = await cancelNamespaceRequest(org, ns);
+  forgetShared(`mine:${org}`);
   if (out.cancelled) editWaiting(org, (entries) => without(entries, ns));
   return out;
 }
@@ -51,6 +54,7 @@ export async function withdrawRequest(org: string, ns: string): ReturnType<typeo
  *  role it carries, so the entry is dropped when the server says the caller left. */
 export async function leaveMembership(org: string, ns: string): ReturnType<typeof leaveNamespace> {
   const out = await leaveNamespace(org, ns);
+  forgetShared(`mine:${org}`);
   if (out.left) editWaiting(org, (entries) => without(entries, ns));
   return out;
 }

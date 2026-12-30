@@ -137,7 +137,7 @@ describe("tokenChangedElsewhere", () => {
     }
   });
 
-  it.each(["denied", "unavailable", "changed link"])(
+  it.each(["denied", "named denial", "unavailable", "changed link"])(
     "withholds the replacement admin role until the link is checked (%s)",
     async (result) => {
       vi.useFakeTimers();
@@ -146,8 +146,8 @@ describe("tokenChangedElsewhere", () => {
         authenticated: true,
         subject: "ada",
         org: "dev",
-        roles: ["ADMIN"],
-        namespaces: ["*"],
+        roles: [result === "named denial" ? "ORG_ADMIN" : "ADMIN"],
+        namespaces: [result === "named denial" ? "team" : "*"],
         reads_org: true,
       };
       const verify = vi.mocked(whoamiWhenReady).mockResolvedValue(admin);
@@ -169,12 +169,15 @@ describe("tokenChangedElsewhere", () => {
           identity: { org: "dev", namespace: "team", agent: "loom-ui" },
           whoami: admin,
           linkOpened: "team",
-          myNamespaces: [row("team", "admin")],
+          myNamespaces:
+            result === "named denial"
+              ? Object.assign([{ ...row("team", "jwt"), token_role: null }], { token_roles_read: true })
+              : [row("team", "admin")],
           sessionExpired: false,
         });
         await tokenChangedElsewhere("same-person", null);
         expect(seen).toEqual([undefined]);
-        if (result === "denied") {
+        if (result === "denied" || result === "named denial") {
           expect(reload).toHaveBeenCalledOnce();
           expect(useStore.getState().whoami?.roles).toBeUndefined();
           expect(mine).not.toHaveBeenCalled();
@@ -200,35 +203,46 @@ describe("tokenChangedElsewhere", () => {
     },
   );
 
-  it("keeps a valid membership read in a different org when the picker refreshes", async () => {
-    const saved = useStore.getState();
-    const admin = { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] };
-    const repo = [row("code-app", "admin")];
-    const local = [row("team", "viewer")];
-    let answer!: (rows: MyNamespaceEntry[]) => void;
-    const waiting = new Promise<MyNamespaceEntry[]>((resolve) => {
-      answer = resolve;
-    });
-    const mine = vi.mocked(listMine).mockImplementation((org) => (org === "other" ? waiting : Promise.resolve(local)));
-    try {
-      useStore.setState({
-        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
-        whoami: admin,
-        myNamespaces: null,
-        sessionExpired: false,
+  it.each(["picker", "tracker"])(
+    "keeps a valid membership read in a different org when the %s refreshes",
+    async (panel) => {
+      const saved = useStore.getState();
+      const admin = { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] };
+      const repo = [row("code-app", "admin")];
+      const local = [row("team", "viewer")];
+      let answer!: (rows: MyNamespaceEntry[]) => void;
+      const waiting = new Promise<MyNamespaceEntry[]>((resolve) => {
+        answer = resolve;
       });
-      const other = sharedMine("other");
-      await recoverMemberships("dev");
-      answer(repo);
-      await expect(other).resolves.toBe(repo);
-      expect(useStore.getState().myNamespaces).toBe(local);
-    } finally {
-      answer(repo);
-      mine.mockReset();
-      invalidateShared();
-      useStore.setState(saved);
-    }
-  });
+      const mine = vi
+        .mocked(listMine)
+        .mockImplementation((org) => (org === "other" ? waiting : Promise.resolve(local)));
+      try {
+        useStore.setState({
+          identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+          whoami: admin,
+          myNamespaces: null,
+          sessionExpired: false,
+        });
+        const other = sharedMine("other");
+        if (panel === "tracker") {
+          const tracker = renderHook(() => useTrackerSources("dev"));
+          await act(() => tracker.result.current.refresh());
+          tracker.unmount();
+        } else {
+          await recoverMemberships("dev");
+        }
+        answer(repo);
+        await expect(other).resolves.toBe(repo);
+        expect(useStore.getState().myNamespaces).toBe(local);
+      } finally {
+        answer(repo);
+        mine.mockReset();
+        invalidateShared();
+        useStore.setState(saved);
+      }
+    },
+  );
 
   it("limits repeated session renewals and can retry after they settle", async () => {
     const saved = useStore.getState();

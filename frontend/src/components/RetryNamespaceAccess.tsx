@@ -24,7 +24,14 @@ export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleR
     rolePerRow(whoami) &&
     rows.token_roles_read === false &&
     rows.some((r) => r.namespace === namespace && r.status === "active" && !r.added && !r.token_role);
-  if (!whoami || !org || !namespace || read.role !== null || read.loading || (read.rows && !unreadRole(read.rows)))
+  if (
+    !whoami ||
+    !org ||
+    !namespace ||
+    read.role !== null ||
+    (read.loading && phase === "ready") ||
+    (read.rows && !unreadRole(read.rows))
+  )
     return null;
 
   async function retry() {

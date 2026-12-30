@@ -21,6 +21,7 @@ vi.mock("../lib/sharedReads", () => ({
   currentMine: () => true,
   sharedMine: () => Promise.resolve([]),
   invalidateShared: () => {},
+  forgetShared: () => {},
 }));
 
 async function requestWriter() {

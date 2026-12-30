@@ -87,7 +87,7 @@ export function canWrite(role: HeldRole | null): boolean {
   return role !== "viewer" && role !== "none";
 }
 
-/** Tests and the picker's join/leave flows: forget cached rows. */
+/** Clear the membership cache between tests. */
 export function resetNamespaceRoleCache(): void {
   invalidateShared("mine:");
 }
