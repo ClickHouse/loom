@@ -76,7 +76,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core.ascii_case import ascii_lower
+from server.core.ascii_case import ascii_lower, translation
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
@@ -669,23 +669,27 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
 async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
     """The read of `account_handles` on the registry's head: each stored handle once, in
     byte order, one past the bound, as the ClickHouse statement answers them. The head
-    folds ASCII letters alone (`pg_registry.folded`): a handle that fold makes `low` is
-    matched on its index key, then whole (`pg_registry.equals`). Where a capital beyond
-    ASCII may lower into `low` (`ascii_case.like_pattern`), a handle longer in bytes than
-    in characters whose fold matches that pattern is read too, for the caller to fold: one
-    that is another name takes a place of the bound, as a handle the fold drops does under
-    ClickHouse."""
+    folds ASCII letters alone (`pg_registry.folded`). Where that fold of every handle
+    `str.lower()` lowers to `low` is `low` itself, a handle is matched on its index key,
+    then whole (`pg_registry.equals`). For any other `low` the statement lowers the fold
+    the rest of the way (`ascii_case.translation`): `İ` to the two characters it lowers
+    to, each capital beyond ASCII that lowers to a character of `low` to that character,
+    and the sigma that ends a word to the one within it, in `low` too. So a handle the
+    statement reads lowers to `low`, or to `low` with a sigma in its other form. The
+    caller's fold leaves out the second, the only kind of handle that takes a place of
+    the bound and is not answered."""
     from server.core import pg
-    from server.core.ascii_case import like_pattern
     from server.core.pg_registry import equals, folded
 
     handle = folded("owner_email")
-    named, args = equals(handle, "$2::text"), [org, low]
-    pattern = like_pattern(low)
-    if pattern is not None:
-        wide = "octet_length(owner_email) > length(owner_email)"
-        named = f"({named} OR ({wide} AND {handle} LIKE $3))"
-        args.append(pattern)
+    lowered = translation(low)
+    if lowered is None:
+        named, args = equals(handle, "$2::text"), [org, low]
+    else:
+        source, target, spelling = lowered
+        dotted = f"replace({handle}, U&'\\0130', U&'i\\0307')"
+        named = f"translate({dotted}, $3::text, $4::text) = $2::text"
+        args = [org, spelling, source, target]
     return await pg.fetch_rows(
         'SELECT DISTINCT owner_email COLLATE "C" AS owner_email FROM loom.namespaces'
         f" WHERE org = $1 AND active AND {named} ORDER BY 1 LIMIT {WHOLE_TIE_ROWS + 1}",

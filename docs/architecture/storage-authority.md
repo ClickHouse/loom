@@ -2736,7 +2736,7 @@ string the earlier build bound and finds its own pending mutation; a marker that
 `k` or `s` with the Kelvin sign or the long s is therefore matched in ClickHouse alone. The
 count of what a user erasure leaves (`memories_written_left`), which each `erasure.status`
 poll reads, first reads only the writers longer in bytes than in characters whose `"C"` fold
-matches a LIKE pattern (`ascii_case.like_pattern`) of each kind prefix followed by a
+matches a LIKE pattern (`pg_spellings.like_pattern`) of each kind prefix followed by a
 spelling, or of a token. It reads each such writer once and lowercases it in Python. In a
 pattern, `k` (which the Kelvin sign lowercases to) and each character beyond ASCII that has
 an upper case (which covers every character another one lowercases to) stand for any one

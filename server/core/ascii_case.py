@@ -1,15 +1,22 @@
 """Text folded as ClickHouse's `lower()` and Postgres's `lower()` under the "C" collation
-fold it: ASCII letters lower-cased, every other character kept; and the LIKE pattern that
-matches that fold of each text `str.lower()` lowers to a name (`like_pattern`)."""
+fold it: ASCII letters lower-cased, every other character kept. And what a Postgres
+statement adds to that fold of a value to match a name as `str.lower()` lowers the value
+(`translation`)."""
 
 from __future__ import annotations
 
 import string
+import sys
+from functools import cache
 from typing import Final
 
 _ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-# What `İ` lowers to: the one character `str.lower()` turns into two.
-_DOTTED_I: Final = "i\u0307"
+# The one character `str.lower()` turns into two, and those two.
+DOTTED_CAPITAL_I: Final = "\u0130"
+DOTTED_I: Final = "i\u0307"
+# The sigma within a word and the one that ends it: `str.lower()` lowers `Σ` to either,
+# by the letters around it.
+_SIGMA, _FINAL_SIGMA = "σ", "ς"
 
 
 def ascii_lower(text: str) -> str:
@@ -17,25 +24,36 @@ def ascii_lower(text: str) -> str:
     return text.translate(_ASCII_LOWER)
 
 
-def like_pattern(name: str) -> str | None:
-    """A LIKE pattern matched by the fold under "C" (`pg_registry.folded`) of every text
-    that `str.lower()` lowers to `name`, or None when that fold is always `name` itself.
-    `k` (which the Kelvin sign lowers to) and each character beyond ASCII that has an upper
-    case stand for any one character (`_`), since a character beyond ASCII may lower to
-    them. The `i̇` that `İ` lowers to stands for any run (`%`), and every other character
-    stands for itself."""
-    if _DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
+@cache
+def _capitals() -> dict[str, str]:
+    """For each character that a character beyond ASCII lowers to (`str.lower()`), every
+    such character: the capitals `ascii_lower` keeps. `İ`, which lowers to two characters,
+    is not among them. One scan of the code points for the process."""
+    out: dict[str, str] = {}
+    for c in map(chr, range(0x80, sys.maxunicode + 1)):
+        low = c.lower()
+        if low != c and len(low) == 1:
+            out[low] = out.get(low, "") + c
+    return out
+
+
+def translation(name: str) -> tuple[str, str, str] | None:
+    """What lowers the fold under "C" of a text the rest of the way for `name`, a name in
+    lower case: `(source, target, spelling)`, or None when that fold of every text
+    `str.lower()` lowers to `name` is `name` itself.
+
+    Postgres's `translate(fold, source, target)`, with `DOTTED_CAPITAL_I` in the fold
+    replaced first by `DOTTED_I`, is `spelling` for each text that lowers to `name`.
+    `source` holds each capital beyond ASCII that lowers to a character of `name`, once,
+    and `target` what it lowers to. `Σ` lowers to either sigma, so `spelling` is `name`
+    with the sigma within a word for each one that ends it, and the translation does the
+    same to the fold. So a text with that translation lowers to `name`, or to `name` with
+    a sigma in its other form: `str.lower()` tells the two apart."""
+    spelling = name.replace(_FINAL_SIGMA, _SIGMA)
+    capitals = _capitals()
+    pairs = [(c, low) for low in sorted(set(spelling)) for c in capitals.get(low, "")]
+    if _SIGMA in spelling:
+        pairs.append((_FINAL_SIGMA, _SIGMA))
+    if not pairs and DOTTED_I not in spelling:
         return None
-    return "%".join("".join(map(_like_char, part)) for part in name.split(_DOTTED_I))
-
-
-def _lowered_from_wide(c: str) -> bool:
-    """Whether a character beyond ASCII, kept by the fold under "C", may lower to `c`."""
-    return c == "k" or (not c.isascii() and c.upper() != c)
-
-
-def _like_char(c: str) -> str:
-    """The character `c` of a name in its LIKE pattern (`like_pattern`)."""
-    if _lowered_from_wide(c):
-        return "_"
-    return f"\\{c}" if c in "\\%_" else c
+    return "".join(c for c, _ in pairs), "".join(low for _, low in pairs), spelling

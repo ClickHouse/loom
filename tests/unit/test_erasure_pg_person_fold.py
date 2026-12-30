@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.core.ascii_case import ascii_lower, like_pattern
+from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
 from server.erasure.store import memory_names, pg_spellings, predicates, steps_pg
 from server.erasure.store.predicates import resolver_pattern
@@ -166,7 +166,7 @@ def _folds_into(text: str) -> bool:
     """Whether `text` folded under "C" (`ascii_lower`) matches the pattern of the spelling
     `str.lower()` lowers it to, or is that spelling when it has none."""
     spelling, fold = text.lower(), ascii_lower(text)
-    pattern = like_pattern(spelling)
+    pattern = pg_spellings.like_pattern(spelling)
     return fold == spelling if pattern is None else _like(fold, pattern)
 
 
@@ -182,10 +182,10 @@ def test_a_pattern_keeps_every_text_that_lowers_to_its_spelling() -> None:
     kelvin = "\u212aemal.\u0130nce@x.io"
     assert kelvin.lower() == "kemal.i\u0307nce@x.io" and len(kelvin) < len(kelvin.lower())
     assert _folds_into(kelvin)
-    assert like_pattern("王伟_1%\\@é.io") == "王伟\\_1\\%\\\\@_.io"
+    assert pg_spellings.like_pattern("王伟_1%\\@é.io") == "王伟\\_1\\%\\\\@_.io"
     assert not _like("王伟x1y\\@é.io", "王伟\\_1\\%\\\\@_.io")
     # No character of it is one another lowers to: each text lowering to it folds to it.
-    assert like_pattern("王伟_1%\\@x.io") is None
+    assert pg_spellings.like_pattern("王伟_1%\\@x.io") is None
 
 
 class _WideConn:
