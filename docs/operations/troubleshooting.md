@@ -749,6 +749,53 @@ lists the checks that prove a call reached the intended provider.
   `auto`. Set `on` only on a ClickHouse no deployment uses: it runs its own copy and takes
   no lease. During an upgrade an older build leaves the lease to a live newer one.
 
+## Erasure
+
+### A user erasure fails with "person_keys that name the user"
+
+- **Symptom:** under the Postgres authority a user erasure stays `failed`, and
+  `loom erasure status <id>` prints its reason, for a report or for a correction:
+
+  ```text
+  Failure: pg_reports.delete: BACKEND_UNAVAILABLE: 1 report of a page holds person_keys that name the user while none of its names does; the server log names it
+  Failure: pg_corrections.delete: BACKEND_UNAVAILABLE: 1 correction of a page holds person_keys that name the user while none of its names does; the server log names it
+  ```
+
+  With several such rows on a page the text counts them. The `erasure.failed` audit row
+  holds the same text as `error`. After 5 attempts the reason starts with
+  `max_attempts (5) exceeded; last:` and the `erasure.abandoned` audit row holds the text
+  as `last_error`. `loom erasure-re-verify --id <id>` prints the first 160 characters of
+  the reason on its `last:` line.
+
+- **Cause:** a report or a correction holds a key in `person_keys` that names the user
+  while none of its names does. A newer build wrote it, under a name this build does not
+  read, or the row is corrupt. A user's pages find their rows by those keys, so the row
+  would match every page: the step deletes and clears the other rows of the page that
+  read it and then fails
+  ([knowledge reports](../architecture/knowledge-reports.md#erasure),
+  [corrections](../architecture/corrections.md#erasure)).
+- **Check:** the log of the process that ran the attempt names each such row by its
+  namespace and id, as many as one line holds: for a run of the recovery worker
+  `docker logs loom-workers 2>&1 | grep 'person_keys that name the user'`, and
+  `loom-server` for the request's own run. Read the row's names beside its keys in a psql
+  session on `LOOM_PG_DSN`:
+
+  ```sql
+  SELECT reporter, user_id, assignee, reason_by, written_by, person_keys
+  FROM loom.knowledge_reports
+  WHERE org = '<org>' AND namespace = '<namespace>' AND report_id = '<id>';
+  SELECT people, user_id, decided_by, person_keys
+  FROM loom.corrections
+  WHERE org = '<org>' AND namespace = '<namespace>' AND correction_id = '<id>';
+  ```
+
+- **Fix:** a row a newer build wrote needs no repair: a run of the erasure on that build
+  reads it. For a corrupt row, set `person_keys` to the keys of its names. The
+  architecture pages say how the server makes a key and why SQL's `lower()` does not
+  for a name beyond ASCII. A later write of the row through its own op sets the keys too.
+  The erasure then completes at the recovery worker's next run, or, once recovery has
+  stopped retrying it, with `loom erasure-re-verify --id <id> --resume`.
+
 ## Host
 
 ### The host or ClickHouse runs out of disk
