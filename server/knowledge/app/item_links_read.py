@@ -1210,7 +1210,9 @@ def _unnoted() -> Iterator[None]:
     What the checks and label scopes of a record or decision it serves would note is noted
     already: each namespace one resolves in is one of the links read's scope, whose plan
     and label scope were taken over it before any row was read (`_scope_of`), and the
-    mirror a per-item decision is stored in has no shadow a label scope reads."""
+    mirror a per-item decision is stored in has no shadow a label scope reads. It binds no
+    memo: inside a links read's pages its reads take and fill the copies those keep apart
+    (`uncounted`)."""
     with (
         request_work.uncollected(),
         per_item_scope.deciding(),
