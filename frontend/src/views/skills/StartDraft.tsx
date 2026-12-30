@@ -18,6 +18,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isMemoryNamespace } from "../../lib/namespace";
 import { useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
+import { matchesMemoryId, sameMemoryOwner } from "../../lib/useMemoryById";
 import { chosen, draftSeed, unread, type Candidate, type SkillSeed, type Stopped } from "./fromMemories";
 
 // The editor is read when a start opens it: the pages the control is on do not carry it.
@@ -202,9 +203,8 @@ export function usePinnedDraftStart(identity: Identity, pinned: number | null): 
 }
 
 /** The start on a card of findings: the facts it lists, once each, in the order listed.
- *  A finding names its fact by id and key only, so each is read for who holds it and how it
- *  is labelled, one after another; a read that answers no row of this namespace stops the
- *  start. No value of a row labelled high is read. */
+ *  Read each memory by id to check its sensitivity and that it still has the listed
+ *  key and writer. The read omits high-sensitivity values. */
 export function useFindingsDraftStart(identity: Scope, section: CuratorFindings | null | undefined): DraftStart {
   const listed = !section || section.unavailable ? [] : section.items;
   return useDraftStart(identity, listed.length === 0 ? "No listed fact to start from." : null, async (signal) => {
@@ -213,8 +213,14 @@ export function useFindingsDraftStart(identity: Scope, section: CuratorFindings 
     const candidates: Candidate[] = [];
     for (const fact of facts) {
       try {
+        const { agent, user_id, session_id } = fact;
+        if (agent == null || user_id == null || session_id == null) return unread(fact.memory_key);
         const row = await getMemoryById(identity.org, fact.memory_id, { omit_high_value: true, signal });
-        if (!row.found || row.namespace !== identity.namespace) return unread(fact.memory_key);
+        if (
+          !matchesMemoryId(row, identity.namespace, fact.memory_id, fact.memory_key, agent) ||
+          !sameMemoryOwner(row, { user_id, session_id })
+        )
+          return unread(fact.memory_key);
         candidates.push({ key: row.memory_key, userId: row.user_id, sensitivity: row.sensitivity, id: row.memory_id });
       } catch (e) {
         return unread(fact.memory_key, e);

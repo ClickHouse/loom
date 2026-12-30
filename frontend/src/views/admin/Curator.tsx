@@ -102,7 +102,51 @@ const ROWS = { key: rowId, rows: openButtonRows };
 interface Unopened {
   finding: CuratorFinding;
   text: string;
-  refresh?: () => void;
+  refresh?: (status: CuratorStatus, focus?: string) => void;
+}
+
+/** Keep the report and the reader's place while checking a stale link. Leaving
+ *  this finding cancels the request. */
+function RefreshFindings({ title, apply }: { title: string; apply: NonNullable<Unopened["refresh"]> }) {
+  const { org, namespace } = useIdentity();
+  const [button, setButton] = useState<HTMLElement | null>(null);
+  const [error, setError] = useState("");
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!button || !button.isConnected) return;
+      try {
+        const fresh = await curatorStatus(
+          { org, namespace },
+          { limit: CURATOR_FINDINGS_MAX, signal: queueReadSignal(signal) },
+        );
+        if (live()) apply(fresh, document.activeElement === button ? title : undefined);
+      } catch (e) {
+        if (!live()) return;
+        setButton(null);
+        setError(`Couldn't refresh findings. ${errorLine(e, { read: true })}`);
+      }
+    },
+    [button, org, namespace],
+  );
+  return (
+    <>
+      <Link
+        component="button"
+        type="button"
+        size="sm"
+        aria-busy={button ? true : undefined}
+        aria-disabled={button ? true : undefined}
+        onClick={(e: MouseEvent<HTMLElement>) => {
+          if (button) return;
+          setError("");
+          setButton(e.currentTarget);
+        }}
+      >
+        {button ? "Refreshing findings…" : "Refresh findings"}
+      </Link>
+      {error && <div role="alert">{error}</div>}
+    </>
+  );
 }
 
 function findingWriter({ agent, user_id, session_id }: CuratorFinding) {
@@ -935,6 +979,7 @@ function FindingRows({
                       type="button"
                       data-row-open=""
                       data-key={rowId(f)}
+                      data-memory-key={f.memory_key}
                       aria-describedby={`${writerId}-${index}`}
                       size="sm"
                       weight="mono"
@@ -963,11 +1008,7 @@ function FindingRows({
                     {unopened?.finding === f && (
                       <div className="text-xs text-text-muted">
                         <div role="status">{unopened.text}</div>
-                        {unopened.refresh && (
-                          <Link component="button" type="button" size="sm" onClick={unopened.refresh}>
-                            Refresh findings
-                          </Link>
-                        )}
+                        {unopened.refresh && <RefreshFindings title={title} apply={unopened.refresh} />}
                       </div>
                     )}
                   </div>
@@ -1289,23 +1330,26 @@ export function CuratorPanel() {
   const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [view, setView] = useState<CuratorView>("overview");
-  const focusSection = useRef<ActionTitle | null>(null);
+  const focusSection = useRef<{ title: string; key?: string } | null>(null);
   const show = (next: CuratorView) => {
     if (view === next) return;
     setAsked(null);
     setUnopened(null);
     setView(next);
-    focusSection.current = next === "overview" || next === "all" ? null : next;
+    focusSection.current = next === "overview" || next === "all" ? null : { title: next };
   };
   useLayoutEffect(() => {
-    const title = focusSection.current;
-    if (!title) return;
+    const focus = focusSection.current;
+    if (!focus) return;
     focusSection.current = null;
-    const target = document.getElementById(sectionId(title));
-    const first = openButtonRows(target)[0]?.[1];
-    (first ?? target)?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "start" });
-  }, [view]);
+    const target = document.getElementById(sectionId(focus.title));
+    const rows = openButtonRows(target);
+    const key = focus.key;
+    const row = key === undefined ? rows[0] : rows.find(([, button]) => button.dataset.memoryKey === key);
+    const next = row?.[1] ?? target ?? document.getElementById("curator-report");
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView?.({ block: key === undefined ? "start" : "nearest" });
+  }, [view, status]);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   // The finding whose key was pressed last, in a new object at each press: its fact's
@@ -1378,7 +1422,7 @@ export function CuratorPanel() {
     (signal, live) => {
       if (!asked) return;
       const { finding, section } = asked;
-      const say = (text: string, refresh?: () => void) => live() && setUnopened({ finding, text, refresh });
+      const say = (text: string, refresh?: Unopened["refresh"]) => live() && setUnopened({ finding, text, refresh });
       const { agent, user_id, session_id } = finding;
       if (agent == null || user_id == null || session_id == null) {
         say("This server did not identify the memory's writer. Check the agent, user and session in Memories.");
@@ -1392,7 +1436,12 @@ export function CuratorPanel() {
           if (!matchesMemoryId(row, identity.namespace, finding.memory_id, finding.memory_key)) {
             say(UNOPENED);
           } else if (row.agent !== agent || !sameMemoryOwner(row, { user_id, session_id })) {
-            say("The agent, user or session no longer matches this finding.", () => setReload((n) => n + 1));
+            say("The agent, user or session no longer matches this finding.", (fresh, title) => {
+              if (title) focusSection.current = { title, key: finding.memory_key };
+              setStatus(fresh);
+              setAsked(null);
+              setUnopened(null);
+            });
           } else {
             // The drawer unfolds the section named here and clears it.
             useStore.setState({ inspectedSection: section });
@@ -1431,7 +1480,7 @@ export function CuratorPanel() {
   };
   const list = { onOpen: open, unopened };
   return (
-    <section ref={nav} aria-label="Curator" className="space-y-4">
+    <section id="curator-report" tabIndex={-1} ref={nav} aria-label="Curator" className="space-y-4">
       <ButtonGroup
         aria-label="Curator view"
         options={MODES}

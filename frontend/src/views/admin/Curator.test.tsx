@@ -820,10 +820,57 @@ describe("CuratorPanel", () => {
       vi.mocked(curatorStatus).mockResolvedValueOnce({ ...FULL, flagged: { items: [], unavailable: "" } });
       await userEvent.click(row.getByRole("button", { name: "Refresh findings" }));
       await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+      const refreshed = await screen.findByRole("region", { name: "Needs a second look" });
+      expect(within(refreshed).getByText("Nothing to do")).toBeVisible();
+      expect(refreshed).toHaveFocus();
       expect(screen.queryByRole("button", { name: "refund-window" })).toBeNull();
       expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
     },
   );
+
+  it.each(["success", "failure", "moved focus"])("refreshes the selected finding in place (%s)", async (outcome) => {
+    const title = "Needs a second look";
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));
+    await show(FULL, "overview");
+    await userEvent.click(screen.getByRole("button", { name: /^Needs a second look/ }));
+    const row = within(rowOf(title, "refund-window"));
+    await userEvent.click(row.getByRole("button", { name: "refund-window" }));
+    const refresh = await row.findByRole("button", { name: "Refresh findings" });
+    let finish!: (s: CuratorStatus) => void;
+    let fail!: (e: Error) => void;
+    vi.mocked(curatorStatus).mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      }),
+    );
+    await userEvent.click(refresh);
+    expect(refresh).toHaveFocus();
+    expect(refresh).toHaveAttribute("aria-busy", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+    const elsewhere = screen.getByRole("button", { name: "Full report" });
+    if (outcome === "moved focus") elsewhere.focus();
+    if (outcome === "failure") {
+      await act(async () => fail(new Error("offline")));
+      expect(await row.findByRole("alert")).toHaveTextContent(/couldn.t refresh/i);
+      expect(refresh).toHaveFocus();
+      expect(refresh).not.toHaveAttribute("aria-busy", "true");
+      vi.mocked(curatorStatus).mockResolvedValueOnce({ ...FULL, flagged: { items: [], unavailable: "" } });
+      await userEvent.click(refresh);
+      await waitFor(() => expect(card(title)).toHaveFocus());
+    } else {
+      const replacement = finding("refund-window", "harm_reported", "Current report", { memory_id: "replacement" });
+      await act(async () => finish({ ...FULL, flagged: { items: [replacement], unavailable: "" } }));
+      const updated = within(card(title));
+      expect(updated.getByText("Current report")).toBeVisible();
+      const key = updated.getByRole("button", { name: "refund-window" });
+      expect(outcome === "success" ? key : elsewhere).toHaveFocus();
+      expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull();
+      await userEvent.click(key);
+      expect(vi.mocked(getMemoryById).mock.calls.at(-1)?.[1]).toBe("replacement");
+    }
+  });
 
   it("keeps a finding without a writer on an older server closed", async () => {
     const flagged = {
@@ -2375,6 +2422,21 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(asked()).toEqual(["spring-sale-banner", "old-runbook"]);
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
     expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { agent: "peer" },
+    { session_id: "other" },
+    { memory_id: "other" },
+    { memory_key: "other" },
+    { user_id: "other" },
+  ])("stops a skill draft after the listed pin changes (%j)", async (change) => {
+    await show(unpin([finding("checklist", "unused_pin", UNUSED), finding("notes", "unused_pin", UNUSED)]));
+    vi.mocked(getMemoryById).mockResolvedValueOnce(held("id-checklist", "checklist", change));
+    await userEvent.click(start(UNPIN));
+    expect(await within(card(UNPIN)).findByRole("alert")).toHaveTextContent(/checklist/);
+    expect(getMemoryById).toHaveBeenCalledTimes(1);
+    expect(draftSkillFromMemories).not.toHaveBeenCalled();
   });
 
   // Fails if the card draws every pin at once, or if the draft starts from the drawn rows
