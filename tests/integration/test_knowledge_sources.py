@@ -146,6 +146,7 @@ def test_a_listed_source_states_who_reads_its_copies(
         "acknowledgement": "ack_due",
         "public_grant": False,
         "acknowledgement_due_at": None,
+        "acknowledgement_needed": True,
         "upstream_rights": None,
         "upstream_rights_at": None,
         "upstream_rights_by": None,
@@ -1191,6 +1192,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
         assert (result.changed, result.failed) == (1, 0), result.errors
+        # The namespace is shared, and the audit row names no document to find it by.
+        [clock] = _query(ch_client, "SELECT toString(now64(3, 'UTC')) AS now")
+        since = clock["now"]
         mined = await mine(org, only=name)
         assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
@@ -1224,12 +1228,13 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
             ch_client,
             "SELECT actor, subject FROM loom.audit_log WHERE org = {org:String} "
             "AND namespace = {ns:String} AND event_type = 'decision.record' "
-            "AND position(subject, {rid:String}) > 0",
+            "AND ts >= parseDateTime64BestEffort({since:String}, 3, 'UTC')",
             org=org,
             ns=ns,
-            rid=uri,
+            since=since,
         )
         assert [a["actor"] for a in audits] == ["worker:knowledge-source-sync"]
+        assert uri not in audits[0]["subject"]  # an audit row keeps no document citation
         body = {"org": org, "namespace": ns}
         listed = _post(control_plane_url, "knowledge.source.list", body)
         [entry] = [e for e in listed.json()["sources"] if e["name"] == name]

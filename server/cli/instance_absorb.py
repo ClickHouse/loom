@@ -46,6 +46,7 @@ from server.cli.instance_wait import add_erasure_wait
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.lite_command import lite_flags
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain import deployment_versions as rules
 from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES, postgres_mismatch
 
@@ -114,6 +115,7 @@ class Request:
     actor: str = ACTOR
     as_org: str | None = None
     wait_for_erasures: int = 0
+    person_addresses_file: Path | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -157,7 +159,14 @@ def add_absorb_parser(isub: Any) -> None:
         metavar="NAME",
         help="Land a single --org under a new name, history included (ClickHouse only)",
     )
-    add_erasure_wait(p, requires="With --as-org. ")
+    add_erasure_wait(p, requires="With ClickHouse alone. ")
+    p.add_argument(
+        "--person-addresses-file",
+        type=Path,
+        metavar="PATH",
+        help="With --as-org, a local file of historical source email addresses, one per "
+        "line, to translate matching stored identifiers without creating accounts or grants",
+    )
     p.add_argument(
         "--source-secret-file",
         type=Path,
@@ -260,6 +269,7 @@ def run_absorb(args: argparse.Namespace) -> int:
                 ("--org", args.orgs),
                 ("--as-org", args.as_org),
                 ("--wait-for-erasures", args.wait_for_erasures),
+                ("--person-addresses-file", args.person_addresses_file),
                 ("--source-secret-file", args.source_secret_file),
                 ("--live", args.live),
             )
@@ -281,8 +291,10 @@ def run_absorb(args: argparse.Namespace) -> int:
         return 0
     if args.from_clickhouse is None:
         raise AbsorbRefused("name the source with --from-clickhouse, or an absorb with --abandon")
-    if args.wait_for_erasures and not args.as_org:
-        raise AbsorbRefused("--wait-for-erasures needs --as-org")
+    if args.wait_for_erasures and args.from_postgres:
+        raise AbsorbRefused("--wait-for-erasures requires ClickHouse alone")
+    if args.person_addresses_file and not args.as_org:
+        raise AbsorbRefused("--person-addresses-file requires --as-org")
     request = Request(
         clickhouse=args.from_clickhouse,
         clickhouse_password=os.environ.get(PASSWORD_ENV, ""),
@@ -291,6 +303,7 @@ def run_absorb(args: argparse.Namespace) -> int:
         orgs=tuple(args.orgs),
         as_org=args.as_org,
         wait_for_erasures=args.wait_for_erasures,
+        person_addresses_file=args.person_addresses_file,
         source_root=_root(args.source_secret_file),
         live=args.live,
         dry_run=args.dry_run,
@@ -586,8 +599,11 @@ def _absorb_checked(
             _refuse_beside_named(checked, orgs, own=absorb_id)
     copied = _committed(checked, absorb_id)
     _check_pass(request, copied)
-    if request.as_org and request.wait_for_erasures:
-        _wait_for_erasures(src, source.database, orgs[0], request.wait_for_erasures, stop)
+    erasures = (
+        _wait_for_erasures(src, source.database, orgs, request.wait_for_erasures, stop)
+        if pg_side is None
+        else frozenset()
+    )
     owed = _preflight(request, checked, orgs, done, copied, say, own=absorb_id)
     copy = _Landing(
         checked,
@@ -596,6 +612,7 @@ def _absorb_checked(
         landed,
         fence,
         source_org=orgs[0] if request.as_org else "",
+        erasures=erasures,
     )
     left = copy.orgs_left(done, copied)
     if request.dry_run:
@@ -1362,6 +1379,7 @@ def _preflight(
                 orgs[0],
                 request.as_org,
                 _resealer(request.source_root),
+                addresses_file=request.person_addresses_file,
             )
         except move_ch.MoveRefused as e:
             raise AbsorbRefused(f"--as-org: {e}") from e
@@ -1382,24 +1400,30 @@ def _preflight(
 
 
 def _wait_for_erasures(
-    src: Any, database: str, org: str, seconds: int, stop: Callable[[], bool]
-) -> None:
-    """The normal preflight checks the ledger again after the wait."""
+    src: Any, database: str, orgs: list[str], seconds: int, stop: Callable[[], bool]
+) -> frozenset[tuple[str, str]]:
+    """Remember completed requests too. A new one can finish while the copy runs."""
     from server.cli import consolidate_ch as cc
     from server.cli import move_ch
 
     until = time.monotonic() + seconds
     while not stop():
-        pending = src.query(
-            f"SELECT 1 FROM {move_ch.quoted(database)}.erasure_requests FINAL "
-            "WHERE org = {org:String} AND status != 'completed' LIMIT 1",
-            parameters={"org": org},
+        rows = src.query(
+            f"SELECT org, toString(id), status != 'completed' "
+            f"FROM {move_ch.quoted(database)}.erasure_requests FINAL "
+            f"WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}",
+            parameters={"orgs": orgs},
             settings=dict(cc.FRESH_READS),
         ).result_rows
-        if not pending:
-            return
+        if not any(pending for _, _, pending in rows):
+            return frozenset((org, rid) for org, rid, _ in rows)
         if (left := until - time.monotonic()) <= 0:
-            raise AbsorbRefused(f"--as-org: timed out waiting for erasures of {org} on the source")
+            if seconds:
+                raise AbsorbRefused("timed out waiting for source erasures")
+            raise AbsorbRefused(
+                "source erasures have not completed for the selected orgs. "
+                "Let the source workers finish them before absorbing"
+            )
         time.sleep(min(left, 1.0))
     raise AbsorbRefused("the absorb stopped while waiting for source erasures")
 
@@ -1440,7 +1464,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         # Completed scope receipts name a user, namespace or session directly.
         # A completed speaker scope is checked against the source directory below.
         "erasure_requests": (
-            "status != 'completed' OR scope_type NOT IN "
+            f"({LIVE_SESSION_ROWS} AND status != 'completed') OR scope_type NOT IN "
             "('user_id', 'session', 'namespace', 'namespace_list', 'speaker')"
         ),
         # A rejection outlives the suggestion whose org, keys and kind produced
@@ -1506,6 +1530,7 @@ class _Landing:
     landed: dict[str, Any] | None  # the record an earlier run left here
     fence: _Fence
     source_org: str = ""
+    erasures: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def source_orgs(self) -> list[str]:
@@ -1574,6 +1599,7 @@ class _Landing:
                 # Every last pass: a copy recorded already is checked against the source again.
                 side.copy(a, reseal)
             else:
+                self._refuse_new_erasures()
                 self._revocations(say, a.held)
 
         a.commit = commit
@@ -1593,6 +1619,9 @@ class _Landing:
             raise AbsorbRefused(str(e)) from None
         except (move_ch.MoveRefused, RuntimeError, objects.ObjectStoreError) as e:
             raise AbsorbRefused(f"{e}; run it again to resume") from None
+        # A live pass skips the commit callback that releases the accounts.
+        if self.side is None:
+            self._refuse_new_erasures()
         say(f"✓ copied {report.rows:,} rows of {', '.join(orgs)}")
         if request.live:
             held = (
@@ -1625,6 +1654,15 @@ class _Landing:
             raise _taken_elsewhere(
                 self.checked, self.absorb_id, e, selected=self.source_orgs
             ) from None
+
+    def _refuse_new_erasures(self) -> None:
+        src, source = self.there
+        current = _wait_for_erasures(src, source.database, self.source_orgs, 0, lambda: False)
+        if current - self.erasures:
+            raise AbsorbRefused(
+                "an erasure was requested on the source during the copy. "
+                "Run the absorb again with the source stopped"
+            )
 
     def _revocations(self, say: Say, held: list[str]) -> None:
         """With ClickHouse alone, copy the orgs' token revocations before the identity

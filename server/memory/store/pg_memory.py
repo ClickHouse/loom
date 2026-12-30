@@ -3611,12 +3611,14 @@ async def label_heads_by_identity_keys(
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces`, label
     columns and writer alone, opening no sealed content; with `include_tombstoned` a
-    deleted head too, with its `tombstoned_at` and expiry flag. A key with none is absent."""
+    deleted head too, with its `tombstoned_at`, its `source_trace` and expiry flag. A key
+    with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
     tail = (
-        f", row->>'tombstoned_at' AS tombstoned_at, {_EXPIRED} AS expired " + _EXACT_KEYS
+        f", row->>'tombstoned_at' AS tombstoned_at, "
+        f"coalesce(row->>'source_trace', '') AS source_trace, {_EXPIRED} AS expired " + _EXACT_KEYS
         if include_tombstoned
         else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
     )
@@ -3894,6 +3896,7 @@ async def head_by_id(
     namespace: str,
     include_tombstoned: bool = False,
     own_actor: str = "",
+    at_key: KeyInNamespace | None = None,
 ) -> dict[str, Any] | None:
     """The head of (`org`, `namespace`) that carries `memory_id`, or None; None too for a
     head the request's label scope leaves out (`label_scope.where_pg`), unless
@@ -3904,10 +3907,21 @@ async def head_by_id(
         return None
     if pg.unstorable(org) or pg.unstorable(namespace):
         return None
+    target = target_of(namespace) if at_key is not None else namespace
     args: list[Any] = [mid, org]
     where = "memory_id = $1 AND org = $2 AND " + await label_scope.where_pg(
-        args, org=org, targets=[namespace], own_actor=own_actor, table="loom.memory"
+        args, org=org, targets=[target], own_actor=own_actor, table="loom.memory"
     )
+    if at_key is not None:
+        if pg.unstorable(at_key):
+            return None
+        for column, value in zip(
+            ("namespace", "agent", "user_id", "session_id", "memory_key"),
+            (namespace, *at_key),
+            strict=True,
+        ):
+            args.append(value)
+            where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
         _counted_pick(
@@ -5628,7 +5642,7 @@ async def update_key_candidates(
     where += " AND " + await label_scope.where_pg(args, org=org, targets=[namespace])
     where += pg_scope_and(scope, args)
     rows = await pg.fetch(
-        "SELECT memory_id, agent, user_id, session_id, version, "
+        "SELECT memory_id, namespace, agent, user_id, session_id, version, "
         "coalesce(row->>'status', 'active') AS status FROM loom.memory_current "
         f"WHERE {where} ORDER BY version DESC LIMIT 10",
         *args,

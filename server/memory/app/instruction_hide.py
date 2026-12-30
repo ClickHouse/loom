@@ -1,17 +1,22 @@
 """Leaving out of a served answer the memories a repository's instruction file already
-carries, and the per-replica caches of the refs that decide it.
+carries, through a per-replica cache of the refs that decide it; and the per-replica
+answer of whether an org holds any ref, which memory reads ask.
 
 A request names its repository with `X-Loom-Repo` and its client with `X-Loom-Client`
 (`server.memory.domain.request_repo`). A memory is hidden from it while a `present` or
 `kept` ref of that repository holds the memory at its current hash, in a file the
-request's client loads (the ref's `loaded_by`). A request with no `X-Loom-Client` hides
-only what both clients load; a request with no `X-Loom-Repo` hides nothing. A failed read
-of the refs serves every memory. Hiding is a serving decision: no memory is written.
+request's client loads (the ref's `loaded_by`). A ref names its key under its namespace:
+it stays under the name the key was synced in, and a write moves the key between the
+namespace and its derived shadow, so it hides the key's row under either name. A request
+with no `X-Loom-Client` hides only what both clients load; a request with no `X-Loom-Repo`
+hides nothing. A failed read of the refs serves every memory. Hiding is a serving
+decision: no memory is written.
 
-`org_has_refs_cached` answers whether an org holds any ref, so an org that never synced
-reads nothing. One cached read per (org, repository) serves both clients. A sync calls
-`forget` for its org, so this replica serves what it just wrote; another replica catches up
-within the TTL.
+One cached read per (org, repository) serves both clients. It selects refs of every
+namespace of the org, including those the caller does not read, so it runs as private work
+(`present_refs`). A sync calls `forget` for its org, so this replica serves what it just
+wrote; another replica catches up within the TTL. `org_has_refs_cached` answers whether an
+org holds any ref, so a memory read in an org that never synced reads no ref.
 """
 
 from __future__ import annotations
@@ -20,7 +25,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch import uncounted_in_request
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.ttl_cache import TtlCache
 from server.memory.domain.request_repo import current_request_client, current_request_repo
 from server.memory.domain.trust import hash_is_set, row_content_sha256
@@ -28,8 +35,9 @@ from server.memory.store import instructions as store
 from server.observability import degradations
 from server.observability.metrics import record_memory_drop
 
-# A memory as the hide matches a served hit: namespace, agent, user, session, key and the
-# hash prefix its marker carries.
+# A memory as the hide matches a served hit: the namespace a row of its key is stored
+# under or its derived shadow's, by the target (`naming.target_of`), agent, user, session,
+# key and the hash prefix its marker carries.
 StatedKey = tuple[str, str, str, str, str, str]
 
 # (org, repo_id) → the present and kept refs of the repository, each with the bits of the
@@ -86,15 +94,17 @@ async def org_has_refs_cached(org: str) -> bool:
 async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
     """The repository's present and kept refs, each with the bits of the clients that
     load its file, cached 60 s per replica. A watermark row, a declined row and a row no
-    client loads hide nothing, so they are left out."""
+    client loads hide nothing, so they are left out. A sync's `forget` while the read runs
+    keeps what it read out of the cache: it may predate the sync's write."""
     masks = _PRESENT.get((org, repo_id))
     if masks is None:
+        generation = _PRESENT.generation
         masks = {}
         for ref in (await store.refs_for_repo(org, repo_id)).values():
             bits = client_mask(ref.loaded_by)
             if ref.state in ("present", "kept") and bits:
                 key = (
-                    ref.namespace,
+                    target_of(ref.namespace),
                     ref.agent,
                     ref.user_id,
                     ref.session_id,
@@ -102,21 +112,24 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
                     ref.content_sha8,
                 )
                 masks[key] = masks.get(key, 0) | bits
-        _PRESENT.put((org, repo_id), masks)
+        _PRESENT.put((org, repo_id), masks, generation=generation)
     return masks
 
 
 async def present_refs(org: str, *, op: str) -> Stated:
     """What the request's repository already states for the request's client. NOTHING
-    without `X-Loom-Repo`, for an org with no refs, and when the read fails (noted as a
-    partial answer: the memory is served)."""
+    without `X-Loom-Repo`, and when the read fails (noted as a partial answer: the memory is
+    served). The read selects refs of every namespace of the org, so it runs uncounted in
+    the request (`ch.uncounted_in_request`): in no statement total, `Server-Timing` or
+    ledger row, with the op alone in its `log_comment`, and what it logs is logged once it
+    ends. No probe of whether the org holds a ref gates it: whether it runs, and so whether
+    it can fail, would depend on refs of namespaces the caller does not read."""
     repo_id = current_request_repo()
     if not repo_id:
         return NOTHING
     try:
-        if not await org_has_refs_cached(org):
-            return NOTHING
-        masks = await _present_masks(org, repo_id)
+        with uncounted_in_request():
+            masks = await _present_masks(org, repo_id)
     except Exception as e:  # noqa: BLE001 — a failed read serves the memory, never hides it
         degradations.partial(op, "instruction_refs_unread", e)
         return NOTHING
@@ -140,7 +153,14 @@ def stated_key(home_ns: str, hit: Any) -> StatedKey | None:
     # A hit of the request's own namespace may leave `namespace` empty.
     namespace = getattr(hit, "namespace", "") or (row.namespace if row is not None else "")
     agent, user_id, session_id = who
-    return (namespace or home_ns, agent, user_id, session_id, str(hit.memory_key), sha[:8])
+    return (
+        target_of(namespace or home_ns),
+        agent,
+        user_id,
+        session_id,
+        str(hit.memory_key),
+        sha[:8],
+    )
 
 
 async def drop_stated(org: str, home_ns: str, hits: list[Any], *, op: str, surface: str) -> int:
@@ -179,7 +199,7 @@ def _row_stated_key(row: Mapping[str, Any]) -> StatedKey | None:
     if not hash_is_set(sha):
         return None
     return (
-        str(row["namespace"]),
+        target_of(str(row["namespace"])),
         str(row["agent"]),
         str(row["user_id"]),
         str(row["session_id"]),
@@ -199,7 +219,12 @@ def drop_stated_rows(rows: list[dict[str, Any]], refs: Stated) -> tuple[list[dic
     return served, dropped
 
 
+def note_org_has_refs(org: str) -> None:
+    """A read found a ref of `org`: this replica's answer of whether it holds any says so."""
+    _ORG.put(org, True)
+
+
 def forget(org: str) -> None:
     """After a sync wrote refs for `org`: drop this replica's cached refs of the org."""
     _PRESENT.pop_where(lambda key, _value: key[0] == org)
-    _ORG.put(org, True)
+    note_org_has_refs(org)

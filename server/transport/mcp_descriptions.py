@@ -1922,9 +1922,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts: memories flagged as contradicting "
-        "another, each with its peers' ids in `conflict_with`. Read it "
-        "before settling one with conflicts.resolve."
+        "List unresolved conflicts and the memory IDs in each row's `conflict_with`. "
+        "Check one pair with conflicts.propose_revision before settling it with conflicts.resolve."
+    ),
+    "conflicts.propose_revision": (
+        "Get a suggestion for `memory_id` and `peer_id` without changing memory "
+        "and check both sources and dates before deciding. "
+        "Use IDs from conflicts.list. Omit `peer_id` to consider all visible peers. "
+        "Suggestions use pins and matching keys. "
+        "Read `note` if there is no suggestion. Ask the owner which fact stands."
     ),
     "conflicts.resolve": (
         "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "
@@ -2737,7 +2743,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with `conflict`, and the answer names each kind (`kind`). A kind gives its "
         "total, why its rows wait, the op and role that settle them (`settle_op`, "
         "`settle_role`) and the lowest role it is listed to (`listing_role`); "
-        "`correction` counts for a writer the corrections that writer opened. "
+        "`correction` counts for an admin the namespace's corrections and for a writer "
+        "the ones that writer opened. "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
@@ -3396,7 +3403,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order that starts with the conflicts; the answer names each kind (`kind`). "
-        "A writer is counted only the corrections that writer opened. "
+        "An admin is counted the namespace's corrections, a writer only the ones that "
+        "writer opened. "
         "A call lists one kind at most: "
         "with no `kinds` it returns no rows and each "
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "

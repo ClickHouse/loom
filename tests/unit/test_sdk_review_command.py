@@ -258,6 +258,135 @@ def test_show_prints_the_decision_its_quote_flags_and_hash(
     assert [c.get("include_reviews") for c in server.calls] == [None]
 
 
+def test_json_show_saves_the_same_version_without_adding_text_to_stdout(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    version = 2**60 + 1
+    server.answer = _decision(version=version, version_text=str(version))
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps({"version_text": "12"}))
+    assert _run("--save", str(path), "--json") == 0
+    assert server.calls[0]["include_review_text"] is True
+    assert json.loads(capsys.readouterr().out) == server.answer
+    assert json.loads(path.read_text()) == {
+        "memory_id": MID,
+        "namespace": "eng",
+        "content_sha256": SHA,
+        "version_text": str(version),
+    }
+
+
+def test_an_unwritable_review_file_fails_the_command(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run("--save", str(tmp_path), "--json") == 1
+    out = capsys.readouterr()
+    assert json.loads(out.out)["memory_id"] == MID
+    assert "cannot save" in out.err
+
+
+def test_json_show_cannot_save_a_review_of_a_non_decision(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answer = _decision(memory_type="fact")
+    path = tmp_path / "review.json"
+    assert _run("--save", str(path), "--json") == 1
+    out = capsys.readouterr()
+    assert json.loads(out.out)["memory_type"] == "fact"
+    assert "no decision" in out.err
+    assert not path.exists()
+
+
+def test_saved_and_interactive_reviews_send_the_version_the_person_read(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    version = 2**60 + 1
+    server.answer = _decision(
+        version=version, version_text=str(version), review_record_version="f" * 64
+    )
+    path = tmp_path / "review.json"
+    assert _run("--save", str(path)) == 0
+    assert json.loads(path.read_text())["version_text"] == str(version)
+    assert json.loads(path.read_text())["review_record_version"] == "f" * 64
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--owner", "Dana") == 0
+    server.answer = _decision(version=version + 1, version_text=str(version + 1))
+    assert _act("correct", "--owner", "Dana", "--from", str(path), "--apply") == 0
+    assert len(server.reviews) == 2
+    for review in server.reviews:
+        assert review["if_version"] == str(version) and review["if_match_sha256"] == SHA
+        assert review["if_record_version"] == "f" * 64
+
+
+@pytest.mark.parametrize("asked", [MID.upper(), MID.replace("-", "")])
+def test_a_saved_review_accepts_the_same_id_as_the_read(
+    server: _Server, tmp_path: Path, asked: str
+) -> None:
+    server.answer = _decision(version=21, version_text="21")
+    path = tmp_path / "review.json"
+    target = [asked, "--namespace", "eng", "--org", "acme"]
+    assert cli.main(["review", "show", *target, "--save", str(path), "--json"]) == 0
+    assert json.loads(path.read_text())["memory_id"] == MID
+    assert (
+        cli.main(["review", "correct", *target, "--owner", "Dana", "--from", str(path), "--apply"])
+        == 0
+    )
+    (sent,) = server.reviews
+    assert sent["if_version"] == "21" and sent["if_match_sha256"] == SHA
+
+
+@pytest.mark.parametrize("saved_id", ["broken", None, 1, [MID]])
+def test_a_malformed_saved_id_never_sends(server: _Server, tmp_path: Path, saved_id: Any) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps({"memory_id": saved_id, "content_sha256": SHA}))
+    assert _act("correct", "--owner", "Dana", "--from", str(path), "--apply") == 1
+    assert server.reviews == []
+
+
+def test_a_saved_hash_without_an_id_can_still_be_used(server: _Server, tmp_path: Path) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps({"content_sha256": SHA}))
+    assert _act("confirm", "--from", str(path), "--apply") == 0
+    (sent,) = server.reviews
+    assert sent["if_match_sha256"] == SHA and "if_version" not in sent
+
+
+def test_a_saved_review_from_another_namespace_never_sends(server: _Server, tmp_path: Path) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        json.dumps(
+            {
+                "memory_id": MID,
+                "namespace": "archive",
+                "content_sha256": SHA,
+                "version_text": "21",
+            }
+        )
+    )
+    assert _act("correct", "--owner", "Dana", "--from", str(path), "--apply") == 1
+    assert server.reviews == []
+
+
+def test_a_stale_owner_edit_prompts_a_new_read(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answer = _decision(version=21, version_text="21")
+    server.refusal = {"code": "PRECONDITION_FAILED", "message": "This decision changed."}
+    monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
+    assert _act("correct", "--owner", "Dana") == 1
+    assert "Read the decision again" in capsys.readouterr().err
+    assert len(server.reviews) == 1
+
+
+def test_a_saved_review_of_another_decision_never_sends(server: _Server, tmp_path: Path) -> None:
+    path = tmp_path / "review.json"
+    path.write_text(
+        json.dumps({"memory_id": LATER_MID, "content_sha256": SHA, "version_text": "21"})
+    )
+    assert _act("correct", "--owner", "Dana", "--from", str(path), "--apply") == 1
+    assert server.reviews == []
+
+
 def test_the_confirm_command_show_prints_names_the_session_of_its_run(
     server: _Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -690,9 +819,7 @@ def test_at_a_terminal_correct_and_reject_send_the_shown_hash_after_a_yes(
     assert f"Send {argv[0]} for this text? [y/N] " in captured.err
     if argv[0] == "correct":
         assert "outcome: Drop the Redis session cache -> Keep it at 80 MB" in captured.out
-        assert server.calls[0]["include_review_text"] is True
-    else:
-        assert "include_review_text" not in server.calls[0]
+    assert server.calls[0]["include_review_text"] is True
     assert len(server.calls) == 1 and "memory.chain" not in server.requests
     ((sent,),) = [server.reviews]
     assert sent["action"] == argv[0] and sent["if_match_sha256"] == SHA

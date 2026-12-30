@@ -150,3 +150,30 @@ async def test_the_record_lands_right_before_the_first_write(
     assert record["kind"] == path and record["namespace"] == NS
     assert json.loads(record["body"])["addresses"] == [address_sha256(URI)]
     assert log[1][1] == [URI]
+
+
+async def test_a_record_written_before_a_refused_tombstone_stays(
+    log: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `knowledge.bulk_delete` that retired an orphaned source's chunks before
+    its tombstones loses its record once the store refuses the tombstones: the chunks are
+    gone, and only the record lets a restore take them out again."""
+    _holds(monkeypatch, "held since")
+    orphan = "doc://orphan.md"
+
+    async def counts(*a: Any, **kw: Any) -> dict[str, int]:
+        return {URI: 1, orphan: 1}
+
+    async def retire_orphans(org: str, namespace: str, uris: list[str], now: Any) -> Any:
+        log.append(("retire", list(uris)))
+        return {u: 1 for u in uris}
+
+    monkeypatch.setattr(chunks, "count_active_by_uri", counts)
+    monkeypatch.setattr(writes, "_retire_orphans", retire_orphans)
+    doc = _doc()
+    body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI, orphan])
+    with pytest.raises(LegalHoldError):
+        async with writes._removal("knowledge.bulk_delete", ORG, NS, [URI, orphan]):
+            await writes._bulk_delete_judged(body, [URI, orphan], [doc], [doc])
+    assert [kind for kind, _ in log] == ["record", "retire"]
+    assert log[1][1] == [orphan]
