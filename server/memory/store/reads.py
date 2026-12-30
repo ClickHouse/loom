@@ -995,8 +995,9 @@ async def served_heads_by_ids(
     served alone. Each head served is noted for the request's audit rows that name it
     (`audit_label.note`). An id held under two keys of one name answers with that name's
     newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
-    the id out. The second result names served IDs held by more than one live key the
-    scope admits, so the caller can refuse a write without another read."""
+    the id out. The second result names served IDs held by more than one live key in
+    either scoped read. A restore during the full read can change the winning writer
+    even for a client that sent no comparison revision."""
     heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
     counts: Counter[str] = Counter()
     by_name: dict[str, set[str]] = {}
@@ -1013,9 +1014,18 @@ async def served_heads_by_ids(
                 mid not in served or row.version > served[mid].version
             ):
                 served[mid] = row
+    repeated = {mid for mid in served if counts[mid] > 1}
+    if served and not repeated:
+        # A second holder can arrive after the first count but before the full read.
+        latest = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
+        live = [head for head in latest if head.tombstoned_at is None]
+        keys = {(head.namespace, head.memory_id) for head in live}
+        served = {mid: row for mid, row in served.items() if (row.namespace, mid) in keys}
+        counts = Counter(head.memory_id for head in live)
+        repeated = {mid for mid in served if counts[mid] > 1}
     for row in served.values():
         audit_label.note(row)
-    return served, {mid for mid in served if counts[mid] > 1}
+    return served, repeated
 
 
 async def heads_by_ids_for_write(

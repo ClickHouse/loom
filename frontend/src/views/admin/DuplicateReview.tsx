@@ -131,8 +131,8 @@ export function DuplicateReview({
   if (!eligible.length)
     return (
       <p className="text-sm text-text-muted">
-        These groups need individual review. Bulk cleanup skips incomplete groups, linked redirects, and protected or
-        time-limited memories.
+        No group is ready for bulk cleanup. Check each group for shared IDs, missing copies, linked redirects, or
+        protected or time-limited memories.
       </p>
     );
 
@@ -238,8 +238,9 @@ export function DuplicateReview({
         />
         {eligible.length < groups.length && (
           <p className="text-sm text-text-muted">
-            {groups.length - eligible.length} left for individual review. Bulk cleanup skips groups with shared IDs,
-            incomplete groups, linked redirects, and protected or time-limited memories.
+            {groups.length - eligible.length} {groups.length - eligible.length === 1 ? "group" : "groups"} excluded from
+            bulk cleanup. Loom skips groups with shared IDs, incomplete groups, linked redirects, and protected or
+            time-limited memories.
           </p>
         )}
         {skipped.length > 0 && (

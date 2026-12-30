@@ -515,6 +515,30 @@ describe("DuplicatesPanel", () => {
     }
   });
 
+  it.each([true, false])("explains excluded groups when one ID is shared (eligible %s)", async (eligible) => {
+    const blocked = {
+      ...datedGroup,
+      canonical_id: "restored",
+      ambiguous_ids: ["restored"],
+      bulk_revision: "",
+      canonical_key: "restored key",
+      duplicates: [{ ...datedGroup.duplicates[0], memory_id: "copy", memory_key: "other" }],
+      dup_count: 1,
+    };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [blocked, eligible ? datedGroup : { ...datedGroup, bulk_revision: "" }],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/same memory ID/i)).toBeVisible();
+    if (eligible) {
+      await userEvent.click(screen.getByRole("button", { name: "Review all duplicate memories" }));
+      expect(screen.getByText(/1 group excluded from bulk cleanup/i)).toBeVisible();
+    } else {
+      expect(screen.getByText(/no group is ready for bulk cleanup/i)).toBeVisible();
+    }
+    expect(screen.queryByText(/left for individual review|these groups need individual review/i)).toBeNull();
+  });
+
   it("leaves protected and incomplete groups out of bulk review", async () => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
       clusters: [

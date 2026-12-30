@@ -1255,6 +1255,23 @@ def test_duplicate_decisions_use_the_preview_for_each_copy(tenant: _Tenant, deci
             assert row["value"] == f"stored value of {key}"
 
 
+def test_duplicate_list_names_a_deleted_original_but_not_an_unknown_one(tenant: _Tenant) -> None:
+    """Only a visible tombstone can identify an orphan for repair."""
+    original = tenant.row("original", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+    unknown = tenant.row("unknown", "duplicate", duplicate_of=str(uuid.uuid4()))
+    tenant.row("original", "active", memory_id=original, tombstoned=True, version=2)
+    groups = tenant.call("memory.dedup_list")["clusters"]
+    by_copy = {g["duplicates"][0]["memory_id"]: g for g in groups}
+    assert set(by_copy) == {copy, unknown}
+    assert by_copy[copy]["canonical_id"] == original
+    assert by_copy[unknown]["canonical_id"] == ""
+    for group in groups:
+        assert not group["canonical_key"] and not group["canonical_agent"]
+        assert not group["ambiguous_ids"] and not group["bulk_revision"]
+        assert not group["duplicates"][0]["pair_revision"]
+
+
 def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenant: _Tenant) -> None:
     expired = datetime.now(UTC) - timedelta(hours=1)
     later = datetime.now(UTC) + timedelta(days=1)

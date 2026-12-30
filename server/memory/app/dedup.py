@@ -349,7 +349,9 @@ async def _live_counts(org: str, namespace: str, ids: set[str]) -> Counter[str]:
     with sequential_reads(), decision_reads():
         for batch in batched(sorted(ids), memory_repo.LIVE_HEADS_IDS_MAX):
             heads = await memory_repo.live_heads(org, batch, [namespace], strong=True, label=label)
-            counts.update(head.memory_id for head in heads if head.tombstoned_at is None)
+            for head in heads:
+                # Zero names a readable tombstone. An absent ID must stay unnamed.
+                counts[head.memory_id] += int(head.tombstoned_at is None)
     return counts
 
 
@@ -400,7 +402,7 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
         counts = await _live_counts(
             input.org, input.namespace, originals | {d.memory_id for row in rows for d in row.dups}
         )
-        named = {mid for mid in originals if counts[mid]}
+        named = originals.intersection(counts)
         refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
     # Replacing the original would orphan any copies the label filter hid.
     whole = not scope.narrows

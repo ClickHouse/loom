@@ -310,6 +310,31 @@ async def test_a_row_rewritten_under_a_set_the_caller_does_not_read_is_left(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
 @pytest.mark.parametrize("shared", [DUP, CANON])
+async def test_a_restore_during_the_full_read_cannot_redirect_a_duplicate_decision(
+    monkeypatch: pytest.MonkeyPatch, decision: str, shared: str
+) -> None:
+    """A client without a preview can race a restore under another writer."""
+    from server.memory.store import reads
+
+    table = _Table([_row(CANON), _dup()])
+    table.install(monkeypatch, _scope())
+    original = table.rows[NS, shared]
+
+    async def read_after_restore(*args: Any, **kwargs: Any) -> dict[str, MemoryRow]:
+        # The newer writer wins the lookup by ID. The first writer still holds a live key.
+        table.rows[NS, "first"] = original
+        table.rows[NS, shared] = original.model_copy(update={"agent": "second", "version": 2})
+        return await table.heads_by_ids_for_write(*args, **kwargs)
+
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", read_after_restore)
+    out, _ = await _resolve(table, decision)
+    assert out == (409, "DEDUP_AMBIGUOUS_ID")
+    assert not table.written and not table.announced
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+@pytest.mark.parametrize("shared", [DUP, CANON])
 async def test_repeated_visible_id_leaves_both_names_alone(
     monkeypatch: pytest.MonkeyPatch, decision: str, shared: str
 ) -> None:
