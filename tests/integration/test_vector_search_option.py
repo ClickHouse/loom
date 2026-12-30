@@ -57,7 +57,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
-from server.knowledge.app import vector_copy_state
+from server.knowledge.app import vector_copy_state, vector_method_move
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -156,12 +156,12 @@ async def _index_rows(org: str) -> int:
         await ch.disconnect()
 
 
-async def _turned_off(org: str) -> str:
-    """The build's turn for a namespace whose method is a scan, with no wait:
-    every search of the test has read the method by the time this runs, and the fill
-    statements of its build ran in this process and have returned."""
+async def _moved_to_scan(org: str, model: str) -> tuple[str, str | None]:
+    """The check of a namespace's move from its graph to a scan, then the build's turn that
+    drops the graph, with no wait: every search of the test has read the method by the time
+    this runs, and the fill statements of its build ran in this process and have returned."""
 
-    async def no_fill_runs(spec: vi.IndexSpec, org: str, namespaces: Any) -> float:
+    async def no_fill_runs(*_: Any) -> float:
         return 0.0
 
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
@@ -171,7 +171,10 @@ async def _turned_off(org: str) -> str:
     try:
         async with _in_process.stores():
             state = await index_state.build_state(DOCUMENT_INDEX, org, NS)
-            return await engine.turn_off(build.DOCUMENTS, state)
+            checked = await vector_method_move.turn(state, model=model, spent=lambda: False)
+            index_state.forget(DOCUMENT_INDEX, org)
+            state = await index_state.build_state(DOCUMENT_INDEX, org, NS)
+            return checked, await engine.end_move(build.DOCUMENTS, state)
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
@@ -243,16 +246,20 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
             "left_out": None,
         }
     ]
-    assert (whole_scope(back)["configured"], whole_scope(back)["serving"]) == (scan, scan), back
-    scanned = await ns.ranked_by(query, "brute_force")
-    assert scanned["vector_index_skipped"] == [] and "degraded" not in scanned
-    assert _rows(scanned) == _rows(exact)
-
+    # The graph serves until the check of the scan's recall passes.
+    moving = whole_scope(back)
+    assert (moving["configured"], moving["serving"]) == (scan, "hnsw"), back
+    assert (moving["phase"], moving["reason"]) == ("queued", "moving"), back
+    assert _rows(await ns.ranked_by(query, "hnsw")) == _rows(exact)
     assert await _index_rows(ns.org) == chunks  # held until the build's turn drops it
-    assert await _turned_off(ns.org) == vi.OFF
+
+    moved = await _moved_to_scan(ns.org, added["embedding_model"])
+    assert moved == (vi.READY, vi.OFF)
     assert await _index_rows(ns.org) == 0
-    after = await ns.search(query)
-    assert after["vector_methods"] == ["brute_force"] and _rows(after) == _rows(exact)
+    await _state_read_since(time.monotonic())
+    after = await ns.ranked_by(query, "brute_force")
+    assert after["vector_index_skipped"] == [] and "degraded" not in after
+    assert _rows(after) == _rows(exact)
     off = whole_scope(await ns.op("knowledge.vector_search_status"))
     assert (off["configured"], off["serving"], off["phase"]) == (scan, scan, "ready"), off
 
@@ -276,7 +283,7 @@ async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
         ({"method": "hnsw", "vector_class": "memory", "scope": "nowhere"}, "invalid_scope"),
         ({"method": "hnsw", "vector_class": "memory"}, "invalid_scope"),
         ({"method": "exact", "vector_class": "memory", "scope": "chunks"}, "scope_not_settable"),
-        ({"method": "ivf", "vector_class": "memory", "scope": "private"}, "method_unavailable"),
+        ({"method": "ivf", "vector_class": "tracker"}, "method_unavailable"),
     ):
         for dry_run in (True, False):
             refused = await ns.post("knowledge.vector_search_set", dry_run=dry_run, **body)

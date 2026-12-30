@@ -25,10 +25,22 @@ const RESTORE_WINDOW_MS = 89 * 24 * 3600_000;
 
 /** Source name → kind, from the namespace's source list; a name it lacks reads "the source". */
 export type SourceKinds = Readonly<Record<string, string>>;
-/** The document's own address hashes: those `audit.list` answers it matched rows on
- *  (`document_sha256s`), or a day's transcript's. They tell which list of an exclusion row
- *  names it. */
-export type KnownHashes = ReadonlySet<string>;
+/** What a check answered about the document's own address hashes: `hashes`, those
+ *  `audit.list` matched rows on (`document_hmacs` and `document_sha256s`), or a day's
+ *  transcript's, which tell which list of an exclusion row names it; and `sha256Of`
+ *  (`document_sha256_of`), the sha256 of the address each keyed hash names. */
+export interface KnownHashes {
+  readonly hashes: ReadonlySet<string>;
+  readonly sha256Of: Readonly<Record<string, string>>;
+}
+
+export const NOTHING_KNOWN: KnownHashes = { hashes: new Set(), sha256Of: {} };
+
+/** Whether two hashes name one address: equal, or paired through `known.sha256Of`. */
+function sameAddress(a: string, b: string, known: KnownHashes): boolean {
+  const one = (h: string): string => (Object.hasOwn(known.sha256Of, h) ? known.sha256Of[h] : h);
+  return one(a) === one(b);
+}
 type Row = Pick<AuditEntry, "ts" | "event_type" | "actor" | "subject"> & { namespace?: string };
 
 /** A row's `subject` is JSON text (an already-parsed object is taken as is). Anything that
@@ -48,6 +60,12 @@ export function subjectRecord(raw: unknown): Record<string, unknown> {
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const hashes = (v: unknown): Set<string> =>
   new Set(Array.isArray(v) ? v.filter((h): h is string => typeof h === "string") : []);
+/** The hash a per-document row names its document by: the keyed hash (`address_hmac`), or
+ *  the sha256 a row of an earlier server holds; "" for none. */
+const addressOf = (s: Record<string, unknown>): string => text(s["address_hmac"]) || text(s["address_sha256"]);
+/** The hashes an exclusion row lets back in, in either form. */
+const released = (s: Record<string, unknown>): Set<string> =>
+  new Set([...hashes(s["released_hmacs"]), ...hashes(s["released_sha256s"])]);
 const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
@@ -179,14 +197,16 @@ export function isZoomLink(value: string): boolean {
 }
 
 /** The subject that names the document's source, item type and time: a removal's or a
- *  deferral's own, a purge's from the same address's `.removed` row; {} otherwise. */
-function removalOf(row: Row, rows: readonly Row[]): Record<string, unknown> {
+ *  deferral's own, a purge's from the `.removed` row of the same address (`sameAddress`,
+ *  which pairs a purge row of one form with a removal row of the other); {} otherwise. */
+function removalOf(row: Row, rows: readonly Row[], known: KnownHashes = NOTHING_KNOWN): Record<string, unknown> {
   if (row.event_type === REMOVED || row.event_type === DEFERRED) return subjectRecord(row.subject);
   if (row.event_type !== PURGED) return {};
-  const address = text(subjectRecord(row.subject)["address_sha256"]);
+  const address = addressOf(subjectRecord(row.subject));
   for (const other of rows) {
     const s = subjectRecord(other.subject);
-    if (other.event_type === REMOVED && address && s["address_sha256"] === address) return s;
+    const its = addressOf(s);
+    if (other.event_type === REMOVED && address && sameAddress(address, its, known)) return s;
   }
   return {};
 }
@@ -200,8 +220,8 @@ export function causeOf(row: Row): string {
 }
 
 /** The kind of the row's source; "" for a name the map lacks (a removed source) or no source. */
-export function kindOf(row: Row, rows: readonly Row[], kinds: SourceKinds): string {
-  return kinds[text(removalOf(row, rows)["source"])] ?? "";
+export function kindOf(row: Row, rows: readonly Row[], kinds: SourceKinds, known?: KnownHashes): string {
+  return kinds[text(removalOf(row, rows, known)["source"])] ?? "";
 }
 
 /** Whether a rewrite took a chat thread's messages past its source's retention, rather
@@ -232,11 +252,12 @@ export function rewriteCounts(row: Row): [number, number] {
 }
 
 /** Whether an exclusion row lets the document back in rather than excludes it: its
- *  `released_sha256s` holds one of the document's hashes. One call may exclude one document
- *  and let another back in, and a check finds the row by one of its two lists. */
+ *  `released_hmacs` (`released_sha256s` on a row of an earlier server) holds one of the
+ *  document's hashes. One call may exclude one document and let another back in, and a
+ *  check finds the row by one of its two lists. */
 function letBackIn(row: Row, known: KnownHashes): boolean {
-  const released = hashes(subjectRecord(row.subject)["released_sha256s"]);
-  return [...known].some((h) => released.has(h));
+  const back = released(subjectRecord(row.subject));
+  return [...known.hashes].some((h) => back.has(h));
 }
 
 /** A preview, or a restore that restored nothing. */
@@ -287,7 +308,7 @@ function sentence(
   const s = subjectRecord(row.subject);
   const at = when(row.ts);
   const passed = text(s["pass_id"]) ? `, pass ${text(s["pass_id"])}` : "";
-  const kind = kindOf(row, rows, kinds);
+  const kind = kindOf(row, rows, kinds, known);
   const who = actorText(row.actor);
   switch (row.event_type) {
     case PURGED:
@@ -380,12 +401,12 @@ export function timeline(rows: readonly Row[], kinds: SourceKinds, known: KnownH
   const shown = rows.filter((r) => !isPreview(r));
   return shown.map((row) => {
     const cause = causeOf(row);
-    const facts = removalOf(row, shown);
+    const facts = removalOf(row, shown, known);
     return {
       ts: row.ts,
       label: timelineLabel(row, known),
       actor: actorText(row.actor),
-      cause: cause ? causeWords(cause, kindOf(row, shown, kinds)) : "",
+      cause: cause ? causeWords(cause, kindOf(row, shown, kinds, known)) : "",
       item_type: text(facts["item_type"]),
       item_time: text(facts["item_time"]),
     };
@@ -397,36 +418,50 @@ export interface DayGroup<R> {
   /** The meeting's start, as the removal row holds it; "" when it holds none. */
   itemTime: string;
   rows: R[];
+  /** Every hash the group's rows name the transcript by, with the day's pairs. */
+  known: KnownHashes;
 }
 
 /** One group per transcript of the day, in item-time order: the day's hashes are those of
- *  the `.removed` and `.deferred` rows; a row joins the group of its `address_sha256`, or
- *  of each of the day's hashes its lists name. */
-export function dayGroups<R extends Row>(rows: readonly R[]): DayGroup<R>[] {
+ *  the `.removed` and `.deferred` rows; a row joins the group of the hash it names its
+ *  document by (`addressOf`), or of each of the day's hashes its lists name. `sha256Of`
+ *  (`audit.list`'s `document_sha256_of`) maps a keyed hash to the sha256 a row of an
+ *  earlier server names the same transcript by, so a transcript's rows of both forms make
+ *  one group, under the sha256. */
+export function dayGroups<R extends Row>(
+  rows: readonly R[],
+  sha256Of: Readonly<Record<string, string>> = {},
+): DayGroup<R>[] {
+  const one = (h: string): string => (Object.hasOwn(sha256Of, h) ? sha256Of[h] : h);
   const shown = rows.filter((r) => !isPreview(r));
   const started = new Map<string, string>();
   for (const row of shown) {
     const s = subjectRecord(row.subject);
-    const address = text(s["address_sha256"]);
+    const address = one(addressOf(s));
     if ((row.event_type === REMOVED || row.event_type === DEFERRED) && address)
       started.set(address, started.get(address) || text(s["item_time"]));
   }
   const groups = new Map<string, R[]>([...started.keys()].map((h) => [h, []]));
+  const named = new Map<string, Set<string>>([...started.keys()].map((h) => [h, new Set([h])]));
+  for (const [keyed, sha256] of Object.entries(sha256Of)) named.get(sha256)?.add(keyed);
   for (const row of shown) {
     const s = subjectRecord(row.subject);
-    const named = new Set([
-      text(s["address_sha256"]),
-      ...hashes(s["address_sha256s"]),
-      ...hashes(s["released_sha256s"]),
-    ]);
-    for (const address of [...named].sort()) groups.get(address)?.push(row);
+    const its = new Set(
+      [addressOf(s), ...hashes(s["address_hmacs"]), ...hashes(s["address_sha256s"]), ...released(s)].map(one),
+    );
+    for (const address of [...its].sort()) groups.get(address)?.push(row);
   }
   const order = [...started.keys()].sort((a, b) => {
     const [ta, tb] = [started.get(a) ?? "", started.get(b) ?? ""];
     if (!ta !== !tb) return ta ? -1 : 1;
     return ta < tb ? -1 : ta > tb ? 1 : a < b ? -1 : a > b ? 1 : 0;
   });
-  return order.map((address) => ({ address, itemTime: started.get(address) ?? "", rows: groups.get(address) ?? [] }));
+  return order.map((address) => ({
+    address,
+    itemTime: started.get(address) ?? "",
+    rows: groups.get(address) ?? [],
+    known: { hashes: named.get(address) ?? new Set([address]), sha256Of },
+  }));
 }
 
 // ---- the Events tab's groups

@@ -135,9 +135,9 @@ async def _in_scope(
         "exact": exact,
         "prefix": prefix,
     }
-    label = await label_scope.scope(org, [trunk])
-    names = label_scope.namespaces_sql(label, params)
-    linked = label_scope.key_sql(label, params)
+    label = label_scope.without_requested(await label_scope.scope(org, [trunk]))
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    linked = label_scope.key_sql(label, params, table="loom.memory")
     rows = f"""
 FROM loom.memory FINAL
 WHERE org = {{org:String}} AND {names}
@@ -221,13 +221,15 @@ async def undecided_pr_decisions(
     counts: dict[str, int] = {}
     for piece in label_scope.pieces(namespaces):
         params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
-        label = await label_scope.scope(org, piece)
+        label = label_scope.without_requested(await label_scope.scope(org, piece))
+        key = label_scope.key_sql(label, params, table="loom.memory")
+        names = label_scope.namespaces_sql(label, params, table="loom.memory")
         rows = await ch.query_all(
             f"""
             SELECT namespace, count() AS n FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+            PREWHERE org = {{org:String}} AND {key}
               AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
-            WHERE {label_scope.namespaces_sql(label, params)}
+            WHERE {names}
               AND memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
               AND tombstoned_at IS NULL AND {served_status_sql()}
             GROUP BY namespace

@@ -15,6 +15,7 @@ Needs LOOM_BASE_URL and the deployment's code repository (LOOM_CODE_ORG).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -538,6 +539,7 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
     # The entry moves to another fork: the first one's pull request counts no more.
     entries[1]["git_remote"] = moved = "https://github.com/another/widgets.git"
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    await asyncio.sleep(1.1)  # both times are kept in whole seconds
     await closing.note_remote(dataclasses.replace(cfg, git_remote=moved), CodeRepo())
     assert await merged() == [] and await warned() == 1
     assert await by_commit() == [[], {}]

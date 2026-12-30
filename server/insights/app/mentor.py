@@ -132,7 +132,7 @@ FAILURE_TTL_SECONDS = 300
 # body's fields change (rules read a missing fact as 0) or a fact counts something else, as
 # when a label condition admits other rows under an unchanged scope digest; a test pins the
 # shape.
-KIND = "mentor_read/1"
+KIND = "mentor_read/2"
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
 # The hint that quotes the `code.*` calls beside the repository count.

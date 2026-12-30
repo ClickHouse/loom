@@ -145,6 +145,7 @@ from tests.unit._field_class_world import classed_world
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
     _classed_record,
+    _minute,
     records,
 )
 from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
@@ -5801,6 +5802,36 @@ def test_a_listed_decision_names_the_class_its_record_is_read_by(
     assert (item.kind, item.memory_type, item.source_class) == ("proposal", "decision", named)
     assert item.owner == (None if record_class is None else "Ben Lee")
     assert records.calls == [("n", ["k1"])]
+
+
+@pytest.mark.parametrize("sensitivity", ["high", "normal"])
+def test_a_high_decision_that_waits_carries_no_people_and_no_check_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    trust_reads: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,  # noqa: F811
+    sensitivity: str,
+) -> None:
+    """A mined decision that waits under a kind, as the ranking statement reads it: its
+    edge flags a word of its outcome, and its active record, which a copy wrote, names
+    who decided, who owns it and when it is due. An item holds no value, and the list
+    writes no audit row. Fails when the handler lists a `high` decision with its people,
+    a check flag or its record's class, or one that is not `high` without them."""
+    _as(monkeypatch, "writer")
+    mined = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+    waiting = _row("proposal", 1, memory_type="decision", source_class="derived", **mined)
+    waiting["sensitivity"] = sensitivity
+    _minute(trust_reads, records, {**waiting, "namespace": "n", "memory_id": _id(1)})
+    _ch([waiting]).install(monkeypatch)
+    (item,) = _run(kinds=["proposal"]).items
+    assert (item.memory_id, item.memory_key, item.memory_type) == (_id(1), "k1", "decision")
+    assert (item.sensitivity, item.origin) == (sensitivity, "meeting")
+    people = (item.decision_maker, item.owner, item.due)
+    if sensitivity == "high":
+        assert (people, item.check_flags, item.source_class) == ((None, None, None), [], "derived")
+    else:
+        assert people == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
+        assert [f.text for f in item.check_flags or []] == ["18"]
+        assert item.source_class == "external"
 
 
 @pytest.mark.usefixtures("trust_reads")

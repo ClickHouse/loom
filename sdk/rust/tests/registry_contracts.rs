@@ -13929,9 +13929,19 @@ fn audit_list() {
         "audit.list:next_cursor"
     );
     assert_eq!(
+        encoded["document_hmacs"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:document_hmacs"
+    );
+    assert_eq!(
         encoded["document_sha256s"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:document_sha256s"
+    );
+    assert_eq!(
+        encoded["document_sha256_of"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:document_sha256_of"
     );
 }
 #[test]
@@ -14005,9 +14015,19 @@ fn audit_mirror_purges() {
         "audit.mirror_purges:next_cursor"
     );
     assert_eq!(
+        encoded["document_hmacs"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_hmacs"
+    );
+    assert_eq!(
         encoded["document_sha256s"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.mirror_purges:document_sha256s"
+    );
+    assert_eq!(
+        encoded["document_sha256_of"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_sha256_of"
     );
 }
 #[test]

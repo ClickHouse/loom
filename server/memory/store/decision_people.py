@@ -60,7 +60,9 @@ async def tagged(
         "after_key": after[1],
         "lim": limit,
     }
-    sql = await label_scope.filled(_NAMING, params, org=org, targets=namespaces)
+    sql = await label_scope.filled(
+        _NAMING, params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         Tagged(str(r["namespace"]), str(r["memory_key"]), tuple(sorted(r["matched"]))) for r in rows

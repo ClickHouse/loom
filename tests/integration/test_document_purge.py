@@ -50,7 +50,7 @@ from server.knowledge.app import (
     ingest_run,
     writes,
 )
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.document_links import target_key
 from server.knowledge.domain.removals import Decided, NoHolds, Removal
@@ -262,7 +262,7 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     events = await _audit(ch_client, org, ns, 2)
     assert [e for e, _ in events] == ["knowledge.document.removed", "knowledge.document.purged"]
     for _, subject in events:
-        assert address_sha256(uri) in subject
+        assert address_hmac(org, ns, uri) in subject and address_sha256(uri) not in subject
         assert uri not in subject and TITLE not in subject
         assert json.loads(subject)["mechanism"] == "retention"
     # A write that cites the same items stores them under another id: the retired set
@@ -673,7 +673,9 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     through the rebuilt index finds that document and not the purged one."""
     from server.core import request_work
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
     from server.knowledge.app.knowledge_search import handle_knowledge_search
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
@@ -735,6 +737,7 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     rebuilt = await _vector_index.build_until_ready(org, ns, model=model)
     assert rebuilt.build == vi.READY
     assert copies(uri) == 0 and copies(kept) > 0
+    index_state.forget(DOCUMENT_INDEX, org)  # this process may hold the state read before
     kept_hits = await through_the_index(kept_text)
     purged_hits = await through_the_index(purged_text)
     assert kept_hits[:1] == [kept]

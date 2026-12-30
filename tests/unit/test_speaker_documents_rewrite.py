@@ -23,7 +23,7 @@ from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import speaker_documents
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
 from server.knowledge.domain import card_tags
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.unfurl import Sections, append
@@ -97,7 +97,8 @@ async def test_the_rewrite_is_unguarded_checked_against_the_version_read_and_aud
     assert SHIP not in body.content and PLACEHOLDER in body.content and DEMO in body.content
     assert kw["turn_map"].participants == (BEN,)
     [row] = funnel.audited
-    assert row["address_sha256"] == address_sha256(URI)
+    assert row["address_hmac"] == address_hmac(ORG, NS, URI)
+    assert address_sha256(URI) not in str(row)
     assert (row["turns"], row["participants"], row["erasure_id"]) == (1, 1, sw.ERASURE_ID)
     assert URI not in str(row)
 

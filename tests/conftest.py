@@ -157,12 +157,13 @@ def _load_repo_dotenv():
 
 
 @pytest.fixture(autouse=True)
-def _seed_test_api_key(_load_repo_dotenv):
+def _seed_test_api_key(_load_repo_dotenv, request):
     """Own the test client's offline signer and remint fallback credentials.
 
     In-process handlers may load a serving keyring snapshot without owning its
     refresh worker. That snapshot must not leak into another test's issuer.
-    A caller-supplied LOOM_API_KEY remains in place.
+    A caller-supplied LOOM_API_KEY remains in place. The seeded token is of the org the
+    test's module names in `ORG`, else `test-org`: a token reaches its own org alone.
     """
     from server.auth import keyring
     from server.auth.jwt import mint_token
@@ -174,7 +175,7 @@ def _seed_test_api_key(_load_repo_dotenv):
             return
         tok = mint_token(
             subject="test-suite",
-            org="*",
+            org=getattr(request.module, "ORG", "test-org"),
             namespaces=["*"],
             roles=["writer"],
             ttl_seconds=3600,

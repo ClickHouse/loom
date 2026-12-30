@@ -62,7 +62,9 @@ async def decisions_by_document(
         "proposed_tag": PROPOSED_TAG,
     }
     attested = attested_sql()
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return await (ch or _default_client()).query_all(
         f"""
         SELECT arrayFirst(

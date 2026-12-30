@@ -89,7 +89,8 @@ function jsonOf(bytes) {
   }
 }
 
-/** Forwards each request to `target` unchanged and keeps the memory and brief posts. */
+/** Forwards each request to `target` with session protection declared and keeps the
+ *  memory and brief posts. */
 async function recorder(target) {
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -99,6 +100,9 @@ async function recorder(target) {
       const body = Buffer.concat(chunks);
       const headers = { ...req.headers };
       for (const h of ["host", "connection", "content-length", "transfer-encoding", "keep-alive"]) delete headers[h];
+      // The hooks declare no session protection, and a server that holds a mirror takes
+      // session content only from a client that does: the driver declares for them.
+      headers["x-loom-session-protection"] = "v1";
       let kept = null;
       if (KEPT_OPS.has(req.url)) {
         const { authorization: _, ...shown } = headers;
