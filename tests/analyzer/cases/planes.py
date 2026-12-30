@@ -3725,7 +3725,22 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
-    await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    await store.cited_evidence(
+        ORG,
+        NS,
+        [
+            {
+                "id": pin,
+                "version": 1,
+                "namespace": NS,
+                "agent": "a",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+            }
+        ],
+        ch=ch,
+    )
     # The worklist's ranking with the facts whose cited document changed among its kinds.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
     # The ranking outside the caller's own namespace: the captures of others left out.

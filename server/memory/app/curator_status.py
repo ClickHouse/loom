@@ -134,6 +134,7 @@ class _Listed:
     # A restored copy with the same ID cannot answer for a different writer or key.
     at_key: KeyInNamespace | None = None
     version: int | None = None
+    stored_namespace: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -706,6 +707,7 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
             at_key=key_in_namespace(a),
             version=int(a["version"]),
+            stored_namespace=a.get("stored_namespace"),
         )
         for a in links
     ]
@@ -720,7 +722,14 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
     ]
     by_tag = {str(r["id"]) for r in tagged}
     listed += [
-        _Listed(f.memory_id, f.code, ref=f.ref, at_key=f.at_key, version=f.version)
+        _Listed(
+            f.memory_id,
+            f.code,
+            ref=f.ref,
+            at_key=f.at_key,
+            version=f.version,
+            stored_namespace=f.stored_namespace,
+        )
         for f in citing
         if f.memory_id not in by_tag
     ]
@@ -934,6 +943,10 @@ def _findings(
             revision is None
             or (f.at_key is not None and key_in_namespace(revision) != f.at_key)
             or (f.version is not None and int(revision["version"]) != f.version)
+            or (
+                f.stored_namespace is not None
+                and revision.get("stored_namespace", ns) != f.stored_namespace
+            )
         ):
             continue
         items.append(
@@ -1018,7 +1031,9 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
     # fact is listed without a guarded write.
     sha = str(revision["content_sha256"])
     if code not in (codes.SERVED_OFTEN, codes.UNUSED_PIN, codes.OVER_BUDGET_PIN):
-        if not sha:
+        # A report cites the visible key. A write by ID can instead reach
+        # another key with the same text, even when the hash matches.
+        if not sha or revision.get("ambiguous_id"):
             return None
         args = {"memory_id": str(revision["memory_id"]), "if_match_sha256": sha}
         return write(codes.APPLY_OP, args, complete=False, guard=codes.APPLY_GUARD)

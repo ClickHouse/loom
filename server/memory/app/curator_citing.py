@@ -43,6 +43,7 @@ class CitingFinding:
     ref: str
     at_key: KeyInNamespace | None = None
     version: int | None = None
+    stored_namespace: str | None = None
 
 
 def _definition_state(version: int, head: HeadState | None) -> str:
@@ -82,10 +83,11 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
                         codes.document_ref(key),
                         key_in_namespace(row),
                         int(row["version"]),
+                        str(row["namespace"]),
                     )
                 )
             continue
-        for key, doc_sha256 in cited.get(memory_id, ()):
+        for key, doc_sha256 in cited.get(store.citation_key(row), ()):
             head = heads.get(key)
             live = None if head is None or head.deleted else head.content_sha256
             code = codes.citation_state(doc_sha256, live)
@@ -98,6 +100,7 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
                         codes.document_ref(key),
                         key_in_namespace(row),
                         int(row["version"]),
+                        str(row["namespace"]),
                     )
                 )
                 break

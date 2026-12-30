@@ -725,18 +725,18 @@ def _store(
                     r["id"],
                     {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "source"},
                 ),
-                **{k: v for k, v in r.items() if k != "refs"},
+                "namespace": ns,
+                **r,
             }
             for r in (citing or [])
         ][:limit]
 
     async def cited_evidence(
         org: str, ns: str, rows: list[dict[str, Any]], **_: Any
-    ) -> dict[str, list[tuple[str, str]]]:
+    ) -> dict[store.CitationKey, list[tuple[str, str]]]:
         # The evidence of the `cited` rows alone, and of no more than the scan cap.
         assert all(r["grounding"] == "cited" for r in rows) and len(rows) <= store.SCAN_CAP
-        asked = {(r["id"], r["version"]) for r in rows}
-        return {r["id"]: r["refs"] for r in (citing or []) if (r["id"], r["version"]) in asked}
+        return {store.citation_key(r): r["refs"] for r in rows}
 
     async def head_states(org: str, ns: str, keys: set[str]) -> dict[str, HeadState]:
         assert keys, "no head is read for a namespace whose facts name no document"
@@ -3431,6 +3431,37 @@ def _stored(*references: dict[str, Any]) -> str:
 
 
 @needs_clickhouse
+@pytest.mark.parametrize("version", [1, 2])
+async def test_citations_do_not_cross_restored_copies(
+    monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    # The second key holds the same id. Only the first key cites the missing document.
+    ch = LocalCH(
+        *MEMORY,
+        ddl("documents"),
+        _cited_fact(1, _stored(_reference("docs/gone")), version=1),
+        _cited_fact(2, _stored(_reference("docs/current")), version=version).replace(
+            _id(2), _id(1)
+        ),
+    )
+
+    async def heads(org: str, ns: str, keys: set[str]) -> dict[str, HeadState]:
+        return {"docs/current": HeadState(4, _sha(8), False)}
+
+    async def kept(org: str, ns: str, limit: int) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(curator_citing, "head_states", heads)
+    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept)
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert not cut
+    assert [(f.ref, f.at_key, f.version) for f in findings] == [
+        ("document:docs/gone", ("writer", "-", "-", "k1"), 1)
+    ]
+
+
+@needs_clickhouse
 async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
     """Fails when the evidence read returns a reference that has no document hash, is
     of another kind or names another namespace, loses the stored order, or reads a
@@ -3458,8 +3489,20 @@ async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
         # Another namespace's row under an id the namespace asks for.
         _cited_fact(6, _stored(_reference("docs/first")), ns="other"),
     )
-    rows = [{"id": _id(n), "version": n} for n in range(1, 7)]
-    assert await store.cited_evidence(ORG, NS, rows, ch=ch) == {
+    rows = [
+        {
+            "id": _id(n),
+            "version": n,
+            "namespace": NS,
+            "agent": "writer",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": f"k{n}",
+        }
+        for n in range(1, 7)
+    ]
+    evidence = await store.cited_evidence(ORG, NS, rows, ch=ch)
+    assert {key[0]: refs for key, refs in evidence.items()} == {
         _id(1): [("docs/second", _sha(8)), ("docs/first", _sha(9))],
         _id(2): [],
         _id(3): [],
@@ -3467,7 +3510,7 @@ async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
         _id(5): [],
     }
     # A version the table does not hold is not read, and no row asks nothing.
-    gone = [{"id": _id(1), "version": 70}]
+    gone = [rows[0] | {"version": 70}]
     assert await store.cited_evidence(ORG, NS, gone, ch=ch) == {}
     assert await store.cited_evidence(ORG, NS, [], ch=ch) == {}
 

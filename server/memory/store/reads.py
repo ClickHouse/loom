@@ -4173,6 +4173,9 @@ async def live_revisions(
     named: list[str] = []
     visible = f"org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL"
     visible += _revision_expiry(include_expired) + scope_and(scope, params)
+    # Count before choosing a key. A newer copy may lose its key but still
+    # be selected by a write addressed only by ID.
+    copies_of_id = ", count() OVER (PARTITION BY memory_id) > 1 AS ambiguous_id" if ids_only else ""
     by_copy = bool(memory_ids) and names > 1 and pick_keys
     if memory_ids:
         params["ids"] = list(memory_ids)
@@ -4197,7 +4200,8 @@ async def live_revisions(
     sql = f"""
         SELECT namespace, memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
-               agent, user_id, session_id, memory_type, source_class, updated_at, status{labels}
+               agent, user_id, session_id, memory_type, source_class, updated_at,
+               status{labels}{copies_of_id}
         FROM loom.memory FINAL
         WHERE {visible} AND ({" OR ".join(named)})
         {_revision_order(label) if pick_keys else ""}
@@ -4234,6 +4238,8 @@ async def live_revisions(
                 audit_label.note({**r, "org": org})
                 for column in _REVISION_LABELS:
                     del r[column]
+        if ids_only and r["namespace"] != namespace:
+            r["stored_namespace"] = r["namespace"]
         del r["namespace"], r["sensitivity"], r["value_len"], r["redacted"]
     return rows
 

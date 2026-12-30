@@ -33,6 +33,7 @@ from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
+from server.memory.store.rows import key_in_namespace
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
@@ -188,7 +189,7 @@ _SHOWN_CHARS_SQL = """
 # namespace's facts and not with its documents; any version of a definition names a
 # key, which only widens the lookup. No value and no `evidence` is read under FINAL.
 _CITING_ROWS_SQL = (
-    f"SELECT {_ROW}, version, grounding, memory_type, source_resource_id "
+    f"SELECT {_ROW}, namespace, version, grounding, memory_type, source_resource_id "
     f"{_LIVE} AND user_id = '-' AND session_id = '-' "
     "AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != '' "
     "AND source_resource_id IN (SELECT source_uri FROM loom.documents "
@@ -204,8 +205,8 @@ _CITING_ROWS_SQL = (
 # (a reference that names no namespace names the row's). Each as its key and that hash,
 # in stored order; no other field of a reference leaves the statement. The column is
 # read as untrusted text: a value over the bound a writer keeps (`MAX_STORED_BYTES`) or
-# of another shape gives no reference. The rows are named by id and version and read
-# without FINAL, as `_SHOWN_CHARS_SQL` reads its rows.
+# of another shape gives no reference. A restore can repeat the id and version
+# at another key, so the read also names the full key that passed the label check.
 _CITED_EVIDENCE_SQL = """
     WITH arrayFilter(
              r -> r.kind = 'document' AND r.doc_sha256 != ''
@@ -216,13 +217,14 @@ _CITED_EVIDENCE_SQL = """
                  'Array(Tuple(kind String, namespace String, key String, doc_sha256 String))'
              )
          ) AS judged
-    SELECT toString(memory_id) AS id,
+    SELECT toString(memory_id) AS id, version, namespace, agent, user_id, session_id, memory_key,
            arrayMap(r -> r.key, judged) AS keys,
            arrayMap(r -> r.doc_sha256, judged) AS hashes
     FROM loom.memory
     WHERE org = {org:String} AND /*key*/
-      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
-    LIMIT 1 BY memory_id, version
+      AND (memory_id, version, namespace, agent, user_id, session_id, memory_key)
+          IN {pairs:Array(Tuple(UUID, UInt64, String, String, String, String, String))}
+    LIMIT 1 BY memory_id, version, namespace, agent, user_id, session_id, memory_key
     LIMIT {lim:UInt32}
 """
 
@@ -542,18 +544,26 @@ async def citing_rows(
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
+CitationKey = tuple[str, int, str, str, str, str, str]
+
+
+def citation_key(row: Mapping[str, Any]) -> CitationKey:
+    """The stored revision whose document references a finding describes."""
+    return (str(row["id"]), int(row["version"]), str(row["namespace"]), *key_in_namespace(row))
+
+
 async def cited_evidence(
     org: str,
     namespace: str,
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, list[tuple[str, str]]]:
-    """The documents of the namespace each row cites with a document hash, by id: each
-    as (key, hash), in stored order. `rows` name a version each (`id`, `version`), as
+) -> dict[CitationKey, list[tuple[str, str]]]:
+    """The documents each row cites with a document hash, by stored revision: each
+    as (key, hash), in stored order. `rows` name the id, version and full key, as
     `citing_rows` lists them; a version the table no longer holds has no entry, and a
     stored value longer than `MAX_STORED_BYTES` holds no citation."""
-    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+    pairs = sorted({citation_key(r) for r in rows})
     if not pairs:
         return {}
     # `ns` is the namespace a reference names, compared in the stored JSON.
@@ -574,7 +584,7 @@ async def cited_evidence(
     )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {
-        str(r["id"]): list(zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True))
+        citation_key(r): list(zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True))
         for r in found
     }
 

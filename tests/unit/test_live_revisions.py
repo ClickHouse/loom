@@ -212,6 +212,12 @@ async def test_a_losing_copy_does_not_hide_another_key_that_holds_the_id(
         ch=db,  # type: ignore[arg-type]
     )
     assert [(r["memory_key"], r["memory_id"], r["version"]) for r in rows] == [("k1", A1, 1)]
+    # Both copies have the same text. The hash alone would allow the write
+    # by id to edit k2, even though this finding points to k1.
+    from server.memory.app import curator_status
+
+    row = {**rows[0], "content_sha256": "f" * 64}
+    assert curator_status._apply("o", "n", "problem_reported", row) is None
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
