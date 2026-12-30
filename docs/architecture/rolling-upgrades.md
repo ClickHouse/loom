@@ -28699,6 +28699,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1116. **`memory.delete` removes only the versions of a key its caller is served, and its
+      answers name no store figures** (no migration, no setting, no stored form, no wire
+      field; `handlers.handle_memory_delete`, `handlers._removable`). N leaves live every
+      version of the key the caller is not served: one stored in the derived shadow under
+      a label set the caller does not read, or one that carries a removal the caller does
+      not hold, whether it is the key's only live version, found under the identity named
+      or through the `agent="*"` fallback, or the version under the other name beside the
+      one the caller deletes. N-1 tombstones such a version unannounced, in a governance
+      removal of its own whose record names its id. Both builds answer a key whose only
+      live versions the caller is not served as a missing key, and remove the versions
+      the caller is served alike. Where the named user holds only versions the caller is
+      not served and the call deletes the caller's own kept row of the key, N-1 removes
+      those versions first, so the kept row's removal retires the key's run ledger,
+      record and summaries; N leaves them, and the key's state stays while they are live.
+      N holds the store figures back on every answer: its `Server-Timing` and its ledger
+      row carry no statement count, rows or bytes read, which N-1 sends. So during the
+      upgrade the same delete leaves or removes a version its caller is not served by the
+      build that serves it. A version N-1 removed stays removed, with its record in the
+      governance journal, and a version N left goes with a later delete by a caller it is
+      served or with a keyed write of the key. A rollback needs no step, and the upgrade
+      needs no operator step. `tests/unit/test_memory_delete_served_versions.py`,
+      `tests/unit/test_label_one_version.py` and `tests/unit/test_kept_rows_reads.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

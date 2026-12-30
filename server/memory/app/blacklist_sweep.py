@@ -10,9 +10,9 @@ by namespace, so the ledger says what a Refuse removed, and the namespace's webh
 a `memory.tombstoned` event per row. It matches every row of the pattern's scope, the
 namespace's derived shadow and, for an org pattern, every namespace of the org included,
 and answers, announces and records only those the caller's label scope admits: a match
-the caller cannot read is tombstoned unannounced and uncounted, as memory.delete removes
-a version it does not serve. A token narrowed to one user never reaches a sweep (no
-blacklist op is in NARROW_SAFE_OPS).
+the caller cannot read is tombstoned unannounced and uncounted, as a keyed write
+supersedes a version it does not serve: the pattern refuses the value whoever reads it. A
+token narrowed to one user never reaches a sweep (no blacklist op is in NARROW_SAFE_OPS).
 
 Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
 `positionCaseInsensitiveUTF8(value, pattern) > 0` for a substring pattern (in any case, like
@@ -146,8 +146,7 @@ class _Tombstoner:
     async def tombstone(self, ids: set[tuple[str, str]], *, announced: bool = True) -> None:
         """Tombstone `ids`, (namespace, memory_id) pairs; unless `announced`, rows the
         caller may not read: no webhook, drop row, count or failure names them. Those a
-        failure leaves stay live for the next sweep, as a delete leaves a version it does
-        not serve."""
+        failure leaves stay live for the next sweep."""
         from server.memory.app.drops import record_drop
 
         for ns, group in itertools.groupby(sorted(ids), key=itemgetter(0)):

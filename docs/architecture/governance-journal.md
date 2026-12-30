@@ -23,11 +23,9 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
    retryable, and nothing is removed. A memory removal of several versions writes one
    record per version, each with its tombstone (item 3), so when a later version's record
-   fails the versions before it are gone. A `memory.delete` answers as for a missing key
-   instead when it finds only versions its caller is not served, so the error does not
-   say such a version exists, and answers a plain `BACKEND_UNAVAILABLE` when its served
-   version went before the record of another version it is served failed, or before
-   that version's tombstone was refused
+   fails the versions before it are gone. A `memory.delete` answers a plain
+   `BACKEND_UNAVAILABLE` when its served version went before the record of another
+   version it is served failed, or before that version's tombstone was refused
    ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
@@ -42,11 +40,10 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    removals (`knowledge.delete`, `knowledge.bulk_delete` and the source side of
    `knowledge.move`) have the document store write the record once its legal hold check
    passed, right before its first write (`documents.insert_many`), and the memory removals
-   (`memory.delete`, the versions it removes that its caller is not served, a version that
-   reads for nobody, and `memory.delete_version`) have the write fence write it once the
-   tombstone's head compare and refusal checks passed, right before the tombstone
-   (`handlers._write_tombstone_row`), so the record still comes before anything is
-   removed. The check a `memory.delete_version` owes goes right after the record, in the
+   (`memory.delete`, a version that reads for nobody, and `memory.delete_version`) have
+   the write fence write it once the tombstone's head compare and refusal checks passed,
+   right before the tombstone (`handlers._write_tombstone_row`), so the record still
+   comes before anything is removed. The check a `memory.delete_version` owes goes right after the record, in the
    head's transaction or inside the fence, so no check is owed without its record
    ([lifecycle](memory-architecture.md#lifecycle)). A block that writes before the head's
    commit or the store's write, or makes none, writes the record on its own first
@@ -72,11 +69,11 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    `memory.delete_version` whose tombstone was refused over a moved head reconciles the
    key inside the same removal: a tombstone the reconciliation writes carries the record
    and the check after it, and the record is dropped when the reconciliation finds the
-   key moved on or erased, or fails or is cancelled before its tombstone. A memory removal of several versions (the
-   versions a `memory.delete` caller is not served, or the version under the other name)
-   records each version with its own tombstone, so no record names a version that
-   stayed, and when a version's record cannot be written, it and the versions after it
-   stay while those before it are gone.
+   key moved on or erased, or fails or is cancelled before its tombstone. A memory removal
+   of several versions (a `memory.delete` of the version its caller is served and the
+   version under the other name) records each version with its own tombstone, so no
+   record names a version that stayed, and when a version's record cannot be written, it
+   and the versions after it stay while those before it are gone.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:

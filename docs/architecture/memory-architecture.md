@@ -4673,11 +4673,12 @@ The row hash and the checkpoint chain are described in
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
 leaves on another live version of the key (`handlers.tombstone_unannounced`,
 `source_trace` `superseded:label` or `deleted:label`). That is the version under the other
-name of a target and its derived shadow and, when `memory.delete` serves none, each
-version its caller is not served under either name. A key is one logical row across both
-names, and the op's own row records its change; a delete that serves none records the
-versions' ids in its governance removal's record. A row for such a version would name one
-the caller may not be served, as a webhook would. Under the Postgres authority the
+name of a target and its derived shadow: whatever its label for a keyed write, and for
+`memory.delete` only one its caller is served, since a delete leaves every version its
+caller is not served live. A key is one logical row across both names, and the op's own
+row records its change; a delete records each version's id in its governance removal's
+record. A row for a version a keyed write supersedes would name one the caller may not be
+served, as a webhook would. Under the Postgres authority the
 tombstone's commit writes the `memory.revision` row every committed version has
 ([labels](labels.md#one-current-version-per-key)).
 

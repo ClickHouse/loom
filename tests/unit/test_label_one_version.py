@@ -6,7 +6,6 @@ each call, under a label scope that serves or hides the shadow's label set."""
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -16,7 +15,6 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import governance_journal, label_scope, naming, request_work
-from server.core.errors import GovernanceOutboxUnavailable
 from server.core.per_item_scope import Rows
 from server.memory import store as mr
 from server.memory.api.models_crud import (
@@ -246,12 +244,13 @@ def _row(namespace: str, memory_type: str = "semantic", **cols: Any) -> mr.Memor
     return mr.MemoryRow(**(fields | cols))
 
 
-async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_names(
+async def test_a_delete_beside_a_hidden_version_leaves_it_and_judges_the_summaries_once(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a delete judges the summaries that cite the key while a version of it
-    the caller is not served is still live, judges them more than once, or counts those
-    the caller cannot read: its reply's counts would then depend on rows it cannot read."""
+    """Fails when a delete of the version its caller is served removes the key's version
+    under the other name that the caller is not served, judges the summaries that cite the
+    key more than once, or counts those the caller cannot read: its reply's counts would
+    then depend on rows it cannot read."""
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
     hidden = _live(store)[SHADOW]
@@ -279,7 +278,8 @@ async def test_a_delete_judges_the_summaries_once_the_key_is_gone_under_both_nam
     )
     assert (out.tombstoned, out.dependents_tombstoned, out.dependents_downgraded) == (True, 2, 3)
     [(namespace, live, admits)] = judged
-    assert (namespace, live) == (NS, [])
+    assert (namespace, live) == (NS, [SHADOW])
+    assert list(_live(store)) == [SHADOW]
     # The summaries are counted by what the caller reads: the target's rows, and not
     # the shadow's label set it is not served.
     assert admits(served) and not admits(hidden)
@@ -481,7 +481,8 @@ async def test_a_delete_of_a_hidden_only_key_answers_as_for_a_missing_key(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a delete over a key whose only version the caller is not served answers
-    otherwise than over a key with none, or leaves that version live."""
+    otherwise than over a key with none, or removes that version, whose writer did not ask
+    for it gone."""
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
     _scope(monkeypatch, served=False)
@@ -493,7 +494,7 @@ async def test_a_delete_of_a_hidden_only_key_answers_as_for_a_missing_key(
     )
     assert hidden.model_dump(exclude={"version"}) == missing.model_dump(exclude={"version"})
     assert hidden.tombstoned is False
-    assert _live(store) == {}
+    assert list(_live(store)) == [SHADOW]
 
 
 def _records(monkeypatch: pytest.MonkeyPatch) -> list[governance_journal.Change]:
@@ -507,62 +508,6 @@ def _records(monkeypatch: pytest.MonkeyPatch) -> list[governance_journal.Change]
 
     monkeypatch.setattr(governance_journal, "record", record)
     return records
-
-
-async def test_a_delete_of_a_hidden_only_key_is_a_recorded_removal(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a delete removes a version the caller is not served outside a governance
-    removal: no record names it, so a restore of the journal would bring it back, and the
-    guard counts the procedure's run ledger delete as a bypass. The record is filed under
-    the scope the key was looked up in: every agent and session of the caller's user."""
-    _scope(monkeypatch, served=True)
-    await mem.handle_memory_set(_procedure("check the logs", "page the owner", label=LABELLED))
-    hidden = _live(store)[SHADOW]
-    _scope(monkeypatch, served=False)
-    records = _records(monkeypatch)
-    monkeypatch.setattr(governance_journal, "_census", frozenset({"loom.procedure_runs"}))
-    monkeypatch.setattr(governance_journal, "_BYPASS", Counter())
-    ledger: list[str] = []
-
-    async def delete_runs(org: str, namespace: str, key: str) -> None:
-        governance_journal.observe_statement("ALTER TABLE loom.procedure_runs DELETE WHERE 1")
-        ledger.append(namespace)
-
-    monkeypatch.setattr(mr, "delete_procedure_runs_by_key", delete_runs)
-    out = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
-    )
-    assert out.tombstoned is False and _live(store) == {}
-    assert ledger == [NS] and governance_journal.bypasses() == []
-    [change] = records
-    assert (change.kind, change.namespace) == ("memory.delete", NS)
-    assert (change.agent, change.user_id, change.session_id) == ("*", "-", "*")
-    assert change.body == {"ids": [str(hidden["memory_id"])]}
-
-
-async def test_a_hidden_only_key_whose_removal_is_not_recorded_answers_as_missing(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a refused governance record answers a 503 over a key whose only version
-    the caller is not served: an absent key answers found=False, so the error would tell
-    the caller a version exists. Nothing is removed."""
-    _scope(monkeypatch, served=True)
-    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
-    _scope(monkeypatch, served=False)
-
-    async def refused(*_a: Any, **_kw: Any) -> list[str]:
-        raise GovernanceOutboxUnavailable()
-
-    monkeypatch.setattr(governance_journal, "record", refused)
-    hidden = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
-    )
-    missing = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key="never", **WHO)
-    )
-    assert hidden.model_dump(exclude={"version"}) == missing.model_dump(exclude={"version"})
-    assert list(_live(store)) == [SHADOW]
 
 
 async def test_a_delete_records_both_names_and_retires_the_key_once(
@@ -595,35 +540,28 @@ async def test_a_delete_records_both_names_and_retires_the_key_once(
     ]
 
 
-@pytest.mark.parametrize("served", [True, False])
 async def test_a_delete_whose_other_name_tombstone_fails_still_judges_the_summaries(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, served: bool
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a failure to tombstone the version under the other name skips the
-    summaries that cite the key, which a retry would not judge once only a hidden version
-    is left, or reaches a caller not served that version, telling it the version exists.
-    A version the caller is served stays and reads serve it next, so its failure is
-    raised for the caller to delete again."""
+    summaries that cite the key, which a retry would judge again, or answers as if every
+    version went: the version stays and reads serve it next, so its failure is raised for
+    the caller to delete again."""
     from server.core.errors import BackendUnavailableError
 
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
     _beside(store)
-    _scope(monkeypatch, served=served)
     retired = _retired(monkeypatch)
 
     async def failed(*_a: Any, **_kw: Any) -> list[Any]:
         raise BackendUnavailableError("the store is down")
 
     monkeypatch.setattr(mem, "tombstone_unannounced", failed)
-    delete = mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
-    )
-    if served:
-        with pytest.raises(BackendUnavailableError):
-            await delete
-    else:
-        assert (await delete).tombstoned is True
+    with pytest.raises(BackendUnavailableError):
+        await mem.handle_memory_delete(
+            MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
+        )
     assert ("summaries", NS) in retired
     assert list(_live(store)) == [SHADOW]
 
@@ -868,32 +806,6 @@ async def test_a_delete_version_counts_only_the_summaries_its_caller_reads(
     out = await mem.finish_delete_check(_row(NS), {"checked": 7, "tombstone": 8})
     assert out.tombstoned is True
     assert (out.dependents_tombstoned, out.dependents_downgraded) == (counted, counted)
-
-
-async def test_a_hidden_only_key_whose_tombstone_fails_answers_as_missing(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a store error while the hidden version is tombstoned reaches the caller:
-    an absent key answers found=False, so the error would tell the caller a version
-    exists. The version stays for the next delete."""
-    from server.core.errors import BackendUnavailableError
-
-    _scope(monkeypatch, served=True)
-    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
-    _scope(monkeypatch, served=False)
-
-    async def failed(*_a: Any, **_kw: Any) -> None:
-        raise BackendUnavailableError("the store is down")
-
-    monkeypatch.setattr(mem, "_write_tombstone_row", failed)
-    hidden = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
-    )
-    missing = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key="never", **WHO)
-    )
-    assert hidden.model_dump(exclude={"version"}) == missing.model_dump(exclude={"version"})
-    assert list(_live(store)) == [SHADOW]
 
 
 async def test_a_hypothesis_set_over_a_hidden_one_is_heard_as_a_new_row(
