@@ -2124,29 +2124,51 @@ label before its first write (`snapshot_rows.restore_plan`):
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
 stored with and nothing of the caller's reads. What it reports is a read of the shadow
-for its caller, an administrator included, so it is made of the shadow's keys whose head
-and version as of the instant the caller's label scope admits. The change read of the
-shadow renders the request's condition, with no requested version, over both sides of
-each change row (`namespace_rollback.label_terms`, `store.LabelTerms`), so the `max_keys`
-bound, `truncated`, the protected count, the plan, the suite hold and the refusal checks
-are of those keys, and a key the caller does not read takes no place in the bound. The
-oldest version that bounds `as_of` is the oldest version of the shadow the scope admits,
-each judged by its own label (`store.earliest_readable_version`). Both reads pass over
+for its caller, an administrator included, so it is made of the shadow's keys the caller
+sees change: those whose head and version as of the instant its label scope admits, and
+those of which it admits one row and that row is live, so the key comes into its reads
+(the version then admitted, the head not) or goes out of them (the head admitted, the
+version then not). Such a key counts as what the caller sees, under `reinstate` with no
+version it replaces or under `remove` with no version it goes back to, and the dry run
+says what the caller then reads. A key whose admitted row is a delete changes nothing the
+caller reads and is not one of its keys. The change read of the shadow renders the
+request's condition, with no requested version, over both sides of each change row
+(`namespace_rollback.label_terms`, `store.LabelTerms`), on `loom.memory`'s columns, so a
+row of a set the caller reads on its own rows alone (`LabelScope.own_only`) is admitted
+where it wrote it. The `max_keys` bound, `truncated`, the plan and the protected count are
+of those keys, a head the caller does not read is never marked protected, and a key the
+caller does not see change takes no place in the bound. The oldest version that bounds
+`as_of` is the oldest of the namespace's own versions, read by its name alone, and of the
+shadow's versions the scope admits, each judged by its own label
+(`store.earliest_readable_version`). The reads that judge the shadow's rows pass over
 rows the caller does not read, so they run as private work under the op's name: no
 statement, `Server-Timing` part or span of the request depends on those rows.
 
-Once the caller's keys landed, `namespace_rollback.apply_unread` rolls back the other keys
-of the shadow, by the same read with the condition negated, as private work too. They
-take a bound of their own of `max_keys` keys rather than a place in the caller's, which
-they would fill: a shadow with more of them is finished by the same rollback sent again,
-since a key rolled back no longer differs. A key a required suite holds, a blacklist
-pattern matches or a deletion refuses is left as it is, and the others are applied: no
-caller can be told which key to take out. A pattern that matches counts no hit, since
-whoever reads the blacklist reads the hit count, and the regex work of the checks is not
-charged to the request. A failure stops that pass and is logged. None of it refuses or
-fails the call, and the audit row holds no count of it, so the answer, the audit row and
-the request's counted work are the same whether such a key exists: a rollback whose only
-changes are such keys is audited as one that changes nothing.
+The keys with a row the caller does not read are written once the call has answered,
+by `namespace_rollback.roll_back_apart`: a task of the request's own that runs as private
+work, so neither the answer, the handler's `Server-Timing`, the ledger's `elapsed_ms`, the
+request's `loom.write_trace` row nor its counted statements depend on them. It writes
+first the keys of the plan of which the caller reads one row, by their history, then the
+keys the caller does not see change, by the same read with the condition negated
+(`LabelTerms.others`), within a bound of their own of `max_keys` keys rather than a place
+in the caller's, which they would fill. Their checks are the caller's keys' checks, made
+silently: a key a required suite holds, a blacklist pattern matches or a deletion refuses
+is left as it is, and so is one whose head only a person may change, and the others are
+written. No caller can be told which key to take out, since the suite, the pattern or
+the protection judges a row it may not read. A key of which the caller reads one row is
+therefore counted as planned, whether or not its write lands. A pattern that matches
+counts no hit, since whoever reads the blacklist reads the hit count, and the checks'
+regex work starts from none and is given back, so it charges nothing of the request's. A
+failure stops that pass and is logged, and none of it refuses or fails the call. The
+audit row counts the keys the caller sees change, so a rollback whose only changes are
+keys it does not see change is audited as one that changes nothing.
+
+The change read leaves out a key whose head already holds what its version as of the
+instant held, both deletes or a head that carries every column of that version a
+reinstatement carries, and puts the keys no plan writes, one with no head or one born
+after the instant and deleted since, after the others. So the same rollback sent again
+goes on from where the last one stopped, for the caller's keys and for those written
+apart, and `truncated` clears once none are left.
 
 ## Storing a labelled write
 

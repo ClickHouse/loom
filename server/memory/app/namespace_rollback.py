@@ -9,11 +9,12 @@ readers it was, and nothing of the caller's reads is added to it. An answer name
 the shadow, or its hash, only where the caller's label scope admits its rows (`readable`):
 the row's label decides who reads it, not the caller's role on the namespace.
 
-The plan, its bound and its checks are made of the shadow's keys the caller reads, their
-head and their version as of the instant (`change_rows`, `earliest_version`); the reads
-that judge the others run as private work (`_unseen`). The other keys are applied after,
-apart and as private work too, and nothing the call answers, counts or audits depends on
-them (`apply_unread`)."""
+The plan, its bound and its checks are made of the shadow's keys the caller sees change,
+by their head and their version as of the instant (`change_rows`, `earliest_version`); the
+reads that judge the others run as private work (`_unseen`). The keys with a row the caller
+does not read are written after the answer, apart and as private work too, and nothing the
+call answers, counts or audits depends on what is checked or found there
+(`roll_back_apart`)."""
 
 from __future__ import annotations
 
@@ -71,16 +72,16 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
 async def earliest_version(
     org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
 ) -> int:
-    """Oldest version stamp the history retains for the namespace, or of its derived shadow
-    for a version the caller's label scope admits; 0 when neither holds one. A version
-    kept for another person bounds nothing the caller is told, and its read runs as
-    private work. `retention_days` and `now` are those of `change_rows`: a version past
-    the window is not read."""
+    """Oldest version stamp the history retains for the namespace's own rows, or of its
+    derived shadow for a version the caller's label scope admits; 0 when neither holds
+    one. A version kept for another person bounds nothing the caller is told, and the
+    shadow's read runs as private work. `retention_days` and `now` are those of
+    `change_rows`: a version past the window is not read."""
     now_s = int(now.timestamp())
     with _history_reads():
         found = [
             await store.earliest_version_in_namespace(
-                org, namespace, retention_days=retention_days, now_s=now_s, ch=ch
+                org, namespace, retention_days=retention_days, now_s=now_s, own_rows=True, ch=ch
             )
         ]
         with _unseen():
@@ -102,17 +103,24 @@ def _unseen() -> Iterator[None]:
         yield
 
 
+# The table the label terms render on: the one that names a row's writer, so a row of a set
+# read on the reader's own rows alone is the caller's when it wrote it.
+_TERMS_TABLE = "loom.memory"
+
+
 async def label_terms(org: str, shadow: str) -> store.LabelTerms:
     """The caller's label condition over the head and the version as of the instant of a
     change row of `shadow`, a derived shadow (`store.LabelTerms`), with no version an open
     publication request lets in: the plan reports on the namespace."""
     scope = label_scope.without_requested(await label_scope.scope(org, [naming.target_of(shadow)]))
     params: dict[str, Any] = {}
-    return store.LabelTerms(
-        label_scope.namespaces_sql(scope, params, column="stored_ns", alias="now", prefix="lh"),
-        label_scope.namespaces_sql(scope, params, column="stored_ns", alias="at", prefix="lv"),
-        params,
-    )
+
+    def term(alias: str, prefix: str) -> str:
+        return label_scope.namespaces_sql(
+            scope, params, column="stored_ns", alias=alias, prefix=prefix, table=_TERMS_TABLE
+        )
+
+    return store.LabelTerms(term("now", "lh"), term("at", "lv"), params)
 
 
 def _history_reads() -> contextlib.AbstractContextManager[None]:
@@ -135,19 +143,21 @@ async def change_rows(
     unread: bool = False,
 ) -> list[dict[str, Any]]:
     """Keys whose head differs from their head as of `version_at` (up to `limit + 1`), the
-    ones the namespace's protection keeps from the caller last (`plan_rollback` counts them).
+    ones the namespace's protection keeps from the caller last (`plan_rollback` counts them)
+    and those no plan writes after them (`left_past`).
     `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
     instant the handler tested `as_of` against it: a version past the window at `now` is
     not read, and a live key whose history it removed is not one of the keys, since the
     plan would read it as written after `version_at` and remove it.
 
-    Of a derived shadow, only the keys whose head and version as of `version_at` the
-    caller's label scope admits (`label_terms`), so the bound, `protected` and the plan
-    are those of the keys it reads; with `unread`, only the others (`apply_unread`). The
-    read runs as private work (`_unseen`): it passes over the rows the caller does not
-    read."""
+    Of a derived shadow, only the keys the caller sees change (`label_terms`,
+    `store.LabelTerms`), so the bound, `protected` and the plan are those keys'; with
+    `unread`, only the others (`roll_back_apart`). The read runs as private work
+    (`_unseen`): it passes over the rows the caller does not read."""
     guarded = bool(await protection_gate.of(org, namespace, ch=ch))
     terms = await label_terms(org, namespace) if naming.is_shadow(namespace) else None
+    if terms is not None and unread:
+        terms = terms.others()
     with _history_reads(), _unseen() if terms else contextlib.nullcontext():
         rows = await store.rollback_change_rows(
             org,
@@ -159,12 +169,20 @@ async def change_rows(
             now_s=int(now.timestamp()),
             keep_protected=guarded,
             terms=terms,
-            unread=unread,
             ch=ch,
         )
     if guarded and rows and (n := int(rows[0]["protected"])):
         protection_gate.count_skipped("text", n)
     return rows
+
+
+def left_past(rows: Sequence[Mapping[str, Any]], limit: int) -> bool:
+    """Whether `rows`, a change read of up to `limit + 1` (`change_rows`), left a key that
+    can change past `limit`: the keys the protection keeps and those no plan writes come
+    last, so a page that reaches one holds every key that can change."""
+    return len(rows) > limit and not (
+        rows[limit].get("protected_now") or rows[limit].get("settled")
+    )
 
 
 async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch: Any) -> list[Held]:
@@ -205,18 +223,24 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
 async def readable(
     org: str, shadow: str, actions: Sequence[svc.RollbackAction], *, ch: Any
 ) -> list[svc.RollbackAction]:
-    """Those of `actions`, moves of the derived shadow `shadow`, whose rows the caller's
-    label scope admits: a removed key's head, and a reinstated key's head and the version
-    it goes back to. A key erased since the plan is not one of them."""
+    """Those of `actions`, moves of the derived shadow `shadow` as the caller sees them,
+    whose rows the caller's label scope admits: a removed key's head, and a reinstated
+    key's head and the version it goes back to, the version alone for a key that comes
+    back into its reads (`RollbackPlan.seen`, no version it replaces). A key erased since
+    the plan is not one of them."""
     if not actions:
         return []
     scope = await label_scope.scope(org, [naming.target_of(shadow)])
     reinstated = [a for a in actions if a.action == "reinstate"]
+    returning = {identity(org, shadow, a) for a in reinstated if not a.version_from}
     removed = [identity(org, shadow, a) for a in actions if a.action != "reinstate"]
     read: set[store.IdentityKey] = set()
     if reinstated:
         pairs = await _reinstated(org, shadow, reinstated, ch=ch)
-        read |= {store.identity_key(h) for h, head in pairs if _admitted(scope, h, head)}
+        for h, head in pairs:
+            key = store.identity_key(h)
+            if _admitted(scope, h) if key in returning else _admitted(scope, h, head):
+                read.add(key)
     if removed:
         heads = await store.memory_rows_by_identity_keys(
             removed, ch=ch, sequential=True, include_tombstoned=True
@@ -226,8 +250,9 @@ async def readable(
 
 
 def _admitted(scope: label_scope.LabelScope, *rows: store.MemoryRow | None) -> bool:
-    """Whether `scope` admits each of `rows`, none of them missing."""
-    return all(r is not None and label_scope.admits(r, scope) for r in rows)
+    """Whether `scope` admits each of `rows`, none of them missing, as the change read's
+    terms do (`_TERMS_TABLE`)."""
+    return all(r is not None and label_scope.admits(r, scope, table=_TERMS_TABLE) for r in rows)
 
 
 def identity(org: str, namespace: str, a: svc.RollbackAction) -> store.IdentityKey:
@@ -650,11 +675,17 @@ def _reinstate_event(historical: store.MemoryRow, head: store.MemoryRow) -> Even
     return "memory.restored" if head.tombstoned_at else "memory.revised"
 
 
-async def apply_unread(
+# The name of the task that rolls back the keys of the shadow with a row the caller does not
+# read (`roll_back_apart`).
+APART_TASK = "namespace.rollback.apart"
+
+
+def roll_back_apart(
     org: str,
     namespace: str,
     version_at: int,
     *,
+    moves: Sequence[svc.RollbackAction],
     memory_keys: list[str] | None,
     limit: int,
     retention_days: int | None,
@@ -662,19 +693,56 @@ async def apply_unread(
     applied_at: datetime,
     ch: Any,
 ) -> None:
-    """Roll back the keys of `namespace`'s derived shadow whose rows the caller's label
-    scope leaves out, each by the shadow's own history, once the keys it reads landed: the
-    rollback is the namespace's, and its answer and audit row tell nothing of these keys.
-    Runs as private work (`_unseen`), so neither the request's counted statements nor its
-    `Server-Timing` depend on them. Up to `limit` keys, in the plan's order, within a bound
-    of their own: those past it are left for the same rollback sent again. A key a required
-    suite holds, a blacklist pattern refuses or a deletion refuses is left as it is
-    (`_unrefused`), and so is every key after a failure: nothing here refuses or fails the
-    call, and the regex work of the checks is not charged to the request."""
+    """Once the call answered, roll back the keys of `namespace`'s derived shadow with a row
+    the caller's label scope leaves out, each by the shadow's own history: `moves`, the
+    keys of the plan of which the caller reads one row (`RollbackPlan.apart`), then up to
+    `limit` keys of which it sees no row change, within a bound of their own, in the plan's
+    order. A task of the request's own (`background.create_deferred_task`) that runs as
+    private work, so neither the answer, its time, its counted statements nor the request's
+    trace depend on what it finds; a rollback sent again goes on from where it stopped
+    (`_roll_back_apart`)."""
+    from server.core.background import create_deferred_task
+
+    create_deferred_task(
+        _roll_back_apart(
+            org,
+            namespace,
+            version_at,
+            moves=list(moves),
+            memory_keys=memory_keys,
+            limit=limit,
+            retention_days=retention_days,
+            now=now,
+            applied_at=applied_at,
+            ch=ch,
+        ),
+        name=APART_TASK,
+    )
+
+
+async def _roll_back_apart(
+    org: str,
+    namespace: str,
+    version_at: int,
+    *,
+    moves: list[svc.RollbackAction],
+    memory_keys: list[str] | None,
+    limit: int,
+    retention_days: int | None,
+    now: datetime,
+    applied_at: datetime,
+    ch: Any,
+) -> None:
+    """`roll_back_apart`'s pass. A key a required suite holds, a blacklist pattern refuses
+    or a deletion refuses is left as it is (`_unrefused`), and so is every key after a
+    failure, which is logged: the caller is told of none of it. The checks' regex work
+    starts from none and is given back once the pass ends, so it charges nothing of the
+    request's and is charged nothing for it."""
     from server.memory.app import blacklist_guard
 
     shadow = naming.shadow_of(namespace)
     spent = blacklist_guard.regex_work_spent()
+    blacklist_guard.rewind_regex_work(0)
     try:
         with _unseen():
             rows = await change_rows(
@@ -688,7 +756,7 @@ async def apply_unread(
                 ch=ch,
                 unread=True,
             )
-            if len(rows) > limit and not rows[limit].get("protected_now"):
+            if left_past(rows, limit):
                 log.info(
                     "namespace.rollback org=%s ns=%s left keys of the derived shadow past "
                     "max_keys: the same rollback sent again applies them",
@@ -696,6 +764,13 @@ async def apply_unread(
                     namespace,
                 )
             plan = svc.plan_rollback(rows[:limit])
+            # A key the caller's plan held is written once, should its label have changed
+            # between the two reads.
+            planned = {identity(org, shadow, a) for a in moves}
+            later = [
+                a for a in plan.reinstate + plan.apart if identity(org, shadow, a) not in planned
+            ]
+            plan.reinstate = [*moves, *later]
             plan.reinstate, policy = await _unrefused(
                 org, shadow, plan, applied_at=applied_at, ch=ch
             )
@@ -707,9 +782,9 @@ async def apply_unread(
                     applied_at=applied_at,
                     ch=ch,
                     applied=Applied(),
-                    checked=Checked(policy, spent),
+                    checked=Checked(policy, 0),
                 )
-    except Exception as e:  # noqa: BLE001 — a key the caller does not read changes nothing it is told
+    except Exception as e:  # noqa: BLE001 — a key with a row the caller does not read changes nothing it is told
         log.warning(
             "namespace.rollback left keys of %s/%s as they were: %s", org, shadow, error_summary(e)
         )
@@ -720,8 +795,9 @@ async def apply_unread(
 async def _unrefused(
     org: str, shadow: str, plan: svc.RollbackPlan, *, applied_at: datetime, ch: Any
 ) -> tuple[list[svc.RollbackAction], Mapping[tuple[str, str], int]]:
-    """The moves of `plan`, reinstated keys of `shadow` the caller does not read, that no
-    check refuses, and the policy they were checked under (`blacklist_guard.capture_policy`).
+    """The moves of `plan`, reinstated keys of `shadow` with a row the caller does not read,
+    that no check refuses, and the policy they were checked under
+    (`blacklist_guard.capture_policy`).
     A key a required suite holds (`held_by_suite`), whose version a blacklist pattern
     matches or a deletion refuses, the checks `refuse_before_writes` makes of the caller's
     keys, is left out, and the rest go on: no caller can be told which key to take out. A

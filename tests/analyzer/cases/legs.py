@@ -940,13 +940,22 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.rollback_change_rows(
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
     )
-    # Its reads of the derived shadow under the caller's label terms: the keys it reads, or
-    # (the vector axis) the others, which it applies apart, and the oldest version it reads.
+    # Its reads of the derived shadow under the caller's label terms: the keys it sees
+    # change, or (the vector axis) the others, which it writes apart, with the protection's
+    # mark (the user_id axis), and the oldest version it reads.
     from server.memory.app import namespace_rollback
 
     shadow = f"{NS}~derived"
     terms = await namespace_rollback.label_terms(ORG, shadow)
-    await M.rollback_change_rows(ORG, shadow, 5, terms=terms, unread=c["vector"], **window, ch=ch)
+    await M.rollback_change_rows(
+        ORG,
+        shadow,
+        5,
+        terms=terms.others() if c["vector"] else terms,
+        keep_protected=bool(c["user_id"]),
+        **window,
+        ch=ch,
+    )
     await M.earliest_readable_version(ORG, NS, **window, ch=ch)
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)

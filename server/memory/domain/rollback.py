@@ -50,6 +50,12 @@ class RollbackAction:
 class RollbackPlan:
     reinstate: list[RollbackAction] = field(default_factory=list)
     remove: list[RollbackAction] = field(default_factory=list)
+    # Keys of a derived shadow of which the caller reads one row only, each move as the
+    # caller sees it (`seen`): a reinstate of a key that comes into its reads, with no
+    # version it replaces, or a remove of one that goes out of them. `apart` holds the
+    # same keys' moves by their history, in the same order, which are written apart.
+    seen: list[RollbackAction] = field(default_factory=list)
+    apart: list[RollbackAction] = field(default_factory=list)
     # Keys whose versions exist at T but that have no head row now: the row
     # was hard-deleted (erasure) — a rollback must not resurrect it.
     skipped_no_head: int = 0
@@ -62,6 +68,12 @@ class RollbackPlan:
     def changes(self) -> int:
         return len(self.reinstate) + len(self.remove)
 
+    def shown(self, action: str) -> int:
+        """The keys the caller sees take `action`: those whose rows it reads, and those of
+        which it reads one row (`seen`)."""
+        moves = self.reinstate if action == "reinstate" else self.remove
+        return len(moves) + sum(a.action == action for a in self.seen)
+
 
 def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
     """Turn the FULL OUTER JOIN of heads-now and heads-at-T into a plan.
@@ -72,6 +84,9 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
       version_at       highest version ≤ T, 0 when the key did not exist at T
       protected_now    1 when only a person may change that head: the key stays
       protected        how many keys that differ are, on every row
+      seen_now, seen_at  of a derived shadow, whether the caller reads the head and
+                       the version then; a key with both rows of which it reads one is
+                       one it sees come into its reads or go out of them (`seen`)
     Rows where the two versions agree are already filtered by the query but
     are tolerated here.
     """
@@ -100,5 +115,16 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
         if v_now == 0:
             plan.skipped_no_head += 1
             continue
-        plan.reinstate.append(RollbackAction(*ident, "reinstate", v_now, v_at))
+        move = RollbackAction(*ident, "reinstate", v_now, v_at)
+        if "seen_now" in r and bool(r["seen_now"]) != bool(r.get("seen_at")):
+            # One of its rows is read: the key comes back into the caller's reads, or
+            # leaves them. Neither shown move names the version the caller does not read.
+            plan.apart.append(move)
+            plan.seen.append(
+                RollbackAction(*ident, "reinstate", 0, v_at)
+                if r.get("seen_at")
+                else RollbackAction(*ident, "remove", v_now, 0)
+            )
+            continue
+        plan.reinstate.append(move)
     return plan

@@ -737,7 +737,11 @@ writes everything or nothing as far as the suites stand at that read.
   raises the 409 before the first write and writes no audit row, since that row records
   what was written. The request carried no value, so the hash of a row graded `high` is
   not served. Suites that cannot be read answer 503 on the dry run too: a plan that
-  cannot say what is held is not answered.
+  cannot say what is held is not answered. Of the derived shadow, the plan holds only
+  the keys whose rows the caller reads; a key with a row it does not read is checked by
+  the pass that writes it once the call has answered, which leaves a held key as it is
+  and tells the caller nothing
+  ([labels](labels.md#snapshots-restores-and-transfers)).
 - **A restore** (`server/memory/app/snapshot_rows.py::refuse_held`) asks `held_now` for
   the payload's rows as the last step of the payload's validation, after the erased
   memories were left out and the blacklist was checked, and before the target's

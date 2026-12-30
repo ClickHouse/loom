@@ -6,7 +6,7 @@ The in-place redaction of a version lives in `redaction`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from server.core import label_scope, pg
@@ -579,17 +579,58 @@ class LabelTerms:
     """A request's label condition (`label_scope.namespaces_sql`) over the two sides of a
     rollback's change row, with the namespace column `stored_ns`: `head` over the key's
     head now (alias `now`), `version` over its version as of the instant (alias `at`),
-    each value bound in `params`."""
+    each value bound in `params`. A key is the caller's when what the caller reads at it
+    changes: every row it has is admitted, or the one admitted is live and the other is
+    not admitted, so the key comes into or goes out of its reads. With `unread`, the
+    terms read the other keys (`others`)."""
 
     head: str
     version: str
     params: Mapping[str, Any]
+    unread: bool = False
+
+    def others(self) -> LabelTerms:
+        """The terms of the keys the caller does not see change."""
+        return replace(self, unread=True)
 
 
 # The label columns of each side of a change row the terms test: the head's as stored,
-# the version's of its newest version at or before the instant (`label_scope.newest_label`).
-_HEAD_LABEL = ", namespace AS stored_ns, reach_removed, label_set_id"
-_VERSION_LABEL = f", any(namespace) AS stored_ns, {label_scope.newest_label()}"
+# the version's of its newest version at or before the instant (`label_scope.newest_label`),
+# each with its writer, which an own-row term tests (`label_scope.NEWEST_WRITER`).
+_HEAD_LABEL = ", namespace AS stored_ns, reach_removed, label_set_id, actor"
+_VERSION_LABEL = (
+    f", any(namespace) AS stored_ns, {label_scope.newest_label()}, {label_scope.NEWEST_WRITER}"
+)
+# Whether the caller reads each side of a change row (a side with no row reads as
+# version 0), and the keys that are the caller's (`LabelTerms`): every row admitted, or
+# the admitted one live while the other is not admitted.
+_SEEN = (
+    ", toUInt8(version_now != 0 AND {head}) AS seen_now,"
+    " toUInt8(version_at != 0 AND {version}) AS seen_at"
+)
+_SEEN_KEY = (
+    "((seen_now OR version_now = 0) AND (seen_at OR version_at = 0)"
+    " OR version_now != 0 AND version_at != 0 AND (seen_now AND NOT tombstoned_now AND NOT seen_at"
+    " OR seen_at AND NOT tombstoned_then AND NOT seen_now))"
+)
+# The columns a reinstated version carries as the version it reinstates held them: those
+# `_SAME_STATE_COLS` compares but `updated_at`, which the reinstatement stamps, and those
+# the row builder sets again on a carried version (`rows.build_memory_version_row`).
+_REINSTATED_COLS = tuple(
+    c
+    for c in _SAME_STATE_COLS
+    if c
+    not in (
+        "updated_at",
+        "source_trace",
+        "expire_reason",
+        "pinned_by",
+        "verified_via",
+        "requires_review",
+        "capture_demote_days",
+    )
+)
+_REINSTATED_STATE = f"cityHash64(tuple({', '.join(_REINSTATED_COLS)}))"
 
 
 async def rollback_change_rows(
@@ -603,7 +644,6 @@ async def rollback_change_rows(
     now_s: int = 0,
     keep_protected: bool = False,
     terms: LabelTerms | None = None,
-    unread: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -611,8 +651,13 @@ async def rollback_change_rows(
     FULL OUTER JOIN of the live heads (loom.memory FINAL) with the highest
     version ≤ version_at per key (loom.memory_versions). A side with no row
     reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
-    the caller can tell truncation from an exact fit. Rows where both
-    versions agree are excluded in SQL. `retention_days` is the retention
+    the caller can tell truncation from an exact fit. A key whose head already
+    holds what its version then held is left out: both are deletes, or the head
+    carries every column of that version a reinstatement carries
+    (`_REINSTATED_COLS`), so a rollback sent again goes on past the keys an
+    earlier one returned. The rows no plan writes, a key with no head or one
+    born after `version_at` and deleted since (`settled`), come after the
+    others, so no page is full of them. `retention_days` is the retention
     window in force on the namespace's memory, tested at the epoch second
     `now_s`: a version past it is not read, whether or not a merge has
     removed its row. A head first written longer ago than the window is
@@ -622,21 +667,24 @@ async def rollback_change_rows(
     With `keep_protected`, a head only a person may change is marked
     (`protected_now`), comes after every other key, so that no page is full of
     keys the caller leaves, and is counted on each row over all of them
-    (`protected`). With `terms`, the caller's label condition over the head and the
-    version as of `version_at`, only the keys whose head and version then (each that
-    exists) it admits are read, so the bound and the count of protected keys are of
-    those keys alone; with `unread` too, only the other keys."""
+    (`protected`). With `terms`, only the keys the caller sees change are read
+    (`LabelTerms`), each with whether it reads the head (`seen_now`) and the
+    version then (`seen_at`), so the bound and the count of protected keys are of
+    those keys alone, and a head it does not read is never marked protected; with
+    `terms.unread`, only the other keys."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
     if memory_keys:
         params["keys"] = list(memory_keys)
-    head_label = version_label = reach = ""
+    head_label = version_label = seen = reach = ""
+    shown = ""
     if terms is not None:
         head_label, version_label = _HEAD_LABEL, _VERSION_LABEL
-        # A side with no row reads as version 0, and its label columns as empty.
-        read = f"(version_now = 0 OR {terms.head}) AND (version_at = 0 OR {terms.version})"
-        reach = f" AND {'NOT ' if unread else ''}({read})"
+        seen = _SEEN.format(head=terms.head, version=terms.version)
+        reach = f" AND {'NOT ' if terms.unread else ''}{_SEEN_KEY}"
+        if not terms.unread:
+            shown = " AND seen_now"
         params |= terms.params
     kept = retained = ""
     if retention_days:
@@ -646,33 +694,43 @@ async def rollback_change_rows(
               AND (version_at = 0 OR version_now BETWEEN 1 AND {{v:UInt64}}))"""
         retained = RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
-    protected_now, protected = "0", "0"
+    protected_head, protected = "0", "0"
     if keep_protected:
-        protected_now, protected = protected_sql(), "sum(protected_now) OVER ()"
+        protected_head, protected = protected_sql(), "sum(protected_now) OVER ()"
     return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               version_now, tombstoned_now, version_at,
-               protected_now, {protected} AS protected
+               version_now, tombstoned_now, version_at, tombstoned_then,
+               toUInt8(protected_head{shown}) AS protected_now, {protected} AS protected,
+               toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now) AS settled{seen}
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
                    toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now,
-                   toUInt8({protected_now}) AS protected_now,
+                   toUInt8({protected_head}) AS protected_head,
+                   {_REINSTATED_STATE} AS state_now,
                    created_at{head_label}
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}{key_filter}
         ) AS now
         FULL OUTER JOIN (
             SELECT agent, user_id, session_id, memory_key,
-                   max(version) AS version_at{version_label}
-            FROM loom.memory_versions
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND version <= {{v:UInt64}}{key_filter}{retained}
+                   max(version) AS version_at,
+                   argMax(toUInt8(tombstoned_at IS NOT NULL), version) AS tombstoned_then,
+                   argMax(state, version) AS state_then{version_label}
+            FROM (
+                -- Each version's state, before the label columns are named for the group.
+                SELECT *, {_REINSTATED_STATE} AS state
+                FROM loom.memory_versions
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND version <= {{v:UInt64}}{key_filter}{retained}
+            )
             GROUP BY agent, user_id, session_id, memory_key
         ) AS at USING (agent, user_id, session_id, memory_key)
-        WHERE version_now != version_at{kept}{reach}
-        ORDER BY protected_now, memory_key, agent, user_id, session_id
+        WHERE version_now != version_at{kept}
+          AND NOT (version_now != 0 AND version_at != 0
+                   AND (state_now = state_then OR tombstoned_now AND tombstoned_then)){reach}
+        ORDER BY greatest(protected_now, settled), memory_key, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         SETTINGS join_use_nulls = 0
         """,
@@ -815,6 +873,7 @@ async def earliest_version_in_namespace(
     fenced_users: Sequence[str] = (),
     retention_days: int | None = None,
     now_s: int = 0,
+    own_rows: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
@@ -825,7 +884,10 @@ async def earliest_version_in_namespace(
     past reports the stamp as the start of retained history, and leaves out what the
     fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
     lowercased. A fact of the namespace's whole history, which a rollback acts on: it is
-    read by the namespace's names alone, whatever version a reader may see."""
+    read by the namespace's names alone, whatever version a reader may see. With
+    `own_rows`, of the namespace's own rows alone, none of its derived shadow's: a rollback
+    reads the shadow's oldest version by the versions its caller reads
+    (`earliest_readable_version`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     where = scope_and(scope, params) + fenced_and(fenced_users, params)
@@ -836,8 +898,10 @@ async def earliest_version_in_namespace(
         SELECT min(version) AS v FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
         """
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
-    row = await ch.query_one(sql, params=params)
+    read = await label_scope.scope(org, [namespace])
+    if own_rows:
+        read = label_scope.without_shadows(read)
+    row = await ch.query_one(label_scope.fill(sql, read, params), params=params)
     return int((row or {}).get("v") or 0)
 
 
@@ -850,9 +914,11 @@ async def earliest_readable_version(
     ch: _CHClient | None = None,
 ) -> int:
     """`earliest_version_in_namespace` of `namespace`'s derived shadow, over the versions
-    the request's label scope admits, each judged by its own label; 0 when it admits none.
-    What a rollback reports of the shadow's history: a version kept for another person,
-    or labelled with a set the caller does not read, decides nothing it answers."""
+    the request's label scope admits, each judged by its own label, a version of a set read
+    on the reader's own rows alone by its writer (`label_scope.OWN_ACTOR_COLUMNS`); 0 when
+    it admits none. What a rollback reports of the shadow's history: a version kept for
+    another person, or labelled with a set the caller does not read, decides nothing it
+    answers."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     where = ""
@@ -865,5 +931,6 @@ async def earliest_readable_version(
         """
     scope = await label_scope.scope(org, [namespace])
     readable = label_scope.shadows_alone(label_scope.without_requested(scope))
-    row = await ch.query_one(label_scope.fill(sql, readable, params), params=params)
+    sql = label_scope.fill(sql, readable, params, table="loom.memory")
+    row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)

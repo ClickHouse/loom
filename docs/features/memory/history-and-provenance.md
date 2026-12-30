@@ -500,9 +500,11 @@ entry's `actor` after `written by`, and both mark a `revised` entry whose `text_
 is false with `text unchanged`.
 
 For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
-to it name the same keys, with one difference: a judged retirement that took effect
-after the instant is listed here as `retired`, and the dry run, which compares version
-stamps, does not name it. `memory.changes` also reads any closed window, writes nothing
+to it name the same keys, with two differences: a judged retirement that took effect
+after the instant is listed here as `retired`, and the dry run, which compares each live
+row with its version then, does not name it; and a key whose live row holds what its
+version then held, changed back since or returned by a rollback, is listed here and not
+by the dry run. `memory.changes` also reads any closed window, writes nothing
 and adds the kind, the two versions and the writer each after version stores.
 
 The op is experimental and is not in an MCP tool listing; an agent calls it through
@@ -667,7 +669,7 @@ and, to find one caller's removals, on `actor`.
 | `memory.delete_version`                                                              | `memory.delete_version` | the key and the version                                                                              |
 | `memory.apply` with `action: delete`                                                 | `memory.apply`          | each key of `target.keys`, or each key and version of `target.rows`; no key for a filter or a search |
 | `memory.clear`                                                                       | `memory.clear`          | the agent and the user it cleared, and no key                                                        |
-| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, counts of the keys the caller reads that it reinstated and removed, `memory_keys` if named  |
+| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, counts of the keys the caller sees reinstated and removed, `memory_keys` if named           |
 | `blacklist.sweep`                                                                    | `blacklist.sweep`       | the pattern's id, and no key                                                                         |
 | `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
@@ -1299,25 +1301,35 @@ version it was written over, and the rollback's audit row names who rolled back
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
 - `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
-  `truncated` says to call again.
+  `truncated` says to call again. A key whose live row already holds what its version at
+  `as_of` held, a delete then and now or a key an earlier rollback returned, is not
+  planned again, so the same rollback sent again goes on from where the last one stopped.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
   who read that version read it again. Nothing the caller read is added to its label.
-- The call reports on the keys of the shadow whose rows the caller reads: the key's live
-  row and the version it goes back to. A memory kept for another person, or one whose
-  documents' access lists refuse the caller, is a key it does not read. Such a key is in
-  no count and not in `sample`, `held` or `held_total`, takes no place in `max_keys`, sets
-  no `truncated`, and no version of it decides whether `as_of` predates the history. A
-  suite, a pattern or a deletion that would refuse it refuses nothing, and the audit row
-  does not count it: the answer and the audit rows are those of the namespace without it,
-  so a rollback whose only changes are such keys is audited as one that changes nothing.
-  `dry_run=false` still returns such a key to its version at `as_of`, after the keys the
-  caller reads, up to `max_keys` of them a call in key order: send the same rollback again
-  to reach those past it. One that a required suite holds, that a blacklist pattern or a
-  deletion refuses, or whose write fails is left as it is, and the call answers the same.
-  A key whose rows the caller stops reading between the plan and the answer is counted and
-  not named, in `sample`, `held` or a refusal.
+- The call reports the keys of the shadow as the caller sees them. A memory kept for
+  another person, or one whose documents' access lists refuse the caller, is a row it does
+  not read; a row of a set it reads only on the rows it wrote is read when it wrote it. A
+  key whose live row and version at `as_of` the caller reads counts as any key does. A key
+  of which it reads one row counts as what it sees: under `reinstate` when it reads the
+  version at `as_of` and not the live row, and under `remove` when it reads the live row
+  and not that version, with `version_from` or `version_to` 0 in `sample` in place of the
+  version it does not read. The key is still written by the shadow's history, so the
+  caller then reads what the dry run said.
+- A key of which the caller reads no row, or whose row it reads is a delete, changes
+  nothing it reads. Such a key is in no count and not in `sample`, `held` or `held_total`,
+  takes no place in `max_keys`, sets no `truncated`, and no version of it decides whether
+  `as_of` predates the history. The audit row counts the keys the caller sees change, so a
+  rollback whose only changes are such keys is audited as one that changes nothing.
+- With `dry_run=false`, the keys with a row the caller does not read are written once the
+  call has answered, apart from it: first those of which it reads one row, then up to
+  `max_keys` of the others a call, in key order. Send the same rollback again to reach
+  those past it. A key that a required suite holds, that a blacklist pattern or a deletion
+  refuses, whose live row only a person may change, or whose write fails is left as it
+  is, and the call answers and audits the same: a key of which the caller reads one row is
+  counted as planned. A key whose rows the caller stops reading between the plan and the
+  answer is counted and not named, in `sample`, `held` or a refusal.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
