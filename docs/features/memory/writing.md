@@ -566,9 +566,12 @@ the key: another member's row answers 403, a locked key 423 `LOCKED`, a refused 
 422 `BLACKLISTED`, and a deleted key `amended: false, reason: "not_found"`. An expired
 key answers 409 `EXPIRED`; revive it with `memory.update` first. `if_match_sha256`
 amends only while the current text carries that hash. The audit row holds the key, the
-span, `reason`, both versions written and the hash, never the text. A repeated call
-writes a second correction, which changes no answer. `loom history amend` and the
-memory drawer's History section send the same call.
+span, `reason`, both versions written and the fields of the label the caller's reads
+gave the correction: `writer_rule`, `writer_kind`, `label_checked`, `declaration`,
+`derived_from_run`, and `token_run_excluded`, `excluded_reads` and `act` when present.
+It never holds the corrected text or its hash. A repeated call writes a second
+correction, which changes no answer. `loom history amend` and the memory drawer's
+History section send the same call.
 
 ### The label of a revision
 

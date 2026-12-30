@@ -110,7 +110,9 @@ from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.memory.store.rows import identity_key
 from server.observability import audit, metrics, run_context
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import gates
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 ORG, NS, SHADOW = "acme", "c", "c~derived"
@@ -2829,17 +2831,22 @@ def _before_insert(
     monkeypatch.setattr(set_commit, "insert_memory_versions", raced)
 
 
-def _before_commit(
-    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, row: dict[str, Any]
-) -> None:
-    """memory.set lands under the Postgres authority, whose commit holds each key it names
-    to its current head (`Admission.recheck`), and `row` is stored after memory.set read the
-    key and before that commit: a write or a delete of another request, which under
-    Postgres takes no lock another replica's write waits on."""
+def _under_postgres(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, *before: dict[str, Any]
+) -> list[list[dict[str, Any]]]:
+    """memory.set lands under the Postgres authority, and so does a tombstone it leaves
+    under the other name (`handlers._write_tombstone_row`): each commit holds each key it
+    names to its current head (`Admission.recheck`). `before` is stored after memory.set
+    read the key and before its commit: a write or a delete of another request, which
+    under Postgres takes no lock another replica's write waits on. Returns the rows of each
+    commit that the request's idempotency key records (`idempotent`)."""
     landings = {
-        name: getattr(set_commit, name) for name in ("_insert_row_and_vector", "_land_plain_row")
+        (set_commit, name): getattr(set_commit, name)
+        for name in ("_insert_row_and_vector", "_land_plain_row")
     }
-    pending = [row]
+    landings[(handlers, "_write_tombstone_row")] = handlers._write_tombstone_row
+    pending = list(before)
+    keyed: list[list[dict[str, Any]]] = []
 
     def under_postgres(land: Any) -> Any:
         async def landed(*a: Any, **kw: Any) -> Any:
@@ -2849,22 +2856,35 @@ def _before_commit(
 
         return landed
 
-    async def commit(rows: list[dict[str, Any]], *, admission: Any, **_: Any) -> Any:
+    async def commit(
+        rows: list[dict[str, Any]], *, admission: Any, idempotent: bool = False, **_: Any
+    ) -> Any:
         store.versions.extend(pending)
         pending.clear()
         heads = {identity_key(r): r for r in store.final().values()}
         for key in dict.fromkeys((identity_key(rows[0]), *admission.head_keys)):
             admission.recheck(key, heads.get(key))
         store.versions.extend(rows)
+        if idempotent:
+            keyed.append(rows)
         return rows
 
     async def published(*_a: Any, **_kw: Any) -> None:
         return None
 
-    for name, land in landings.items():
-        monkeypatch.setattr(set_commit, name, under_postgres(land))
+    for (module, name), land in landings.items():
+        monkeypatch.setattr(module, name, under_postgres(land))
     monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
     monkeypatch.setattr(set_commit.pg_publish, "publish", published)
+    return keyed
+
+
+def _before_commit(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, row: dict[str, Any]
+) -> None:
+    """memory.set lands under the Postgres authority (`_under_postgres`), and `row` is
+    stored after memory.set read the key and before its commit."""
+    _under_postgres(monkeypatch, store, row)
 
 
 @pytest.mark.parametrize("change", CHANGES_AFTER_READ)
@@ -2947,6 +2967,135 @@ async def test_a_revision_memory_set_writes_lands_over_a_shadow_delete_before_it
         REWRITTEN,
         True,
     )
+
+
+def _before_lift(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, row: dict[str, Any]) -> None:
+    """`row` is stored on ClickHouse just above memory.set's version once it is drawn and
+    before the write fence reads what committed above it (`write_fence.lift_before_insert`):
+    a delete of another request, which takes no key lock, landing while the write is in
+    flight. The fence reads the key's versions above the write from the store's history,
+    newest first, as `versions_above` does."""
+    pending = [row]
+
+    async def versions_above(org: str, namespace: str, rows: Any, **_: Any) -> Any:
+        lowest = min(int(r["version"]) for r in rows)
+        store.versions.extend({**r, "version": lowest + 1} for r in pending)
+        pending.clear()
+        keys = {(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows}
+        above: dict[tuple[str, str, str, str], list[tuple[int, bool, int, str, bool]]] = {}
+        for v in sorted(store.versions, key=lambda r: -int(r["version"])):
+            key = (v["agent"], v["user_id"], v["session_id"], v["memory_key"])
+            if v["namespace"] == namespace and key in keys and int(v["version"]) > lowest:
+                deleted = v["tombstoned_at"] is not None
+                sha = "" if deleted else v["content_sha256"]
+                above.setdefault(key, []).append((int(v["version"]), deleted, 0, sha, False))
+        return above
+
+    monkeypatch.setattr(mr, "versions_above", versions_above)
+
+
+@pytest.mark.parametrize("conditional", [True, False], ids=["if-match", "unconditional"])
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_revision_memory_set_writes_lands_over_a_shadow_delete_before_its_lift(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, conditional: bool
+) -> None:
+    """Fails when, on ClickHouse, memory.set's write of a revision of a target row drawn
+    from another namespace that sends `if_match_sha256` is refused 409 PRECONDITION_FAILED
+    after another request deleted a version of the key in the derived shadow between the
+    write's version draw and its fence's lift: the precondition checked the row of the
+    target, which that delete leaves, so the write lands as one sent without it does, held
+    to the heads it read under both names, starting over once and landing above the
+    delete."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (head,) = _live(store, OLD).values()
+    deleted = {
+        **head,
+        "namespace": SHADOW,
+        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None),
+    }
+    _before_lift(monkeypatch, store, deleted)
+    passes = _passes(monkeypatch)
+    sent = {"if_match_sha256": head["content_sha256"]} if conditional else {}
+    out = await _revise(op, memory_id, value=REWRITTEN, **sent)
+    assert out.updated is True
+    assert len(passes) == 2
+    (row,) = _live(store, OLD).values()
+    (tombstone,) = [r for r in store.history(memory_id) if r["namespace"] == SHADOW][:1]
+    assert (row["namespace"], row["memory_id"], json.loads(row["value"])) == (
+        SHADOW,
+        memory_id,
+        REWRITTEN,
+    )
+    assert (tombstone["tombstoned_at"] is not None, row["version"] > tombstone["version"]) == (
+        True,
+        True,
+    )
+
+
+def _lost_answer(op: str, keyed: list[list[dict[str, Any]]]) -> tuple[dict[str, Any], Any]:
+    """The `loom.idempotency` row of a keyed `op` whose stored answer was lost once its
+    commits (`keyed`) marked the key committed, with each revision they committed in order,
+    and the memory journal that holds those revisions, as `idempotency._committed_hit`
+    reads them."""
+    committed = [r for rows in keyed for r in rows]
+    journal = [
+        {
+            "namespace": r["namespace"],
+            "seq": seq,
+            "memory_key": r["memory_key"],
+            "memory_id": str(r["memory_id"]),
+            "version": int(r["version"]),
+            "content_sha256": r["content_sha256"],
+            "has_row": True,
+            "label_set_id": r["label_set_id"],
+            "reach_removed": r["reach_removed"],
+        }
+        for seq, r in enumerate(committed, 1)
+    ]
+
+    async def fetch(_sql: str, orgs: Any, namespaces: Any, seqs: Any) -> list[dict[str, Any]]:
+        refs = set(zip(orgs, namespaces, seqs, strict=True))
+        return [j for j in journal if (ORG, j["namespace"], j["seq"]) in refs]
+
+    row = {"operation": op, "revisions": [[ORG, j["namespace"], j["seq"]] for j in journal]}
+    return row, SimpleNamespace(fetch=fetch)
+
+
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_under_postgres_a_keyed_resend_of_a_revision_memory_set_wrote_answers_it(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when, under the Postgres authority, a keyed revision of a target row drawn from
+    another namespace, which memory.set stored in the shadow, is not answered from what it
+    committed once its stored answer was lost. The key records memory.set's version alone,
+    not the tombstone of the target row the hand-off writes after it, so the answer names
+    the version and hash the first send answered. memory.update_by_id's answer names the
+    namespace its handler admits the caller on, the target (`id_namespace`): naming the
+    shadow, which no caller holds a role on, the gate would not serve it, and the resend
+    would run again as a call with no key."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    keyed = _under_postgres(monkeypatch, store)
+    first = await _revise(op, memory_id, value=REWRITTEN)
+    shadow = _live(store, OLD)[SHADOW]
+    assert [[(r["namespace"], r["version"]) for r in rows] for rows in keyed] == [
+        [(SHADOW, shadow["version"])]
+    ]
+    assert [r["namespace"] for r in store.history(memory_id) if r["tombstoned_at"]] == [NS]
+    row, journal = _lost_answer(op, keyed)
+    hit = await idempotency._committed_hit(journal, row)
+    answer = {"updated": True, "new_version": first.new_version}
+    answer |= {"content_sha256": first.content_sha256, "idempotent_replay": "committed"}
+    if op == "memory.update":
+        answer |= {"memory_id": memory_id, "memory_key": OLD}
+    assert (hit.body, hit.committed, hit.touched_labelled) == (answer, True, True)
+    target = gates.Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    operation = OPERATIONS_BY_NAME[op]
+    assert await gates._stored_answer_admitted(operation, BOT, target, hit, transport="http")
+    assert hit.row_namespace == ("" if op == "memory.update" else NS)
 
 
 def _pinned(head: dict[str, Any]) -> dict[str, Any]:

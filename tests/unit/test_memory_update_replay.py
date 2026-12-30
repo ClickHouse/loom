@@ -4,8 +4,8 @@ Under ClickHouse the revision a keyed update writes carries `client_op_id`, its 
 key and body hash, and nothing else carries it: a resend whose stored answer is missing
 finds that revision and answers it, a resend with another body is refused, and a
 history that cannot answer refuses the resend. Under Postgres the revision commits the
-key once every replica answers such a key in the update's shape, and a resend whose
-answer was lost is answered from the journal in that shape.
+key, and a resend whose answer was lost is answered from the journal in the update's
+shape.
 """
 
 from __future__ import annotations

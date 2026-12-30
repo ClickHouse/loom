@@ -648,13 +648,16 @@ async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
     """Move the row's version just above a delete of the key, or a copy of the row it
     replaces, that committed while it was in flight (`write_fence`); the embedding row is
     built from it afterwards. A write with `if_match_sha256` checked the row the delete
-    removed, so it is refused."""
+    removed, so it is refused. A revision's write (`MemorySetInput._revises`) checked the
+    row of the target, which a delete under the shadow name leaves, and is held to the
+    heads it read under both names by the fence (`_insert_version`), so it is lifted as a
+    write without the precondition is."""
     await lift_before_insert(
         w.input.org,
         w.stored_in,
         [w.memory_row],
         [],
-        conditional=bool(w.input.if_match_sha256),
+        conditional=bool(w.input.if_match_sha256) and w.input._revises is None,
         read=_read(w),
         ch=ch,
     )
