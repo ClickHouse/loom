@@ -395,7 +395,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.pg_working_memory:heads",
             "server.memory.store.reads:_clickhouse_heads_by_ids",
-            "server.memory.store.reads:memory_rows_by_identity_keys",
+            "server.memory.store.reads:_rows_by_identity_keys",
         ),
         _KEYED,
     ),

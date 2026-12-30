@@ -159,10 +159,13 @@ async def readable(
 ) -> list[svc.RollbackAction]:
     """Those of `actions`, moves of the derived shadow `shadow`, whose rows the caller's
     label scope admits: a removed key's head, and a reinstated key's head and the version
-    it goes back to. A key erased since the plan is not one of them."""
+    it goes back to. A key erased since the plan is not one of them. The rows are read
+    whatever the scope admits, so the scope decides the request's store figures before
+    any of them is read (`store.hold_figures_at`)."""
     if not actions:
         return []
     scope = await label_scope.scope(org, [naming.target_of(shadow)])
+    await store.hold_figures_at([org], scope)
     reinstated = [a for a in actions if a.action == "reinstate"]
     removed = [identity(org, shadow, a) for a in actions if a.action != "reinstate"]
     read: set[store.IdentityKey] = set()

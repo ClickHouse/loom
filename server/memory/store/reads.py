@@ -163,6 +163,21 @@ async def _hold_figures_under(org: str, label: LabelScope, own_actor: str = "") 
         await request_work.withhold_store_parts_in(org)
 
 
+async def hold_figures_at(orgs: Iterable[str], judged_under: LabelScope | None) -> None:
+    """Hold the request's store figures back for a read of the rows at identity keys of
+    `orgs` whatever any label scope admits, whose caller decides what it serves: the rows
+    and bytes it reads grow with a row at a key that caller is not served. Each key names
+    its own namespace, a derived shadow's too, so in an org that may hold such a row they
+    are held back whoever reads (`request_work.withhold_store_parts_in`). A caller that
+    judges the rows by the request's scope passes it as `judged_under`, and a scope that
+    can leave a row out holds them back whatever this replica knows of the org's labels
+    (`_hold_figures_under`). Decided before the read, whatever it finds."""
+    for org in sorted(set(orgs)):
+        if judged_under is not None:
+            await _hold_figures_under(org, judged_under)
+        await request_work.withhold_store_parts_in(org)
+
+
 def _reads_a_miss_again() -> bool:
     """A miss is read again with sequential consistency, unless the read already had it:
     inside a `sequential_reads()` scope every statement carries the setting, so the second
@@ -1175,7 +1190,8 @@ async def _clickhouse_heads_by_ids(
             for r in located
         }
     )
-    rows = await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)
+    # The caller decides whether the heads' figures count (`heads_by_ids`).
+    rows = await _rows_by_identity_keys(keys, ch=ch, sequential=sequential)
     # An id found under two keys (a restore) answers with its newer head. A key whose head
     # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
     heads: dict[str, MemoryRow] = {}
@@ -1193,13 +1209,40 @@ async def memory_rows_by_identity_keys(
     sequential: bool = False,
     include_tombstoned: bool = False,
     max_value_chars: int | None = None,
+    judged_under: LabelScope | None = None,
 ) -> dict[IdentityKey, MemoryRow]:
     """`get_by_key` for N exact identity keys, in statements whose keys each fit one form
     field (`query_all_sliced`): the same projection under FINAL, the full sort key in
     PREWHERE, tombstones filtered after the merge (kept with `include_tombstoned`). Keyed
     by the six-tuple; a key with no such row is absent. `sequential` reads with
     sequential consistency (a write decides on the answer). Under Postgres, the
-    authority's heads (`pg_memory.heads_by_keys`)."""
+    authority's heads (`pg_memory.heads_by_keys`).
+
+    The rows are read whatever any label scope admits, and the caller decides what it
+    serves, so where a row at a key may be one its caller is not served the request holds
+    its store figures back (`hold_figures_at`); a caller that judges the rows by the
+    request's scope passes it as `judged_under`."""
+    if not keys:
+        return {}
+    await hold_figures_at((k[0] for k in keys), judged_under)
+    return await _rows_by_identity_keys(
+        keys,
+        ch=ch,
+        sequential=sequential,
+        include_tombstoned=include_tombstoned,
+        max_value_chars=max_value_chars,
+    )
+
+
+async def _rows_by_identity_keys(
+    keys: Sequence[IdentityKey],
+    *,
+    ch: _CHClient | None,
+    sequential: bool,
+    include_tombstoned: bool = False,
+    max_value_chars: int | None = None,
+) -> dict[IdentityKey, MemoryRow]:
+    """`memory_rows_by_identity_keys`' read, which holds no figure back."""
     if not keys:
         return {}
     if pg.enabled():
@@ -1290,9 +1333,12 @@ async def live_ids_by_identity_keys(
 ) -> dict[IdentityKey, str]:
     """The memory id of the live head of each of N exact identity keys, read as
     `label_heads_by_identity_keys` reads the head, and nothing else of it. Keyed by the
-    six-tuple; a key with no live head is absent. Under Postgres, the authority's heads."""
+    six-tuple; a key with no live head is absent. Under Postgres, the authority's heads.
+    The heads are read whatever any label scope admits, so where one may be a row its
+    caller is not served the request holds its store figures back (`hold_figures_at`)."""
     if not keys:
         return {}
+    await hold_figures_at((k[0] for k in keys), None)
     if pg.enabled():
         return await pg_memory.live_ids_by_keys(keys)
     rows = await query_all_sliced(
@@ -1520,9 +1566,12 @@ async def clickhouse_head_versions(
 ) -> dict[IdentityKey, int]:
     """ClickHouse's head version per identity key, a tombstone included, read with
     sequential consistency: what the projections derived from `loom.memory` judge from,
-    whichever store is the authority. A key with no row is absent."""
+    whichever store is the authority. A key with no row is absent. The heads are read
+    whatever any label scope admits, so where one may be a row its caller is not served the
+    request holds its store figures back (`hold_figures_at`)."""
     if not keys:
         return {}
+    await hold_figures_at((k[0] for k in keys), None)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -2331,11 +2380,14 @@ async def session_writers(
     session is for. FINAL, so a deleted memory or a replaced version names no one, and
     by `version`, which every write stamps (an update keeps `created_at`). A pipeline's
     own actor names no principal and is passed over; a session whose memories record
-    none is absent."""
+    none is absent. Every row of each session is read whatever any label scope admits, so
+    where one may be a row its caller is not served the request holds its store figures
+    back (`hold_figures_at`)."""
     from server.memory.domain.provenance import CLI_ACTOR_PREFIX, PIPELINE_ACTORS
 
     if not keys:
         return {}
+    await hold_figures_at((str(k[0]) for k in keys), None)
     ch = ch or _default_client()
     out: dict[tuple[str, str, str, str, str], str] = {}
     for part in chunks(sorted({tuple(str(x) for x in k) for k in keys})):

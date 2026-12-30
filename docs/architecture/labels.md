@@ -1124,6 +1124,29 @@ watermark move, up to `acl_watermark_poll_seconds` after the write that stored i
 (`grant_cache.org_value`); until then that replica's answers keep their figures, as for an
 org with no labelled row. Private work counts no statement and holds nothing back.
 
+The generic reads at exact identity keys take every row there whatever any scope admits,
+and their callers decide what they serve: `reads.memory_rows_by_identity_keys`, which
+writes, refusals, repairs and sweeps read heads through, `live_ids_by_identity_keys`,
+`clickhouse_head_versions`, and `session_writers`, which reads every row of a session. A
+key names its own namespace, a derived shadow's too, so each of them holds the figures
+back in an org that may hold a labelled row, whoever calls (`reads.hold_figures_at`).
+Inside a request that covers a write's own read of the heads it decides on (the admission
+and fence of `memory.set` and `memory.bulk_set`, `memory.delete`, `memory.clear`,
+`memory.touch`, `memory.reindex`, `memory.promote`, `namespace.restore`,
+`namespace.rollback`), a read whose answer takes a row's class or a count from heads it
+does not judge (`question.ask`, `decision.precedents`, `memory.clean_up`,
+`knowledge.inspect`, an erasure preview), and a repair that
+`ops.projection_failures.retry` runs. A caller that judges the rows by the request's scope
+passes that scope (`judged_under`), and a scope that can leave a row out holds the figures
+back whatever this replica knows yet of the org's labels (`reads._hold_figures_under`):
+the earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
+versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), the
+judgement of a shadow's moves in `namespace.rollback` (`namespace_rollback.readable`,
+decided before either of its reads) and a read's check of a session digest's sources
+under either authority (`summary_sources.current_summary_sources`). `heads_by_ids` reads
+its heads apart from these and decides by its own scope, as above, so under the plain
+filter it keeps its figures.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
