@@ -209,14 +209,16 @@ def _body_words(fn: Node, spans: _Ranges, *, helper: bool = False) -> set[bytes]
     return words
 
 
-def _target(edge: Link, path: str, source: str) -> Node | None:
+def _target(edge: Link, path: str, source: str, row: _Declaration | None) -> Node | None:
     root = terms._root(path, source.encode())
     if not root:
         return None
     matches = [
         fn
         for fn in _nodes(root, *terms._ROUTINES)
-        if _digest(_child(fn, "name")) == edge.symbol and not terms._nested(fn)
+        if _digest(_child(fn, "name")) == edge.symbol
+        and not terms._nested(fn)
+        and (row is None or _matches(row, fn))
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -331,7 +333,22 @@ def _calls(plan: _Plan, source: bytes) -> Iterator[tuple[Node, Node, Node]]:
 def _action_call(plan: _Plan, checked: dict[str, str], catalog: FileCatalog) -> bool:
     edge = plan.edge
     caller, target = _ends(edge)
-    helper = _target(edge, target, checked[target])
+    links = [
+        link
+        for link in catalog._links
+        if link.kind == "calls"
+        and link.caller.path == caller
+        and link.target.path == target
+        and _digest(link.target.name) == edge.symbol
+    ]
+    # A single passage can cover methods on different receivers. Only the
+    # indexed declaration can distinguish their bodies.
+    row = None
+    if edge.kind == "typed":
+        if not links or any(link.target is not links[0].target for link in links):
+            return False
+        row = links[0].target
+    helper = _target(edge, target, checked[target], row)
     if not helper:
         return False
     spans, other = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
@@ -339,20 +356,11 @@ def _action_call(plan: _Plan, checked: dict[str, str], catalog: FileCatalog) -> 
     needed = {word for a, b in plan.actions if b & target_words for word in a}
     if not needed:
         return False
-    callers = [
-        link.caller
-        for link in catalog._links
-        if link.kind == "calls"
-        and link.caller.path == caller
-        and link.target.path == target
-        and _matches(link.target, helper)
-    ]
     seen = set()
     checked_import = False
     for node, call, fn in _calls(plan, checked[caller].encode()):
         if fn.start_byte in seen:
             continue
-        seen.add(fn.start_byte)
         owner = fn
         if terms._nested(fn):
             if node.parent != call or checked_import:
@@ -361,9 +369,10 @@ def _action_call(plan: _Plan, checked: dict[str, str], catalog: FileCatalog) -> 
             if not (outer := _imported_owner(edge, catalog, fn, helper)):
                 continue
             owner = outer
+        seen.add(fn.start_byte)
         # Several callers can invoke different helpers with the same name
         # in one passage. Only the indexed caller can support a typed link.
-        if edge.kind == "typed" and not any(_matches(row, owner) for row in callers):
+        if edge.kind == "typed" and not any(_matches(link.caller, owner) for link in links):
             continue
         if needed & _body_words(fn, spans):
             return True

@@ -114,9 +114,37 @@ async def test_a_parameter_alone_is_not_an_action() -> None:
     assert not await _pair(files=files)
 
 
-async def test_a_parameter_can_shadow_a_unique_name() -> None:
-    files = _FILES | {_ORIGIN: _FILES[_ORIGIN].replace("submit(parcel)", "submit(parcel, tariff)")}
+@pytest.mark.parametrize("parameter", ["tariff", "\uff54ariff", "tari\ufb00"])
+async def test_a_parameter_can_shadow_a_unique_name(parameter: str) -> None:
+    files = _FILES | {
+        _ORIGIN: _FILES[_ORIGIN].replace("submit(parcel)", f"submit(parcel, {parameter})")
+    }
     assert not await _pair(files=files, linked=False)
+
+
+async def test_an_unrelated_unicode_parameter_does_not_shadow_a_unique_name() -> None:
+    files = _FILES | {_ORIGIN: _FILES[_ORIGIN].replace("submit(parcel)", "submit(parcel, café)")}
+    assert await _pair(files=files, linked=False) == LinkedPair(_ORIGIN, _TARGET, "unique_name")
+
+
+async def test_equivalent_spellings_do_not_prove_a_call() -> None:
+    from loom.file_passage_terms import _root, _sole_use
+
+    source = "def submit(parcel):\n    return \uff54ariff(parcel)\n"
+    root = _root(_ORIGIN, source.encode())
+    assert root
+    assert _sole_use(root, "tariff") is None
+    assert _sole_use(root, "\uff54ariff") is None
+
+
+async def test_long_combining_sequences_leave_the_binding_open() -> None:
+    from loom.file_passage_terms import _root, _sole_use
+
+    parameter = "a" + "\u0308" * 512
+    source = f"def submit(parcel, {parameter}):\n    return tariff(parcel)\n"
+    root = _root(_ORIGIN, source.encode())
+    assert root
+    assert _sole_use(root, "tariff") is None
 
 
 @pytest.mark.parametrize(
@@ -184,9 +212,9 @@ async def test_the_actions_must_appear_in_both_bodies(
     assert pair == (match if expected else None)
 
 
-async def _script_or_go_pair(files: dict[str, str], linked: bool) -> LinkedPair | None:
+def _script_or_go_rows(files: dict[str, str]) -> list[dict[str, Any]]:
     _, target, spare = tuple(files)[:3]
-    rows = [
+    return [
         dict(
             _row(previous),
             path=path,
@@ -195,7 +223,10 @@ async def _script_or_go_pair(files: dict[str, str], linked: bool) -> LinkedPair 
         )
         for previous, path in ((_TARGET, target), (_SPARE, spare))
     ]
-    return await _pair(files=files, linked=linked, results=rows)
+
+
+async def _script_or_go_pair(files: dict[str, str], linked: bool) -> LinkedPair | None:
+    return await _pair(files=files, linked=linked, results=_script_or_go_rows(files))
 
 
 _NESTED = {
@@ -232,6 +263,21 @@ async def test_a_script_import_with_two_possible_files_is_ambiguous() -> None:
     assert not await _script_or_go_pair(files, linked=True)
 
 
+async def test_a_member_call_does_not_hide_a_later_call_to_an_import() -> None:
+    caller, target = "src/submit.ts", "src/collect.ts"
+    files = _NESTED | {
+        caller: _NESTED[caller].replace("return tariff", "parcel.tariff(1); return tariff"),
+        target: _NESTED[target]
+        .replace("roundAmount", "roundOutputAmount")
+        .replace("isClosed()", "roundOutputAmount < 0"),
+    }
+    assert await _script_or_go_pair(files, linked=True) == LinkedPair(
+        caller, target, "indexed_call"
+    )
+    files[caller] = files[caller].replace("return tariff", "return parcel.tariff")
+    assert not await _script_or_go_pair(files, linked=True)
+
+
 @pytest.mark.parametrize(
     "iteration,expected",
     [
@@ -239,6 +285,7 @@ async def test_a_script_import_with_two_possible_files_is_ambiguous() -> None:
         ("[invoice, shipment].map(item =>", True),
         ("[invoice, shipment].forEach(async item =>", False),
         ("[invoice, shipment].forEach((item, price) =>", False),
+        (r"[invoice, shipment].forEach((item, \u0070rice) =>", False),
         ("[invoice, shipment].register(item =>", False),
         ("events.forEach(item =>", False),
         ("[].forEach(item =>", False),
@@ -299,24 +346,34 @@ _EXPORTS = {
 }
 
 
-def _exports(files: dict[str, str], links: list[list[Any]]) -> SourceCatalog:
+def _exports(
+    files: dict[str, str],
+    links: list[list[Any]],
+    symbols: dict[str, list[tuple[str, int, int]]] | None = None,
+) -> SourceCatalog:
     records = []
     for path, text in files.items():
         lines = text.splitlines()
-        declarations = []
-        for fn in ast.parse(text).body:
-            if isinstance(fn, ast.FunctionDef):
-                name = fn.name
-                declarations.append(
-                    dict(
-                        name=name,
-                        qualified_name=path[:-3].replace("/", ".") + "::" + name,
-                        kind="function",
-                        tier="treesitter",
-                        start_line=fn.lineno,
-                        end_line=fn.end_lineno,
-                    )
-                )
+        members = (
+            symbols[path]
+            if symbols
+            else [
+                (fn.name, fn.lineno, fn.end_lineno)
+                for fn in ast.parse(text).body
+                if isinstance(fn, ast.FunctionDef)
+            ]
+        )
+        declarations = [
+            dict(
+                name=name.rsplit("::", 1)[-1],
+                qualified_name=path[:-3].replace("/", ".") + "::" + name,
+                kind="method" if "::" in name else "function",
+                tier="treesitter",
+                start_line=start,
+                end_line=end,
+            )
+            for name, start, end in members
+        ]
         records.append(
             dict(
                 path=path,
@@ -324,7 +381,7 @@ def _exports(files: dict[str, str], links: list[list[Any]]) -> SourceCatalog:
                 indexed_commit=_HEAD,
                 loc=len(lines) + 1,
                 declarations=declarations,
-                links=links if path == _ROUTER else [],
+                links=links if path == next(iter(files)) else [],
             )
         )
     reply = dict(
@@ -338,6 +395,33 @@ def _exports(files: dict[str, str], links: list[list[Any]]) -> SourceCatalog:
     result = catalog.with_sources(files, expected_commit=_HEAD)
     assert result
     return result
+
+
+@pytest.mark.parametrize("targets", [(0,), (1,), (0, 1), ()])
+async def test_only_the_linked_method_can_supply_the_action(targets: tuple[int, ...]) -> None:
+    caller, target, spare = "src/submit.go", "src/collect.go", "src/spare.go"
+    files = {
+        caller: (
+            "func submit(parcel Parcel) int {\n"
+            "    return parcel.cost.tariff(parcel.handlingCharge)\n}\n"
+        ),
+        target: (
+            "func (c Cost) tariff(amount int) int {\n"
+            "    if amount < 0 { return 0 }\n"
+            "    return round(amount)\n}\n"
+            "func (f Fee) tariff(price int) int {\n    return price\n}\n"
+        ),
+        spare: "func history() int {\n    return 42\n}\n",
+    }
+    symbols = {
+        caller: [("submit", 1, 3)],
+        target: [("Cost::tariff", 1, 4), ("Fee::tariff", 5, 7)],
+        spare: [("history", 1, 3)],
+    }
+    sources = _exports(files, [[0, 1, i, "calls"] for i in targets], symbols)
+    choice = await _choice(_QUERY, results=_script_or_go_rows(files))
+    pair, _ = choice.inspect_preview(_QUERY, sources=sources, texts=files, expected_commit=_HEAD)
+    assert pair == (LinkedPair(caller, target, "indexed_call") if targets == (0,) else None)
 
 
 async def _same_section(operation: str, other: str) -> LinkedPair | None:
@@ -552,11 +636,12 @@ async def test_a_contrast_in_the_observation_does_not_exclude_a_stage() -> None:
     assert not await _phase(query=query.replace("output is saved", "the module is excluded"))
 
 
-async def test_a_destructured_parameter_can_shadow_a_stage_call() -> None:
+@pytest.mark.parametrize("parameter", ["{perform}", r"\u0070erform", r"{\u{70}erform}"])
+async def test_a_script_parameter_can_shadow_a_stage_call(parameter: str) -> None:
     from loom.file_call_flags import _arguments
     from loom.file_passage_terms import _root
 
-    source = b"function first({perform}, item: Item) { return perform(item, true); }"
+    source = f"function first({parameter}, item: Item) {{ return perform(item, true); }}".encode()
     root = _root("src/executor.ts", source)
     assert root
     assert not _arguments(root.named_children[0], "perform")
@@ -580,6 +665,7 @@ async def test_a_stale_stage_is_not_evidence() -> None:
         (_CHECK, "before_checkout", "before_payment"),
         (_CHECK, "if before_checkout:", "if shipment:"),
         (_CHECK, "if before_checkout:", "before_checkout = True\n    if before_checkout:"),
+        (_CHECK, "if before_checkout:", "before_\uff43heckout = True\n    if before_checkout:"),
         (_CHECK, "if before_checkout:", "if shipment.before_checkout:"),
         (_CHECK, "if before_checkout:", "if audit(before_checkout):"),
         (_CHECK, "if before_checkout:", "if shipment or before_checkout:"),

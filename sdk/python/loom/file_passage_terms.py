@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
@@ -222,12 +223,33 @@ def _nested(fn: Node) -> bool:
     return False
 
 
+def _binding_key(text: str) -> str:
+    # Script identifiers can contain escapes. Bound normalization work on
+    # long combining sequences before checking for Python aliases.
+    if "\\" in text:
+        return ""
+    if text.isascii():
+        return text
+    return unicodedata.normalize("NFKC", text) if len(text) < 512 else ""
+
+
 def _sole_use(scope: Node, name: str) -> Node | None:
-    """A parameter or local binding can hide even a unique function."""
-    names = _descendants(scope, "identifier", "shorthand_property_identifier_pattern")
-    matches = (node for node in names if _text(node) == name)
-    first = next(matches, None)
-    return first if next(matches, None) is None else None
+    """An equivalent spelling can hide a binding. Only an exact use can prove a call."""
+    if not name or _binding_key(name) != name:
+        return None
+    found = None
+    for node in _descendants(
+        scope, "identifier", "type_identifier", "shorthand_property_identifier_pattern"
+    ):
+        text = _text(node)
+        key = _binding_key(text)
+        if not key:
+            return None
+        if key == name:
+            if found is not None or text != name:
+                return None
+            found = node
+    return found
 
 
 def _local_write(node: Node) -> bool:
