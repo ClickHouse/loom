@@ -976,7 +976,7 @@ function FindingRows({
             items: [
               {
                 label: (
-                  <div className="min-w-0">
+                  <div key={focusKey(f)} data-finding-title={title} className="min-w-0">
                     <Link
                       component="button"
                       type="button"
@@ -1000,6 +1000,8 @@ function FindingRows({
                           component="button"
                           type="button"
                           size="sm"
+                          data-served=""
+                          data-finding={focusKey(f)}
                           aria-label={`Served revisions of ${f.memory_key}`}
                           aria-describedby={`${writerId}-${index}`}
                           onClick={() => onServed(f)}
@@ -1333,7 +1335,7 @@ export function CuratorPanel() {
   const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [view, setView] = useState<CuratorView>("overview");
-  const focusSection = useRef<{ title: string; key?: string } | null>(null);
+  const focusSection = useRef<{ title: string; key?: string; served?: boolean } | null>(null);
   const show = (next: CuratorView) => {
     if (view === next) return;
     setAsked(null);
@@ -1349,7 +1351,11 @@ export function CuratorPanel() {
     const rows = openButtonRows(target);
     const key = focus.key;
     const row = key === undefined ? rows[0] : rows.find(([, button]) => button.dataset.finding === key);
-    const next = row?.[1] ?? target ?? document.getElementById("curator-report");
+    const link = row?.[1];
+    const action = focus.served
+      ? link?.closest("[data-finding-title]")?.querySelector<HTMLElement>("[data-served]")
+      : link;
+    const next = action ?? target ?? document.getElementById("curator-report");
     next?.focus({ preventScroll: true });
     next?.scrollIntoView?.({ block: key === undefined ? "start" : "nearest" });
   }, [view, status]);
@@ -1440,7 +1446,20 @@ export function CuratorPanel() {
             say(UNOPENED);
           } else if (row.agent !== agent || !sameMemoryOwner(row, { user_id, session_id })) {
             say("The agent, user or session no longer matches this finding.", (fresh, title) => {
-              if (title) focusSection.current = { title, key: focusKey(finding) };
+              // A reader can move to a different finding while the request is pending.
+              // A table position can hold another writer when the response arrives.
+              const active = document.activeElement;
+              if (title) {
+                focusSection.current = { title, key: focusKey(finding) };
+              } else if (active instanceof HTMLElement && active.dataset.finding) {
+                const section = active.closest<HTMLElement>("[data-finding-title]")?.dataset.findingTitle;
+                if (section)
+                  focusSection.current = {
+                    title: section,
+                    key: active.dataset.finding,
+                    served: active.hasAttribute("data-served"),
+                  };
+              }
               setStatus(fresh);
               setAsked(null);
               setUnopened(null);

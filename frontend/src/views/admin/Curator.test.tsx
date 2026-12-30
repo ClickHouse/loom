@@ -859,6 +859,47 @@ describe("CuratorPanel", () => {
     },
   );
 
+  it.each(["open", "served", "open removed", "served removed"])(
+    "tracks the active finding when focus moves during refresh (%s)",
+    async (mode) => {
+      const title = "Needs a second look";
+      const bob = finding("tone", "graded_fails", "Failing grade", {
+        memory_id: "bob-old",
+        user_id: "bob",
+        count: 2,
+      });
+      const report = (...items: CuratorFinding[]) => ({ ...FULL, flagged: { items, unavailable: "" } });
+      vi.mocked(getMemoryById).mockImplementation(async (_org, id) => held(id, "tone", { user_id: "another" }));
+      await show(report(bob));
+      await userEvent.click(within(card(title)).getByRole("button", { name: "tone" }));
+      const refresh = await screen.findByRole("button", { name: "Refresh findings" });
+      let finish!: (s: CuratorStatus) => void;
+      vi.mocked(curatorStatus).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      await userEvent.click(refresh);
+      const served = mode.startsWith("served");
+      const action = served ? "Served revisions of tone" : "tone";
+      const links = () => within(card(title)).getAllByRole("button", { name: action });
+      must(links()[0], "first action").focus();
+      const removed = mode.endsWith("removed");
+      const alice = { ...bob, user_id: "alice" };
+      const replacement = { ...bob, memory_id: "bob-new" };
+      await act(async () => finish(removed ? report(alice) : report(alice, replacement)));
+      if (removed) {
+        expect(card(title)).toHaveFocus();
+        await userEvent.keyboard("{Enter}");
+        expect(getMemoryById).toHaveBeenCalledTimes(1);
+      } else {
+        expect(links()[1]).toHaveFocus();
+        await userEvent.keyboard("{Enter}");
+        await waitFor(() => expect(vi.mocked(getMemoryById).mock.calls.at(-1)?.[1]).toBe("bob-new"));
+      }
+    },
+  );
+
   it.each(["success", "failure", "moved focus"])("refreshes the selected finding in place (%s)", async (outcome) => {
     const title = "Needs a second look";
     vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));
