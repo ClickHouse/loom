@@ -1,10 +1,10 @@
 """The content directory (server/core/content_directory.py) and its shards' `placement` rows
 (server/core/content_placement.py), without stores: the cache's fence, the shard choice and
 the registry's refusals, the ids and writer buckets, the reader's rule on a `placement` row,
-a move's or a restore's target check, the name a restore's refusal gives a namespace, the
-routing to a warehouse's writer and search services, and the censuses that keep the
-directory's tables classified and written by one module and pin the role each caller of a
-shard resolves.
+a move's or a restore's target check, the name a restore's refusal and a cutover's mismatch
+give a namespace, the routing to a warehouse's writer and search services, and the censuses
+that keep the directory's tables classified and written by one module and pin the role each
+caller of a shard resolves.
 tests/integration/test_content_directory_pg.py runs the same rules on Postgres and
 ClickHouse."""
 
@@ -817,7 +817,7 @@ def test_the_target_check() -> None:
             content_placement.check_target(entry, found, cell=0)
 
 
-# -- the name a restore's refusal gives a namespace ----------------------------------------
+# -- the name a refusal gives a namespace --------------------------------------------------
 
 
 class _LockedRow:
@@ -856,6 +856,20 @@ async def test_a_restores_refusals_name_the_namespace_by_its_quoted_name_or_its_
     assert str(refused.value) == (
         f"namespace {named} was deleted while it was restored: run the restore again"
     )
+
+
+def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does() -> None:
+    """The cutover copy stops at a namespace whose model is no cut of a served one, and its
+    text names the namespace by its quoted name or, where that cannot be listed, its ids."""
+    from server.knowledge.app import content_cutover
+
+    for org, named in (
+        ("acme", "'acme/team'"),
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ):
+        with pytest.raises(content_cutover.CutoverMismatch) as refused:
+            content_cutover._models(_entry(org, models=("no-cut",)))
+        assert str(refused.value) == f"{named}: no-cut is no cut of a model"
 
 
 # -- the censuses -------------------------------------------------------------------------
