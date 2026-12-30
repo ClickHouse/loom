@@ -28875,9 +28875,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `knowledge: mirror_unread` in `degraded`, and logs the failure, for the end of a row
       the reader may not read too. While both serve, a request whose read fails that way
       where only such a row names a record or a decision lists the note on N-1 and not on
-      N; the links and items an answer serves are the same on both. A rollback needs no
-      step. `tests/unit/test_item_links_read.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      N, unless the read of that row's owner fails; the links and items an answer serves
+      are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

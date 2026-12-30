@@ -1161,7 +1161,7 @@ def _read_first(end: EndRef, readable: Container[Address], owners: Container[Add
     (the seed, or an owner an earlier page admitted), and a version of a decision among
     `owners` that asserts its row, as each `supersedes` row of a decision's lineage is.
     That decision's check reads its key in the same statements (`decision_ends.resolve`),
-    which the version adds only its versions read to: a failure there is the owner's,
+    to which the version adds only the versions read: a failure there is the owner's,
     named whatever its row."""
     if not end.owners or any(o in readable for o in end.owners):
         return True
@@ -1261,11 +1261,11 @@ def _unnoted() -> Iterator[None]:
     that clamped one (`per_item_scope.deciding`), no platform grant that admitted a check
     (`request_work.platform_access_held`, its set dropped) and no check a repeat of the
     call must pass (`request_work.handler_checks_unnoted`). For the reads that resolve the
-    finding records and decisions at the owners of the rows a links read holds, before the
-    owner check drops some of them, and at the ends of the rows it may serve
-    (`_held_ends`), not all of which an answer serves: an answer notes the row of each it
-    serves (`note_served`), a per-item decision's governing item among them
-    (`_decision_row`).
+    finding records and decisions at the owners of the rows a links read holds and the
+    version of a decision owner its row names, before the owner check drops some of them,
+    and at the ends of the rows it may serve (`_held_ends`), not all of which an answer
+    serves: an answer notes the row of each it serves (`note_served`), a per-item
+    decision's governing item among them (`_decision_row`).
     What the checks and label scopes of a record or decision it serves would note is noted
     already: each namespace one resolves in is one of the links read's scope, whose plan
     and label scope were taken over it before any row was read (`_scope_of`), and the

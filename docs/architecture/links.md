@@ -1718,7 +1718,7 @@ check of a per-item decision whose plan cannot read the access lists it asks, na
 `knowledge: mirror_unread`) and logs a line. Those follow only an owner, whose row a
 failure cannot tell from one the reader may read, and the end of a row the check keeps.
 When the reads of both rounds fail, the line is logged once for each, and `degraded`
-lists the note once.
+lists the note once when both fail the same way.
 So the run's record of the reads, the stored answer of an idempotent call, the
 `include_per_item` count and the `namespace.platform_access` audit rows are the same
 whether or not a row the reader may not read names a record or a decision, and so are
