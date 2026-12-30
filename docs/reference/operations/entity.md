@@ -51,8 +51,8 @@ Record that two names, or two entity addresses, are the same entity, that they a
 | `did_you_mean` | `dict[str, list[str]]` | The nearest stored names of each unknown name, at most 5. |
 | `address_decision` | `AddressDecisionView \| None` | With entity addresses: the decision, as `decision` is for names. |
 | `re_resolved` | `list[ReResolved] \| None` | With entity addresses: at most 50 mention links the caller can read that the decision resolves differently, each before and after it. |
-| `re_resolved_total` | `int \| None` | With entity addresses: the readable mention links among the first 1,001 read that the decision resolves differently, so a lower bound when the read reached them. |
-| `re_resolved_capped` | `bool` | True when the read reached its 1,001 mention links and the caller can read every one: more may follow. |
+| `re_resolved_total` | `int \| None` | With entity addresses: of the first 1,001 mention links the caller can read, those the decision resolves differently, so a lower bound when there are that many. |
+| `re_resolved_capped` | `bool` | True when the caller can read 1,001 mention links or more: more may follow. |
 
 ## `entity.history`
 

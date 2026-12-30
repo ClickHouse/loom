@@ -2,9 +2,10 @@
 and mention links held in memory: every refusal before any read or write; the fleet and
 link gates on a dry run and a commit alike; a dry run that lists the readable mentions
 it resolves again, now and with the decision, named as the links read names them, counts
-them up to one past its list, says its read was cut only when the caller may read every
-row of it, and writes nothing; a commit that writes the audit row, the identity key, the
-decision row, the alias and the suggestion row in that order, each fatal, whose retry
+them up to one past its list and says its read was cut, each over the links the caller
+may read alone, reading on past one it may not, and writes nothing; a commit that writes
+the audit row, the identity key, the decision row, the alias and the suggestion row in
+that order, each fatal, whose retry
 writes the same decision and counts the suggestion it settles once; a repeat that writes
 no audit row or decision row; another decision in force that blocks; a revoke that
 tombstones the alias and opens the suggestion again, whose retry after its row landed
@@ -39,6 +40,7 @@ from server.core.errors import (
 from server.knowledge.app import entity_link_reads, item_links_read, item_links_write
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AliasReason
+from server.knowledge.store import item_links as link_store
 from server.memory.api.models_entity import EntityDecideInput, EntityHistoryInput
 from server.memory.app import entity_address_decide, entity_decide, entity_history, entity_read
 from server.memory.app import identity as identity_app
@@ -233,22 +235,46 @@ class Desk:
         async def scope_for(org: str, ns: str) -> _Scope:
             return self.scope
 
+        def mention_rows(
+            keys: Sequence[int], targets: Sequence[str]
+        ) -> list[link_store.MentionRow]:
+            """The desk's mentions of `keys` in `targets`, in key order: a key's in the
+            order the desk holds them."""
+            rows = [
+                link_store.MentionRow(m.namespace, m.owner_uri, m.end_key, i, "stated:text")
+                for i, m in enumerate(self.mentions)
+                if m.end_key in keys and m.namespace in targets
+            ]
+            return sorted(rows, key=lambda r: r.place)
+
+        def past(rows: list[link_store.MentionRow], after: Any) -> list[link_store.MentionRow]:
+            return rows if after is None else [r for r in rows if r.place > after.place]
+
         async def mention_ends(
-            org: str, keys: Sequence[int], targets: Sequence[str], *, limit: int
-        ) -> tuple[list[entity_link_reads.MentionEnd], int]:
+            org: str,
+            keys: Sequence[int],
+            targets: Sequence[str],
+            *,
+            limit: int,
+            after: link_store.MentionRow | None = None,
+        ) -> list[link_store.MentionRow]:
             self.mention_reads.append((list(targets), limit))
-            rows = [m for m in self.mentions if m.end_key in keys and m.namespace in targets]
-            return rows[:limit], len(rows[:limit])
+            return past(mention_rows(keys, targets), after)[:limit]
 
         async def mention_examples(
-            org: str, keys: Sequence[int], targets: Sequence[str]
-        ) -> dict[int, list[entity_link_reads.MentionEnd]]:
+            org: str,
+            keys: Sequence[int],
+            targets: Sequence[str],
+            *,
+            per_key: int,
+            after: dict[int, link_store.MentionRow] | None = None,
+        ) -> list[link_store.MentionRow]:
             self.example_reads += 1
-            out: dict[int, list[entity_link_reads.MentionEnd]] = {}
-            for m in self.mentions:
-                if m.end_key in keys and m.namespace in targets:
-                    out.setdefault(m.end_key, []).append(m)
-            return {k: ends[:3] for k, ends in out.items()}
+            return [
+                r
+                for k in keys
+                for r in past(mention_rows([k], targets), (after or {}).get(k))[:per_key]
+            ]
 
         async def head_rows(org: str, wanted: Any) -> dict[tuple[str, str], dict[str, Any]]:
             return {
@@ -297,8 +323,8 @@ class Desk:
         monkeypatch.setattr(item_links_read, "scope_for", scope_for)
         monkeypatch.setattr(item_links_read, "visible", visible)
         monkeypatch.setattr(item_links_read, "head_rows", head_rows)
-        monkeypatch.setattr(entity_link_reads, "mention_ends", mention_ends)
-        monkeypatch.setattr(entity_link_reads, "mention_examples", mention_examples)
+        monkeypatch.setattr(link_store, "mention_ends", mention_ends)
+        monkeypatch.setattr(link_store, "mention_examples", mention_examples)
         monkeypatch.setattr(entity_link_reads, "owned_alias_addresses", owned_alias_addresses)
         monkeypatch.setattr(identity_app, "decisions_in_window", decisions_in_window)
 
@@ -460,7 +486,7 @@ async def test_a_dry_run_lists_the_readable_mentions_now_and_with_the_decision(
     assert desk.suggestion(PAY, BILLING).state == "open"
 
 
-async def test_a_dry_run_counts_up_to_one_past_its_list_and_caps_only_a_read_it_may_read_whole(
+async def test_a_dry_run_counts_and_caps_over_the_links_the_caller_may_read_alone(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 5)
@@ -468,11 +494,21 @@ async def test_a_dry_run_counts_up_to_one_past_its_list_and_caps_only_a_read_it_
     desk.mention(PAY, *(f"kb://docs/{i}.md" for i in range(7)))
     got = await entity_decide.handle_entity_decide(_input())
     assert (len(got.re_resolved), got.re_resolved_total, got.re_resolved_capped) == (2, 4, True)
-    # A full read that served a row the caller may not read is not capped: the flag would
-    # tell the caller that links it cannot read exist. The total is a lower bound.
+    assert desk.mention_reads == [(["docs", NS], 5)]
+    # A link the caller may not read takes no place: the read reads on past it, and the
+    # answer is the one where the link does not exist, so the flag tells nothing of it.
     desk.hidden.add("kb://docs/0.md")
+    desk.mention_reads.clear()
     got = await entity_decide.handle_entity_decide(_input())
-    assert (len(got.re_resolved), got.re_resolved_total, got.re_resolved_capped) == (2, 4, False)
+    assert [r.item for r in got.re_resolved] == ["kb://docs/1.md", "kb://docs/2.md"]
+    assert (got.re_resolved_total, got.re_resolved_capped) == (4, True)
+    # One page more, of the one link still wanting, read as one check's worth of rows.
+    assert desk.mention_reads == [(["docs", NS], 5), (["docs", NS], 64)]
+    # Four of the seven hidden: three links it may read, short of the limit, so not capped.
+    desk.hidden.update({"kb://docs/1.md", "kb://docs/2.md", "kb://docs/3.md"})
+    got = await entity_decide.handle_entity_decide(_input())
+    assert [r.item for r in got.re_resolved] == ["kb://docs/4.md", "kb://docs/5.md"]
+    assert (got.re_resolved_total, got.re_resolved_capped) == (3, False)
     # A read short of its limit counts every link it resolves differently.
     desk.hidden.clear()
     monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 8)

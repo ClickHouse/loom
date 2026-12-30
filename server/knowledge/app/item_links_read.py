@@ -850,6 +850,23 @@ def shown_item(scope: LinkScope, head: HeadRow) -> tuple[str, str]:
     return _shown(scope, str(head["namespace"]), uri, tags), strip_mirror(uri, tags)
 
 
+@dataclass
+class OwnerCheck:
+    """The check a read of mention links spends its places by (`entity_link_reads.Admit`):
+    called with mentioning items by address, it reads their heads (`head_rows`) and
+    answers those the reader may read (`visible`), keeping each head for the reply to
+    name its item by (`shown_item`, `served_row`)."""
+
+    org: str
+    scope: LinkScope
+    heads: dict[Address, HeadRow] = field(default_factory=dict)
+
+    async def __call__(self, owners: Collection[Address]) -> Container[Address]:
+        got = await head_rows(self.org, owners)
+        self.heads |= got
+        return await visible(self.org, self.scope, owners=got.values())
+
+
 def _source_tags(tags: Sequence[str], actor: str) -> tuple[str, ...]:
     """The tags of an item, written by `actor`, that name the source that wrote it: a
     mirrored copy's `source-id:` tag (`source_id` holds it only where its address agrees),

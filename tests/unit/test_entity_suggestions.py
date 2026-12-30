@@ -10,16 +10,18 @@ lists as decided whatever its suggestion row says; a page's ends take one record
 entity kind and one mention read, however many pairs it lists; the worklist counts
 each kind's open suggestions, oldest first; and the mention read binds the readable
 namespaces and reads in the link table's key order, stopping at its limit; the example
-read stops each key at its own bound, however many items mention the key before it; and
-a name-only end's example is named as the links read names it, a mirrored copy by its
-registration and its address; and an audience narrows the example to an item it reads
-too, and is echoed.
+read stops each key at its own bound, however many items mention the key before it; a
+later page of either starts at the granule holding its position; and a name-only end's
+example is named as the links read names it, a mirrored copy by its registration and its
+address; and an audience narrows the example to an item it reads too, and is echoed.
 
 The reads of `entity.decide` and `entity.history` on addresses run here on the real
 statements: a decision finds its pair by its key however many pairs name its record, a
 decision row and its revoked version read back field for field, the joined read takes
 the decisions on two records alone, and an address's history pages its decisions in the
-read. Skips without the clickhouse binary."""
+read. A mirrored copy the caller's check refuses takes no place in the dry run's read of
+mention links nor among a name-only end's example items: each answer is the one given
+where the copy does not exist. Skips without the clickhouse binary."""
 
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ from server.auth import reach as auth_reach
 from server.core import cursor_envelope, label_scope
 from server.core.errors import CursorFiltersChangedError, ValidationError
 from server.core.label_scope import LabelScope
-from server.knowledge.app import copy_freshness, item_links_read
+from server.knowledge.app import copy_freshness, entity_link_reads, item_links_read
 from server.knowledge.domain.addresses import (
     ENTITY_ADDRESS_CHARS_MAX,
     ENTITY_KEY_CHARS_MAX,
@@ -49,7 +51,12 @@ from server.memory.api.models_entity import (
     EntityHistoryInput,
     EntitySuggestionsInput,
 )
-from server.memory.app import entity_decide, entity_history, entity_suggestions
+from server.memory.app import (
+    entity_address_decide,
+    entity_decide,
+    entity_history,
+    entity_suggestions,
+)
 from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import PairEvidence, PairRow
 from server.memory.domain.worklist import ENTITY_SUGGESTION, Caller
@@ -70,6 +77,7 @@ from tests.unit.test_entity_decide_addresses import (
     C,
     Desk,
     _commit,
+    _input,
 )
 from tests.unit.test_entity_read import T0, World, _record
 
@@ -91,6 +99,11 @@ STORED = {
 OLD = "entity:service/old"
 # The links read's own visibility check, which the desk replaces with a list of hidden items.
 VISIBLE = item_links_read.visible
+# The mention reads, which the desk replaces with reads of its list of mentions.
+MENTION_READS: dict[Any, dict[str, Any]] = {
+    module: {f: getattr(module, f) for f in ("mention_ends", "mention_examples")}
+    for module in (entity_link_reads, link_store)
+}
 
 
 class Shelf:
@@ -429,7 +442,7 @@ async def test_the_mention_read_binds_the_readable_namespaces_and_a_bound_per_ke
     await item_link_rows.insert(kept, "loom.item_links", rows)
     keys = [key(ORG, PAY), key(ORG, BILLING)]
     ends = await link_store.mention_ends(ORG, keys, ["docs"], limit=10, ch=kept)  # type: ignore[arg-type]
-    assert sorted((ns, uri) for ns, uri, _ in ends) == [
+    assert sorted((r.namespace, r.owner_uri) for r in ends) == [
         ("docs", "kb://docs/0.md"),
         ("docs", "kb://docs/1.md"),
         ("docs", "kb://docs/2.md"),
@@ -437,7 +450,7 @@ async def test_the_mention_read_binds_the_readable_namespaces_and_a_bound_per_ke
         ("docs", "kb://docs/b.md"),
     ]
     some = await link_store.mention_examples(ORG, keys, ["docs", "hr"], per_key=2, ch=kept)  # type: ignore[arg-type]
-    by_key = {k: [uri for _, uri, held in some if held == k] for k in keys}
+    by_key = {k: [r.owner_uri for r in some if r.end_key == k] for k in keys}
     assert (len(by_key[key(ORG, PAY)]), by_key[key(ORG, BILLING)]) == (2, ["kb://docs/b.md"])
     assert await link_store.mention_ends(ORG, keys, [], limit=10, ch=kept) == []  # type: ignore[arg-type]
 
@@ -465,22 +478,25 @@ async def test_the_mention_read_reads_in_key_order_and_stops_at_its_limit(tmp_pa
     assert kept.rows_read(sql, params) <= 2 * 1024
 
 
+# `{n}` items of `docs` mentioning the key `{k}`, the item numbered `i` at place `i`.
+_MENTIONS_INSERT = (
+    "INSERT INTO loom.item_link_ends (org, end_key, relation, direction, namespace, "
+    "owner_uri, asserter, other_key, end_address, other_address, basis, authority, "
+    "valid_from, valid_to, asserted_revision, asserted_at, removed, removed_at, actor, "
+    "source_class, version) "
+    "SELECT {org:String}, {k:UInt64}, 'mentions', 'in', 'docs', "
+    "concat('kb://docs/', leftPad(toString(number), 5, '0'), '.md'), 'stated', number, "
+    "{a:String}, 'kb://docs/x.md', 'stated', 'lead', now64(3), now64(3), 1, now64(3), 0, "
+    "now64(3), 'human:ana', 'derived', 1 FROM numbers({n:UInt32})"
+)
+
+
 async def test_the_example_read_stops_each_key_at_its_own_bound(tmp_path: Path) -> None:
     kept = KeptCH(tmp_path, ddl("item_link_ends"))
-    insert = (
-        "INSERT INTO loom.item_link_ends (org, end_key, relation, direction, namespace, "
-        "owner_uri, asserter, other_key, end_address, other_address, basis, authority, "
-        "valid_from, valid_to, asserted_revision, asserted_at, removed, removed_at, actor, "
-        "source_class, version) "
-        "SELECT {org:String}, {k:UInt64}, 'mentions', 'in', 'docs', "
-        "concat('kb://docs/', leftPad(toString(number), 5, '0'), '.md'), 'stated', number, "
-        "{a:String}, 'kb://docs/x.md', 'stated', 'lead', now64(3), now64(3), 1, now64(3), 0, "
-        "now64(3), 'human:ana', 'derived', 1 FROM numbers({n:UInt32})"
-    )
     keys = sorted([key(ORG, PAY), key(ORG, BILLING)])
     # The first key in key order is mentioned by 5,000 items, the second by three.
     for k, n in zip(keys, (5000, 3), strict=True):
-        await kept.execute(insert, {"org": ORG, "k": k, "a": PAY, "n": n})
+        await kept.execute(_MENTIONS_INSERT, {"org": ORG, "k": k, "a": PAY, "n": n})
     sent: list[tuple[str, dict[str, Any]]] = []
 
     class Sent:
@@ -489,11 +505,134 @@ async def test_the_example_read_stops_each_key_at_its_own_bound(tmp_path: Path) 
             return await kept.query_all(sql, params)
 
     got = await link_store.mention_examples(ORG, keys, ["docs"], per_key=3, ch=Sent())  # type: ignore[arg-type]
-    assert sorted(k for _, _, k in got) == sorted(keys * 3)
+    assert sorted(r.end_key for r in got) == sorted(keys * 3)
     [(sql, params)] = sent
     # Each arm stops after the granule holding its third row, never reading on through
     # the busy key's rows to reach the next key: at most two granules an arm.
     assert kept.rows_read(sql, params) <= 2 * 2 * 1024
+
+
+async def test_a_later_page_reads_from_the_granule_holding_its_position(tmp_path: Path) -> None:
+    """Fails when a mention read's page past a row reads the key's rows before the row:
+    each starts at the granule that holds it, so a read that reads on past the items it
+    may not show pays for the rows past them alone."""
+    kept = KeptCH(tmp_path, ddl("item_link_ends"))
+    keys = sorted([key(ORG, PAY), key(ORG, BILLING)])
+    # The first key in key order is mentioned by 20,000 items, the second by three.
+    for k, n in zip(keys, (20_000, 3), strict=True):
+        await kept.execute(_MENTIONS_INSERT, {"org": ORG, "k": k, "a": PAY, "n": n})
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Sent:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return await kept.query_all(sql, params)
+
+    first = await link_store.mention_ends(ORG, keys[:1], ["docs"], limit=18_001, ch=kept)
+    page = await link_store.mention_ends(
+        ORG,
+        keys,
+        ["docs"],
+        limit=64,
+        after=first[-1],
+        ch=Sent(),  # type: ignore[arg-type]
+    )
+    later = [f"kb://docs/{i:05}.md" for i in range(18_001, 18_065)]
+    assert [r.owner_uri for r in page] == later
+    examples = await link_store.mention_examples(
+        ORG,
+        keys,
+        ["docs"],
+        per_key=64,
+        after={keys[0]: first[-1]},
+        ch=Sent(),  # type: ignore[arg-type]
+    )
+    assert [r.owner_uri for r in examples if r.end_key == keys[0]] == later
+    # A read from the key's start passes the 18,000 rows before the position; each of
+    # these reads the granules from the one that holds it, whatever streams FINAL splits
+    # them into.
+    for sql, params in sent:
+        assert kept.rows_read(sql, params) < 18_000
+
+
+@pytest.fixture
+def copies(shelf: Shelf, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Copies:
+    """The mention reads as they run, on `item_link_ends` on clickhouse-local, over the
+    desk's mirror and visibility check."""
+    for module, reads in MENTION_READS.items():
+        for name, read in reads.items():
+            monkeypatch.setattr(module, name, read)
+    kept = item_link_rows.kept(tmp_path)
+    monkeypatch.setattr(link_store, "_default_client", lambda: kept)
+    shelf.desk.scope.mirrors = ("mirror",)
+    shelf.desk.scope.plan.sources = {("mirror", SOURCE_ID): "docs"}
+    return Copies(shelf, kept)
+
+
+class Copies:
+    """Mirrored copies that mention an address, in the link table's key order."""
+
+    def __init__(self, shelf: Shelf, kept: KeptCH) -> None:
+        self.desk, self.kept = shelf.desk, kept
+
+    async def mention(self, address: str, n: int) -> list[str]:
+        """`n` copies of one source mentioning `address`, by their place in key order."""
+        uris = [f"kb://docs/{i}.md#{SOURCE_ID}" for i in range(n)]
+        for uri in uris:
+            self.desk.tags[uri] = [f"source-id:{SOURCE_ID}"]
+        rows = [item_link_rows.link(u, address, ns="mirror") for u in uris]
+        await item_link_rows.insert(self.kept, "loom.item_links", rows)
+        placed = await self.kept.query_all(
+            "SELECT owner_uri FROM loom.item_link_ends FINAL WHERE end_key = {k:UInt64} "
+            "ORDER BY end_key, other_key, namespace, owner_uri, asserter",
+            {"k": key(ORG, address)},
+        )
+        return [str(r["owner_uri"]) for r in placed]
+
+    async def drop(self, address: str, uris: list[str]) -> None:
+        """Retract the links of `uris` to `address`, as if those copies did not exist."""
+        rows = [item_link_rows.link(u, address, ns="mirror", version=2, removed=True) for u in uris]
+        await item_link_rows.insert(self.kept, "loom.item_links", rows)
+
+
+def _shown(uri: str) -> str:
+    return uri.removesuffix(f"#{SOURCE_ID}")
+
+
+async def test_a_copy_the_caller_may_not_read_takes_no_place_in_the_dry_run_read(
+    copies: Copies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored copy the caller's check refuses fills one of the dry run's
+    places: the answer then lists, counts and flags as it does where the copy does not
+    exist, the first three copies the caller may read, so more may follow."""
+    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 3)
+    monkeypatch.setattr(entity_address_decide, "RE_RESOLVED_SHOWN", 3)
+    order = await copies.mention(PAY, 5)
+    copies.desk.hidden.add(order[0])
+
+    async def answer() -> tuple[list[str], int | None, bool]:
+        got = await entity_decide.handle_entity_decide(_input())
+        items = [r.item for r in got.re_resolved or ()]
+        return items, got.re_resolved_total, got.re_resolved_capped
+
+    refused = await answer()
+    await copies.drop(PAY, order[:1])
+    assert refused == await answer() == ([_shown(u) for u in order[1:4]], 2, True)
+
+
+async def test_a_copy_the_caller_may_not_read_takes_no_place_among_the_examples(
+    shelf: Shelf, copies: Copies
+) -> None:
+    """Fails when the mirrored copies the caller's check refuses fill every place of a
+    name-only end's example read: the end then shows no example, though a copy past
+    them names it that the caller may read."""
+    await shelf.suggest(PAY, BILLING)
+    places = entity_link_reads.EXAMPLES_PER_KEY
+    order = await copies.mention(PAY, places + 2)
+    copies.desk.hidden.update(order[:places])
+    [pair] = (await shelf.page()).pairs
+    view = pair.right_view
+    assert (view.example_namespace, view.example_item) == ("docs", _shown(order[places]))
 
 
 async def test_a_decision_finds_its_pair_however_many_pairs_name_its_record(

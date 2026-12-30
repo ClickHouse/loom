@@ -5,7 +5,15 @@ no link reader, so a link reader may import the entity reads."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Container,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from itertools import batched
 from typing import Final
@@ -18,6 +26,12 @@ from server.observability import degradations
 
 CO_MENTION_PAIRS_MAX: Final = 500  # not a setting: the pairs one co-mention read counts
 EXAMPLES_PER_KEY: Final = 3  # not a setting: the mentioning items read for one example
+# not a setting: the rows a mention read's page past its first reads at least, as many
+# as one check of mirrored copies' access lists takes
+PAGE_ROWS_MIN: Final = 64
+# Which of some mentioning items, by `(namespace, owner_uri)`, the reader may read: the
+# check a mention read spends its places by (`item_links_read.OwnerCheck`).
+Admit = Callable[[Collection[tuple[str, str]]], Awaitable[Container[tuple[str, str]]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,34 +173,79 @@ async def alias_targets(
     return await store.entity_alias_targets(org, keys, namespaces, per_key=per_key)
 
 
-def _ends(rows: Iterable[tuple[str, str, int]]) -> list[MentionEnd]:
+def _ends(rows: Iterable[store.MentionRow]) -> list[MentionEnd]:
     """`rows` as mention ends, each item and key once (two asserters give two rows)."""
-    return list(dict.fromkeys(MentionEnd(ns, uri, k) for ns, uri, k in rows))
+    return list(dict.fromkeys(MentionEnd(r.namespace, r.owner_uri, r.end_key) for r in rows))
+
+
+async def _check(
+    admit: Admit, rows: Iterable[store.MentionRow], admitted: dict[tuple[str, str], bool]
+) -> None:
+    """Note in `admitted` whether `admit` admits each item of `rows` not asked about yet:
+    one call, none when there is no such item."""
+    fresh = {(r.namespace, r.owner_uri) for r in rows} - admitted.keys()
+    if fresh:
+        held = await admit(fresh)
+        admitted |= {a: a in held for a in fresh}
 
 
 async def mention_ends(
-    org: str, keys: Sequence[int], targets: Sequence[str], *, limit: int
-) -> tuple[list[MentionEnd], int]:
-    """The items whose live `mentions` links name one of `keys`, as the request's label
-    condition over `targets` admits their links, in the link table's key order, and how
-    many rows the read served: at most `limit`. The caller passes the namespaces its
-    reader reads, whose readable shadows the condition adds (`LinkScope.label_targets`),
-    so a mention of a namespace or a label set it cannot read never fills the read."""
-    rows = await store.mention_ends(org, keys, targets, limit=limit)
-    return _ends(rows), len(rows)
+    org: str, keys: Sequence[int], targets: Sequence[str], admit: Admit, *, limit: int
+) -> tuple[list[MentionEnd], bool]:
+    """The first `limit` items, in the link table's key order, whose live `mentions` links
+    name one of `keys` and that `admit` admits, each item and key once, and whether there
+    were that many. The links are read as the request's label condition over `targets`
+    admits them: the caller passes the namespaces its reader reads, whose readable shadows
+    the condition adds (`LinkScope.label_targets`), so a mention of a namespace or a label
+    set it cannot read is never read. The first page reads `limit` rows; while the items
+    admitted fall short and the rows go on, the next page reads on past the last row read,
+    the items still wanting and at least PAGE_ROWS_MIN rows. An item `admit` refuses, a
+    mirrored copy whose access list leaves the reader out among them, so takes no place:
+    the list and the flag are those of a read where it does not exist."""
+    out: dict[MentionEnd, None] = {}
+    admitted: dict[tuple[str, str], bool] = {}
+    page, after = limit, None
+    while True:
+        rows = await store.mention_ends(org, keys, targets, limit=page, after=after)
+        await _check(admit, rows, admitted)
+        out |= dict.fromkeys(e for e in _ends(rows) if admitted[(e.namespace, e.owner_uri)])
+        if len(out) >= limit or len(rows) < page:
+            ends = list(out)[:limit]
+            return ends, len(ends) >= limit
+        page, after = max(limit - len(out), PAGE_ROWS_MIN), rows[-1]
 
 
 async def mention_examples(
-    org: str, keys: Sequence[int], targets: Sequence[str]
-) -> dict[int, list[MentionEnd]]:
-    """Each of `keys` -> at most EXAMPLES_PER_KEY items that mention it, read as
-    `mention_ends` reads, one arm per key so a key many items mention is read only to its
-    bound."""
-    rows = await store.mention_examples(org, keys, targets, per_key=EXAMPLES_PER_KEY)
-    out: dict[int, list[MentionEnd]] = defaultdict(list)
-    for end in _ends(rows):
-        out[end.end_key].append(end)
-    return dict(out)
+    org: str, keys: Sequence[int], targets: Sequence[str], admit: Admit
+) -> dict[int, MentionEnd]:
+    """Each of `keys` -> the first item in key order that mentions it and that `admit`
+    admits, read as `mention_ends` reads; a key no such item mentions is absent. The first
+    page reads EXAMPLES_PER_KEY rows of each key, one arm per key so a key many items
+    mention is read only to its bound; a key none of whose rows `admit` admits and whose
+    rows go on reads on past its last row, PAGE_ROWS_MIN rows a page, so an item `admit`
+    refuses takes no key's place."""
+    out: dict[int, MentionEnd] = {}
+    admitted: dict[tuple[str, str], bool] = {}
+    after: dict[int, store.MentionRow] = {}
+    pending, per_key = sorted(set(keys)), EXAMPLES_PER_KEY
+    while pending:
+        rows = await store.mention_examples(org, pending, targets, per_key=per_key, after=after)
+        await _check(admit, rows, admitted)
+        # The arms of one statement may send their rows in any order.
+        by_key: dict[int, list[store.MentionRow]] = defaultdict(list)
+        for r in sorted(rows, key=lambda r: r.place):
+            by_key[r.end_key].append(r)
+        going = []
+        for k in pending:
+            held = by_key.get(k, [])
+            first = next((r for r in held if admitted[(r.namespace, r.owner_uri)]), None)
+            if first is not None:
+                out[k] = MentionEnd(first.namespace, first.owner_uri, k)
+            elif len(held) >= per_key:
+                after[k] = held[-1]
+                going.append(k)
+        pending, per_key = going, PAGE_ROWS_MIN
+    return out
 
 
 async def context_facets(

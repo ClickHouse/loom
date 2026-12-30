@@ -173,9 +173,9 @@ class PairEndView(BaseModel):
     origin: str = ""
     partition: Annotated[str, CONTENT] = ""
     state: RecordState | None = None
-    # A mention end: the mention's text, the address of one item the caller can read that
-    # mentions it, and that item's namespace, which may be another namespace the caller
-    # reads; both null when none of the first 3 items read that mention it is readable.
+    # A mention end: the mention's text, the address of the first item the caller can read
+    # that mentions it, and that item's namespace, which may be another namespace the
+    # caller reads; both null when no item the caller can read mentions it.
     text: Annotated[str, CONTENT] = ""
     example_item: Annotated[str | None, CONTENT] = None
     example_namespace: str | None = None
@@ -330,12 +330,11 @@ class EntityDecideOutput(AudienceEcho):
     # With entity addresses: at most 50 mention links the caller can read that the
     # decision resolves differently, each before and after it.
     re_resolved: list[ReResolved] | None = None
-    # With entity addresses: the readable mention links among the first 1,001 read that
-    # the decision resolves differently, so a lower bound when the read reached them.
+    # With entity addresses: of the first 1,001 mention links the caller can read, those
+    # the decision resolves differently, so a lower bound when there are that many.
     re_resolved_total: int | None = None
-    # True when the read reached its 1,001 mention links and the caller can read every one:
-    # more may follow. A read that reached them with a link the caller cannot read leaves
-    # it false, so it tells nothing of those links.
+    # True when the caller can read 1,001 mention links or more: more may follow. A link
+    # the caller cannot read moves neither it nor the total.
     re_resolved_capped: bool = False
 
 

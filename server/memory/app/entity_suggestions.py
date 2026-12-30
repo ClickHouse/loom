@@ -13,7 +13,8 @@ What each end of a page is takes reads bounded by the page's entity kinds and th
 namespaces of its example items, never one a pair: one record read per entity kind on the
 page, `KINDS_AT_ONCE` at once, and for the name-only mentions a read of at most three
 mentioning items each, one statement per `item_links.END_ARMS_MAX` ends, then their heads,
-one read per namespace they sit in, filtered to those the caller may read.
+one read per namespace they sit in, filtered to those the caller may read. Only an end
+none of whose three items the caller may read reads on past them, a page at a time.
 """
 
 from __future__ import annotations
@@ -91,10 +92,13 @@ async def _examples(
     org: str, namespace: str, mentions: Sequence[str]
 ) -> dict[str, tuple[str, str]]:
     """Each of the name-only addresses `mentions` -> (namespace, address) the links read
-    shows for the first item the caller may read that mentions it: one read of at most
-    three mentioning items a key under the caller's label condition over the namespaces
-    its links read reads (`LinkScope.label_targets`), so an item of a label set it lacks
-    takes no place, then their heads and the links read's visibility check. A mention no
+    shows for the first item in key order the caller may read that mentions it: one read
+    of at most three mentioning items a key under the caller's label condition over the
+    namespaces its links read reads (`LinkScope.label_targets`), so an item of a label set
+    it lacks takes no place, then their heads and the links read's visibility check; a key
+    none of whose items that check admits reads on past them
+    (`entity_link_reads.mention_examples`), so an item it refuses, a mirrored copy its
+    access list leaves the caller out of among them, takes no place either. A mention no
     readable item names is absent. A labelled item is shown under its target to a reader
     of its label set, and the row of each item shown is noted on the run's record of the
     caller's reads (`item_links_read.note_served`)."""
@@ -102,20 +106,14 @@ async def _examples(
         return {}
     scope = await item_links_read.scope_for(org, namespace)
     keys = {key(org, a): a for a in mentions}
-    found = await entity_link_reads.mention_examples(org, list(keys), scope.label_targets())
-    heads = await item_links_read.head_rows(
-        org, {(e.namespace, e.owner_uri) for ends in found.values() for e in ends}
-    )
-    seen = await item_links_read.visible(org, scope, owners=heads.values())
+    check = item_links_read.OwnerCheck(org, scope)
+    found = await entity_link_reads.mention_examples(org, list(keys), scope.label_targets(), check)
     out: dict[str, tuple[str, str]] = {}
     rows: list[item_links_read.ServedRow] = []
-    for k, ends in found.items():
-        spot = next(
-            ((e.namespace, e.owner_uri) for e in ends if (e.namespace, e.owner_uri) in seen), None
-        )
-        if spot is not None:
-            out[keys[k]] = item_links_read.shown_item(scope, heads[spot])
-            rows.append(item_links_read.served_row(scope, heads[spot]))
+    for k, e in found.items():
+        head = check.heads[(e.namespace, e.owner_uri)]
+        out[keys[k]] = item_links_read.shown_item(scope, head)
+        rows.append(item_links_read.served_row(scope, head))
     item_links_read.note_served(rows)
     return out
 
