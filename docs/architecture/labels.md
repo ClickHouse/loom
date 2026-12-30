@@ -2215,13 +2215,12 @@ repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 `memory.change_request_decide` reject. A write's read that leaves no row out
 (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
 The ops that read a row with no label condition note it only when the request's label
-scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
-under ClickHouse, `memory.redact`, whose scrub writes no version row,
-`knowledge.update_metadata`, `knowledge.dedup_resolve`, and `stewardship.assign` and
-`stewardship.review`, whose head read notes the rows their target is judged by (an assign
-that reads no head notes them from its label read alone): its live rows under the namespace
-and its shadow, else its newest deleted one, each read with its label columns whatever the
-condition leaves out. Of a memory's rows the read notes those the scope admits, and of a
+scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.redact`,
+whose scrub writes no version row, `knowledge.update_metadata`, `knowledge.dedup_resolve`,
+and `stewardship.assign` and `stewardship.review`, whose head read notes the rows their
+target is judged by (an assign that reads no head notes them from its label read alone):
+its live rows under the namespace and its shadow, else its newest deleted one, each read
+with its label columns whatever the condition leaves out. Of a memory's rows the read notes those the scope admits, and of a
 document's, through `audit_label.note`, those `documents.label_split` admits. So the audit
 row of an assign of a deleted target, or of a document stored in the shadow, or under
 Postgres of a memory stored there, any of which reads `missing`, carries the label too,
@@ -3549,6 +3548,20 @@ tombstoned one included.
 - **Ids.** `namespace_for_id` maps each stored namespace to its target, authorizes the
   target and returns it, so an id held under both names resolves to one namespace; the
   fetch then applies the label condition.
+- **Restore.** `memory.restore` routes by the key's head as the request's label scope
+  serves it under either name (`get_by_key`): a deleted or retired version stored in the
+  shadow comes back there, its search row with it, and a head the caller is not served
+  answers as a key with no version. A restored duplicate or conflicted row keeps that
+  status only while an original or a peer the request reads, under the target or its
+  shadow, still stands behind it; one the caller is not served decides nothing.
+- **Redact.** `memory.redact` of a version stored in the shadow checks its caller at
+  `ADMIN` on the target, which also files the call, its policy gate and its governance
+  record, and names a lock's details only when the caller's scope of the target admits
+  the locked head. The version is scrubbed whether or not that scope admits it, as one
+  of the target carrying a removal is. A kind's records are filed under the target
+  whichever name holds the row, so the scrub purges them there, matched to the key's
+  versions under both names; the record of the key's live head, under either name,
+  stays.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

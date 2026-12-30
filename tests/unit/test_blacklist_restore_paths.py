@@ -315,5 +315,6 @@ async def test_a_restore_retry_cannot_repair_a_blacklisted_search_document(
         if repair == "undo":
             await restore._restore_superseded(restore_input(), ch=object())
         else:
-            await restore._restore_live(restore_input(), {"memory_type": "semantic"}, ch=object())
+            head = {"memory_type": "semantic", "namespace": existing.namespace}
+            await restore._restore_live(restore_input(), head, ch=object())
     mirror.assert_not_awaited()

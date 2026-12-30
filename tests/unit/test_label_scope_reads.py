@@ -263,7 +263,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.pipeline:_existing_keys_named",
             "server.memory.app.profile_search:reembed_after_write",
             "server.memory.app.records:_carry_folded_fields",
-            "server.memory.app.restore:_key_head",
             "server.memory.app.restore:_restore_embedding_mirror",
             "server.memory.app.restore:_undelete_left_unmirrored",
             "server.memory.app.run_retention:load_run_rows",

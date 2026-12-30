@@ -41,6 +41,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 _OLD = "00000000-0000-0000-0000-0000000000a1"
 _NEW = "00000000-0000-0000-0000-0000000000a2"
+_MID = "00000000-0000-0000-0000-0000000000a4"
 _MEMORY = "00000000-0000-0000-0000-0000000000ff"
 _KEY = "decision:storage:which-store"
 _IDENTITY = ("acme", "team", "agent-1", "u1", "-", _KEY)
@@ -181,6 +182,104 @@ async def test_a_redaction_deletes_the_record_written_with_that_version(
     assert candidates.sql.count("AND memory_id IS NULL") == 2
     # A delete moves no write mark of its own.
     assert ch.bumps == [("acme", "team", "record")]  # type: ignore[attr-defined]
+
+
+async def test_a_version_stored_in_the_shadow_purges_its_records_under_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A record write files a kind's record under the target whichever name holds the
+    key's row. Fails when a version stored in the target's derived shadow reads and purges
+    its records under the shadow's name, which holds none: the redaction then leaves the
+    record's fields, the redacted text, in the four tables. The key's versions are read
+    under both names."""
+    ch = _ch(monkeypatch)
+
+    target = _target(namespace="team~derived")
+    assert await curation._purge_kind_records("acme", target, [10], _head()) == 1
+
+    (candidates,) = ch.statements("argMin(record_json, version)")
+    assert candidates.params["ns"] == "team"
+    purges = ch.statements(kind="execute")
+    assert [_table(s.sql) for s in purges] == list(_DECISION_TABLES)
+    assert all((s.params["ns"], s.params["ids"]) == ("team", [_OLD]) for s in purges)
+    assert ch.bumps == [("acme", "team", "record")]  # type: ignore[attr-defined]
+    history = ch.statements("FROM loom.memory_versions")
+    assert sorted(s.params["ns"] for s in history) == ["team", "team~derived"]
+
+
+async def test_a_record_of_the_targets_version_in_a_shadow_versions_span_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The labelled version 10 was superseded in the target by version 20, a caller's
+    write that was not served it, and its tombstone copy (25) left in the shadow; version
+    30 is the key's live head. Fails when the records are matched to the shadow's versions
+    alone: version 20's record, stamped inside the span the redacted version and its copy
+    then reach, is purged though it states another text."""
+    ch = RecordingCH()
+    ch.on(
+        "argMin(record_json, version)",
+        [
+            {
+                "rid": _OLD,
+                "schema": "decision",
+                "first_version": 11,
+                "fields": json.dumps(_fields("old")),
+            },
+            {
+                "rid": _MID,
+                "schema": "decision",
+                "first_version": 21,
+                "fields": json.dumps(_fields("mid")),
+            },
+            {
+                "rid": _NEW,
+                "schema": "decision",
+                "first_version": 31,
+                "fields": json.dumps(_fields("new")),
+            },
+        ],
+    )
+    by_name = {
+        "team~derived": [{"version": 10, "sha": _sha("old")}, {"version": 25, "sha": _sha("old")}],
+        "team": [{"version": 20, "sha": _sha("mid")}, {"version": 30, "sha": _sha("new")}],
+    }
+    ch.on("FROM loom.memory_versions", lambda _sql, params: by_name[params["ns"]])
+    ch.on("SELECT count() AS n", [{"n": 1}])
+    ch.install(monkeypatch)
+
+    async def bump(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
+    target = _target(namespace="team~derived")
+    assert await curation._purge_kind_records("acme", target, [10, 25], _head(30)) == 1
+    assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
+
+
+async def test_the_record_head_is_the_keys_live_head_under_either_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled version whose key's live head is in the target: the head under the
+    version's own name is gone, and the record kept is the target head's. A version of no
+    kind reads no head."""
+    read: list[str] = []
+
+    async def head(identity: Any, key: str, **_: Any) -> Any:
+        read.append(identity.namespace)
+        return SimpleNamespace(memory_id=_MEMORY, version=30, redacted_at=None)
+
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
+    target = _target(namespace="team~derived")
+    found = await curation._record_head("acme", target, None)
+    assert (read, found.version if found else None) == (["team"], 30)
+    older = SimpleNamespace(memory_id=_MEMORY, version=20, redacted_at=None)
+    assert await curation._record_head("acme", _target(), older) is not older
+    assert read == ["team", "team~derived"]
+    newer = SimpleNamespace(memory_id=_MEMORY, version=40, redacted_at=None)
+    assert await curation._record_head("acme", _target(), newer) is newer
+    plain = _target(memory_type="fact", tags=["team"])
+    assert await curation._record_head("acme", plain, older) is older
+    assert read == ["team", "team~derived", "team~derived"]
 
 
 def test_the_version_mirror_is_purged_last() -> None:
@@ -450,6 +549,8 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
 
     async def journal(key: Any, memory_ids: Any) -> list[Version]:
         asked.append((key, list(memory_ids)))
+        if key != _IDENTITY:  # the shadow's name holds no version of the key
+            return []
         return [Version(10, _sha("old")), Version(15, "e" * 64), Version(20, _sha("new"))]
 
     async def bump(*_a: Any) -> None:
@@ -461,7 +562,8 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
     purged = _postgres_records(monkeypatch, ch)
 
     assert await curation._purge_kind_records("acme", _target(), [10], _head()) == 1
-    assert asked == [(_IDENTITY, [_MEMORY])]
+    shadow = (_IDENTITY[0], "team~derived", *_IDENTITY[2:])
+    assert asked == [(_IDENTITY, [_MEMORY]), (shadow, [_MEMORY])]
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
     assert purged == [("acme", "team", _KEY, [_OLD], ["decision"], 0)]
 

@@ -1245,7 +1245,9 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   reaches, the deletion is org-wide: every user's profile has the same key, so it clears
   every cached answer and precedent in the org whose window held that key, in every
   namespace.
-- The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
+- The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
+  in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
+  refusal answers `redacted=false`, not 403.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.
 - It runs a synchronous `ALTER TABLE … UPDATE` on the two memory tables (and on

@@ -1142,16 +1142,18 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     target = await memory_repo.find_history_target(input.org, input.memory_id, version)
     if target is None:
         return MemoryRedactOutput(redacted=False)
-    # Addressed by org-wide id: ADMIN on the row's namespace is checked here
-    # (the transport had no namespace to bind).
+    # Addressed by org-wide id: ADMIN on the row's namespace is checked here (the
+    # transport had no namespace to bind), on the target of a version stored in its
+    # derived shadow, which no token reaches; the call is filed there.
     from server.auth.authz import row_in_scope
     from server.operations.base import Role as _Role
 
-    if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
+    home = naming.target_of(target.namespace)
+    if not await row_in_scope(input.org, home, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
     # The scrub writes no version row, so the call's audit rows name the version only to
     # its label's readers through this note; the read leaves none out.
-    await audit_label.note_admitted(input.org, naming.target_of(target.namespace), target)
+    await audit_label.note_admitted(input.org, home, target)
     await gate_row("memory.redact")
 
     return await redact_version(
@@ -1169,12 +1171,13 @@ def redaction_removal(
 ) -> AbstractAsyncContextManager[list[str]]:
     """The removal path `memory.redact` for the scrub of `version` of the memory
     `memory_id` at `target`: one record, written before the block's first write, that
-    names the target's namespace, agent, user and session and the writing principal,
-    then the block's writes as quorum writes."""
+    names the version's agent, user and session, the writing principal and the target
+    of its namespace, the name a caller addresses whichever name the version is stored
+    under, as a delete's record names it; then the block's writes as quorum writes."""
     return governance_journal.removal(
         "memory.redact",
         org=org,
-        namespace=target.namespace,
+        namespace=naming.target_of(target.namespace),
         body={"ids": [memory_id], "version": version},
         actor=writer_actor(),
         agent=target.agent,
@@ -1248,7 +1251,9 @@ async def redact_version(
         # evidence: both lock modes refuse it.
         from server.memory.domain import lock as _lock
 
-        hidden = await label_scope.hides(org, target.namespace, head)
+        # Judged by the caller's scope of the target: a shadow's own plain filter admits
+        # every row of it.
+        hidden = await label_scope.hides(org, naming.target_of(target.namespace), head)
         _lock.assert_unlocked(head, "delete", op="memory.redact", hidden=hidden)
     # A lock on a profile key built from this memory refuses the redact before
     # anything is scrubbed, as a lock on the memory's own key does.
@@ -1325,7 +1330,11 @@ async def _scrub_version(
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
     records = await _purge_kind_records(
-        org, target, [version, *copies], head_now, stated_only=stated_only
+        org,
+        target,
+        [version, *copies],
+        await _record_head(org, target, head_now),
+        stated_only=stated_only,
     )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
@@ -1415,6 +1424,30 @@ def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
     return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
 
 
+async def _record_head(
+    org: str, target: HistoryTarget, head_now: MemoryRow | None
+) -> MemoryRow | None:
+    """The live head of `target`'s key that its records are judged by: the newer of
+    `head_now`, the unredacted head under the name the version is stored under, and the
+    unredacted live head under the other of the key's names (`naming.key_names`), read
+    whatever the caller may read. A kind's records are filed under the target whichever
+    name holds the version they were written with, so the record a redaction keeps is
+    that of the key's live head, wherever it is stored. A version of no kind reads
+    nothing."""
+    import server.memory.store as memory_repo
+
+    if not _record_schemas(target):
+        return head_now
+    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
+    identity = _key_identity(org, target).model_copy(update={"namespace": other})
+    there = await memory_repo.get_by_key_for_write(
+        identity, target.memory_key, fresh=True, strong=True
+    )
+    if there is None or there.redacted_at is not None:
+        return head_now
+    return there if head_now is None or there.version > head_now.version else head_now
+
+
 async def _purge_kind_records(
     org: str,
     target: HistoryTarget,
@@ -1426,38 +1459,37 @@ async def _purge_kind_records(
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
     requirement, hypothesis or experiment), the named version and its later copies
     (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
-    alone); returns how many records. A version of any other memory reads no record table,
-    and a key with no record of its writer reads nothing more. A failed read or purge
-    raises: the redaction is not reported as made with a record left."""
+    alone), the key's live head being `head_now` (`_record_head`); returns how many
+    records. The records are read and purged under the target of the version's namespace,
+    where a record write files them whichever name holds the key's row, and matched to
+    the key's versions under both of its names. A version of any other memory reads no
+    record table, and a key with no record of its writer reads nothing more. A failed read
+    or purge raises: the redaction is not reported as made with a record left."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
     if not schemas:
         return 0
-    key = (
-        org,
-        target.namespace,
-        target.agent,
-        target.user_id,
-        target.session_id,
-        target.memory_key,
-    )
-    records = await memory_repo.kind_records(key, schemas)
+    home = naming.target_of(target.namespace)
+    writer = (target.agent, target.user_id, target.session_id, target.memory_key)
+    records = await memory_repo.kind_records((org, home, *writer), schemas)
     if not records:
         return 0
     live = head_now.version if head_now is not None else None
     memory_ids = {target.memory_id}
     if head_now is not None:
         memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
-    history = await memory_repo.key_versions(key, sorted(memory_ids))
+    history = [
+        version
+        for name in naming.key_names(home)
+        for version in await memory_repo.key_versions((org, name, *writer), sorted(memory_ids))
+    ]
     record_ids = records_of_versions(history, redacted, records, live=live, stated_only=stated_only)
     if not record_ids:
         return 0
-    await memory_repo.purge_kind_records(
-        org, target.namespace, target.memory_key, record_ids, schemas
-    )
+    await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
-    await namespace_write_marks.bump(org, target.namespace, "record")
+    await namespace_write_marks.bump(org, home, "record")
     return len(record_ids)
 
 
@@ -1521,7 +1553,7 @@ async def _profiles_built_from(
             strong=True,
         )
         if gated:
-            hidden = await label_scope.hides(org, target.namespace, p.head)
+            hidden = await label_scope.hides(org, naming.target_of(target.namespace), p.head)
             _lock.assert_unlocked(p.head, "delete", op="memory.redact", hidden=hidden)
     return profiles
 

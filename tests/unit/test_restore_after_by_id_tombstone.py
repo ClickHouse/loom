@@ -61,12 +61,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(store.get_by_id))
     monkeypatch.setattr(dedup_store, "get_by_id", store.get_by_id)  # clear_duplicate_tag
-
-    async def key_head(input: MemoryRestoreInput, _ch: Any) -> dict[str, Any] | None:
-        head = store.head(memory_key=input.memory_key, agent=input.agent)
-        return None if head is None else dict(head)
-
-    monkeypatch.setattr(restore_mod, "_key_head", key_head)
     _seed(store, CANON, "writer-1", "Invoices are due in 30 days.")
     _seed(
         store,

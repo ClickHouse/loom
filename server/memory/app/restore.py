@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import audit_label, label_scope, pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -52,7 +52,9 @@ log = logging.getLogger(__name__)
 async def _read_restorable(input: MemoryRestoreInput) -> MemoryRow | None:
     """The key's head, deleted or not, every persisted column of it (the restore copies
     them all), read strong: it follows the delete or retirement it undoes, so it must not
-    miss it."""
+    miss it. Read under the target and its shadow as the request's label scope serves the
+    key (`get_by_key`), so a key stored in the shadow is restored there, and a head the
+    caller is not served is restored as none."""
     import server.memory.store as memory_repo
 
     identity = memory_repo.Identity(
@@ -179,47 +181,11 @@ async def _insert_restore(
             await mirrored()
 
 
-async def _key_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None:
-    """The key's head, deleted or not, that routes a restore, from the authority: under
-    Postgres a delete not yet delivered to ClickHouse is restored."""
-    if pg.enabled():
-        head = await _read_restorable(input)
-        return None if head is None else head.model_dump()
-    row: dict[str, Any] | None = await ch.query_one(
-        """
-        SELECT memory_key, memory_type, value, confidence, source_trace,
-               memory_id, entities, tags, valid_at, char_limit, pinned,
-               tombstoned_at, version, status, superseded_by,
-               org, namespace, input_namespaces, label_set_id, reach_removed
-        FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND user_id = {uid:String}
-          AND session_id = {sid:String}
-          AND memory_key = {k:String}
-        LIMIT 1
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "agent": input.agent,
-            "uid": input.user_id,
-            "sid": input.session_id,
-            "k": input.memory_key,
-        },
-    )
-    return row
-
-
-async def _routing_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None:
-    """`_key_head`, noted for the call's audit rows when the request's label scope admits
-    it (`audit_label.note_admitted`): the read leaves no head out, so one the caller may
-    not read is noted for none."""
-    row = await _key_head(input, ch)
-    if row is not None:
-        await audit_label.note_admitted(input.org, input.namespace, row)
-    return row
+async def _routing_head(input: MemoryRestoreInput) -> dict[str, Any] | None:
+    """The key's head, deleted or not, that routes a restore (`_read_restorable`): from the
+    authority, so under Postgres a delete not yet delivered to ClickHouse is restored."""
+    head = await _read_restorable(input)
+    return None if head is None else head.model_dump()
 
 
 def _key_lock(input: MemoryRestoreInput, what: str) -> AbstractAsyncContextManager[None]:
@@ -252,7 +218,7 @@ async def _restore_superseded(input: MemoryRestoreInput, ch: Any) -> MemoryResto
                 await _mirror_landed(
                     "the Undo",
                     input.memory_key,
-                    functools.partial(_unsupersede, input, status, ch=ch),
+                    functools.partial(_unsupersede, input, existing, status, ch=ch),
                 )
         elif (
             existing.tombstoned_at is not None
@@ -325,7 +291,7 @@ async def _restore_live(
     commit of an embedded row's undelete owes its search document, so the delivery worker
     brings it back instead."""
     memory_id, version = str(row.get("memory_id") or ""), int(row.get("version") or 0)
-    if not pg.enabled() and await _undelete_left_unmirrored(input, ch=ch):
+    if not pg.enabled() and await _undelete_left_unmirrored(input, str(row["namespace"]), ch=ch):
         existing = await _read_restorable(input)
         # A high or redacted row has no search row to bring back.
         if (
@@ -352,12 +318,13 @@ async def _restore_live(
     return MemoryRestoreOutput(restored=False, memory_id=memory_id, version=version)
 
 
-async def _undelete_left_unmirrored(input: MemoryRestoreInput, *, ch: Any) -> bool:
-    """Whether the key's newest version is an undelete (the one before it deleted) while
-    its newest search row is still deleted."""
+async def _undelete_left_unmirrored(input: MemoryRestoreInput, namespace: str, *, ch: Any) -> bool:
+    """Whether the key's newest version under `namespace`, the name its head is stored
+    under, is an undelete (the one before it deleted) while its newest search row there is
+    still deleted."""
     params = {
         "org": input.org,
-        "ns": input.namespace,
+        "ns": namespace,
         "a": input.agent,
         "u": input.user_id,
         "s": input.session_id,
@@ -430,20 +397,21 @@ async def _write_restore(
             "the Undo could not be recorded; nothing was restored, retry the Undo",
             operation="memory.restore",
         ) from e
-    mirror = functools.partial(_unsupersede, input, status, ch=ch)
+    mirror = functools.partial(_unsupersede, input, existing, status, ch=ch)
     await _insert_restore(
         input, restore_row, existing, ch=ch, what="the Undo", mirror=mirror, policy=policy
     )
     return new_version, status
 
 
-async def _unsupersede(input: MemoryRestoreInput, status: str, *, ch: Any) -> None:
-    """Serve the key's search rows again, as `status`."""
+async def _unsupersede(input: MemoryRestoreInput, head: MemoryRow, status: str, *, ch: Any) -> None:
+    """Serve the key's search rows again, as `status`, under the name `head` is stored
+    under."""
     import server.memory.store as memory_repo
 
     await memory_repo.unsupersede_embeddings(
         input.org,
-        input.namespace,
+        head.namespace,
         input.agent,
         input.user_id,
         input.session_id,
@@ -533,8 +501,13 @@ async def _status_before_delete(row: MemoryRow, *, ch: Any) -> str:
 async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
     """`was`, a status `row` held before it was deleted or retired, as reads can serve it
     now: a duplicate whose original is no longer served, and a conflicted row no peer
-    still in conflict lists back, come back `active`."""
+    still in conflict lists back, come back `active`. The original and the peers are read
+    as the request reads them, under the row's target and its shadow through the label
+    scope: a row its caller is not served decides nothing, and a row of the other name
+    counts as one of its own."""
     import server.memory.store as memory_repo
+
+    target = naming.target_of(row.namespace)
 
     if was == "duplicate":
         if not row.duplicate_of:
@@ -543,7 +516,7 @@ async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
         original = await memory_repo.get_by_id(
             row.duplicate_of,
             org=row.org,
-            namespace=row.namespace,
+            namespace=target,
             ch=ch,
             scope=WHOLE_NAMESPACE,
             fresh=True,
@@ -558,7 +531,7 @@ async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
         peer = await memory_repo.get_by_id(
             peer_id,
             org=row.org,
-            namespace=row.namespace,
+            namespace=target,
             ch=ch,
             scope=WHOLE_NAMESPACE,
             fresh=True,
@@ -592,9 +565,10 @@ async def _restore_embedding_mirror(
     ch: Any, input: Any, existing: MemoryRow, memory_type: str, *, version: int, status: str
 ) -> None:
     """Propagate a restore to memory_embeddings, for every memory type (delete's mirror),
-    at the restore's `version`, which is above the delete's search tombstone, as `status`.
-    A 'high' row gets none: its key's last rows are a retired vector or a fence, and
-    reviving either would serve it."""
+    at the restore's `version`, which is above the delete's search tombstone, as `status`,
+    under the name `existing` is stored under: a key stored in the shadow keeps its search
+    row there. A 'high' row gets none: its key's last rows are a retired vector or a fence,
+    and reviving either would serve it."""
     import server.memory.store as memory_repo
 
     if existing.sensitivity == "high":
@@ -630,7 +604,7 @@ async def _restore_embedding_mirror(
         """,
         params={
             "org": input.org,
-            "ns": input.namespace,
+            "ns": existing.namespace,
             "agent": input.agent,
             "uid": input.user_id,
             "sid": input.session_id,
@@ -655,7 +629,7 @@ async def _restore_embedding_mirror(
         # column or the schema default shadows the prior value.
         restore_emb_row = memory_repo.build_embedding_row(
             org=input.org,
-            namespace=input.namespace,
+            namespace=existing.namespace,
             agent=input.agent,
             user_id=input.user_id,
             session_id=input.session_id,
@@ -736,7 +710,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     if input.agent == "*":
         raise ValidationError("memory.restore needs a concrete agent, not '*'")
     ch = get_client()
-    row = await _routing_head(input, ch)
+    row = await _routing_head(input)
     if row is None:
         return MemoryRestoreOutput(restored=False)
     live = not _deleted(row.get("tombstoned_at"), row.get("status"))
