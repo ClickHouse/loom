@@ -13,8 +13,7 @@ const STALE: Record<string, { label: string; means: string }> = {
   },
   published_evidence_changed: {
     label: "Published evidence changed",
-    means:
-      "The published revision cites evidence that has changed or is gone. Revise or archive this skill.",
+    means: "The published revision cites evidence that has changed or is gone. Revise or archive this skill.",
   },
   unknown_operation: {
     label: "Names an unknown operation",

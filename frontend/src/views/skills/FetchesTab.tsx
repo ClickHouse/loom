@@ -20,7 +20,6 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { TIME_WINDOW, windowLabel } from "../../lib/skillWords";
 import { useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
-import { StaleBadges } from "./stale";
 
 // Mounted beside the counts whatever their read's state, so a change of window does not
 // read its runs again: the section reads no window, and only once it is unfolded.
@@ -82,11 +81,6 @@ export function FetchesTab({
       {usage === null && <Loading label="Loading fetches" />}
       {usage !== null && answer === null && (
         <ListState kind="error" things="fetches" error={usage.error} onRetry={onRetry} />
-      )}
-      {skill && skill.stale.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          <StaleBadges codes={skill.stale} />
-        </div>
       )}
       {skill && <p className="m-0 wrap-anywhere">{skill.statement}</p>}
       {fetches.length > 0 && (

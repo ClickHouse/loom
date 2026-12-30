@@ -126,6 +126,10 @@ def _row(
     redacted_at: datetime | None = None,
     key: str = "deploy/rule",
     sha: str = "a" * 64,
+    confirmed_at: datetime | None = None,
+    verified_by: str = "",
+    verified_sha256: str = "",
+    verified_at: datetime | None = None,
 ) -> MemoryRow:
     return MemoryRow(
         org=ORG,
@@ -149,6 +153,10 @@ def _row(
         valid_to=valid_to,
         tombstoned_at=tombstoned_at,
         redacted_at=redacted_at,
+        confirmed_at=confirmed_at,
+        verified_by=verified_by,
+        verified_sha256=verified_sha256,
+        verified_at=verified_at,
         version=1_000_000,
     )
 
@@ -279,6 +287,140 @@ async def test_memory_states_classifies_every_changed_condition(
         (NOTES, m_code): skill_evidence.OUT_OF_DATE,
         (NOTES, m_pr): skill_evidence.OUT_OF_DATE,
         (NOTES, m_merged_old): skill_evidence.SUPERSEDED,
+    }
+
+
+async def test_event_check_clears_after_confirmation_and_verification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if `evidence_states._event_row_dict` drops `confirmed_at` or `verified_by`,
+    causing a memory waiting on a merged PR to remain flagged `out_of_date` after someone
+    confirms it or verifies the same text."""
+    from datetime import UTC, timedelta
+
+    from server.memory.app import code_link_reads, evidence_states
+    from server.memory.domain.event_refs import ItemState, marks
+
+    opened_at = (NOW - timedelta(days=3)).replace(tzinfo=UTC)
+    written_at = NOW - timedelta(days=2)
+    merged_at = (NOW - timedelta(days=1)).replace(tzinfo=UTC)
+    cleared_at = NOW
+    sha = "a" * 64
+    inputs_hash = "h" * 64
+
+    m_unconfirmed = str(uuid.UUID(int=101))
+    m_confirmed = str(uuid.UUID(int=102))
+    m_verified = str(uuid.UUID(int=103))
+    m_stale_verified = str(uuid.UUID(int=104))
+
+    rows_by_id = {
+        m_unconfirmed: _row(m_unconfirmed, key="k-unconf", sha=sha),
+        m_confirmed: _row(m_confirmed, key="k-conf", sha=sha, confirmed_at=cleared_at),
+        m_verified: _row(
+            m_verified,
+            key="k-ver",
+            sha=sha,
+            verified_by="alice@example.com",
+            verified_sha256=sha,
+            verified_at=cleared_at,
+        ),
+        m_stale_verified: _row(
+            m_stale_verified,
+            key="k-stale-ver",
+            sha=sha,
+            verified_by="alice@example.com",
+            verified_sha256="f" * 64,
+            verified_at=cleared_at,
+        ),
+    }
+
+    item = ItemState(
+        kind="pr", state="merged", state_reason="", opened_at=opened_at, event_at=merged_at
+    )
+    refs = [
+        {
+            "memory_id": mid,
+            "code_namespace": "code/app",
+            "ref": "42",
+            "cue": "until",
+            "inputs_hash": inputs_hash,
+            "written_at": written_at,
+        }
+        for mid in rows_by_id
+    ]
+
+    # Direct check: `_event_row_dict` must match `code_link_reads.head_of` under `event_refs.marks`.
+    expected_marked = {
+        m_unconfirmed: True,
+        m_confirmed: False,
+        m_verified: False,
+        m_stale_verified: True,
+    }
+    for ref in refs:
+        mid = ref["memory_id"]
+        row = rows_by_id[mid]
+        assert (
+            marks(ref, item, evidence_states._event_row_dict(row), inputs_hash)
+            is expected_marked[mid]
+        )
+        assert marks(ref, item, code_link_reads.head_of(row), inputs_hash) is expected_marked[mid]
+
+    async def fake_resolve(
+        org: str, pairs: Any, *, strong: bool
+    ) -> dict[tuple[str, str], tuple[str, str] | None]:
+        return {pair: pair for pair in pairs}
+
+    async def fake_heads(
+        org: str, ns: str, ids: Any, *, strong: bool = False
+    ) -> dict[str, MemoryRow]:
+        return {mid: rows_by_id[mid] for mid in ids if mid in rows_by_id}
+
+    async def fake_empty_contradicted(org: str, ns: str) -> list[dict[str, Any]]:
+        return []
+
+    async def fake_empty_upstream(
+        org: str, refs_arg: Any, *, scope: Any, op: str = ""
+    ) -> dict[Any, Any]:
+        return {}
+
+    async def fake_empty_code(op: str, org: str, rows_arg: Any) -> dict[str, CodeStateOut]:
+        return {}
+
+    def fake_candidates(
+        org: str, rows_arg: Any, _states: Any
+    ) -> dict[int, tuple[str, str, str, str]]:
+        return {
+            i: (str(r["memory_id"]), str(r["namespace"]), "code/app", inputs_hash)
+            for i, r in enumerate(rows_arg)
+        }
+
+    async def fake_cued(org: str, memories: Any) -> list[dict[str, Any]]:
+        wanted = {mid for _, mid in memories}
+        return [r for r in refs if r["memory_id"] in wanted]
+
+    async def fake_readable(org: str, namespaces: Any) -> set[str]:
+        return set(namespaces)
+
+    async def fake_item_states(org: str, refs_arg: Any) -> dict[tuple[str, str], ItemState]:
+        return {(str(r["code_namespace"]), str(r["ref"])): item for r in refs_arg}
+
+    monkeypatch.setattr(id_liveness, "resolve_live", fake_resolve)
+    monkeypatch.setattr(memory_reads, "heads_by_ids_for_write", fake_heads)
+    monkeypatch.setattr(user_corrections_store, "contradicted", fake_empty_contradicted)
+    monkeypatch.setattr(upstream, "notes_for_rows", fake_empty_upstream)
+    monkeypatch.setattr(code_state, "read_states", fake_empty_code)
+    monkeypatch.setattr(event_ref_reads, "guidance_candidates", fake_candidates)
+    monkeypatch.setattr(event_ref_reads.store, "cued_for_memories", fake_cued)
+    monkeypatch.setattr(event_ref_reads, "readable_namespaces", fake_readable)
+    monkeypatch.setattr(event_ref_reads, "item_states_of", fake_item_states)
+
+    asked = [(NOTES, mid) for mid in (m_unconfirmed, m_confirmed, m_verified, m_stale_verified)]
+    got = await skill_evidence.memory_states(ORG, asked, strong=False)
+    assert got == {
+        (NOTES, m_unconfirmed): skill_evidence.OUT_OF_DATE,
+        (NOTES, m_confirmed): skill_evidence.AVAILABLE,
+        (NOTES, m_verified): skill_evidence.AVAILABLE,
+        (NOTES, m_stale_verified): skill_evidence.OUT_OF_DATE,
     }
 
 

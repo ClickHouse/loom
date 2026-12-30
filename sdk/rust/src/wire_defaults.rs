@@ -26179,6 +26179,9 @@ fn default_skill_get_output_forked_from() -> Option<SkillForkedFrom> {
 fn default_skill_get_output_evidence_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_skill_evidence_entry_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_get_output_evidence() -> Vec<SkillEvidenceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -26327,6 +26330,12 @@ fn default_skill_usage_fetches() -> Vec<SkillFetches> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_usage_stale() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_usage_published_evidence_changed_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_usage_published_evidence_changed_positions() -> Vec<Integer> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_usage_statement() -> String {

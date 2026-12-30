@@ -31533,6 +31533,7 @@ export interface SkillEvidenceEntry {
   namespace: string;
   id: string;
   available: boolean;
+  state?: string;
 }
 
 export interface SkillHistoryEntry {
@@ -31710,6 +31711,8 @@ export interface SkillUsage {
   published_at?: string | null;
   fetches?: SkillFetches[];
   stale?: string[];
+  published_evidence_changed_count?: number;
+  published_evidence_changed_positions?: number[];
   statement?: string;
   subjects?: SkillFetchSubject[];
 }

@@ -513,9 +513,14 @@ const KINDS: Record<string, KindSpec> = {
   },
   skill_evidence_changed: {
     label: "Stale skill evidence",
+    // Open the published revision by `namespace/name` + `revision` so a newer draft cannot
+    // open in its place.
     link: (e, namespace) => ({
       view: "skills",
-      query: { namespace, skill: e.target_key },
+      query: {
+        skill: `${namespace}/${e.target_key}`,
+        ...(e.revision === null ? {} : { revision: String(e.revision) }),
+      },
       name: `Open ${e.label} to review changed evidence`,
     }),
     stateWords: (state) => revisionState(state).label,
