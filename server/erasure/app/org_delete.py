@@ -3,6 +3,8 @@ moves the org to `deleted` (docs/architecture/cells.md, "Deleting an org"). One 
 it on each cell, and with no router on the deployment; a record per org (`org_deletions`)
 keeps its place. A pass takes the steps in order:
 
+0. Start what is due: each org of the cell (with no router, of the deployment) whose
+   scheduled deletion's grace has ended moves to `deleting` through the directory.
 1. Find work: a record for each org newly deleting in the deployment's own record of it.
 2. Stop wait: nothing is erased before `stop_from + S + D` (tests/unit/test_org_stop_model.py);
    at its end the deletion's governance record is written (`governance_journal`).
@@ -16,7 +18,8 @@ keeps its place. A pass takes the steps in order:
    the batch logs by the content id the record keeps. While a `loom authority migrate`
    pre-copy exists, the org's rows are then deleted from its Postgres too.
 5. Count what is left, in the pre-copy too; rows found, or a failed step, send the org round
-   again, ROUNDS times.
+   again, ROUNDS times. A count that finds nothing is the deletion's receipt, kept on the
+   record: each store it counted, at 0, and when it ran.
 6. Close: the router, or the deployment's directory, moves the org to `deleted`.
 """
 
@@ -29,13 +32,14 @@ from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.auth import local_orgs, tenancy
+from server.auth import local_orgs, org_claims, tenancy
 from server.core import (
     authority_copy,
     election_fence,
     governance_journal,
     object_store,
     org_admins,
+    org_names,
     org_registry,
     pg,
 )
@@ -62,6 +66,7 @@ from server.erasure.store.org_deletions import (
 )
 from server.erasure.store.steps_item_links import delete_check_cursors_by_org
 from server.erasure.store.steps_ledgers import drop_instance_transfers
+from server.identity.api.models_org import OrgDeletion
 from server.knowledge.app.mcp_worker_credentials import (
     REVOKE_WAIT_S,
     CleanupIncomplete,
@@ -74,6 +79,7 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 ORGS_PER_DELETE = 1000  # not a setting: orgs one delete or count statement of a pass names
+DUE_PAGE = 500  # not a setting: due orgs one directory list answers, the list's page
 # A round is a count that found rows, or a failed or unconfirmed step.
 ROUNDS = 3  # not a setting: rounds before a deletion stops
 OUTBOX_PAGE = 500  # not a setting: audit rows one publish call takes
@@ -88,18 +94,36 @@ def serves() -> bool:
     return bool(settings.cell) and pg.enabled()
 
 
-async def stop_bound_s() -> float:
-    """D: the largest pass deadline of the enabled workers, now or in their last passes,
-    and, where content writers run, how long after such a pass's last write one may still
-    append a batch log row (`content_writer.last_log_bound_s`)."""
+async def worker_deadlines() -> dict[str, float]:
+    """The enabled workers that can still write an org's rows (`registry.ORG_PICKS`; an
+    `ORG_FREE_WORKERS` row writes no org's), each with its largest pass deadline, now or in
+    its last passes. A pass reads it once for every org it bounds (`stop_bound_s`)."""
     from server.workers import registry, status_store
 
-    names = set(registry.enabled_worker_names())
-    deadlines = [registry.pass_deadline_seconds(n) for n in names]
+    deadlines = {
+        n: registry.pass_deadline_seconds(n)
+        for n in registry.enabled_worker_names()
+        if n in registry.ORG_PICKS
+    }
     for row in await status_store.latest_rows(strict=True):
-        if row.get("worker") in names:
-            deadlines.append(float(row.get("deadline_s") or 0.0))
-    bound = max(deadlines, default=0.0)
+        name = row.get("worker")
+        if name in deadlines:
+            deadlines[name] = max(deadlines[name], float(row.get("deadline_s") or 0.0))
+    return deadlines
+
+
+async def stop_bound_s(org: str, deadlines: dict[str, float]) -> float:
+    """D for `org`: the largest of `deadlines` (`worker_deadlines`), where the workers that
+    write only for a configured repository (`registry.REPOSITORY_WORKERS`) count only for
+    an org that holds a repository registry row, active or removed, or that an operator
+    entry names; where content writers run, D adds how long after such a pass's last write
+    one may still append a batch log row (`content_writer.last_log_bound_s`)."""
+    from server.code.domain.index import repos
+    from server.workers import registry
+
+    if org not in repos.operator_orgs() and not await store.held_repository(org):
+        deadlines = {n: d for n, d in deadlines.items() if n not in registry.REPOSITORY_WORKERS}
+    bound = max(deadlines.values(), default=0.0)
     if settings.content_writer_port:
         # Imported here alone: ClickHouse-only and Loom Lite never import it.
         from server.knowledge.app import content_writer
@@ -132,6 +156,7 @@ async def run(budget_s: float) -> dict[str, int]:
     """One pass of the job within `budget_s`; its counts."""
     if not serves():
         return {"orgs": 0}
+    await _start_due()
     new, records, reactivated = await store.open_deletions()
     for record in reactivated:
         log.warning(
@@ -143,14 +168,16 @@ async def run(budget_s: float) -> dict[str, int]:
         # A deleted org has no live row, which only a required registry refuses.
         log.warning("org_delete: %d org(s) wait for this cell's registry to be required", len(new))
         new = []
-    if new:
-        d_s = await stop_bound_s()
-        records += [await store.start(org, d_s) for org in new]
+    # A deletion that starts or waits needs D: the workers' part of it is read once a pass.
+    bounded = bool(new) or any(r.step == WAIT for r in records)
+    deadlines = await worker_deadlines() if bounded else {}
+    for org in new:
+        records.append(await store.start(org, await stop_bound_s(org, deadlines)))
     if not records:
         metrics.record_org_delete(waiting=0, stuck=0)
         return {"orgs": 0}
     work = _Pass(sorted(records, key=lambda r: r.org), budget_s, await store.clock())
-    await _wait(work)
+    await _wait(work, deadlines)
     waiting = 0
     if not org_admins.local():
         waiting += await _content_keys(work)
@@ -167,14 +194,41 @@ async def run(budget_s: float) -> dict[str, int]:
     return {"orgs": len(work.records), "closed": sum(r.step == DONE for r in work.records)}
 
 
-async def _wait(work: _Pass) -> None:
+async def _start_due() -> None:
+    """Step 0: each org of this cell (with no router, of the deployment) whose scheduled
+    deletion's `delete_after` has passed moves to `deleting`, through the directory's
+    delete, which moves only an org still past it: one a platform admin reactivated since
+    the list stays as it is. On a cell the deleting row reaches `loom.orgs` by the feed,
+    and a later pass starts its deletion. A failed list or move waits for the next pass."""
+    directory = org_claims.org_directory()
+    actor = f"worker:{WORKER}"
+    after = ""
+    while True:
+        try:
+            rows = await directory.list_rows(
+                after, DUE_PAGE, on_cell=settings.cell or None, due=True
+            )
+        except Exception as e:  # noqa: BLE001 — the rest of the pass runs without it
+            log.warning("org_delete: the orgs whose deletion is due were not read: %s", e)
+            return
+        for row in rows:
+            try:
+                await directory.delete(row["org"], actor, grace_s=0, due=True)
+            except Exception as e:  # noqa: BLE001 — one org's move must not stop the others
+                log.warning("org_delete: org %r's due deletion did not start: %s", row["org"], e)
+        if len(rows) < DUE_PAGE:
+            return
+        after = rows[-1]["org"]
+
+
+async def _wait(work: _Pass, deadlines: dict[str, float]) -> None:
     s = float(settings.jwt_revocation_max_stale_seconds)
     for record in work.records:
         if record.step != WAIT:
             continue
         if work.now < record.stop_from + timedelta(seconds=s + record.d_s):
             continue
-        d_s = await stop_bound_s()
+        d_s = await stop_bound_s(record.org, deadlines)
         if d_s > record.d_s:
             record.d_s = d_s  # a deadline raised during the wait extends it
         elif await _recorded(record):
@@ -662,6 +716,9 @@ async def _count(work: _Pass) -> None:
     except Exception as e:  # noqa: BLE001 — an unread marker holds the batch, not the pass
         await _marker_failed(batch, e)
         return
+    # The stores counted: a count that found nothing keeps each, at 0, as the receipt.
+    stores = ["clickhouse", *([] if org_admins.local() else ["postgres"])]
+    stores += [*([] if copy is None else ["pre_copy"]), "objects"]
     for record in batch:
         found = left[record.org]
         if not org_admins.local():
@@ -676,6 +733,7 @@ async def _count(work: _Pass) -> None:
             found[object_store.scip_org_prefix(record.org)] = parts
         if not found:
             record.step, record.cursor = CLOSE, None
+            record.counts, record.verified_at = dict.fromkeys(stores, 0), work.now
         else:
             why = "rows left in " + ", ".join(sorted(found))
             if _another_round(record, {"left": found}, why):
@@ -736,6 +794,47 @@ async def _close(work: _Pass) -> None:
         await audit.emit(
             "org.deleted", org="-", namespace="-", actor=f"worker:{WORKER}", subject={"org": org}
         )
+
+
+async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
+    """Where the deletion of the org whose directory row is `row` is, as its receipt link
+    and org.get answer it: None while no deletion was asked. Scheduled, the row's
+    `delete_after`; once deleting, the record's step, when its stop wait ends and, on a
+    cell, when the org's sealed content became unreadable and when the last backup of its
+    shards expires; once the count found nothing left, each store it counted at 0, the org's
+    final usage sums and when. The record is this deployment's: a cell holds those of the
+    orgs placed on it."""
+    retired = row["state"] in org_names.RETIRED
+    if row.get("delete_after") is None and not retired:
+        return None
+    answer = OrgDeletion(
+        org=row["org"],
+        state=row["state"],
+        delete_after=row.get("delete_after"),
+        deleting_at=row.get("deleting_at"),
+        deleted_at=row.get("deleted_at"),
+        step=None,
+        wait_ends_at=None,
+        unreadable_at=None,
+        backups_expire_at=None,
+        counts=None,
+        final_sums=None,
+        verified_at=None,
+    )
+    record = await store.record(row["org"]) if retired else None
+    if record is None or record.step == CANCELLED:
+        return answer
+    s = float(settings.jwt_revocation_max_stale_seconds)
+    answer.step = record.step
+    answer.wait_ends_at = (record.stop_from + timedelta(seconds=s + record.d_s)).isoformat()
+    if record.unreadable_at is not None:
+        answer.unreadable_at = record.unreadable_at.isoformat()
+    if record.backups_expire_at is not None:
+        answer.backups_expire_at = record.backups_expire_at.isoformat()
+    if record.verified_at is not None:
+        answer.counts, answer.final_sums = record.counts, record.final_sums
+        answer.verified_at = record.verified_at.isoformat()
+    return answer
 
 
 async def reopen(org: str) -> str:
