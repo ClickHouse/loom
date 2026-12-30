@@ -1049,12 +1049,14 @@ the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`)
 namespaces, which `served_heads_by_ids` finds the pair of `memory.dedup_resolve` by, hold
 the request's store figures back (`request_work.withhold_store_parts`) when the scope they
 read under can leave such a row out: its condition reads a label column
-(`LabelScope.reads_labels`), or it is the scope of a derived shadow's own name, which keeps
-every row there. Under either memory authority such a `memory.get`, `memory.get_by_id`,
-`memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part
-in `Server-Timing`, and its ledger row no statement count, rows or bytes read. The scope
-decides before the read, whatever it finds. A read under the plain filter names no shadow
-and leaves out no row of its target, so it keeps them.
+(`LabelScope.reads_labels`), or, in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`), it is the scope of a derived shadow's own name,
+which keeps every row there; in an org that holds none the shadow holds no row. Under either
+memory authority such a `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
+`memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part in `Server-Timing`,
+and its ledger row no statement count, rows or bytes read. The scope decides before the
+read, whatever it finds. A read under the plain filter names no shadow and leaves out no row
+of its target, so it keeps them.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
@@ -1070,12 +1072,16 @@ a past time (each statement `past_time.scope_filled` builds, which `versions_at`
 (`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which the
 `upstream_changes` of `memory.get` and `memory.get_by_id`, search guidance and the worklist
 reach through `scope_filled`, and the rule's ladder and Postgres heads,
-`upstream_reads._ladder` and `pg_head_versions`), the decision rows and records that
-`decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts` and
-`decision_rows_in_scope`, through `records._in_scope`, and `active_decision_records`) and a
-render of working-memory blocks (`working_memory._render_rows`). A write that passes one of
-them the plain filter of the names it decides on, which leaves no row of them out whatever
-its caller reads, holds the figures back itself, as below.
+`upstream_reads._ladder` and `pg_head_versions`), the decision rows, records and run records
+that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
+and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
+`records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
+a block not yet sent reads the same with and without hidden decisions) and a render of
+working-memory blocks (`working_memory._render_rows`). The namespaces a decision part's bare
+key is hinted in are found by an org-wide lookup (`records.namespaces_holding`), which is
+not one of them. A write that passes one of them the plain filter of the names it decides
+on, which leaves no row of them out whatever its caller reads, has the figures held back
+where labels may be, as below.
 
 A read that scans a namespace, with no key or id to find, reads by the names alone too:
 the label condition sits in the statement's `WHERE` after the merge, and no label column is
@@ -1165,11 +1171,11 @@ transaction, `_pg_write`), a knowledge write's read of an address under both nam
 (`source_claims.document_pair`), whose read of the target counts a document there that
 carries a removal its caller does not hold, the shadow's runs uncounted, and the writes that
 pass a keyed read the plain filter of the names they decide on: a copy rule's read of the
-destination's keys (`copy_rules._evaluate` through `rows_at_keys`), a user correction's team
-row (`user_corrections_ops._write_team`, the same) and a move's read of the source's move
-markers (`move._keeps_chain`, through `upstream_reads._ladder`); the copy rule's and the
-move's reads name the shadow too, so they hold the figures back in every org, as a read of a
-shadow's own name does.
+destination's keys (`copy_rules._evaluate`, which holds them itself before `rows_at_keys`,
+for an empty list of keys too), a user correction's team row
+(`user_corrections_ops._write_team`, which holds them itself) and a move's read of the
+source's move markers (`move._keeps_chain`), whose ladder names the shadow, so
+`upstream_reads._ladder` decides by the org.
 Under ClickHouse a record read under a scope that leaves removed rows out
 judges each record by its writer's row through `label_heads_by_identity_keys`
 (`record_query.hidden_records`), so it holds them back as well; under Postgres

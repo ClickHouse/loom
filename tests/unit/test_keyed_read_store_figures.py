@@ -200,12 +200,22 @@ async def test_a_read_at_keys_under_the_plain_filter_keeps_its_figures(
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
-async def test_a_read_under_a_shadows_own_name_holds_its_figures_back() -> None:
-    """A scope of the shadow's own name reads every row there, whatever set it carries."""
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_read_under_a_shadows_own_name_holds_its_figures_back_where_labels_may_be(
+    possible: bool, org_labels: Callable[[bool], list[str]]
+) -> None:
+    """A scope of the shadow's own name reads every row there, whatever set it carries, in
+    an org that may hold one; in an org with no label set and no removal entry the shadow
+    holds no row."""
+    asked = org_labels(possible)
     in_shadow = memory_repo.Identity(org=ORG, namespace=SHADOW, agent="a")
-    assert await _withheld(
-        lambda ch: memory_repo.get_by_key(in_shadow, "k", scope=WHOLE_NAMESPACE, ch=ch)
+    assert (
+        await _withheld(
+            lambda ch: memory_repo.get_by_key(in_shadow, "k", scope=WHOLE_NAMESPACE, ch=ch)
+        )
+        is possible
     )
+    assert set(asked) == {ORG}
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
