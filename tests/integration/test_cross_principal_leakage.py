@@ -24021,13 +24021,15 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
 
         def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
             cut: list[httpx.Response] = []
+            # memory.get reads its links with no bound, so there the note is a failed read.
+            names = (_NOTES_UNREAD,) if op == "memory.get" else (_NOTES_UNREAD, _LINKS_UNREAD)
 
             def whole() -> httpx.Response | None:
                 """An answer, its text kept; None for one cut before the caller's own
                 notes or the page's code links were read, which is kept and asked again."""
                 r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
                 texts.append(r.text)
-                if r.status_code == 200 and any(name in r.text for name in _READS_CUT):
+                if r.status_code == 200 and any(name in r.text for name in names):
                     cut.append(r)
                     return None
                 return r
@@ -24038,7 +24040,7 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
             for answer in cut:
                 unread = answer.json().get("degraded")
                 assert unread, (op, answer.text[:300])
-                assert all(any(n in entry for n in _READS_CUT) for entry in unread), (op, unread)
+                assert all(any(n in entry for n in names) for entry in unread), (op, unread)
             assert r.status_code == 200, (op, r.text[:300])
             assert "degraded" not in r.json(), (op, r.json()["degraded"])
             return r.json()
@@ -26369,9 +26371,9 @@ def _team_reads() -> list[Any]:
 
 # What `degraded` names when a read's time ran out before the caller's own notes were read.
 _NOTES_UNREAD = "private_notes_unread"
-# And when either read with a short bound of its own ran out of time: those notes, or the
-# code links of a page, whose bound is a quarter of a second (`code_state.WITHIN_S`).
-_READS_CUT = (_NOTES_UNREAD, "code_links_dropped")
+# And when the code links of the served memories were not read: no time left of a quarter of
+# a second (`code_state.WITHIN_S`), no free pool slot, or a failed read.
+_LINKS_UNREAD = "code_links_dropped"
 
 
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:
