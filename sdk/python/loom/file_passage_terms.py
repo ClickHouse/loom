@@ -527,11 +527,17 @@ def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest
         if not candidates:
             return ""
         first, second = candidates[:2]
-        distinct = terms(passages.action_text(part), digest) - terms(other, digest) - observed
+        shared = terms(other, digest) | observed
+        action = passages.action_text(part)
+        distinct = terms(action, digest) - shared
+        # A condition can connect an action to the report, but cannot
+        # replace evidence for the action in the winning window.
+        context_words = distinct if action == part else terms(part, digest) - shared
         if (
             first.path != owner
             or first.score <= second.score
-            or not in_body(doc, first, distinct & support, active=True)
+            or not in_body(doc, first, context_words & support, active=True)
+            or (action != part and not in_body(doc, first, distinct, active=True))
         ):
             return ""
         if first.score > 1.5 * second.score:

@@ -264,6 +264,7 @@ def _observed(context: str) -> bool:
 
 _LIMITED_REPORT = re.compile(
     r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
+    r"disregard(?:ing)?|bypassing|excepting|discounting|barring|"
     r"skipping|ignoring|avoiding|omitting|excluding)\b",
     re.I,
 )
@@ -296,10 +297,19 @@ def _scope_words(part: str) -> str:
 
 def action_text(part: str) -> str:
     """A condition gives context but cannot supply the requested action."""
-    return part.partition(",")[2].strip() if part.lower().startswith("if ") else part
+    action = part.partition(",")[2].strip() if part.lower().startswith("if ") else part
+    return re.split(
+        r"\s+(?:if|when|whenever|while|once|provided|after|before|as soon as)\b",
+        action,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
 
 
 def _named_actor(part: str) -> bool:
+    # A passive agent can name a required owner just like an active subject.
+    if re.search(r"\bby\s+(?!default\b)", part, re.I):
+        return True
     action = action_text(part)
     if role := class_subject(action):
         return not role.name.isupper()

@@ -121,6 +121,8 @@ _REPORT = (
     [
         _REPORT,
         _REPORT.replace("Why does the invoice skip transfer?", "Which invoice skips transfer?"),
+        _REPORT.replace("applied?", "applied when the account is active?"),
+        _REPORT.replace("skip transfer?", "bypass the balance transfer?"),
     ],
 )
 async def test_both_operations_in_one_active_file_can_resolve_locally(question: str) -> None:
@@ -206,6 +208,7 @@ async def test_input_without_a_feature_is_distinct_from_a_read_limit() -> None:
     [
         "skipping the ledger in your search",
         "ignoring the ledger",
+        "disregarding the ledger",
         "apart from the ledger",
         "leaving out the ledger",
         "leaving the ledger out",
@@ -220,6 +223,7 @@ async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> N
     "phrase",
     [
         "ignoring the control module",
+        "disregarding the control module",
         "leaving out the control module",
         "ruling the control module out",
         "keeping the control module out",
@@ -241,19 +245,36 @@ async def test_a_search_exclusion_cannot_trigger_a_deferred_read(phrase: str) ->
     assert not index.shortlist(query, expected_commit=_HEAD)
 
 
-async def test_a_condition_alone_cannot_supply_the_missing_action() -> None:
+@pytest.mark.parametrize(
+    "action",
+    [
+        "If the account has credit, which price is refunded?",
+        "Which price is refunded if the account has credit?",
+        "Which price is refunded when the account has credit?",
+        "Which price is refunded whenever the account has credit?",
+    ],
+)
+async def test_a_condition_alone_cannot_supply_the_missing_action(action: str) -> None:
     query = _REPORT.replace(
         "How is the account credit limit applied?",
-        "If the account has credit, which price is refunded?",
+        action,
     )
     index = _catalog(text=_LOCAL, linked=False)
     assert not index.shortlist(query, expected_commit=_HEAD)
 
 
-async def test_only_the_condition_matches_the_extra_candidate() -> None:
+@pytest.mark.parametrize(
+    "action",
+    [
+        "If the balance is negative, how are customers notified?",
+        "How are customers notified if the balance is negative?",
+        "How are customers notified when the balance is negative?",
+    ],
+)
+async def test_only_the_condition_matches_the_extra_candidate(action: str) -> None:
     query = _QUERY.replace(
         "Which payment balance is restored?",
-        "If the balance is negative, how are customers notified?",
+        action,
     )
     assert not await _compare(query)
 
@@ -271,6 +292,8 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
     "prefix",
     [
         "Leaving the control module out of the search, ",
+        "Disregarding the control module, ",
+        "Bypassing the control module, ",
         "Keeping the control module out, ",
         "Setting the control module aside, ",
         "Please leave the control module aside in your search, ",
@@ -294,6 +317,19 @@ async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> No
     assert not index.shortlist(query, expected_commit=_HEAD)
     assert not await _compare(
         prefix.replace("control module", "ledger") + _QUERY.replace("A ", "a ")
+    )
+
+
+@pytest.mark.parametrize("actor", ["Ledger", "Carrier"])
+async def test_a_named_actor_in_a_passive_question_also_needs_a_binding(actor: str) -> None:
+    index = _catalog(text=_LOCAL, linked=False)
+    question = _REPORT.replace("applied?", f"applied by {actor}?")
+    assert not index.shortlist(question, expected_commit=_HEAD)
+    assert not await _compare(
+        _QUERY.replace(
+            "Which payment balance is restored?",
+            f"How is the payment balance restored by the {actor}?",
+        )
     )
 
 
