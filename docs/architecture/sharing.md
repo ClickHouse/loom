@@ -649,7 +649,8 @@ hidden value:
   stored, with every run of whitespace read as one space, as a heading spells it, and in
   the form a [citation check](../features/knowledge.md#checking-a-quote) compares text in,
   as the passage around a quote spells it; a form shorter than three characters is not
-  looked for. When the item's values are more than one read takes, its texts read `masked`
+  looked for, and a text that holds a form longer than 1,024 characters reads `masked`
+  whole. When the item's values are more than one read takes, its texts read `masked`
   whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that

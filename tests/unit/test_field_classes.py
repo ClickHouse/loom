@@ -35,6 +35,7 @@ from server.core.field_classes import (
 )
 from server.knowledge.app import field_masking
 from server.knowledge.domain.citations import compared_text
+from server.knowledge.domain.facets import VALUE_CHARS_MAX
 from server.settings import settings
 from tests.unit._field_class_world import classed_world
 
@@ -451,6 +452,57 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
     world.reads.clear()
     (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
     assert (m.text, m.cuts, world.reads) == (text, (), [])
+
+
+async def test_a_text_that_holds_a_compared_form_longer_than_the_scan_bound_reads_masked_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A facet value is shorter than SCANNED_SPELLING_CHARS_MAX and its compared form can
+    be longer. Fails when a text of the item that holds such a form does not read `masked`
+    whole, one range counted once."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    # The compared form holds six characters for each one of the value.
+    value = "\u3316" * VALUE_CHARS_MAX
+    form = compared_text(value)
+    assert len(value) < SCANNED_SPELLING_CHARS_MAX < len(form)
+    world.value(item[1], value, ns="a")
+    text = f"The plan of {form} is the annual one"
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
+
+    assert m == MaskedText(MASKED, ((0, len(text)),), frozenset({"customer_id"}))
+    assert world.counted == [("customer_id", "search", 1)]
+
+
+@pytest.mark.parametrize(
+    "order", [pytest.param(1, id="the form first"), pytest.param(-1, id="the stored value first")]
+)
+async def test_a_text_is_counted_under_the_class_of_the_value_it_holds_as_stored(
+    monkeypatch: pytest.MonkeyPatch, order: int
+) -> None:
+    """Fails when a text that holds a value of an item as stored is counted under the
+    class of another value of the item, a form of which is the same text, whichever of
+    the two values the read answers first."""
+    world = classed_world(
+        monkeypatch,
+        [
+            Declaration("a", "customer", "customer_id", facet_origin("plans", "customer")),
+            Declaration("a", "region", "contact", facet_origin("plans", "region")),
+        ],
+    )
+    item = ("a", "doc://made-up/one")
+    rows = [("customer", "ACME\u00a0Corp"), ("region", "ACME Corp")]
+    for name, value in rows[::order]:
+        world.value(item[1], value, ns="a", field=name)
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, "ACME Corp called")], "search")
+
+    assert (m.text, m.classes) == (f"{MASKED} called", {"contact"})
+    assert world.counted == [("contact", "search", 1)]
 
 
 def test_a_value_inside_a_longer_one_adds_no_range_and_no_class() -> None:

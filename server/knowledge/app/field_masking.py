@@ -495,15 +495,13 @@ def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
         out.add(named)
 
 
-def _spellings(value_type: str, value: str) -> Iterator[str]:
-    """The spellings of one stored value to look for in its item's texts: each one
-    `text_terms` gives as stored, then as two kinds of served text spell it, where
-    that differs: with every run of whitespace one space, as a heading is cleaned
-    (`section_split`), and in the form quotes are compared in (`compared_text`), which
-    the passage around a quote is cut from. A form shorter than MIN_TERM_CHARS is left
-    out, as a stored spelling that short is."""
-    for s in text_terms(value_type, value):
-        yield s
+def _forms(spellings: Iterable[str]) -> Iterator[str]:
+    """Each stored spelling of a value (`text_terms`) as two kinds of served text spell
+    it, where that differs: with every run of whitespace one space, as a heading is
+    cleaned (`section_split`), and in the form quotes are compared in (`compared_text`),
+    which the passage around a quote is cut from. A form shorter than MIN_TERM_CHARS is
+    left out, as a stored spelling that short is."""
+    for s in spellings:
         for form in (" ".join(s.split()), compared_text(s)):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
@@ -512,8 +510,10 @@ def _spellings(value_type: str, value: str) -> Iterator[str]:
 async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[Item, ItemMasking]:
     """The masking of each item whose storage namespace hides a name from the caller; the
     values they hold under those names come from one read keyed by item and are looked
-    for under each of their `_spellings`. When that read meets its bound the values are
-    incomplete, and the items' texts read MASKED whole."""
+    for as stored (`text_terms`) and in their `_forms`. The stored spellings of an item
+    come before every form, so a stored spelling keeps its class where a form of another
+    value is the same text. When that read meets its bound the values are incomplete: no
+    spelling is built, and the items' texts read MASKED whole."""
     keys = sorted(set(keys))
     if not keys:
         return {}
@@ -527,14 +527,17 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
     except Exception as e:  # unread values refuse the read, never unmask it
         raise FieldClassesUnavailable() from e
     capped = len(rows) >= limit
-    pairs: dict[Item, list[tuple[str, str]]] = {}
+    stored: dict[Item, list[tuple[str, str]]] = {}
+    forms: dict[Item, list[tuple[str, str]]] = {}
     classes: dict[Item, set[str]] = {}
-    for r in rows:
+    for r in rows if not capped else ():
         cls = masking.names(r.namespace).get(r.field)
         if cls is not None:
             key = (r.namespace, r.source_uri)
             classes.setdefault(key, set()).add(cls)
-            pairs.setdefault(key, []).extend((cls, s) for s in _spellings(r.value_type, r.value))
+            spellings = text_terms(r.value_type, r.value)
+            stored.setdefault(key, []).extend((cls, s) for s in spellings)
+            forms.setdefault(key, []).extend((cls, s) for s in _forms(spellings))
     out = {}
     for k in hiding:
         names, unverified = masking.names(k[0]), k[0] in masking.unverified
@@ -542,8 +545,8 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
             every = frozenset(names.values())
             out[k] = ItemMasking(names, Terms.every(every), every, counts, unverified)
         else:
-            terms, valued = Terms.of(pairs.get(k, ())), frozenset(classes.get(k, ()))
-            out[k] = ItemMasking(names, terms, valued, counts, unverified)
+            terms = Terms.of([*stored.get(k, ()), *forms.get(k, ())])
+            out[k] = ItemMasking(names, terms, frozenset(classes.get(k, ())), counts, unverified)
     return out
 
 
