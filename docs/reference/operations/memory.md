@@ -311,7 +311,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `retrieval_query` | `str` | The text retrieval actually embedded when the query carried an answer scaffold (option block, "reply with the letter", stamped date) that was split off for the synthesizer. |
 | `facets` | `list[str]` | Facet completion: on a count question, the attribute facets pulled (`age`, `location`) and how many in-scope memories they added to the synthesis window beyond similarity retrieval. |
 | `facet_memories_added` | `int` | In-scope memories the facet pull added to the window beyond similarity retrieval; 0 when it did not run. |
-| `consistency` | `Literal['', 'entailed', 'neutral', 'contradicted']` | Answer-vs-citation audit (LOOM_MEMORY_ASK_CONSISTENCY_CHECK): does the answer say what its cited memories say? "entailed" / "neutral" / "contradicted", "" when the check did not run. consistency_score is (1 + P_entail - P_contradict) / 2.… |
+| `consistency` | `Literal['', 'entailed', 'neutral', 'contradicted']` | Answer-vs-citation audit (LOOM_MEMORY_ASK_CONSISTENCY_CHECK): does the answer say what its cited memories say? "entailed" / "neutral" / "contradicted", "" when the check did not run. consistency_score is (1 + P_entail - P_contradict) / 2… |
 | `consistency_score` | `float` | (1 + P_entail - P_contradict) / 2, 0 to 1; 0 when the check did not run. |
 | `consistency_note` | `str` | The cited memory and phrase a contradiction turns on; empty otherwise. |
 | `identifier_chase_hops` | `int` | Identifier chase: hops walked from the question's identifiers through the identifiers the reached memories name, and the memories those hops added to the window. 0 / 0 when the question named no identifier or the reached memories named… |
@@ -388,7 +388,7 @@ The memories Loom retired on its own (the conflict resolver, `newest_wins`), new
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since` | `datetime \| None` | `None` | Only records written at or after this time; unset, the last 30 days. |
 | `limit` | `int` | `50` | Retired memories per page, 1 to 200 (default 50). |
-| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; unset, the newest page. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `since` and filters as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

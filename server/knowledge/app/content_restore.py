@@ -30,8 +30,10 @@ namespace it brought back is `active` again, so a run started again picks up the
    before the backup started are replayed a page at a time, every bucket's in the order they
    were logged (`content_replay`), and a user erasure that may have missed a batch of
    unknown outcome ends its versions again; each bucket gets an epoch above every head
-   replayed; its pass watermarks start at the epoch, so the first masking run looks at every
-   head the restore left; its listings are marked stale, and its permission feeds take a gap
+   replayed; a namespace with a legal hold record gets the hold rule's `erased` heads again,
+   which no batch log carries (`content_holds.rule_after_restore`); its pass watermarks
+   start at the epoch, so the first masking run looks at every head the restore left; its
+   listings are marked stale, and its permission feeds take a gap
    (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
    every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
    is recounted from its postings; its queue rows the drain has nothing to send for are
@@ -66,9 +68,11 @@ from server.clients import clickhouse_cloud
 from server.core import ch, content_backups, content_directory, content_placement, pg
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.schema import content_migrate
 from server.erasure.app import content_masking
 from server.knowledge.app import (
+    content_holds,
     content_recount,
     content_term_stats,
     content_vectors,
@@ -237,7 +241,9 @@ async def _on(shard_id: int, org: str = "") -> list[Entry]:
 def _check_states(entries: Sequence[Entry]) -> None:
     for e in entries:
         if e.state not in _RESTORABLE:
-            raise ShardRefused(f"namespace {e.org}/{e.namespace} is {e.state}: retry after it")
+            raise ShardRefused(
+                f"namespace {quoted_scope(e.org, e.namespace)} is {e.state}: retry after it"
+            )
 
 
 async def _start(entries: Sequence[Entry], run: Run) -> list[Entry]:
@@ -610,6 +616,7 @@ async def _bring_back(
     buckets = [b for r in entry.shards if r.shard == lost for b in range(r.first, r.last + 1)]
     replayed = await _replay(c, run, entry, buckets)
     await _next_epochs(c, entry, replayed)
+    replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
     await content_masking.start_over(c, [entry])
     await mirrors.stale_listings(entry.org, [entry.namespace])
     await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
@@ -1024,7 +1031,7 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     if run is None:
         entries = await _on(shard_id, org)
         if not entries:
-            raise ShardRefused(f"org {org} has no namespace on shard {shard_id}")
+            raise ShardRefused(f"org {quoted_name(org)} has no namespace on shard {shard_id}")
         _check_states(entries)
         name, started = await _backup_of(shard, backup)
         run = await store.start_run(shard_id, org, name, started)

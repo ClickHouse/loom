@@ -366,13 +366,25 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     that copy passed, and a failed read raises. A user id that more pairs of handle and
     address name than the spellings read takes (`aliases.TooManySpellings`) is matched
     under the id alone, which every list of a user's spellings holds, so the boot goes
-    on. With no user, no directory read and no task matches."""
+    on, and one warning counts those users. With no user, no directory read and no task
+    matches."""
     spellings: set[str] = set()
+    narrowed = 0
     for user_id in user_ids:
         try:
             spellings.update(await folded_spellings(org, user_id))
         except aliases.TooManySpellings:
             spellings.add(user_id.lower())
+            narrowed += 1
+    if narrowed:
+        log.warning(
+            "erasure: the task copy leaves out the tasks of %d users of org %s under the user "
+            "id alone: more than %d pairs of handle and address name each one; release the "
+            "accounts that store the address without holding it (`loom claim-release`)",
+            narrowed,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
     return pg_steps.names_the_user(sorted(spellings))
 
 
@@ -1359,9 +1371,9 @@ async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int
 
 async def _step_drop_content_namespaces(org: str, namespace: _NS) -> int:
     """Under the Postgres authority, each named namespace placed on a content shard
-    dropped and given a fresh id (`content_erasure.drop_namespaces`), the step marked in
-    the transaction that deletes its source keys: a Postgres restore's replay runs it
-    again. The namespaces dropped."""
+    dropped and given a fresh id, or under a legal hold emptied of what no hold keeps
+    (`content_erasure.drop_namespaces`), the step marked in the transaction that deletes its
+    source keys: a Postgres restore's replay runs it again. The namespaces dropped."""
     from server.knowledge.app import content_erasure
 
     saga, _ = current_saga()
@@ -1376,11 +1388,12 @@ async def _step_drop_content_namespaces(org: str, namespace: _NS) -> int:
 
 async def _step_erase_content_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the user's versions on content shards ended and the
-    user's name scrubbed from other writers' (`content_erasure.erase_user`). The heads
-    written."""
+    user's name scrubbed from other writers' (`content_erasure.erase_user`); a document a
+    legal hold names waits for its release under the saga's id. The heads written."""
     from server.knowledge.app import content_erasure
 
-    return await content_erasure.erase_user(org, user_id, await folded_spellings(org, user_id))
+    spellings = await folded_spellings(org, user_id)
+    return await content_erasure.erase_user(org, user_id, spellings, saga=current_saga()[0])
 
 
 async def mirrors_of(

@@ -152,7 +152,7 @@ def _memory(*rows: str) -> _LocalCH:
     """loom.memory with `rows`, each the VALUES tuple for the columns below."""
     cols = (
         "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, "
-        "value, status, sensitivity, version, conflict_with"
+        "value, status, sensitivity, version, conflict_with, source_class"
     )
     return _LocalCH(ddl("memory"), f"INSERT INTO loom.memory ({cols}) VALUES " + ", ".join(rows))
 
@@ -169,10 +169,11 @@ def _row(
     user: str = "-",
     agent: str = "a",
     version: int = 1,
+    source_class: str = "",
 ) -> str:
     return (
         f"('o', 'n', '{agent}', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
-        f"'{sensitivity}', {version}, {peers})"
+        f"'{sensitivity}', {version}, {peers}, '{source_class}')"
     )
 
 
@@ -270,6 +271,26 @@ async def test_conflict_advice_uses_only_an_open_pair(monkeypatch) -> None:
     settled = await advice(_B)
     assert settled.found and not settled.suggestions
     assert "no longer" in settled.note
+
+
+@pytest.mark.asyncio
+async def test_the_conflict_listing_returns_the_class_each_row_stores() -> None:
+    """Fails when the queue's listing leaves out the class a row stores, by which its
+    answer names a copied row."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    ch = _memory(
+        _row(_A, "copied", "5", status="conflicted", peers=f"['{_B}']", source_class="imported"),
+        _row(_B, "fetched", "6", status="conflicted", peers=f"['{_A}']", source_class="external"),
+        _row(_C, "unclassed", "7", status="conflicted"),
+    )
+    listed = await conflicts.list_conflicted("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+    assert {r["memory_key"]: r["source_class"] for r in listed} == {
+        "copied": "imported",
+        "fetched": "external",
+        "unclassed": "",
+    }
 
 
 @pytest.mark.asyncio
