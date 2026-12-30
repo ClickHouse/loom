@@ -166,16 +166,9 @@ async def test_a_row_read_alone_serves_its_changes_with_the_state_its_guidance_r
     )
 
 
-async def test_a_labelled_rows_notes_are_read_under_its_target(
-    store: Store, monkeypatch: pytest.MonkeyPatch, degraded: list[tuple[str, str, str]]
-) -> None:
-    """A row stored in its target's derived shadow, as a labelled write stores it, at a key
-    with a watched edge. Fails when its notes are read under the shadow: an edge is stored
-    under the namespace its call names, the target, so the row reads as having none, and
-    its versions would be read under a label scope whose target is the shadow, which holds
-    none of the shadow's label sets and reads every row of it. The row's notes are read
-    under the target, answered under the row as the caller named it, and memory.get's keep
-    call names the target, where the edge is."""
+def _read_by_target(store: Store, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The namespaces the edge and version reads name, as they are named. Edges are found
+    under the target alone: an edge is stored under the namespace its call names."""
     named: list[str] = []
     edges, ladder = store.counted_edges, store.ladder_versions
 
@@ -189,6 +182,19 @@ async def test_a_labelled_rows_notes_are_read_under_its_target(
 
     monkeypatch.setattr(operator_edges, "counted_edges", counted_edges)
     monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    return named
+
+
+async def test_a_labelled_rows_notes_are_read_under_its_target(
+    store: Store, monkeypatch: pytest.MonkeyPatch, degraded: list[tuple[str, str, str]]
+) -> None:
+    """A row stored in its target's derived shadow, as a labelled write stores it, at a key
+    with a watched edge. Fails when its notes are read under the shadow: no edge is stored
+    there, so the row reads as having none, and its versions would be read under a label
+    scope whose target is the shadow, which holds none of the shadow's label sets and reads
+    every row of it. The row's notes are read under the target, answered under the row as
+    the caller named it, and memory.get's keep call names the target, where the edge is."""
+    named = _read_by_target(store, monkeypatch)
     labelled = DEP._replace(namespace=naming.shadow_of(NS))
     found = await upstream.notes_for_rows("o", [labelled], scope=WHOLE_NAMESPACE)
     assert found[labelled].state == "changed"
@@ -680,6 +686,24 @@ async def test_a_flagged_hit_moves_down_and_a_held_one_stays(
     held = [_hit("decisions/db", 0.05)]
     await output.flag_upstream(_search(), held, move=True)
     assert held[0].upstream_changed is True and held[0]._upstream_ranked_down is False
+
+
+async def test_a_labelled_hit_is_flagged_under_its_target(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search hit whose row is stored in its target's derived shadow
+    (`stored_namespace`) is flagged under the shadow: no edge is stored there, and its
+    versions would be read under a label scope whose target is the shadow, which reads
+    every row of it."""
+    from server.memory.app.search import output
+
+    named = _read_by_target(store, monkeypatch)
+    monkeypatch.setattr(output, "request_scope", lambda: WHOLE_NAMESPACE)
+    hit = _hit("decisions/db", 0.05)
+    hit._row_namespace = naming.shadow_of(NS)
+    await output.flag_upstream(_search(), [hit], move=False)
+    assert hit.upstream_changed is True and hit._upstream_flag == "changed"
+    assert set(named) == {NS}
 
 
 async def test_a_read_for_another_time_carries_no_note(store: Store) -> None:

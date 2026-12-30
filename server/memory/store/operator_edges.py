@@ -10,7 +10,8 @@ namespace's live edges are one keyed range read, keyset-paged on the edge, of ev
 author's rows or of one author's own. The
 `memory.export_evidence kind=edges` handler reads through here, and `memory.backlinks`
 reads a key's live links in and out, newest first, keyset-paged on each link's newest write
-(`key_links`). The writers
+(`key_links`), and `memory.provenance` the live author rows of a key's links, keyset-paged
+on each row's write (`touching_rows`). The writers
 (`memory.link`, the digest chain, trajectory notes) insert in their own modules.
 
 The table is partitioned by the month of `created_at`; a `FINAL` read merges an author's
@@ -152,6 +153,43 @@ async def key_links(
         GROUP BY {other}, relation
         {having}
         ORDER BY created_at DESC, memory_key DESC, relation DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
+async def touching_rows(
+    org: str,
+    namespace: str,
+    key: str,
+    *,
+    limit: int,
+    after: tuple[str, str, str, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` live author rows of the links into or out of `key`, with what each
+    author wrote of the link, newest write first (`created_at`, as text), a tie by
+    `from_key`, `to_key`, `relation` then `author`, descending, starting strictly after that
+    `(created_at, from_key, to_key, relation, author)` cursor. What `memory.provenance`
+    lists."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "key": key, "lim": int(limit)}
+    past = ""
+    if after is not None:
+        past = (
+            "AND (toString(created_at), from_key, to_key, relation, author) < ({c_at:String},"
+            " {c_from:String}, {c_to:String}, {c_rel:String}, {c_by:String})"
+        )
+        params |= dict(zip(("c_at", "c_from", "c_to", "c_rel", "c_by"), after, strict=True))
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, author,
+               run_id, toString(created_at) AS written_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (from_key = {{key:String}} OR to_key = {{key:String}})
+          AND tombstoned_at IS NULL {past}
+        ORDER BY created_at DESC, from_key DESC, to_key DESC, relation DESC, author DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

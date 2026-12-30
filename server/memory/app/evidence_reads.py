@@ -6,8 +6,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg
 from server.core.ifc import copied_class
@@ -26,9 +27,12 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app import evidence_turns
 from server.memory.app.decision_trust import apply_page_trust
+from server.memory.app.filled_pages import filled
+from server.memory.app.link_ends import unserved_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
+from server.memory.store import operator_edges
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -368,6 +372,52 @@ async def _live_thread(
     return True, (tt or {}).get("title", "") or ""
 
 
+# not a setting: the authored links memory.provenance lists, newest first
+PROVENANCE_LINKS: Final = 50
+
+
+def _other_end(row: Mapping[str, Any], key: str) -> str:
+    """The key at the other end of a link row touching `key`."""
+    return str((row.get("to_key") if row.get("from_key") == key else row.get("from_key")) or "")
+
+
+def _link_row_at(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
+    """A link row's place in the provenance list, the cursor `operator_edges.touching_rows`
+    reads past."""
+    return (
+        str(row["written_at"]),
+        str(row["from_key"]),
+        str(row["to_key"]),
+        str(row["relation"]),
+        str(row["author"]),
+    )
+
+
+async def _served_links(org: str, namespace: str, key: str) -> list[dict[str, Any]]:
+    """The newest `PROVENANCE_LINKS` authored links (`memory.link`) touching `key`, both
+    ways, that the request is served. The link table is read by namespace name alone, so a
+    link is listed only beside the item at its other end (`link_ends.unserved_ends`), as
+    `memory.backlinks` lists one, and the list reads on past the links it leaves out
+    (`filled_pages.filled`): its length says nothing of them."""
+    from server.core.ch import get_client
+
+    ch = get_client()
+
+    async def read(after: tuple[str, str, str, str, str] | None, size: int) -> list[dict[str, Any]]:
+        return await operator_edges.touching_rows(
+            org, namespace, key, limit=size, after=after, ch=ch
+        )
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        unserved = await unserved_ends(org, namespace, {_other_end(r, key) for r in rows})
+        return [r for r in rows if _other_end(r, key) not in unserved]
+
+    listed, _ = await filled(
+        read, served, _link_row_at, None, PROVENANCE_LINKS, op="memory.provenance"
+    )
+    return listed
+
+
 async def handle_memory_provenance(
     input: MemoryProvenanceInput,
 ) -> MemoryProvenanceOutput:
@@ -380,7 +430,6 @@ async def handle_memory_provenance(
     dead-ending.
     """
     import server.memory.store as memory_repo
-    from server.core.ch import get_client as _get_client
 
     identity = memory_repo.Identity(
         org=input.org,
@@ -402,29 +451,16 @@ async def handle_memory_provenance(
 
     # The thread check, the copy's source and the edge read are independent: read side
     # by side.
-    ch2 = _get_client()
     (thread_exists, thread_title), copy, edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
         _copy_source(input.org, copied_from, copied_id, scope),
-        # Authored derivation edges (memory.link → loom.operator_edges), both ways.
-        ch2.query_all(
-            "SELECT from_key, to_key, relation, label, explanation, evidence, "
-            "confidence, author, run_id FROM loom.operator_edges FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
-            "AND (from_key = {k:String} OR to_key = {k:String}) "
-            "AND tombstoned_at IS NULL "
-            "ORDER BY created_at DESC LIMIT 50",
-            {"o": input.org, "n": input.namespace, "k": input.memory_key},
-        ),
+        _served_links(input.org, input.namespace, input.memory_key),
     )
     copy_named, copied_key = copy
     links = [
         MemoryProvenanceLink(
             direction="out" if r.get("from_key") == input.memory_key else "in",
-            memory_key=(
-                r.get("to_key") if r.get("from_key") == input.memory_key else r.get("from_key")
-            )
-            or "",
+            memory_key=_other_end(r, input.memory_key),
             relation=r.get("relation", "") or "",
             label=r.get("label", "") or "",
             explanation=r.get("explanation", "") or "",

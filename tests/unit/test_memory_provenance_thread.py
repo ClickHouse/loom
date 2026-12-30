@@ -1,7 +1,8 @@
 """memory.provenance offers a live transcript link, and its title, only for a conversation
 that is still retained where the caller's read scope and session reach read it: a deleted
 or erased thread's tombstoned rows count for nothing. It names the kind of a source as
-`memory.proposals` does: one classifier reads the trace for both."""
+`memory.proposals` does: one classifier reads the trace for both. It lists a link only
+beside the item at its other end."""
 
 from __future__ import annotations
 
@@ -298,3 +299,71 @@ async def test_a_failed_read_of_a_copys_source_is_noted_and_names_nothing(
     assert [n.split(" (")[0] for n in degradations.current()] == [
         "memory.provenance: copied_unread"
     ]
+
+
+class _Linked(_CH):
+    """Answers the link read with `rows`, newest first as the statement orders them, from
+    past the cursor it names, at most its limit."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.rows = rows
+        self.reads: list[tuple[Any, int]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        if "FROM loom.operator_edges" not in sql:
+            return await super().query_all(sql, params)
+        names = ("c_at", "c_from", "c_to", "c_rel", "c_by")
+        after = tuple(params[n] for n in names) if "c_at" in params else None
+        limit = int(params.get("lim", len(self.rows)))
+        self.reads.append((after, limit))
+        past = [r for r in self.rows if after is None or evidence_reads._link_row_at(r) < after]
+        return past[:limit]
+
+
+def _link(other: str, day: int, *, out: bool = True) -> dict[str, Any]:
+    """A link between `k` and `other`, out of `k` or into it, written on `day`."""
+    return {
+        "from_key": "k" if out else other,
+        "to_key": other if out else "k",
+        "relation": "supports",
+        "label": "",
+        "explanation": f"why {other}",
+        "evidence": [f"seen in {other}"],
+        "confidence": 1.0,
+        "author": "u",
+        "run_id": "-",
+        "written_at": f"2026-09-{day:02} 08:00:00",
+    }
+
+
+async def test_a_link_is_listed_only_beside_the_item_at_its_other_end(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.provenance lists a link read by namespace name alone: the key at
+    its other end, one whose rows the caller does not read (a labelled key of a label set
+    it does not hold among them), would be served with the link's explanation and
+    evidence. Fails too when the list is cut before those links are dropped: it would hold
+    fewer links than the caller reads, and its length would count the hidden links among
+    the newest."""
+    rows = [
+        _link("secret1", 14),
+        _link("secret2", 13, out=False),
+        _link("plan", 12),
+        _link("notes", 11, out=False),
+    ]
+
+    async def unserved_ends(_org: str, _ns: str, keys: Any) -> set[str]:
+        return {k for k in keys if k.startswith("secret")}
+
+    monkeypatch.setattr(evidence_reads, "unserved_ends", unserved_ends)
+    monkeypatch.setattr(evidence_reads, "PROVENANCE_LINKS", 2)
+    ch = _Linked(rows)
+    out = await provenance(ch, "")
+    assert [(link.direction, link.memory_key, link.evidence) for link in out.links] == [
+        ("out", "plan", ["seen in plan"]),
+        ("in", "notes", ["seen in notes"]),
+    ]
+    # One past its limit, then on from the last link it read, twice as many, until it holds
+    # one past its limit or the links end.
+    assert ch.reads == [(None, 3), (("2026-09-12 08:00:00", "k", "plan", "supports", "u"), 6)]
