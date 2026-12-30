@@ -1446,11 +1446,11 @@ async def _finish_gone(
     move stopped before its records or a removal of a copy left unconfirmed, whose source
     is gone since: that copy is removed, at the head's version where it has one, and the
     key is `purging` until the removal is confirmed. An edge names records only once a
-    placement pins it, so a decision mined from its documents and never placed, a
-    one-version decision in every build among them, has edges that name none: its copy
-    stopped before its records, whose source's records a purge took with its rows, reads
-    as one of a decision with none and is kept, its move finished, by choice, since a
-    copy is deleted only where the stores show what it lacks."""
+    placement pins it, so a decision no other document was placed onto, such as one only
+    the document it was mined from states, has edges that name none: its copy stopped
+    before its records, whose source's records a purge took with its rows, reads as one
+    of a decision with none and is kept, its move finished, by choice, since a copy is
+    deleted only where the stores show what it lacks."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
