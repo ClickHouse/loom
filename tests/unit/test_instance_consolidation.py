@@ -4402,7 +4402,7 @@ async def test_revision_export_stops_at_a_hidden_version(
             return [head, {**head, "version": 3}, bad, {**head, "version": 1}]
 
     async def guard(*args: Any) -> past_time.HistoryGuard:
-        key = ("a", "-", "-", "key")
+        key = ("n", ("a", "-", "-", "key"))
         return past_time.HistoryGuard(
             "key",
             frozenset({key}) if reason == "erased" else frozenset(),

@@ -172,7 +172,9 @@ async def _key_head(
     identities may hold the key: the row a key read with an open axis serves answers
     (`WILDCARD_KEY_ORDER`)."""
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     axes = ""
     for column, value in (
         ("agent", input.agent),

@@ -14,7 +14,13 @@ import type { CorrectionRow } from "../../../api/corrections";
 import { ApiError } from "../../../lib/errors";
 import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
-import { countIncludes, showingFirst, SUGGESTIONS_NOT_SHOWN } from "../../../lib/worklistWords";
+import {
+  countIncludes,
+  newestNotShown,
+  OPEN_SUGGESTIONS,
+  showingFirst,
+  SUGGESTIONS_NOT_SHOWN,
+} from "../../../lib/worklistWords";
 import { axeViolations } from "../../../test/axe";
 import { InsightsHarness, resetInsights } from "../../../test/insights";
 import { repositoryText } from "../../../test/opNames";
@@ -454,9 +460,17 @@ const restExcept = (n: number, total: number) =>
   `Showing the first ${n} of ${total}. Settle these to list the rest, ` +
   "except suggestions that name memories you cannot read or that changed since.";
 
+/** The line where List all lists none of a count above the suggestions a list read examines. */
+const NEWEST_NOT_SHOWN =
+  "The newest 500 suggestions name memories you cannot read or that changed since. " +
+  "The Review queue's Suggestions tab reads the older ones.";
+
 /** The line under a kind's rows on what its count holds that no list shows; null for none. */
 const unlistedLine = (card: HTMLElement, heading = SUGGESTED) =>
   section(card, heading).querySelector<HTMLElement>("[data-unlisted]");
+
+/** The link under the suggestions to their tab, by its place; null where the section draws none. */
+const tabLink = (card: HTMLElement) => section(card, SUGGESTED).querySelector<HTMLElement>("[data-past-scan] button");
 
 /** A kind's rows, by their attribute: a query by role computes every node's. */
 const drawn = (card: HTMLElement, heading = SUGGESTED) =>
@@ -1952,15 +1966,18 @@ describe("Assistant: the worklist card", () => {
   // one that fills the limit says that settling its rows lists every other one counted, or
   // when one that ends before the limit under a count above the 500 suggestions a list read
   // examines reads as every row a read shows: one the caller may be shown can wait past them.
-  // Under such a count, fails too when an answer of no row reads as cut: its line would
-  // name rows to settle where the card lists none.
+  // Under such a count, fails too when an answer of no row reads as cut, whose line would
+  // name rows to settle where the card lists none, or says only what the count includes:
+  // the card knows which suggestions the read examined and that the tab reads the others.
+  // The link to the tab stands under that line and under no other.
   it.each<[string, number, number, string | null, string | null]>([
     ["lists fewer than it counts", 40, 30, COUNT_INCLUDES, null],
     ["lists every one it counts", 40, 40, null, null],
     ["ends before the limit, under a count above it", 240, 37, COUNT_INCLUDES, null],
     ["ends before the limit, under a count of all a list read examines", 500, 37, COUNT_INCLUDES, null],
     ["ends before the limit, under a count above all a list read examines", 501, 37, null, restExcept(37, 501)],
-    ["lists no row, under a count above all a list read examines", 501, 0, COUNT_INCLUDES, null],
+    ["lists no row, under a count of all a list read examines", 500, 0, COUNT_INCLUDES, null],
+    ["lists no row, under a count above all a list read examines", 501, 0, NEWEST_NOT_SHOWN, null],
     ["fills the limit", 240, 100, null, restExcept(100, 240)],
   ])(
     "after List all, a suggestions answer that %s",
@@ -1990,6 +2007,7 @@ describe("Assistant: the worklist card", () => {
       expect(unlistedLine(card)?.textContent ?? null).toBe(unlisted);
       expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
       expect(readButton(card, SUGGESTED)).toBeNull();
+      expect(tabLink(card)?.textContent ?? null).toBe(unlisted === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
       // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
     },
     20_000,
@@ -2007,8 +2025,43 @@ describe("Assistant: the worklist card", () => {
     expect(unlistedLine(card, "Conflicts")).toBeNull();
   });
 
+  // Fails when the link under the newest suggestions opens another tab or page, when it
+  // stays a link while the card's links are off, or when the line leaves with it: the
+  // sentence names the tab for a reader who has no link. Fails too when the focus the List
+  // all button held is dropped: no row takes it there.
+  it("opens the Suggestions tab where List all lists none of the newest suggestions", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, suggestions(501, { truncated: true })],
+      entries: suggested(10),
+    });
+    expect(tabLink(card)).toBeNull();
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce({
+      ...WORKLIST,
+      kinds: [suggestions(501, { truncated: true })],
+      items: [],
+      entries: [],
+    });
+    await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
+    await waitFor(() => expect(drawn(card)).toHaveLength(0));
+    expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+    // The link is the next stop after the heading.
+    expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveFocus();
+    expect(await axeViolations(card)).toEqual([]);
+    await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: OPEN_SUGGESTIONS }));
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
+
+    // The header moved to another namespace: the tab it would open is not this card's.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(tabLink(card)).toBeNull();
+    expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+  });
+
   // Fails when the dashboard page quotes the line on what the suggestions' count includes,
-  // the cut line or its ending under the suggestions in other words than the card's.
+  // the cut line or its ending under the suggestions, the line on the newest suggestions
+  // or the link under it in other words than the card's.
   it("is quoted on the dashboard page in the card's words", async () => {
     const page = await repositoryText("docs", "features/dashboard.md");
     // A checkout without the docs tree has no page to hold.
@@ -2018,6 +2071,8 @@ describe("Assistant: the worklist card", () => {
     expect(said).toContain(`"${showingFirst(100, "240")}"`);
     const cut = showingFirst(100, "240", SUGGESTIONS_NOT_SHOWN);
     expect(said).toContain(`the sentence ends "${cut.slice(cut.indexOf("to list the rest"))}"`);
+    expect(said).toContain(`"${newestNotShown(500)}"`);
+    expect(said).toContain(`**${OPEN_SUGGESTIONS}**`);
   });
 
   // Fails when a suite's row opens another page, another suite or an address that keeps
