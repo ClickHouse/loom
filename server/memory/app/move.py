@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, label_scope, org_quota
+from server.core import governance_journal, label_scope, naming, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
@@ -59,12 +59,13 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput, MemoryMoveOutput
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
-from server.memory.app import kind_status, upstream, webhooks
+from server.memory.app import kind_status, labels, upstream, webhooks
 from server.memory.app import ops as _ops
 from server.memory.app import provenance as app_provenance
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import write as write_mod
 from server.memory.app.kind_records import require_kinds_open
+from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
@@ -93,6 +94,7 @@ from server.memory.store import operator_edges, protection_gate, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
 
 if TYPE_CHECKING:
+    from server.memory.domain.labels import LabelSet
     from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
@@ -159,7 +161,9 @@ def _set_aside_decision(set_input: MemorySetInput) -> bool:
 def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     """The memory.set that writes the destination: the source's columns
     unless an override says otherwise, under the source row's own identity
-    (a rename stays with the row's writer). `source_class` is carried only
+    (a rename stays with the row's writer) in the source's target: a row of the
+    target's derived shadow is written as a labelled memory.set into the target is,
+    with the label `_carried_label` gives it. `source_class` is carried only
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
@@ -183,7 +187,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     ]
     return MemorySetInput(
         org=source.org,
-        namespace=source.namespace,
+        namespace=naming.target_of(source.namespace),
         agent=source.agent,
         user_id=source.user_id,
         session_id=source.session_id,
@@ -209,6 +213,17 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     )
 
 
+async def _carried_label(source: MemoryRow) -> LabelSet | None:
+    """The label the destination stores: the source's own, its entries, removals and the
+    items its label set carries, so the new key is served to the readers of the old one
+    and to no other. memory.set stores a row of it in the target's derived shadow, joined
+    with the label of a version it revises at the new key. None for an unlabelled source.
+    503 `derivation_pending` when the items of its label set cannot be read
+    (`labels.revised_row`)."""
+    label = label_rules.stored_label(label_rules.row_label(source), None)
+    return await labels.with_revised_items(source.org, label, source, ctx=None)
+
+
 @dataclass(frozen=True, slots=True)
 class _EdgeMove:
     """What a move does with the watched edges of its keys: whether the destination
@@ -231,8 +246,11 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     the new key stores and the rows of both keys. With no other live row left at the old
     key, the edges it carries are removed from it. With no counted edge out of it, the
     destination is marked only to keep a chain the rule follows (`_keeps_chain`). The
-    answer lists the counted edges alone."""
-    org, namespace, from_key = source.org, source.namespace, source.memory_key
+    answer lists the counted edges alone. The edges and the rows are read under the
+    source's target, which holds a key's edges whichever name its rows are stored under:
+    the rows by the request's label scope, which admits the shadow rows the caller reads."""
+    org, from_key = source.org, source.memory_key
+    namespace = naming.target_of(source.namespace)
     relations = WATCHED | EVIDENCE_RELATIONS if source.memory_type == "experiment" else WATCHED
     out_rows = await operator_edges.watched_edge_rows(
         org, namespace, from_key, relations=relations, ch=ch
@@ -284,10 +302,11 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     """Whether a row with no edge out of its key is moved with the marker: a row rests on
     the old key, or a marked move wrote the source. The marker is on that move's version
     alone (a verify or a pin since drops it), so the source's history is read for it,
-    every version of it, one a reader may not see too."""
+    every version of it, one a reader may not see too, under either name of its target."""
     if moved_from(source.source_trace) is not None:
         return True
-    org, namespace, key = source.org, source.namespace, source.memory_key
+    org, key = source.org, source.memory_key
+    namespace = naming.target_of(source.namespace)
     # Only the versions' move markers are read: no state.
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
@@ -296,7 +315,7 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
             namespace,
             [key],
             scope=WHOLE_NAMESPACE,
-            label=label_scope.every_row(namespace),
+            label=label_scope.every_row(*naming.key_names(namespace)),
             states=False,
             ch=ch,
         ),
@@ -484,6 +503,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
+    # A rename keeps who reads the row: written with the source's label, never without it.
+    set_input._label = await _carried_label(source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)

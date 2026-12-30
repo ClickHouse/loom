@@ -119,9 +119,11 @@ they are cut from; set chunks from the memory row the write committed; record cl
 restamps, with the restamped field rows; session briefs; report versions; and the
 working-memory blocks the first boot under the Postgres authority copies. A row with a new
 key takes the defaults, but a document written with `moved_from` takes the label of the
-document it replaces, which is in the same org and namespace. A build that knows the
-columns therefore keeps a label a later build wrote through its own appends, replacements
-and deletes. A working-memory write instead stores the label it computes, with its head's
+document it replaces, which is in the same org and namespace, and the new key of a
+`memory.move` takes the label of the row it renames, its item set included, so a row of a
+derived shadow is renamed within that shadow and served to the same readers. A build that
+knows the columns therefore keeps a label a later build wrote through its own appends,
+replacements and deletes. A working-memory write instead stores the label it computes, with its head's
 added when it keeps the head's text ([working memory](#working-memory)).
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
@@ -2021,7 +2023,11 @@ labelled write leaves none owed a judgement: a shadow holds rows of several labe
 whose readers differ, and the resolver reads a row's cluster with no label set, so it
 would judge one set's row against another's. A labelled write that merges into a target
 row adds that row no evidence and links none of its relations or entity types to it, since
-the row's readers may not read what the write was derived from.
+the row's readers may not read what the write was derived from. A revision of a row in a
+shadow by `memory.update` or `memory.update_by_id` retires no row of its key by same-key
+supersession, as `memory.set` retires none for a row it stores there: the shadow's name
+reads rows of every label set stored there, and a target's row would retire for text its
+readers may not read.
 
 A memory write versions its row over the head under the name it lands in, and reads,
 compares and supersedes the key's versions under both names ([one current version per

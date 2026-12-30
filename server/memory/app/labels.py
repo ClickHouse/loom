@@ -1696,7 +1696,9 @@ async def with_revised_items(
         base = label or LabelSet(entries, removed, "person", "person", checked=False)
         return dataclasses.replace(base, items=revising.items, item_set_id=item_set)
     known = label.resolved
-    items = {*(known.items if known is not None else ()), *revising.items}
+    # The write's own items: those its reads settled, or those of a stored label it
+    # carries (a moved row's), which no outcome settled.
+    items = {*label.items, *(known.items if known is not None else ()), *revising.items}
     person = (known.person if known is not None else "") or _write_person(
         ctx, rules.ItemEvidence(), revising
     )
