@@ -1766,16 +1766,17 @@ async def _review_round(
     columns the fold reads, with `with_reviews` or `actions` the namespaces the caller may
     write, and with `actions` the caller's spellings, side by side; a failed read is named
     in `degraded`. A row whose head was not read is left out of the facts. A row stored in
-    a derived shadow folds only the records of its versions the request reads
-    (`decision_reviews.records_of` with `apart`)."""
+    a derived shadow folds only the records made on its versions the request reads, the
+    one it was served always among them (`_records_of`)."""
     lacking = [r for r in decisions if _lacks_facts(r)]
     namespaces = sorted({str(_field(r, "namespace")) for r in decisions})
-    pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
-    apart = [(*_key(r), str(_field(r, "memory_id"))) for r in decisions if is_shadow(_key(r)[0])]
     actor = deciding_actor() if actions else ""
+    heads_read = asyncio.ensure_future(
+        _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s)
+    )
     heads, records, writable, ids = await asyncio.gather(
-        _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s),
-        _bounded(decision_reviews.records_of(org, pairs, apart=apart), timeout_s),
+        heads_read,
+        _bounded(_records_of(org, decisions, heads_read), timeout_s),
         _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
         else skipped((set[str](), set[str](), True)),
@@ -1824,6 +1825,30 @@ async def _review_round(
         ids,
         roles_read,
     )
+
+
+async def _records_of(
+    org: str, decisions: Sequence[Row], heads_read: asyncio.Future[dict[Any, dict[str, Any]]]
+) -> decision_reviews.RecordsRead:
+    """The records of `decisions`, those of a row stored in a derived shadow read only where
+    made on the version it was served or on one of its versions the request's label scope
+    admits (`decision_reviews.records_of`'s `apart`). The version served is the row's own,
+    or for a row served without the columns the fold reads, once `heads_read` answers, its
+    head's, whose columns the fold reads in their place."""
+    pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
+    shadowed = [r for r in decisions if is_shadow(_key(r)[0])]
+    heads: Mapping[Any, Mapping[str, Any]] = {}
+    if any(_lacks_facts(r) for r in shadowed):
+        await asyncio.wait([heads_read])
+        if not heads_read.cancelled() and heads_read.exception() is None:
+            heads = heads_read.result()
+
+    def served(r: Row) -> int:
+        head = heads.get((org, *_key(r))) if _lacks_facts(r) else None
+        return int(_field(head or r, "version") or 0)
+
+    apart = [(*_key(r), str(_field(r, "memory_id")), served(r)) for r in shadowed]
+    return await decision_reviews.records_of(org, pairs, apart=apart)
 
 
 async def _roles(

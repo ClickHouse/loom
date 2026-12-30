@@ -3349,15 +3349,17 @@ edges follow the records as the attestation does.
 A record names its decision by `memory_id` with the row's identity tuple, its `action`
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
-the names of the fields a correction changed (never text), a reason and a note. A
-`confirm` or `correct` an agent made with a person's token names `as_agent` among its
-fields, which no read serves: `projection` puts the confirmations people made themselves
-before it, and the attestation it projects alone is marked `verified_via` `agent`. The
-person's own confirmation after it is no repeat. A `withdraw` names the record it
-undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
-and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
-`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
-`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+the version of the row it was made on (`reviewed_version`, by which a decision stored in
+a derived shadow folds its records: [labels](labels.md)), the names of the fields a
+correction changed (never text), a reason and a note. A `confirm` or `correct` an agent
+made with a person's token names `as_agent` among its fields, which no read serves:
+`projection` puts the confirmations people made themselves before it, and the attestation
+it projects alone is marked `verified_via` `agent`. The person's own confirmation after
+it is no repeat. A `withdraw` names the record it undoes; one of a confirmation also
+undoes the earlier `as_agent` ones of the same actor and content.
+`server/memory/domain/review_state.py` holds every fold, with no I/O: `live_reviews`,
+`derive_confirmation`, `projection`, `repeat_of`, `adopted`, `standing_reject`,
+`expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 

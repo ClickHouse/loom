@@ -767,11 +767,15 @@ references, without them). A read that serves rows of every type answers these f
 that takes them from the decision's head, as `memory.related` and `memory.timeline` do and `memory.search`,
 `context.pack` and `conflicts.list` do for a row read without them, reads that head under the caller's label scope, at
 the name the row is stored under. A decision stored in its namespace's derived shadow takes the origin, quote, check
-flags and people of its namespace's key, where its sources and record are kept, and folds only the review records of its
-versions the caller reads. When a decision's head has since moved to a label set the caller does not read,
-`memory.related` and `memory.timeline` serve it without them, and a fresh search, `context.pack`'s included, leaves out
-a fact or anchor hit whose head it cannot read, as one whose head is gone. A passage hit is still served with its
-`origin` and people fields, and its `confirmation` reads `unconfirmed`, since the confirmation is folded from the head.
+flags and people of its namespace's key, where its sources and record are kept, and folds only the review records made
+on the version it is served or on another version of its row the caller's labels let them read, never by the text a
+record names: a review of a person's kept version folds for a reader of that version, not for every reader of the
+revision they share from it, which keeps its text. On such a decision a review record that names no version folds for no
+reader, and the `confirmation` `decision.review` answers is folded the same way. When a decision's head has since moved
+to a label set the caller does not read, `memory.related` and `memory.timeline` serve it without them, and a fresh
+search, `context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone.
+A passage hit is still served with its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the
+confirmation is folded from the head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |

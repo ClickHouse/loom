@@ -7,8 +7,8 @@ row takes the value and the trust fields of its own stored row: a kept version a
 shared one beside it each answer their own, and a row the caller may not read (another
 person's kept version of the same id, a version only an open publication request lets in,
 a decision record of a label set the caller does not read, the review records of an
-earlier version of a shadow row's id under another label set) moves no field and no
-statement.
+earlier version of a shadow row's id under another label set, of the same text) moves no
+field and no statement.
 
 The world: `d1` holds a shared decision in `n`, attested by a person at its content, and
 the caller's kept version of it in the shadow under set 7, with the same id and version,
@@ -17,8 +17,8 @@ under set 8, with the same id and version, attested and confirmed by that person
 `d6` one beside a version of set 9, with the same id and version, that an open publication
 request names. The namespace's decision record of each key names its owner; the shadow
 holds a record of `d1` under set 8 naming another owner, and the history of the kept
-`d1`'s id there holds an earlier version under set 8 that another person marked wrong.
-Every row is a conflicted decision of one writer.
+`d1`'s id there holds an earlier version of the same text under set 8 that another person
+marked wrong. Every row is a conflicted decision of one writer.
 """
 
 from __future__ import annotations
@@ -43,7 +43,6 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 _SHADOW = shadow_of("n")
 # The content hashes the rows store: the shared rows', each kept version's.
 _SHARED, _KEPT, _OTHERS, _ASKED = "a" * 64, "b" * 64, "e" * 64, "f" * 64
-_EARLIER = "c" * 64
 _ANA, _BEN, _MAL = "human:ana@acme.com", "human:ben@acme.com", "human:mal@acme.com"
 
 
@@ -60,10 +59,11 @@ def _row(
     namespace: str = "n",
     label: int = 0,
     verified_by: str = "",
+    version: int = 0,
 ) -> str:
-    """The conflicted decision `key` of the writer `bot` with the id `_id(n)` at version
-    `n`, stored in `namespace` under the label set `label`, holding `value` with the hash
-    `sha`, attested by `verified_by` at that hash when one is named."""
+    """The conflicted decision `key` of the writer `bot` with the id `_id(n)` at `version`
+    (by default `n`), stored in `namespace` under the label set `label`, holding `value`
+    with the hash `sha`, attested by `verified_by` at that hash when one is named."""
     entries = "['r1#0']" if label else "[]"
     verified = sha if verified_by else ""
     return (
@@ -72,7 +72,7 @@ def _row(
         "verified_sha256, label_set_id, input_namespaces, source_class, created_at, "
         "updated_at) "
         f"VALUES ('o', '{namespace}', 'bot', '-', '-', '{key}', '{_id(n)}', 'decision', "
-        f"'\"{value}\"', {n}, 'conflicted', '{sha}', 'agent:bot', '{verified_by}', "
+        f"'\"{value}\"', {version or n}, 'conflicted', '{sha}', 'agent:bot', '{verified_by}', "
         f"'{verified}', {label}, {entries}, 'asserted', '2026-01-01 00:00:00', "
         "'2026-01-01 00:00:00')"
     )
@@ -92,14 +92,18 @@ def _record(key: str, owner: str, *, namespace: str = "n", label: int = 0) -> st
     )
 
 
-def _review(n: int, actor: str, sha: str, *, namespace: str, action: str = "confirm") -> str:
-    """`actor`'s review `action` of the decision `_id(n)` stored in `namespace` at `sha`."""
+def _review(
+    n: int, actor: str, sha: str, *, namespace: str, version: int, action: str = "confirm"
+) -> str:
+    """`actor`'s review `action` of the decision `_id(n)` stored in `namespace`, made on its
+    `version` holding `sha`."""
     return (
         "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent, "
-        "memory_key, action, via, actor, participant, sha256_before, sha256_after, note) "
+        "memory_key, action, via, actor, participant, sha256_before, sha256_after, "
+        "reviewed_version, note) "
         f"VALUES ('o', '{namespace}', '{_id(n)}', '2026-01-02 00:00:00', "
         f"'rv{n}-{actor}', 'bot', 'k', '{action}', 'decision.review', '{actor}', 1, '{sha}', "
-        f"'{sha}', 'checked')"
+        f"'{sha}', {version}, 'checked')"
     )
 
 
@@ -115,13 +119,16 @@ def _version(key: str, n: int, version: int, sha: str, *, label: int) -> str:
     )
 
 
+# The kept `d1`'s history in the shadow: its version, as the projection of its row stores
+# it, which a Postgres authority's projection may not have stored yet.
+_KEPT_VERSION = _version("d1", 1, 2, _KEPT, label=7)
 # What the caller reads: the shared rows, its own kept version of `d1` with its history
 # and its confirmation, and the records of the namespace.
 _VISIBLE = (
-    _row("d1", 1, "Ship on Friday", _SHARED, verified_by=_BEN),
-    _row("d1", 1, "Ship on Monday", _KEPT, namespace=_SHADOW, label=7),
-    _version("d1", 1, 1, _KEPT, label=7),
-    _review(1, _ANA, _KEPT, namespace=_SHADOW),
+    _row("d1", 1, "Ship on Friday", _SHARED, verified_by=_BEN, version=2),
+    _row("d1", 1, "Ship on Monday", _KEPT, namespace=_SHADOW, label=7, version=2),
+    _KEPT_VERSION,
+    _review(1, _ANA, _KEPT, namespace=_SHADOW, version=2),
     _row("d4", 5, "Freeze on Monday", _SHARED),
     _row("d6", 6, "Hire in March", _SHARED),
     _record("d1", "Ana Ruiz"),
@@ -132,12 +139,12 @@ _VISIBLE = (
 # row's id and version, attested and confirmed by that person, the version of `d6` an open
 # publication request names, attested by its writer, a record of `d1` in the shadow
 # under the other person's set, and an earlier version of the kept `d1`'s id under that
-# set, which that person marked wrong.
+# set, holding the same text, which that person marked wrong.
 _HIDDEN = (
-    _version("d1", 1, 0, _EARLIER, label=8),
-    _review(1, _MAL, _EARLIER, namespace=_SHADOW, action="reject"),
+    _version("d1", 1, 1, _KEPT, label=8),
+    _review(1, _MAL, _KEPT, namespace=_SHADOW, version=1, action="reject"),
     _row("d4", 5, "Freeze on Friday", _OTHERS, namespace=_SHADOW, label=8, verified_by=_MAL),
-    _review(5, _MAL, _OTHERS, namespace=_SHADOW),
+    _review(5, _MAL, _OTHERS, namespace=_SHADOW, version=5),
     _row("d6", 6, "Hire in May", _ASKED, namespace=_SHADOW, label=9, verified_by=_MAL),
     _record("d1", "Mal Hidden", namespace=_SHADOW, label=8),
 )
@@ -270,9 +277,9 @@ def test_a_row_the_caller_may_not_read_changes_no_field_or_statement(
     version's, when a requested version is listed or read beside the page, or when the
     kept version's record is read under the shadow's own name, whose scope admits every
     row of the shadow and serves it the owner a hidden record names, or when the kept
-    version folds the review records of every version of its id under the shadow, which
-    serves it the mark another person left on a version of a set the caller does not
-    read."""
+    version folds the review records of every version of its id under the shadow, or of
+    each one holding its text, which serves it the mark another person left on an earlier
+    version of the same text under a set the caller does not read."""
     without, ch_without = _run(monkeypatch, tmp_path / "without", *_VISIBLE)
     calls_without = list(trust.calls)
     trust.calls.clear()
@@ -281,3 +288,26 @@ def test_a_row_the_caller_may_not_read_changes_no_field_or_statement(
     assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
     assert trust.calls == calls_without
     assert "Mal Hidden" not in str(held.model_dump())
+
+
+def test_a_kept_version_read_on_its_writer_s_own_rows_folds_the_records_of_its_version(
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust, tmp_path: Path
+) -> None:
+    """A writer who reads set 7 on its own rows alone (`LabelScope.own_only`): the page
+    serves its kept `d1`, while a read of the shadow's history, a table that names no
+    writer, leaves that set out. The writer's confirmation of the version it is served
+    folds. Fails when a record counts only on a version the label scope admits in the
+    history."""
+    scope = LabelScope(
+        targets=("n",),
+        own_only={_SHADOW: frozenset({7})},
+        own_actor="agent:bot",
+        loaded={_SHADOW: frozenset({7, 8, 9})},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    out, _ = _run(monkeypatch, tmp_path / "page", *_VISIBLE)
+    assert ("d1", "Ship on Monday", "confirmed", _ANA, "Ana Ruiz") in _served(out)

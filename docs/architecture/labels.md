@@ -2358,17 +2358,21 @@ people come from that record, and a person's kept version, its person's own, wai
 review kind (`decision_trust._kept`). Its review records are kept by the name the row is
 stored under and its id, in a table that holds no label, while a row key in a shadow holds
 the versions of one label set after another (a person's kept version, then their labelled
-revision of it), so a row stored in a shadow folds only the records whose hash names a
-version of that row the request reads (`decision_reviews.records_of` with `apart`,
-`history.readable_hashes`, read beside the records), and a request holder, who reads no
-history, folds none. The trust read answers by id, so `conflicts.list` reads a page that
-lists a person's kept version beside the shared row, which keeps that row's id, in one
-call per name, side by side within the page's one budget, and fetches each row's value by
-its name, id and version: each takes its own value, review records, attestation and
-confirmation. Search reads its guidance, review and taken-up checks and its date window
-this way too, and a fresh search drops a hit whose head it cannot read, as it drops one
-whose head is gone. The other readers of those heads read them under the condition as
-well: the marker check of `memory.instructions_sync` and the decisions a links read
+revision of it, which a share or a relabel writes with the same text). So each record names
+the version it was made on (`reviewed_version`), and a row stored in a shadow folds only the
+records made on the version it was served or on one of its versions the request's label
+scope admits, tested in the statement that reads them, so the per-decision cap counts no
+other (`decision_reviews.records_of` with `apart`). A request holder, who reads no history,
+folds those of the version it is served alone, and a record an older build stored names no
+version and folds for no such row. A review's own answer folds the same records
+(`decision_review._reread` with `served`). The trust read answers by id, so `conflicts.list`
+reads a page that lists a person's kept version beside the shared row, which keeps that
+row's id, in one call per name, side by side within the page's one budget, and fetches each
+row's value by its name, id and version: each takes its own value, review records,
+attestation and confirmation. Search reads its guidance, review and taken-up checks and its
+date window this way too, and a fresh search drops a hit whose head it cannot read, as it
+drops one whose head is gone. The other readers of those heads read them under the condition
+as well: the marker check of `memory.instructions_sync` and the decisions a links read
 resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the

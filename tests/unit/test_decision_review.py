@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,10 @@ from typing import Any
 import pytest
 
 from server.auth.context import set_current_auth
+from server.core import label_scope
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.api.models_crud import MemoryVerifyInput
@@ -1002,6 +1006,7 @@ def test_a_record_holds_names_only() -> None:
         actor="human:A@X",
         sha_before=SHA,
         sha_after=SHA,
+        reviewed_version=7,
     )
     with pytest.raises(ValueError):
         store.record_row("o", ident, MID, action="correct", fields=("a whole sentence",), **kw)
@@ -1011,6 +1016,7 @@ def test_a_record_holds_names_only() -> None:
         store.record_row("o", ident, MID, action="confirm", fields=("outcome",), **kw)
     row = store.record_row("o", ident, MID, action="correct", fields=("outcome",), **kw)
     assert row["actor"] == "human:a@x" and store.record_of(row).fields == ("outcome",)
+    assert row["reviewed_version"] == 7
     erased = store.record_row("o", ident, MID, action="confirm", **{**kw, "actor": ERASED})
     assert erased["actor"] == ERASED
 
@@ -1030,3 +1036,62 @@ async def test_a_ready_fleet_is_cached_and_a_fleet_behind_never(
     world.fleet = True
     assert await dr.review_fleet_ready() and await dr.review_fleet_ready()
     assert len(asked) == 3
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A decision stored in its namespace's derived shadow at version 200 under the set 7,
+    which the caller reads, whose key held version 100 of the same text under the set 8,
+    which the caller does not: another person marked version 100 wrong, and a person
+    confirmed version 200. The review's answer folds that confirmation alone, on
+    clickhouse-local. Fails when the answer reads the decision's records with no `apart`,
+    which folds every record of its id and serves the other person's mark."""
+    shadow = shadow_of("ns")
+    head = _decision(namespace=shadow, version=200, label_set_id=7, input_namespaces=["r1#0"])
+    kept = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_reviews"))
+    ident = {"namespace": shadow, "agent": head.agent, "memory_key": head.memory_key}
+    stored = {**ident, "org": "o", "user_id": "-", "session_id": "-", "memory_id": MID}
+    stored |= {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**stored, "version": 100, "label_set_id": 8, "input_namespaces": ["r1#0"]},
+            {**stored, "version": 200, "label_set_id": 7, "input_namespaces": ["r1#0"]},
+        ],
+    )
+
+    def made(version: int, actor: str, action: str, at: datetime) -> dict[str, Any]:
+        return store.record_row(
+            "o",
+            ident,
+            MID,
+            at=at,
+            review_id=f"{action}-{version}",
+            action=action,
+            via="decision.review",
+            actor=actor,
+            sha_before=SHA,
+            sha_after=SHA,
+            reviewed_version=version,
+        )
+
+    later = T0 + timedelta(hours=1)
+    rows = [made(100, "human:mal@x", "reject", T0), made(200, "human:ana@x", "confirm", later)]
+    await store.insert_records(rows, ch=kept)
+    scope = LabelScope(targets=("ns",), shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    async def head_of(org: str, ns: str, mid: str, *, for_write: bool = False) -> MemoryRow:
+        return head
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(store, "_default_client", lambda: kept)
+    monkeypatch.setattr(dr, "_head", head_of)
+    out = await dr._answer(head, [], None, changed=False, sha=SHA, action="reject")
+    assert out.confirmation.state == "confirmed"
+    assert [b.actor for b in out.confirmation.by] == ["human:ana@x"]
+    assert out.confirmation.marked_wrong is None

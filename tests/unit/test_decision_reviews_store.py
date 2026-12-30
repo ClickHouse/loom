@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ import pytest
 from server.core import ch_params
 from server.memory.store import decision_reviews as store
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 AT = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 
@@ -189,22 +191,59 @@ async def test_versions_by_hashes_keys_each_version_by_its_hash_as_text() -> Non
     assert "LIMIT 1 BY content_sha256" in call.sql and call.params["hashes"] == [sha]
 
 
-async def test_a_shadow_decision_whose_id_is_no_uuid_is_left_out_of_the_hash_read() -> None:
+async def test_a_shadow_decision_whose_id_is_no_uuid_is_left_out_of_the_version_test() -> None:
     """A decision stored in a derived shadow whose id is no UUID has no records, and is
-    left out of the read of its versions' hashes too: bound as `Array(UUID)`, one such id
-    would fail the statement for the page's every shadow row."""
+    left out of the test of the records against the versions the caller reads too: bound as
+    `Array(UUID)`, one such id would fail the statement for the page's every shadow row."""
     (good,) = _ids(1)
-    rows = [{**_row("n~derived", good, 0), "sha256_after": "h" * 64}]
-    hashes = [{"namespace": "n~derived", "mid": good, "content_sha256": "h" * 64}]
-    ch = RecordingCH().on("FROM loom.decision_reviews", rows).on("loom.memory_versions", hashes)
+    ch = RecordingCH().on("FROM loom.decision_reviews", [_row("n~derived", good, 0)])
     apart = [
-        ("n~derived", "bot", "-", "-", "k1", good),
-        ("n~derived", "bot", "-", "-", "k2", "not-a-uuid"),
+        ("n~derived", "bot", "-", "-", "k1", good, 7),
+        ("n~derived", "bot", "-", "-", "k2", "not-a-uuid", 7),
     ]
     read = await store.records_of(
         "o", [("n~derived", good), ("n~derived", "not-a-uuid")], ch=ch, apart=apart
     )
-    (versions,) = [c for c in ch.calls if "loom.memory_versions" in c.sql]
-    assert versions.params["ids"] == [good]
-    assert versions.params["keys"] == [("n~derived", "bot", "-", "-", "k1")]
+    (call,) = ch.calls
+    assert "FROM loom.memory_versions FINAL" in call.sql
+    assert call.params["ids"] == [good]
+    assert call.params["keys"] == [("n~derived", "bot", "-", "-", "k1")]
+    assert call.params["apart_pairs"] == [("n~derived", good)]
+    assert call.params["served"] == [("n~derived", good, 7)]
     assert [r.review_id for r in read.get(good)] == [f"{good}-0000"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_records_of_versions_the_caller_does_not_read_count_toward_no_cap(
+    tmp_path: Path,
+) -> None:
+    """A decision stored in a derived shadow holding more records than one fold reads, each
+    made on a version of its key the caller does not read, and one made on the version it
+    was served: the decision is not over the cap and its one readable record is read, on
+    clickhouse-local. Fails when the records are tested against the versions after the
+    statement, whose cap counts them all."""
+    (mid,) = _ids(1)
+    kept = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_reviews"))
+    ident = {"namespace": "n~derived", "agent": "bot", "memory_key": "k"}
+
+    def made_on(version: int, n: int) -> dict[str, Any]:
+        return store.record_row(
+            "o",
+            ident,
+            mid,
+            at=AT + timedelta(milliseconds=n),
+            review_id=f"r{n:04d}",
+            action="confirm",
+            via="decision.review",
+            actor=f"human:p{n}@x",
+            sha_before="s" * 64,
+            sha_after="s" * 64,
+            reviewed_version=version,
+        )
+
+    hidden = [made_on(4, n) for n in range(store.MAX_RECORDS_PER_DECISION + 1)]
+    await store.insert_records([*hidden, made_on(9, 9999)], ch=kept)
+    apart = [("n~derived", "bot", "-", "-", "k", mid, 9)]
+    read = await store.records_of("o", [("n~derived", mid)], ch=kept, apart=apart)
+    assert not read.unread(mid)
+    assert [r.review_id for r in read.get(mid)] == ["r9999"]

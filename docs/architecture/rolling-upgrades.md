@@ -28181,6 +28181,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
       gate does not check this rule.
 
+1100. **A review record names the version it was made on** (migration
+      `533_decision_review_version.sql`): `loom.decision_reviews` gains `reviewed_version`,
+      `UInt64 DEFAULT 0`. N stores the version of the decision row each record was made on
+      (the head `decision.review`, `memory.verify` or `stewardship.review` acted on; for a
+      correction, the version it wrote), and reads the records of a decision stored in a
+      derived shadow only where that version is the one the request was served or one of the
+      row's versions the request's label scope admits (`decision_reviews.records_of`). N-1
+      stores no version, so a record N-1 writes reads 0: on a decision of a namespace's own
+      name both builds fold it, and on one stored in a shadow N folds it for no reader, while
+      N-1 folds every record of the decision's id, N's included. Nothing is lost: the record
+      stays, and a confirmation or mark N-1 recorded on a shadow-stored decision reads on N as
+      not made until that person reviews the decision again. A decision move N-1 runs copies
+      the records whole (`INSERT ... SELECT *`), the column included. After a rollback the
+      column stays and N-1 writes and reads beside it; once N serves again, the records N-1
+      wrote meanwhile fold on no shadow-stored decision until reviewed again. No operator step
+      is needed. `tests/unit/test_decision_trust_reviews.py`,
+      `tests/unit/test_decision_reviews_store.py` and
+      `tests/unit/test_conflicts_stored_rows.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

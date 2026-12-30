@@ -8,7 +8,6 @@ the sort key's UUID column belongs. The id is served as `toString(memory_id) AS 
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import uuid
@@ -29,7 +28,6 @@ from server.memory.domain.review_state import (
     PEOPLE_FIELDS,
     ReviewRecord,
 )
-from server.memory.store.history import readable_hashes
 from server.memory.store.sql import attested_sql
 
 log = logging.getLogger(__name__)
@@ -51,6 +49,9 @@ _COMMITTED: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 
 Pair = tuple[str, str]  # (namespace, memory_id)
+# A decision stored in a derived shadow: its stored name, writer identity (agent, user_id,
+# session_id), key, memory id and the version of it the request was served (0: none known).
+Apart = tuple[str, str, str, str, str, str, int]
 
 
 class RecordsTooMany(ValueError):
@@ -99,15 +100,18 @@ def record_row(
     participant: bool = False,
     sha_before: str,
     sha_after: str,
+    reviewed_version: int,
     fields: Sequence[str] = (),
     reason: str = "",
     note: str = "",
     withdraws: str = "",
 ) -> dict[str, Any]:
     """One record's row. `identity` holds the decision row's namespace, agent, user_id,
-    session_id and memory_key. `fields` holds names only, never text: ValueError for any
-    other value. The actor is stored case-folded (or ERASED), since the user scrub's
-    `label_actors` and every fold compare folded strings."""
+    session_id and memory_key, and `reviewed_version` the version of that row the record
+    was made on (`records_of` reads a shadow-stored decision's records by it). `fields`
+    holds names only, never text: ValueError for any other value. The actor is stored
+    case-folded (or ERASED), since the user scrub's `label_actors` and every fold compare
+    folded strings."""
     allowed = _RECORD_FIELDS.get(action, ())
     if not set(fields) <= set(allowed):
         raise ValueError(f"a {action} record names no field {sorted(set(fields) - set(allowed))}")
@@ -127,6 +131,7 @@ def record_row(
         "participant": 1 if participant else 0,
         "sha256_before": sha_before,
         "sha256_after": sha_after,
+        "reviewed_version": reviewed_version,
         "fields": list(fields),
         "reason": reason,
         "note": note,
@@ -168,9 +173,26 @@ SELECT namespace, toString(memory_id) AS mid, at, review_id, action, via, actor,
 FROM {TABLE}
 WHERE org = {{org:String}}
   AND (namespace, memory_id) IN {{pairs:Array(Tuple(String, UUID))}}
+  /*readable*/
 ORDER BY namespace, mid, at, review_id
 LIMIT {{per_decision_plus_one:UInt32}} BY namespace, mid
 LIMIT {{read_plus_one:UInt32}}
+"""
+# At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
+# a record of one of them only when made on the version of its row the request was served
+# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`,
+# which reads no requested version, as no history read does). Version 0, which a build
+# before migration 533 stores, names neither.
+_READABLE_SQL: Final = """
+  AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
+       OR (namespace, memory_id, reviewed_version)
+          IN {served:Array(Tuple(String, UUID, UInt64))}
+       OR (namespace, memory_id, reviewed_version) IN (
+           SELECT namespace, memory_id, version FROM loom.memory_versions FINAL
+           WHERE org = {org:String} AND {in_label}
+             AND (namespace, agent, user_id, session_id, memory_key)
+                 IN {keys:Array(Tuple(String, String, String, String, String))}
+             AND memory_id IN {ids:Array(UUID)}))
 """
 
 
@@ -188,42 +210,41 @@ async def records_of(
     pairs: Sequence[Pair],
     *,
     ch: _CHClient | None = None,
-    apart: Sequence[tuple[str, str, str, str, str, str]] = (),
+    apart: Sequence[Apart] = (),
 ) -> RecordsRead:
     """The records of each decision of `pairs`, the pairs bound a slice at a time
     (`ch_params.chunks`). A decision past MAX_RECORDS_PER_DECISION is named in `over_cap`
     with no records. An answer past MAX_RECORDS_READ was cut inside its last pair: the
     pairs before it are complete, and that pair and the later ones of its slice are read
-    again. `apart` names the decisions of `pairs` stored in a derived shadow (the stored
-    name, writer identity, key and memory id): a row key there holds the versions of one
-    label set after another (a person's kept version, then their labelled revision of it)
-    and this table holds no label, so each of their records is kept only where its
-    `sha256_after` is the hash of a version of that row the request's label scope admits
-    (`history.readable_hashes`, read beside the records). A decision whose id is no UUID
-    has no records and is left out of that read too. Raises when that read fails."""
+    again. `apart` names the decisions of `pairs` stored in a derived shadow: a row key
+    there holds the versions of one label set after another (a person's kept version, then
+    their labelled revision of it, which may keep its text) and this table holds no label,
+    so each of their records is read only where its `reviewed_version` is the version the
+    request was served or one of that row the request's label scope admits
+    (`_READABLE_SQL`). The test runs in the statement, so the cap and the bound count no
+    other record. A decision whose id is no UUID has no records and is left out of that
+    test too."""
     client = ch or _default_client()
-    apart = [(*row[:5], mid) for row in apart if (mid := _uuid_text(row[5]))]
-    if not apart:
-        return _folded(await _pair_rows(org, pairs, client=client), {})
-    rows_by, readable = await asyncio.gather(
-        _pair_rows(org, pairs, client=client), readable_hashes(org, apart, ch=client)
-    )
-    pairs_apart = {(row[0], row[5]) for row in apart}
-    return _folded(rows_by, {pair: readable.get(pair, frozenset()) for pair in pairs_apart})
-
-
-async def _pair_rows(
-    org: str, pairs: Sequence[Pair], *, client: _CHClient
-) -> dict[Pair, list[dict[str, Any]]]:
-    """The stored rows of each decision of `pairs`, at most MAX_RECORDS_PER_DECISION + 1 a
-    decision (`records_of`)."""
+    apart = [(*row[:5], mid, int(row[6] or 0)) for row in apart if (mid := _uuid_text(row[5]))]
+    readable, extra = "", dict[str, Any]()
+    if apart:
+        extra = {
+            "apart_pairs": sorted({(row[0], row[5]) for row in apart}),
+            "served": sorted({(row[0], row[5], row[6]) for row in apart if row[6]}),
+            "keys": sorted({row[:5] for row in apart}),
+            "ids": sorted({row[5] for row in apart}),
+        }
+        in_label = await label_scope.where_stored(extra, org=org, stored={r[0] for r in apart})
+        readable = _READABLE_SQL.replace("{in_label}", in_label)
+    statement = _RECORDS_SQL.replace("/*readable*/", readable)
     wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
     rows_by: dict[Pair, list[dict[str, Any]]] = {}
     for todo in ch_params.chunks(wanted):
         while todo:
             rows = await client.query_all(
-                _RECORDS_SQL,
+                statement,
                 {
+                    **extra,
                     "org": org,
                     "pairs": todo,
                     "per_decision_plus_one": MAX_RECORDS_PER_DECISION + 1,
@@ -238,29 +259,14 @@ async def _pair_rows(
                 todo = []
             for r in rows:
                 rows_by.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
-    return rows_by
-
-
-def _folded(
-    rows_by: Mapping[Pair, Sequence[Mapping[str, Any]]], kept: Mapping[Pair, frozenset[str]]
-) -> RecordsRead:
-    """`rows_by` as the folds read them, by memory id; a pair `kept` names keeps only the
-    records whose `sha256_after` it holds. A decision past MAX_RECORDS_PER_DECISION stored
-    rows is over the cap, whatever `kept` leaves out of them."""
     by_id: dict[str, list[ReviewRecord]] = {}
     over: set[str] = set()
-    for pair, rows in rows_by.items():
-        mid = pair[1]
+    for (_ns, mid), rows in rows_by.items():
         if len(rows) > MAX_RECORDS_PER_DECISION:
             over.add(mid)
             log.warning("decision %s holds more review records than one read folds", mid)
-            continue
-        hashes = kept.get(pair)
-        by_id.setdefault(mid, []).extend(
-            record_of(r)
-            for r in rows
-            if hashes is None or str(r.get("sha256_after") or "") in hashes
-        )
+        else:
+            by_id.setdefault(mid, []).extend(record_of(r) for r in rows)
     return RecordsRead(by_id, frozenset(over))
 
 

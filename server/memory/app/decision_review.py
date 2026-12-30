@@ -65,7 +65,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.label_scope import ItemRef
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, is_shadow
 from server.core.pg_lease import PublicationPending
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
@@ -372,6 +372,8 @@ def _new_record(
 
 
 def _stored_row(row: MemoryRow, r: ReviewRecord) -> dict[str, Any]:
+    """`r`'s row, made on `row`: the head the review acted on, or the version a correction
+    wrote."""
     return store.record_row(
         row.org,
         _identity(row),
@@ -384,6 +386,7 @@ def _stored_row(row: MemoryRow, r: ReviewRecord) -> dict[str, Any]:
         participant=r.participant,
         sha_before=r.sha256_before,
         sha_after=r.sha256_after,
+        reviewed_version=int(row.version or 0),
         fields=r.fields,
         reason=r.reason,
         note=r.note,
@@ -713,13 +716,27 @@ async def _head(
 
 
 async def _reread(
-    org: str, namespace: str, memory_id: str, *, for_write: bool = False
+    org: str,
+    namespace: str,
+    memory_id: str,
+    *,
+    for_write: bool = False,
+    served: MemoryRow | None = None,
 ) -> tuple[MemoryRow | None, list[ReviewRecord]]:
-    """The decision's head (`_head`) and records, read where their last writes went."""
+    """The decision's head (`_head`) and records, read where their last writes went. With
+    `served`, the row an answer serves, a decision stored in a derived shadow reads only
+    the records made on `served`'s version or on one of its versions the request's label
+    scope admits (`store.records_of`'s `apart`): the answer folds no record of a version
+    of the row's key its caller does not read."""
+    apart = (
+        [(*_key_of(served), str(served.memory_id), int(served.version or 0))]
+        if served is not None and is_shadow(namespace)
+        else []
+    )
     with own_write_reads():
         head, read = await asyncio.gather(
             _head(org, namespace, memory_id, for_write=for_write),
-            store.records_of(org, [(namespace, memory_id)]),
+            store.records_of(org, [(namespace, memory_id)], apart=apart),
         )
     return head, read.get(memory_id)
 
@@ -2043,11 +2060,13 @@ async def _answer(
     selected, and names the copied class of the row and, with the people, of the record
     that holds them (`read_class`), so the fence reads them as it does on a decision row.
     A per-item decision's owner is served as its reads serve it
-    (`decision_review_rights.served_owners`)."""
+    (`decision_review_rights.served_owners`). A decision stored in a derived shadow folds
+    only the records of versions its caller reads (`_reread`'s `served`), and none past
+    the record limit, where `records` may hold others."""
     try:
-        fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
+        fresh, read = await _reread(head.org, head.namespace, str(head.memory_id), served=head)
     except store.RecordsTooMany:
-        fresh, read = None, list(records)
+        fresh, read = None, [] if is_shadow(head.namespace) else list(records)
     now = fresh or head
     request_work.note_served_row(now.namespace, **row_label(now))
     now_sha = served_content_sha256(now.value)
