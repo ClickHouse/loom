@@ -996,6 +996,8 @@ def test_an_unproven_guard_cannot_select_the_delegate(expression: str) -> None:
         ("strict = True\n    strict = False", "not strict", ()),
         ("strict = False\n    strict = True", "not strict", _PAIR),
         ("strict = order.enabled", "not strict", _PAIR),
+        ("strict = True\n    if order.reversed: strict = not order.active", "strict", _PAIR),
+        ("if order.active: strict = order.active\n    else: strict = True", "strict", ()),
         ("strict = not True", "not strict", ()),
         ("if True: strict = False", "not strict", ()),
         ("strict = []", "not strict", ()),
@@ -1521,9 +1523,10 @@ def test_an_exit_can_read_the_checked_field_through_a_local(
 
 
 @pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("field,expected", [("ready", ()), ("active", _PAIR)])
 def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
-    local: bool, field: str, expected: tuple[str, ...]
+    local: bool, reverse: bool, field: str, expected: tuple[str, ...]
 ) -> None:
     source = (
         _SOURCE.replace("verify=False", "verify=False, *, enabled")
@@ -1533,6 +1536,10 @@ def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
     if local:
         source = source.replace(f"enabled=order.{field}", "enabled=condition").replace(
             "return ship_order", f"condition = order.{field}\n    return ship_order"
+        )
+    if reverse:
+        source = source.replace(
+            "if enabled:", "if order.reversed: enabled = not enabled\n    if enabled:"
         )
     _check_bindings(source, expected=expected)
 
@@ -1830,6 +1837,47 @@ def test_a_forwarded_alias_keeps_the_boolean_result_of_negation(
         .replace("if verify:", f"if enabled {guard}: raise RuntimeError\n    if verify:")
     )
     _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
+@pytest.mark.parametrize(
+    "setup,guard,expected",
+    [
+        ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),
+        (
+            "if order.reversed: enabled = order.active\n    else: enabled = not order.suspended",
+            "enabled is not None",
+            _PAIR,
+        ),
+        (
+            "if order.reversed: enabled = not order.active\n    else: enabled = not order.suspended",
+            "enabled is not None",
+            (),
+        ),
+        (
+            "enabled = True\n    if order.reversed: enabled = not order.active",
+            "enabled is not None",
+            (),
+        ),
+        ("if order.reversed: enabled = not order.active", "enabled", ()),
+        ("if order.reversed: enabled = order.active", "enabled", ()),
+    ],
+)
+def test_an_exit_needs_a_bound_value_on_both_branches(
+    location: str, setup: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    point = "if verify:" if location == "direct" else "return ship_order"
+    check = f"if {guard}: raise RuntimeError"
+    source = _SOURCE
+    if location == "forwarded":
+        source = (
+            source.replace("verify=verify)", "verify=verify, enabled=enabled)")
+            .replace("verify=False", "verify=False, *, enabled")
+            .replace("if verify:", f"{check}\n    if verify:")
+        )
+    else:
+        setup += f"\n    {check}"
+    _check_bindings(source.replace(point, f"{setup}\n    {point}"), expected=expected)
 
 
 @pytest.mark.parametrize(

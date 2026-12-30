@@ -148,7 +148,10 @@ def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
 
 
 def _literal(expr: ast.expr, known: Mapping[str, object]) -> object:
-    return expr.value if isinstance(expr, ast.Constant) else known.get(_name(expr), expr)
+    if isinstance(expr, ast.Constant):
+        return expr.value
+    value = known.get(_name(expr), expr)
+    return expr if value is _Runtime.INPUT else value
 
 
 def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
@@ -255,8 +258,11 @@ def _exit_inputs(reads: _ExitReads, needed: set[str], multiple: bool) -> set[str
                 value = value.value
             if not isinstance(value, ast.Call):
                 return None
-        bound.add(name)
-        needed.update(_inputs(value))
+        inputs = set(_inputs(value))
+        # A conditional update such as x = not x still reads the incoming x.
+        if multiple or name not in inputs:
+            bound.add(name)
+        needed.update(inputs)
     return needed - bound if results.keys() <= bound else None
 
 
@@ -288,11 +294,9 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
         return False
     match value:
         case ast.Name(name):
-            return name not in known or known[name] is _Runtime.BOOLEAN
-        case ast.Attribute(ast.Name(name), _):
-            return name not in known
-        case ast.Call(ast.Attribute(ast.Name(name), _), [], []):
-            return name not in known
+            return isinstance(known.get(name), _Runtime)
+        case ast.Attribute(ast.Name(name), _) | ast.Call(ast.Attribute(ast.Name(name), _), [], []):
+            return known.get(name) is _Runtime.INPUT
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
             return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
         case ast.Subscript(ast.Call() as call, ast.Constant()):
@@ -341,6 +345,23 @@ def _runtime_expression(
     return _Runtime.INPUT if _runtime_read(value, known) else None
 
 
+def _branch_value(left: object, right: object, entry: object, test: ast.expr) -> object:
+    """A runtime choice needs a usable value on both branches."""
+    if type(left) is type(right) and left == right:
+        return left
+    if isinstance(left, _Runtime) and isinstance(right, _Runtime):
+        return _Runtime.INPUT
+    # Keep a conditional update to an entry value. Two different assignments
+    # can tie a literal to the branch that selects it.
+    if isinstance(right, _Runtime):
+        left, right = right, left
+    if isinstance(right, ast.expr) or type(right) is not type(entry) or right != entry:
+        return test
+    if left is _Runtime.INPUT or (left is _Runtime.BOOLEAN and isinstance(right, bool)):
+        return left
+    return test
+
+
 def _blocked(
     body: list[ast.stmt], known: dict[str, object], earlier: _ExitReads, depth: int = 0
 ) -> bool:
@@ -369,10 +390,7 @@ def _blocked(
                 and isinstance(value.values[1], ast.Name)
                 and all(_runtime_read(part, known) for part in value.values)
             ):
-                if kind is _Runtime.BOOLEAN:
-                    known[name] = kind
-                else:
-                    known.pop(name, None)
+                known[name] = kind or _Runtime.INPUT
             else:
                 known[name] = value
         if not isinstance(step, ast.If):
@@ -396,15 +414,12 @@ def _blocked(
             known.clear()
             known.update(no if left else yes)
             continue
-        # Losing an entry value on one branch means a runtime input replaced it.
-        # Other disagreements could leave a local unbound or its literal unknown.
-        live = known.keys() & (yes.keys() ^ no.keys())
-        known.clear()
-        for key in (yes.keys() | no.keys()) - live:
-            if key in yes and key in no and type(yes[key]) is type(no[key]) and yes[key] == no[key]:
-                known[key] = yes[key]
-            else:
+        # A missing binding on either branch can leave the local unbound.
+        for key in yes.keys() | no.keys():
+            if key not in yes or key not in no:
                 known[key] = step.test
+            else:
+                known[key] = _branch_value(yes[key], no[key], known.get(key, step.test), step.test)
     return False
 
 
@@ -436,8 +451,7 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    # A fixed default outside the supported literal forms cannot stand for live input.
-    known = {k: v for k, v in values.items() if v is not _Runtime.INPUT}
+    known = {a.arg: values.get(a.arg, _Runtime.INPUT) for a in fn.args.args + fn.args.kwonlyargs}
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
