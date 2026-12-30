@@ -1023,7 +1023,11 @@ async def _retry_belief_sources(
     (`_failure_session`) it links nothing. Rows stored apart (`BELIEF_SOURCES_APART`) are
     those of the ids the failure names. So no other user's or session's row of a key takes
     the capture's turns, and no key names two rows. The table keeps one link per key and
-    turn, so a second row of a key would replace the capture's link under FINAL."""
+    turn, so a second row of a key would replace the capture's link under FINAL.
+
+    It fails while one of these rows that the failure names by id is a live head ClickHouse
+    does not hold yet (`_unpublished`), so the next retry links that one; one deleted since
+    is waited for no longer."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids or not failure.memory_keys:
         raise ValueError("memory_belief_sources retry requires memory_keys and evidence_ids")
@@ -1034,12 +1038,13 @@ async def _retry_belief_sources(
         "agent": failure.agent,
         "keys": failure.memory_keys,
     }
+    owner = None
     if not apart:
         session = _failure_session(failure)
         if session is None:
             return UNREAD_SESSION
-        params["uid"] = str(failure.payload.get("user_id") or "-")
-        params["sid"] = session
+        owner = str(failure.payload.get("user_id") or "-"), session
+        params["uid"], params["sid"] = owner
     rows = await ch.query_all(
         f"""
         SELECT memory_key, toString(memory_id) AS memory_id
@@ -1055,13 +1060,17 @@ async def _retry_belief_sources(
     )
     # Rows stored apart are linked by the ids their failure names: another user's row of
     # the same key in that namespace is not theirs to link.
-    ids = {str(mid) for mid in failure.payload.get("memory_ids") or ()} if apart else None
+    named = {str(mid) for mid in failure.payload.get("memory_ids") or ()}
+    ids = named if apart else None
     links = [
         (str(row["memory_key"]), str(row["memory_id"]))
         for row in rows
         if row.get("memory_id") and (ids is None or str(row["memory_id"]) in ids)
     ]
+    waiting = await _unpublished(failure, named - {mid for _, mid in links}, owner=owner, ch=ch)
     if not links:
+        if named and not waiting:
+            return ""  # each was deleted since
         raise ValueError("no live memories found for belief-source retry")
     from server.memory.app.evidence import link_belief_sources
 
@@ -1073,7 +1082,36 @@ async def _retry_belief_sources(
         support_type="extracted_from",
         ch=ch,
     )
+    if waiting:
+        raise ValueError("a memory of the belief-source retry is not in ClickHouse yet")
     return ""
+
+
+async def _unpublished(
+    failure: ProjectionFailureRow,
+    memory_ids: set[str],
+    *,
+    owner: tuple[str, str] | None,
+    ch: Any,
+) -> bool:
+    """Whether the authority holds one of `memory_ids`, which a read of ClickHouse by the
+    failure's keys did not find, as a live head under one of those keys and, but for a row
+    stored apart (None), of the capture's `owner`, its user and session: the retry links no
+    other, so it waits for none. A row whose delivery is parked is waited for until an
+    operator retries it or the memory is deleted: ending sooner would lose its link."""
+    if not memory_ids:
+        return False
+    from server.memory.store import heads_by_ids_for_write
+
+    heads = await heads_by_ids_for_write(
+        failure.org, failure.namespace, sorted(memory_ids), ch=ch, strong=True
+    )
+    return any(
+        h.agent == failure.agent
+        and h.memory_key in failure.memory_keys
+        and (owner is None or (h.user_id, h.session_id) == owner)
+        for h in heads.values()
+    )
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
@@ -1278,8 +1316,11 @@ async def _retry_edges_restore(failure: ProjectionFailureRow, *, ch: Any) -> str
 
 async def _retry_expiry_mirror(failure: ProjectionFailureRow, *, ch: Any) -> str:
     """Replay a recorded search mirror, the expiry sweep's, a touch's or an `apply.mirror`
-    caller's (`replay_mirror`)."""
+    caller's (`replay_mirror`). It fails while a delivery still owes ClickHouse the vector
+    to copy onto, so a later pass copies onto it. That ends: the delivery is sent, or parked,
+    and a parked one is not waited for."""
     from server.memory.app.expiry import ACTIONS, replay_mirror
+    from server.memory.store import pg_memory
 
     items = failure.payload.get("items")
     if not isinstance(items, list) or not items:
@@ -1299,7 +1340,12 @@ async def _retry_expiry_mirror(failure: ProjectionFailureRow, *, ch: Any) -> str
         ):
             return "malformed_payload"
         recorded.append((cast(IdentityKey, tuple(key)), version, action))
+    # Read before the copy: a vector sent between the two is copied onto by the next pass.
+    keys = [key for key, _version, action in recorded if action != "tombstone"]
+    owed = await pg_memory.keys_owed_document(keys) if pg.enabled() else set()
     await replay_mirror(recorded, ch=ch)
+    if owed:
+        raise ValueError("a vector of the search mirror is not in ClickHouse yet")
     return ""
 
 

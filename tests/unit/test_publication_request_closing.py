@@ -16,10 +16,14 @@ every request naming the caller, and the Requests view lists every request namin
 reading the rows of one shadow in one read and their items in one read. The Requests view and
 the worklist leave out a request whose row's live head is not the version it names, and close
 it in one close, list one a sequentially consistent read finds on its version, and the
-worklist leaves out a declined request whose row has no live head kept for its person. A
-check of a holder whose facts cannot be read admits no one and marks the reply the server's.
-A request ClickHouse stores carries every column of its table but the version a close leaves
-to the table."""
+worklist leaves out a declined request whose row has no live head kept for its person. It
+lists a declined request only where a request finds the row by its id: not beside a newer
+copy stored in the row's target under the row's id that its person's label scope admits, nor
+for a kept head that scope leaves out, in one read of the heads per shadow and one per
+target, and the read of the declined requests says when it stopped at its cap, whatever
+namespace those name. A check of a holder whose facts cannot be read admits no one and marks
+the reply the server's. A request ClickHouse stores carries every column of its table but the
+version a close leaves to the table."""
 
 from __future__ import annotations
 
@@ -32,7 +36,7 @@ import pytest
 
 from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import OpenRequest, Requested
-from server.core import ch, request_work
+from server.core import ch, naming, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -644,21 +648,26 @@ LAG = "9c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e0f"
 
 
 def _serve(
-    monkeypatch: pytest.MonkeyPatch, found: dict[str, Any], strong: dict[str, Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    found: dict[str, Any],
+    strong: dict[str, Any] | None = None,
+    copies: dict[str, Any] | None = None,
 ) -> dict[str, list[Any]]:
-    """The live heads `found` by memory id, each admitted by the caller's label scope, and
-    those a sequentially consistent read finds (`strong`, else `found`); the plain reads of
-    the heads (`reads`) and the sequentially consistent ones (`strong`), (shadow, ids) each,
-    and each close (`closed`: request id -> state)."""
-    seen: dict[str, list[Any]] = {"reads": [], "strong": [], "closed": []}
+    """The live heads `found` of the shadows by memory id, each admitted by the caller's
+    label scope, those a sequentially consistent read finds (`strong`, else `found`), and
+    the live heads `copies` that carry an id in a target; the plain reads of the heads
+    (`reads`) and the sequentially consistent ones (`strong`), (namespace, ids) each, the
+    targets of each scope built (`scopes`) and each close (`closed`: request id -> state)."""
+    seen: dict[str, list[Any]] = {"reads": [], "strong": [], "closed": [], "scopes": []}
     latest = found if strong is None else strong
 
     async def heads(org: str, namespace: str, ids: Any, *, strong: bool = False) -> Any:
         seen["strong" if strong else "reads"].append((namespace, list(ids)))
-        now = latest if strong else found
+        now = (latest if strong else found) if naming.is_shadow(namespace) else copies or {}
         return {m: now[m] for m in ids if m in now}
 
     async def scope(org: str, targets: Any) -> LabelScope:
+        seen["scopes"].append(list(targets))
         return LabelScope(targets=tuple(targets))
 
     async def close(org: str, states: Any) -> None:
@@ -802,7 +811,8 @@ async def test_a_list_says_so_when_the_read_that_confirms_a_moved_on_request_fai
 
 
 # Fails when the worklist lists a declined request whose row has no live head in its shadow,
-# which no new request can settle, or reads the heads once per request.
+# which no new request can settle, reads the heads once per request, or reads the target's
+# heads for a row that has no head kept for the caller.
 async def test_a_declined_request_of_a_removed_row_leaves_the_worklist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -822,7 +832,7 @@ async def test_a_declined_request_of_a_removed_row_leaves_the_worklist(
     monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
     n, capped, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
     assert (n, capped, [e.ref for e in entries]) == (1, False, ["r1"])
-    assert seen["reads"] == [("t~derived", [ROW, GONE])] and seen["closed"] == []
+    assert seen["reads"] == [("t~derived", [ROW, GONE]), ("t", [ROW])] and seen["closed"] == []
 
 
 # Fails when the worklist lists a declined request whose row's live head in its shadow is not
@@ -857,6 +867,95 @@ async def test_a_declined_request_of_a_row_that_is_not_kept_leaves_the_worklist(
     monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
     n, _, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
     assert (n, [e.ref for e in entries]) == (1, ["r1"])
+
+
+# Fails when the worklist's `capped` is counted over the requests of the namespace asked
+# for, or over those it lists, in place of the read: a read cut at `DECLINED_READ_MAX` may
+# have left out requests of that namespace, so the count is a floor even when it lists none.
+# A read one short of the cap read every request. A read at its cap that holds one request
+# the worklist lists and one of a row with a newer copy in its target counts the first alone.
+async def test_a_declined_read_at_its_cap_says_so_whatever_it_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elsewhere = [
+        replace(_request(f"r{n}", "t", store.DECLINED), namespace="u~derived", closed_at=OPENED)
+        for n in range(publish_requests.DECLINED_READ_MAX)
+    ]
+    here = [
+        replace(_request("k1", "u", store.DECLINED), closed_at=OPENED),
+        replace(_request("k2", "u", store.DECLINED), memory_id=OTHER, closed_at=OPENED),
+    ]
+    now = {"declined": elsewhere}
+
+    async def declined_for(org: str, spellings: Any, limit: int) -> list[store.Request]:
+        assert limit == publish_requests.DECLINED_READ_MAX
+        return now["declined"]
+
+    kept = {ROW: _head(version=3), OTHER: _head(memory_id=OTHER, version=3)}
+    _serve(monkeypatch, kept, copies={OTHER: _head(memory_id=OTHER, namespace="t", version=4)})
+    monkeypatch.setattr(publish_requests.store, "declined_for", declined_for)
+    monkeypatch.setattr(publish_requests.labels, "request_person", lambda: X)
+    monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
+    assert await publish_requests.declined_waiting("acme", "t", 10, None) == (0, True, [])
+    now["declined"] = elsewhere[1:]
+    assert await publish_requests.declined_waiting("acme", "t", 10, None) == (0, False, [])
+    now["declined"] = [*here, *elsewhere[2:]]
+    n, capped, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
+    assert (n, capped, [e.ref for e in entries]) == (1, True, ["k1"])
+
+
+# Fails when the worklist lists a declined request whose row memory.publish_request does not
+# find, or leaves out one it finds. The op reads by id, which answers the newest row of the
+# id under the target and its shadow that the caller's label scope admits. After the person's
+# own disclosure of a kept row whose label names no namespace that is the copy stored in the
+# target under the row's id, so no request can name the kept row beside it; a kept head
+# written after such a copy is the newest row, which a request finds, as is one beside a
+# copy the caller's label scope leaves out; and a kept head that scope leaves out is read by
+# no call of the caller's. Fails too when the heads are read once per request, when the
+# target's heads are read for a row the scope leaves out, or when a target's scope is built
+# once per request.
+async def test_a_declined_request_is_listed_only_where_a_request_finds_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copied, rewritten, hidden, sealed = (f"00000000-0000-4000-8000-{n:012d}" for n in range(1, 5))
+    ids = [ROW, copied, rewritten, hidden, sealed]
+    declined = [
+        replace(_request(f"r{n}", "u", store.DECLINED), memory_id=mid, closed_at=OPENED)
+        for n, mid in enumerate(ids, 1)
+    ]
+    # Each row's kept head in `t`'s shadow, and the head three of the ids have in `t` itself:
+    # a copy newer than the kept head of `copied` and of `sealed`, older than that of
+    # `rewritten`. The caller's label scope leaves out `hidden`'s kept head and `sealed`'s copy.
+    kept = {mid: _head(memory_id=mid, version=5 if mid == rewritten else 3) for mid in ids}
+    plain = {"namespace": "t", "label_set_id": 0, "input_namespaces": [], "version": 4}
+    copies = {mid: _head(memory_id=mid, **plain) for mid in (copied, rewritten, sealed)}
+
+    def admitted(row: Any, label: Any = None, **kw: Any) -> bool:
+        return (row.memory_id, row.namespace) not in {(hidden, "t~derived"), (sealed, "t")}
+
+    async def get_by_id(memory_id: str, **kw: Any) -> Any:
+        rows = [r for r in (kept.get(memory_id), copies.get(memory_id)) if r and admitted(r)]
+        return max(rows, key=lambda r: r.version, default=None)
+
+    async def namespace_for_id(org: str, memory_id: str, role: Role, *, strong: bool) -> str:
+        return "t"
+
+    async def declined_for(org: str, spellings: Any, limit: int) -> list[store.Request]:
+        return declined
+
+    seen = _serve(monkeypatch, kept, copies=copies)
+    monkeypatch.setattr(publish_requests.label_scope, "admits", admitted)
+    monkeypatch.setattr(publish_requests.memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(publish_requests, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(publish_requests.store, "declined_for", declined_for)
+    monkeypatch.setattr(publish_requests.labels, "request_person", lambda: X)
+    monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
+    n, capped, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
+    assert (n, capped, [e.ref for e in entries]) == (3, False, ["r1", "r3", "r5"])
+    found = [mid for mid in ids if await publish_requests._own_kept_row("acme", mid) is not None]
+    assert found == [ROW, rewritten, sealed]
+    assert seen["reads"] == [("t~derived", ids), ("t", [ROW, copied, rewritten, sealed])]
+    assert seen["scopes"] == [["t"]]
 
 
 # Fails when the Requests view reads a row or a label set once per request, lists a request
