@@ -265,10 +265,14 @@ class Head:
     tombstoned_at: datetime | None
     expires_at: datetime | None
     created_at: datetime
-    # A version of the key at or below the record bound, hidden or not, was written by a
-    # consolidation. Only `heads_behind`'s list form reads it, for a key whose versions
-    # its caller does not read, so the erasure fence judges them as it judges a read by
-    # key (`app.past_time.Fence.drops`); False elsewhere, where the caller reads them.
+    # A consolidation wrote a version of the key, hidden or not: every version at or
+    # below the bound, where a read by key judges its 256 newest. Only `heads_behind`'s
+    # list form reads it, for a key it counts for a hidden deciding version, whose versions
+    # its caller does not read, so the erasure fence judges them
+    # (`app.past_time.Fence.drops`). Under the fence a key it counts with no readable
+    # history row keeps the judgement of a namespace without the hidden versions: it
+    # carries False, so a hidden consolidated version does not drop it. False elsewhere,
+    # where the caller reads the versions.
     consolidated: bool = False
 
 
@@ -1044,10 +1048,11 @@ async def heads_behind(
     retention window removes (`_WINDOW_DUE`), whenever that head was first written. The
     page counts each of those as a read by key answers it and, but for the erasure fence,
     as that namespace counts it, and no such key is on the page. Each carries whether a
-    version of it at or below the bound, hidden or not, was written by a consolidation
-    (`Head.consolidated`): under a user erasure the fence drops the key for it, as it
-    drops the key on a read by key, which judges every version at or below the bound;
-    that namespace drops it only for a readable one.
+    consolidation wrote a version of it, hidden or not (`Head.consolidated`): every
+    version at or below the bound, where a read by key judges its 256 newest. Under a
+    user erasure the fence drops the key for it, where that namespace drops it only for a
+    readable one. A key with no readable history row carries no such flag, so under the
+    fence it keeps that namespace's judgement.
 
     A deleted head is left out, and so are the keys of a user under an unfinished
     erasure (`_UNFENCED`). One statement, over the scope's range of the heads and of the
@@ -1108,12 +1113,12 @@ async def heads_behind(
             params["w_days"] = int(listed.window_days)
             params["now_s"] = math.floor(as_aware_utc(listed.now).timestamp())
             due = f" OR {_WINDOW_DUE}"
-        # `held` is the newest version the request may read, and `consolidated` whether
-        # one at or below the bound, hidden or not, was written by a consolidation, of the
-        # keys the naming statement leaves out where a namespace without the hidden
-        # versions names them. The settle window bounds only the heads of keys with no
-        # readable history row: a key named for its life at the bound counts whenever its
-        # head today was first written.
+        # Of the keys the naming statement leaves out where a namespace without the hidden
+        # versions names them: `held`, the newest version the request may read, and
+        # `consolidated`, whether a consolidation wrote a version, hidden or not, of every
+        # version at or below the bound, where a read by key judges its 256 newest. The
+        # settle window bounds only the heads of keys with no readable history row: a key
+        # named for its life at the bound counts whenever its head today was first written.
         sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                namespace, label_set_id, actor, consolidated
