@@ -2459,10 +2459,13 @@ key (`keys_held`, the rule's `live_only`) runs in the same private work and behi
 wait for Postgres.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace hits, each a
 key with the row the trace names for it, in key order, 10,000 a page
-(`key_holders.run_keys_served`), judge each page and read the next until the keys of the
-served hits fill the cut or the hits run out, so a key left out takes no place in the cut.
-The label scope is read first, whether or not the log lists a hit. A page past the first is
-read only because hidden hits left the cut short, so it and its judgment are private work. The log is sorted by namespace and time, with no index
+(`key_holders.run_keys_served`), judge each page and read the next until the hits run out
+or the keys of the served hits fill the cut and the page ends past the last of them, so a key
+left out takes no place in the cut, and the last key's hits from other rows on the next page
+are judged too. The label scope is read first, whether or not the log lists a hit. A page
+past the first is read only because hidden hits left the cut short or the last key's hits
+ran past the page, so it and its judgment are private work. The log is sorted by namespace
+and time, with no index
 on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
 skips the rows logged earlier, so a search labelled with the run's id more than a minute
 before its `run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads

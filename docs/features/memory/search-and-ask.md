@@ -918,11 +918,11 @@ records only when its composer knows that none of them is a rolling source's cop
 ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
 sees only its own rows, and an empty answer names its reason in `empty_reason`
 (`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed). Each row also stores the row each key came from, and lists only
-the keys whose row the reader's labels read now, each with the score that row took; a key it
-names no row for (a chunk, a digest, a summary, a row an older build logged) only while the
-reader's labels read every row, chunk, digest or summary at it. Its `result_count` counts
-those alone ([labels](../../architecture/labels.md)).
+own searches are listed). Each row lists only the keys whose row the reader's labels read
+now, each with the score that row took; a key it names no row for (a chunk, a digest, a
+summary, a row an older build logged) only while the reader's labels read every row, chunk,
+digest or summary at it. Its `result_count` counts those alone
+([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`

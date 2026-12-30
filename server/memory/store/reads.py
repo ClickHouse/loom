@@ -79,6 +79,7 @@ from server.memory.store.rows import (
     IdHead,
     MemoryRow,
     _hydrate,
+    as_uuid,
     identity_key,
     parse_memory_value,
 )
@@ -2667,7 +2668,10 @@ _WRITER_LABELS_SQL = """
         LIMIT {lim:UInt32}
         """
 # The same per memory, for the `(namespace, memory_id, memory_key)` bound a search's trace
-# row names a hit's row by: at most two rows per memory, label set and state.
+# row names a hit's row by: at most two rows per memory, label set and state. The keys alone
+# are bound too, which the read takes as a PREWHERE: the tuple bound alone reads every
+# column of every row of the namespace and its shadow (`memory_key` is no prefix of the
+# sort key, and `FINAL` widens what `memory_id_skip` leaves out back to its key ranges).
 _ID_LABELS_SQL = """
         SELECT namespace, toString(memory_id) AS mid, memory_key, label_set_id, reach_removed,
                input_namespaces,
@@ -2677,6 +2681,7 @@ _ID_LABELS_SQL = """
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
+          AND memory_key IN arrayMap(t -> t.3, {ids:Array(Tuple(String, UUID, String))})
           AND (namespace, memory_id, memory_key) IN {ids:Array(Tuple(String, UUID, String))}
           /*scope*/
         GROUP BY namespace, mid, memory_key, label_set_id, reach_removed, input_namespaces,
@@ -2721,7 +2726,7 @@ class _Judged(NamedTuple):
     live: bool
     rows: list[dict[str, Any]]
     admitted: list[bool]
-    whole: Mapping[str, bool] = MappingProxyType({})
+    whole: Mapping[str, bool]
 
 
 async def hidden_keys(
@@ -2774,10 +2779,8 @@ async def rows_read(
     is no UUID. Reads as `_judged`."""
     asked: dict[tuple[str, str, str], tuple[str, str, str]] = {}
     for ns, memory_id, key in rows:
-        try:
-            asked[(ns, str(UUID(memory_id)), key)] = (ns, memory_id, key)
-        except ValueError:
-            continue
+        if (uuid := as_uuid(memory_id)) is not None:
+            asked[(ns, str(uuid), key)] = (ns, memory_id, key)
     if not asked:
         return set()
     params: dict[str, Any] = {"org": org, "ids": sorted(asked)}
@@ -2868,8 +2871,8 @@ class ReadChunk(NamedTuple):
     session_id: str
     chunk_index: int
     parent: WriterKey
-    namespace: str = ""
-    read: bool = True
+    namespace: str
+    read: bool
 
 
 async def read_chunks(
@@ -2988,18 +2991,18 @@ async def _judged[K](
     step: str,
     scope: ReadFilters,
 ) -> dict[K, _Judged]:
-    """Each key, or writer's key, of the label sets `sql` answers (`_KEY_LABELS_SQL`,
-    `_WRITER_LABELS_SQL`), as `group` names it, with `params[sliced]` bound a slice at a
-    time, judged by its live rows, else by its newest deleted one
+    """Each key, writer's key or memory of the label sets `sql` answers (`_KEY_LABELS_SQL`,
+    `_WRITER_LABELS_SQL`, `_ID_LABELS_SQL`), as `group` names it, with `params[sliced]`
+    bound a slice at a time, judged by its live rows, else by its newest deleted one
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
     authority, as memory.keys does. It reads only the rows inside the read `scope` its
-    caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
-    every op that reads through them (memory.export_evidence, memory.backlinks,
-    memory.search_trace_log, memory.outcome_run and run.get) refuses a request
-    bound below it, as the transports do first, but run.complete, which takes only how many
-    keys the searches under the caller's own run were served, and names none;
+    caller names: `hidden_keys`, `withheld_writer_keys` and `rows_read` name the whole
+    namespace, since every op that reads through them (memory.export_evidence,
+    memory.backlinks, memory.search_trace_log, memory.outcome_run and run.get) refuses a
+    request bound below it, as the transports do first, but run.complete, which takes only
+    how many keys the searches under the caller's own run were served, and names none;
     memory.provenance keeps for one only the link ends a live row inside its read scope
     holds (`keys_held_in_scope`). Each row is judged under the rows the request serves
     (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own

@@ -11,7 +11,6 @@ import string
 from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
 
 from server.core import audit_label, label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
@@ -59,7 +58,7 @@ from server.memory.store import (
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
-from server.memory.store.rows import identity_key
+from server.memory.store.rows import as_uuid, identity_key
 from server.memory.store.usage import (
     EVIDENCE_EVENT,
     HARM_EVENT,
@@ -907,7 +906,7 @@ async def _recalled_rows(
     params: dict[str, Any] = {"org": input.org, "keys": keys}
     of_ids = ""
     if ids is not None:
-        params["ids"] = sorted(_uuids(ids))
+        params["ids"] = sorted({str(u) for i in ids if (u := as_uuid(i)) is not None})
         if not params["ids"]:
             return []
         # The stored id, named by its table: a bare `memory_id` reads the alias selected.
@@ -925,17 +924,6 @@ async def _recalled_rows(
         params=params,
     )
     return rows
-
-
-def _uuids(ids: Collection[str]) -> set[str]:
-    """Those of `ids` that are UUIDs, as ClickHouse spells one."""
-    out = set()
-    for memory_id in ids:
-        try:
-            out.add(str(UUID(memory_id)))
-        except ValueError:
-            continue
-    return out
 
 
 async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutcomeRunOutput:

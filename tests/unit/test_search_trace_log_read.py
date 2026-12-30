@@ -320,8 +320,8 @@ async def test_a_chunk_the_reader_is_served_stays_listed_and_counted(monkeypatch
     asked = _chunks_read(
         monkeypatch,
         [
-            ReadChunk("memory.set:k1", 0, cut, "n"),
-            ReadChunk("s1", 3, WriterKey("a", "u1", ""), "n~derived"),
+            ReadChunk("memory.set:k1", 0, cut, "n", True),
+            ReadChunk("s1", 3, WriterKey("a", "u1", ""), "n~derived", True),
         ],
     )
     listed = ["k2", "chunk:memory.set:k1:0", "chunk:s1:3"]
@@ -355,10 +355,10 @@ async def test_a_chunk_hidden_from_the_reader_is_not_listed_or_counted(monkeypat
     _chunks_read(
         monkeypatch,
         [
-            ReadChunk("memory.set:k2", 0, WriterKey("a", "-", "k2"), "n"),
-            ReadChunk("memory.set:k3", 1, withheld, "n"),
-            ReadChunk("s2", 4, WriterKey("a", "u1", ""), "n"),
-            ReadChunk("s2", 4, WriterKey("a", "u1", ""), "n~derived", read=False),
+            ReadChunk("memory.set:k2", 0, WriterKey("a", "-", "k2"), "n", True),
+            ReadChunk("memory.set:k3", 1, withheld, "n", True),
+            ReadChunk("s2", 4, WriterKey("a", "u1", ""), "n", True),
+            ReadChunk("s2", 4, WriterKey("a", "u1", ""), "n~derived", False),
         ],
         {withheld},
     )

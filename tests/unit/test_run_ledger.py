@@ -722,7 +722,7 @@ def test_run_complete_counts_no_traced_key_the_callers_labels_hide(env, monkeypa
     cut = WriterKey("a", "-", "secret")
 
     async def read_chunks(org: str, namespace: str, chunks: Any, **_: Any) -> list[ReadChunk]:
-        return [ReadChunk("memory.set:secret", 0, cut, "n")]
+        return [ReadChunk("memory.set:secret", 0, cut, "n", True)]
 
     async def withheld_writer_keys(org: str, namespace: str, writers: Any, **_: Any) -> set:
         return set()

@@ -5,7 +5,7 @@ time when it reads them by run (`run_keys_served`)."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from datetime import datetime
@@ -99,9 +99,10 @@ def _row_key(key: str) -> str:
 
 
 class _Names(NamedTuple):
-    """What the reads of `trace_hits_read` found of the hits judged by their names."""
+    """What the reads of `trace_hits_read` found of the hits judged by their names: the
+    chunks by the (session, index) pair they are stored at, so a hit looks up its own."""
 
-    chunks: list[ReadChunk]
+    chunks: Mapping[tuple[str, int], list[ReadChunk]]
     parents: ChunkParents
     digests: set[str]
     summaries: dict[tuple[str, str], bool]
@@ -119,11 +120,9 @@ class _Names(NamedTuple):
     def chunk(self, session_id: str, index: int | None, names: Sequence[str]) -> bool:
         """Whether a chunk is stored at the pair under `names`, live or deleted, and the
         request reads every such chunk and each follows the row it was cut from."""
-        at = [
-            c
-            for c in self.chunks
-            if (c.session_id, c.chunk_index) == (session_id, index) and c.namespace in names
-        ]
+        if index is None:
+            return False
+        at = [c for c in self.chunks.get((session_id, index), ()) if c.namespace in names]
         return bool(at) and all(c.read and self.parents.follows(c.parent) for c in at)
 
     def summary(self, entity: str, names: Sequence[str]) -> bool:
@@ -149,9 +148,9 @@ async def trace_hits_read(
     - a hit from a row of a namespace other than `namespace` and its derived shadow is
       not served;
     - a hit whose row the trace names by its id, of a memory key or of a current-state
-      hit's key (`observation:<key>`, the row it quotes), while the scope reads that row
-      (`reads.rows_read`: its live row, else its newest deleted one), whatever it reads of
-      the other rows at the key;
+      hit's key (`observation:<key>`, the row it quotes), while the scope reads that row,
+      live or deleted, and every other row of that id at the key there
+      (`reads.rows_read`), whatever it reads of the other rows at the key;
     - any other hit by every row its name could mean, under the namespace the trace names
       for it, else under the namespace and its shadow, live or deleted: a memory key, or
       the key a current-state hit quotes, while a row is stored at it and the scope reads
@@ -224,7 +223,10 @@ async def trace_hits_read(
             read_rows: set[tuple[str, str, str]]
             held: set[str]
             parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
-    judged = _Names(found, parents, digests, summaries)
+    at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
+    for c in found:
+        at_pair.setdefault((c.session_id, c.chunk_index), []).append(c)
+    judged = _Names(at_pair, parents, digests, summaries)
     served = {h for h in by_row if (h.namespace, h.memory_id, _row_key(h.memory_key)) in read_rows}
     for h in by_name:
         names = (h.namespace,) if h.namespace else (namespace, shadow)
@@ -266,14 +268,16 @@ async def run_keys_served(
     ch: Any = None,
 ) -> RunKeys:
     """The distinct keys memory.search returned under `run_id` in `namespace` of which
-    `judge` serves a hit (default `trace_hits_read`), in key order, at most `cut`, those
-    hits, and the keys of `also` it serves, each judged as a hit that names no row, with
-    the first page. The trace log is read `TRACE_KEYS_PAGE` hits a page (`run_trace_keys`),
-    each a key with the row it came from, each page judged before the next is read, until
-    `cut` keys are served or a page comes back short, so a key left out takes no place in
-    the cut, and no bound but the keys' own decides which served keys are read. A page
-    past the first is read only because hidden hits left the cut short, so it and its
-    judgment are private work, with the op in each statement's `log_comment` and its log
+    `judge` serves a hit (default `trace_hits_read`), in key order, at most `cut`, every
+    served hit of those keys, and the keys of `also` it serves, each judged as a hit that
+    names no row, with the first page. The trace log is read `TRACE_KEYS_PAGE` hits a page
+    (`run_trace_keys`), each a key with the row it came from, each page judged before the
+    next is read, until a page comes back short or `cut` keys are served and the page ends
+    past the last of them, so a key left out takes no place in the cut, the last key's
+    hits on the next page are read too, and no bound but the keys' own decides which
+    served keys are read. A page past the first is read only because hidden hits left the
+    cut short or the last key's hits ran past the page, so it and its judgment are private
+    work, with the op in each statement's `log_comment` and its log
     records kept (`ch.op_named`, `private_work`'s `logs_after`). The label scope is taken
     first, whether or not the log lists a hit, so that its notes on the request do not
     tell a run whose hits are all hidden from one that recalled none. `since`, a time
@@ -302,7 +306,12 @@ async def run_keys_served(
                     # A page is in key order, and so is each page after it.
                     if not keys or keys[-1] != h.memory_key:
                         keys.append(h.memory_key)
-        if len(keys) >= cut or len(page) < TRACE_KEYS_PAGE:
+        # Hits come in key order: once the page ends past the cut's last key, every hit of
+        # that key has been read.
+        if len(page) < TRACE_KEYS_PAGE or (
+            len(keys) >= cut and (cut < 1 or page[-1].memory_key != keys[cut - 1])
+        ):
             kept = keys[:cut]
-            return RunKeys(kept, held, [h for h in hits if h.memory_key in set(kept)])
+            inside = set(kept)
+            return RunKeys(kept, held, [h for h in hits if h.memory_key in inside])
         after = page[-1]

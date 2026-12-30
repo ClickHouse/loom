@@ -227,3 +227,128 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
         asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k")}))
     assert asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit(""), TraceHit("")})) == set()
     assert len([t for t in trail if t[0] == "read"]) == 1
+
+
+def _judged_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+    whole: dict[tuple[str, str], bool],
+    chunks: Any = (),
+    summaries: dict[tuple[str, str], bool] | None = None,
+) -> None:
+    """The reads behind hits judged by their names: of each (namespace, key) stored,
+    whether every row there is read (`whole`); the chunks stored at the pairs asked; of
+    each (namespace, entity), whether every summary there is read. No digest is withheld,
+    and no chunk's writer."""
+    from server.memory.app import link_ends
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        held = {k for _, k in whole}
+        hidden = {k for k in held if not any(v for (_, at), v in whole.items() if at == k)}
+        return memory_repo.HiddenKeys(hidden, held, {}, whole)
+
+    async def read_chunks(org: str, namespace: str, pairs: Any, **_: Any) -> Any:
+        return chunks
+
+    async def no_writers(*_: Any, **__: Any) -> set[Any]:
+        return set()
+
+    async def read_entity_summaries(*_: Any, **__: Any) -> dict[tuple[str, str], bool]:
+        return dict(summaries or {})
+
+    async def no_digests(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "read_chunks", read_chunks)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
+    monkeypatch.setattr(memory_repo, "read_entity_summaries", read_entity_summaries)
+    monkeypatch.setattr(link_ends, "withheld_digests", no_digests)
+
+
+def test_a_hit_whose_trace_names_its_namespace_is_judged_under_that_name_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hit whose trace names the namespace its row is stored in, but no id,
+    is judged under both names, or under the other one: the reader reads every row of
+    `k`, every chunk at the pair and every summary of the entity in the namespace and
+    none in the shadow, and every row of `j` in the shadow and none in the namespace. A
+    hit that names no namespace needs every row under both names."""
+    from server.memory.store import ReadChunk, WriterKey
+
+    shadow = shadow_of(NS)
+    transcript = WriterKey("a", "u1", "")
+    _judged_by_name(
+        monkeypatch,
+        {(NS, "k"): True, (shadow, "k"): False, (NS, "j"): False, (shadow, "j"): True},
+        [ReadChunk("s1", 3, transcript, NS, True), ReadChunk("s1", 3, transcript, shadow, False)],
+        {(NS, "alice"): True, (shadow, "alice"): False},
+    )
+    keys = ("k", "j", "chunk:s1:3", "entity_summary:alice")
+    hits = {TraceHit(k, ns) for k in keys for ns in ("", NS, shadow)}
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, hits))
+    assert served == {
+        TraceHit("k", NS),
+        TraceHit("j", shadow),
+        TraceHit("chunk:s1:3", NS),
+        TraceHit("entity_summary:alice", NS),
+    }
+
+
+class _Counted(list):  # type: ignore[type-arg]
+    """A list that counts each time it is iterated."""
+
+    walks = 0
+
+    def __iter__(self) -> Any:
+        type(self).walks += 1
+        return super().__iter__()
+
+
+def test_a_page_of_chunk_hits_walks_the_chunks_read_a_fixed_number_of_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when each chunk hit of a page looks through every chunk read for its own:
+    a run's page of 10,000 hits over as many chunks would make 10^8 comparisons on the
+    event loop. The chunks are grouped by their pair once, whatever the number of hits."""
+    from server.memory.store import ReadChunk, WriterKey
+
+    n = 5_000
+    found = _Counted(ReadChunk(f"s{i}", 0, WriterKey("a", "u1", ""), NS, True) for i in range(n))
+    _Counted.walks = 0
+    _judged_by_name(monkeypatch, {}, found)
+    hits = {TraceHit(f"chunk:s{i}:0") for i in range(n)}
+    assert asyncio.run(key_holders.trace_hits_read(ORG, NS, hits)) == hits
+    assert _Counted.walks <= 3
+
+
+def test_the_cut_reads_the_last_keys_hits_past_its_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the run's trace is cut as soon as it holds `cut` keys while the page ends
+    inside the last of them: that key's hits on the next page, from other rows, would be
+    left out, and memory.outcome_run would not credit their rows. The read stops once a
+    page ends past the cut's last key."""
+    trace = [
+        TraceHit("a", NS, "id-1"),
+        TraceHit("b", NS, "id-2"),
+        TraceHit("b", NS, "id-3"),
+        TraceHit("c", NS, "id-4"),
+        TraceHit("d", NS, "id-5"),
+        TraceHit("e", NS, "id-6"),
+    ]
+    reads: list[TraceHit] = []
+
+    async def run_trace_keys(
+        org: str, ns: str, run_id: str, after: TraceHit, limit: int, **_: Any
+    ) -> list[TraceHit]:
+        reads.append(after)
+        return [h for h in trace if h > after][:limit]
+
+    async def every_hit(hits: set[TraceHit]) -> set[TraceHit]:
+        return set(hits)
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+    monkeypatch.setattr(key_holders, "TRACE_KEYS_PAGE", 2)
+    served = asyncio.run(key_holders.run_keys_served(ORG, NS, "r1", 2, judge=every_hit))
+    assert served.keys == ["a", "b"]
+    assert served.hits == trace[:3]
+    # The second page ends past `b`; no third page is read.
+    assert reads == [TraceHit(""), trace[1]]
