@@ -12543,10 +12543,13 @@ are sent under the claim, and their guard refuses one that starts later. That la
 start is the claim's end plus the 15 s start allowance, less 5 s for the error of the
 server clock's reading. With the source claim's 24 s block and 9 s statement bound, the
 verdict is due 1 s after the block's end, so a write whose send got no answer is settled
-only when its store fails at least 14 s before the block ends. A row whose verdict cannot
-come by then keeps what its write put in, logged as soon as that is known. The cleanup and
-the settle run to their end, the claim held, however often the request is cancelled, and
-a cancelled or timed-out request answers only once they end.
+only when its store fails at least 14 s before the block ends. A move's verdict is due
+one bound earlier still, 8 s before the block's end, for its read of the erasure ledger
+(below) before the take-back: a copy whose send got no answer is settled only when its
+insert fails in the block's first second. A row whose verdict cannot come by then keeps
+what its write put in, logged as soon as that is known. The cleanup and the settle run
+to their end, the claim held, however often the request is cancelled, and a cancelled or
+timed-out request answers only once they end.
 
 A row that is in, or may be, keeps what its write put in: one the read finds on any
 server, a commit whose answer was lost under the Postgres authority, a row still to

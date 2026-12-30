@@ -821,6 +821,20 @@ async def test_waiting_erasures_that_cannot_be_read_refuse_the_document(
     assert e.value.status_code == 503 and e.value.message == unreadable_message("move")
 
 
+async def test_an_erasure_listed_reaches_the_document_though_the_waits_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger and the waiting erasures are read at once: an erasure the ledger lists
+    reaches the document whatever the read of the waits answers."""
+    _waits(monkeypatch, {}, unreadable={URI})
+
+    async def listed(org: str, ns: str, *_: Any) -> list[dict[str, Any]]:
+        return [_erasure("namespace", "src")] if ns == "src" else []
+
+    monkeypatch.setattr(move.ledger_reads, "unfinished_reaching", listed)
+    assert await move._erasing(_doc("src"), STARTED - 3600, "dst", STARTED) is True
+
+
 @pytest.mark.parametrize("where", ["src", "dst"])
 async def test_a_waiting_erasure_leaves_the_document_where_it_was(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, where: str

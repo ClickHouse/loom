@@ -16,7 +16,7 @@ from typing import Any
 import anyio
 import pytest
 
-from server.core import pg, rmt_carry, shielded
+from server.core import ch, pg, rmt_carry, shielded
 from server.core.errors import HoldsUnreadableError
 from server.knowledge.app import datasets, move, writes
 from server.knowledge.domain.document_gate import DocumentAdmission
@@ -24,6 +24,7 @@ from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_writes_screening import _attempt, _denied
 
 ORG, NS, DST = "acme", "support", "archive"
@@ -57,7 +58,10 @@ class _Path:
     cleanup: the chunks dropped, the datasets forgotten or the copy taken back, each at
     the row's version. A move's copy kept reads the erasure ledger (which answers
     `erasing`) and, taken back for an erasure, resets the index where it went. `gate`,
-    when set, holds the cleanup until it is set."""
+    when set, holds the cleanup until it is set, and `settle_gate` the settle's wait.
+    `hangs` holds the insert until it is cancelled: "unsent" before its row is sent,
+    "sent" once its send is noted, a cancel then marked in flight as
+    `documents.insert_many` marks it."""
 
     def __init__(
         self,
@@ -71,19 +75,32 @@ class _Path:
         self.version = 0
         self.inserting = asyncio.Event()
         self.cleaning = asyncio.Event()
+        self.settling = asyncio.Event()
         self.gate: asyncio.Event | None = None
-        self.hangs = False
+        self.settle_gate: asyncio.Event | None = None
+        self.hangs = ""
         self.erasing: bool | BaseException = False
 
         async def insert(rows: Any, **_: Any) -> None:
             self.version = int((rows[0] if isinstance(rows, list) else rows)["version"])
             self.inserting.set()
-            if self.hangs:
+            if self.hangs == "unsent":
                 await asyncio.Event().wait()  # cancelled here, before the row is sent
+            if self.hangs == "sent":
+                ch._count_attempt("write")
+                rmt_carry.note_send("loom-carry/a-send")
+                try:
+                    await asyncio.Event().wait()  # cancelled here, the send unanswered
+                except asyncio.CancelledError as cut:
+                    pg.mark_commit_in_flight(cut)
+                    raise
             _attempt(refusal, attempt)
 
         async def over(_ch: Any, ids: list[str], _at: float, **_: Any) -> bool:
             self.seen.append(("wait", ids))
+            self.settling.set()
+            if self.settle_gate is not None:
+                await self.settle_gate.wait()
             return True
 
         async def live_versions(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, int]:
@@ -159,6 +176,27 @@ class _Path:
             labels = (7, []) if path == "relabel" else None
             await writes._store_edit(live, row, admission, flags, labels=labels)
 
+    async def cancel_at_send(self, path: str) -> None:
+        """`store` in an anyio cancel scope, cancelled once its insert is sent (`hangs`):
+        the scope cancels the store again at each of its awaits, many times while the
+        settle waits (`settle_gate`), and absorbs the cancel at its end."""
+        self.hangs, self.settle_gate = "sent", asyncio.Event()
+        scopes: list[anyio.CancelScope] = []
+
+        async def cancelled() -> None:
+            with anyio.CancelScope() as scope:
+                scopes.append(scope)
+                await self.store(path)
+
+        task = asyncio.create_task(cancelled())
+        await asyncio.wait_for(self.inserting.wait(), 5)
+        scopes[0].cancel()
+        await asyncio.wait_for(self.settling.wait(), 5)
+        for _ in range(50):
+            await asyncio.sleep(0)
+        self.settle_gate.set()
+        await asyncio.wait_for(task, 5)
+
     def cleanup(self, path: str) -> tuple[str, Any]:
         """What the path's cleanup records for the row's own version."""
         name = {"carry": "forget", "move": "take back"}.get(path, "drop")
@@ -224,12 +262,28 @@ async def test_a_store_cancelled_as_its_insert_was_sent_is_settled(
     store marks in flight) keeps what it put in before its row unread under the
     ClickHouse authority, though its row may not have landed: re-flagged chunks at a
     version no document has, carried datasets, or a move's copy with no row. It is
-    settled as any send left unanswered."""
-    p = _Path(monkeypatch, asyncio.CancelledError(), attempt="cancelled", live=live)
-    with pytest.raises(asyncio.CancelledError):
-        await p.store(path)
+    settled as any send left unanswered, however often the cancel comes again (an anyio
+    cancel scope), and a move's copy found is read against the erasure ledger then."""
+    p = _Path(monkeypatch, RuntimeError("unused"), live=live)
+    await p.cancel_at_send(path)
     settled = [("wait", ["loom-carry/a-send"]), p.read(path)]
     assert p.seen == [*settled, *([p.cleanup(path)] if live == "absent" else p.kept(path))]
+
+
+async def test_a_copy_kept_after_a_cancel_at_its_send_goes_for_an_erasure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a move's copy whose row the settle finds, after a cancel that came as
+    its insert was sent and again at each await (an anyio cancel scope), stays where it
+    went with no read of the erasure ledger: the cancel, raised once the settle ended,
+    skipped the read, and an erasure registered since the read before the copy would
+    leave its text there. The settle and the read run as one task: the copy is taken
+    back and the index where it went reset."""
+    p = _Path(monkeypatch, RuntimeError("unused"), live="found")
+    p.erasing = True
+    await p.cancel_at_send("move")
+    settled = [("wait", ["loom-carry/a-send"]), p.read("move")]
+    assert p.seen == [*settled, ("ledger", DST), p.cleanup("move"), ("reset", DST)]
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -271,7 +325,7 @@ async def test_a_cleanup_cancelled_again_and_again_runs_to_its_end(
     cleanup runs with no one waiting for it, past the source claim and the drain. The
     store unwinds only once the cleanup is done, and the drain waits for it."""
     p = _Path(monkeypatch, asyncio.CancelledError())
-    p.hangs, p.gate = True, asyncio.Event()
+    p.hangs, p.gate = "unsent", asyncio.Event()
     scopes: list[anyio.CancelScope] = []
 
     async def cancelled() -> None:
@@ -329,6 +383,94 @@ async def test_a_copy_kept_that_an_erasure_may_reach_is_taken_back(
     settled = [("wait", ["loom-carry/a-send"]), p.read("move")] if kept == "found" else []
     reset = [] if ledger == "unread" else [("reset", DST)]
     assert p.seen == [*settled, ("ledger", DST), p.cleanup("move"), *reset]
+
+
+_REAL_OVER = rmt_carry.unanswered_over
+_REAL_ERASING = move._erasing
+_AT = 1000.0  # when the copy's insert starts, on the test's clock
+
+
+@pytest.mark.asyncio(loop_scope="function")  # its clock drives the loop
+@pytest.mark.parametrize("when", ["cut off at the block's end", "found just in time"])
+async def test_a_copy_kept_near_its_claims_end_still_starts_its_take_back_in_time(
+    monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Fails when a move's copy that the settle keeps under the source claim, then the
+    erasure ledger says an erasure may reach, starts its take-back past the latest a send
+    under the claim can start (the lease's end plus the transit allowance, less the clock
+    reading's error), where the take-back's guard refuses it and the copy stays: each
+    read takes the statement's bound (the listing, the row's and each of the ledger's).
+    A copy cut off at the block's end is kept at once, nothing read for its settle; one
+    whose sends are found ended a second before the settle's deadline is read and found.
+    Either way the ledger's three reads run at once, and the take-back starts before the
+    claim's last start."""
+    clock = ManualClock(t=_AT)
+    cut = when == "cut off at the block's end"
+    p = _Path(monkeypatch, RuntimeError("the answer was lost"), attempt="sent")
+    p.hangs = "sent" if cut else ""
+    bound = 9.0  # the source claim's statement bound
+    monkeypatch.setattr(rmt_carry, "unanswered_over", _REAL_OVER)
+    monkeypatch.setattr(rmt_carry, "time", clock)
+    monkeypatch.setattr(writes, "time", clock)
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    told = iter([1, 0])
+
+    async def still_running(_ch: Any, ids: list[str]) -> int | None:
+        return next(told)
+
+    async def listing(_ch: Any) -> None:
+        await asyncio.sleep(bound)
+
+    read = documents_repo.live_versions
+
+    async def slow_read(*args: Any, **kw: Any) -> dict[str, int]:
+        await asyncio.sleep(bound)
+        return await read(*args, **kw)
+
+    asked: list[tuple[str, float]] = []
+
+    async def reaching(org: str, ns: str, *_: Any) -> list[dict[str, Any]]:
+        asked.append((ns, clock.t))
+        await asyncio.sleep(bound)
+        return []
+
+    async def owed(org: str, nss: list[str], uris: list[str]) -> dict[str, str]:
+        asked.append(("waits", clock.t))
+        await asyncio.sleep(bound)
+        return {URI: "E-1"}  # an erasure waits on the document
+
+    take_back = move._remove_copy
+    taken: list[float] = []
+
+    async def timed_take_back(copy: Any) -> None:
+        taken.append(clock.t)
+        await take_back(copy)
+
+    monkeypatch.setattr(rmt_carry, "_still_running", still_running)
+    monkeypatch.setattr(writes.unconfirmed, "listing", listing)
+    monkeypatch.setattr(documents_repo, "live_versions", slow_read)
+    monkeypatch.setattr(move.ledger_reads, "unfinished_reaching", reaching)
+    monkeypatch.setattr(move.legal_holds, "erasure_owed", owed)
+    monkeypatch.setattr(move, "_remove_copy", timed_take_back)
+    # The block's end: the settle's deadline, two bounds before the claim's last start,
+    # falls before it when cut off, and 17 s after the failed insert when found.
+    end = _AT + (24.0 if cut else 25.0)
+    with (
+        idle_time(asyncio.get_running_loop(), clock),
+        ch.statement_timeout(bound),
+        rmt_carry.claim_writes(end),
+    ):
+        last = rmt_carry.lease_last_start()
+        assert (last, ch.write_limit_s()) == (end + 10.0, bound)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(end - clock.t):  # the claim's block (`_claim_block`)
+                await p.store("move")
+    # Found at 16 s, read for a bound: the ledger is read at 25 s.
+    checked = end if cut else _AT + 16.0 + bound
+    assert asked == [(NS, checked), (DST, checked), ("waits", checked)]
+    settled = [] if cut else [p.read("move")]
+    assert p.seen == [*settled, p.cleanup("move"), ("reset", DST)]
+    assert taken == [checked + bound] and taken[0] < last
 
 
 async def test_a_copy_whose_row_answered_is_taken_back_unread_when_a_later_step_fails(

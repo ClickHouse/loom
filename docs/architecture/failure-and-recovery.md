@@ -1733,18 +1733,21 @@ back; one the read finds stays whole where it goes, the source live too, and a r
 deletes the source; one whose verdict cannot come within the claims keeps what the move
 wrote. A copy kept so, or one whose row is in with its older chunks unretired, or committed
 with its answer lost under the Postgres authority, never reaches the ledger read before the
-delete: the ledger is read for it then, as there, and one an erasure may reach is taken
-back and the index where it went reset. So is one whose read fails, the index reset only
-for waiting erasures that could not be read. The call answers the insert's error, or that
-read's. The take-back runs to its end before the claims are given up, however often the
-request is cancelled meanwhile (the cancel is raised once it is done). Its first statement
-retires the copy's chunks under every embedding model at once; a take-back starts by its
-claims' cut-off, after a settle by the latest a send under the claims can start (10 s after
-the cut-off), or right after a delete begun before it that the Postgres authority refuses,
-whose commit answers within `pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s
-and 5 s by default). With the statement's own bound (15% of the TTL, 9 s), that retirement
-ends by about 43 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move
-that then
+delete: the ledger is read for it right after the settle, in the same task, so a cancel
+during the settle skips no read, and one an erasure may reach is taken back and the index
+where it went reset. So is one whose read fails, the index reset only for waiting erasures
+that could not be read. The call answers the insert's error, or that read's. The take-back
+runs to its end before the claims are given up, however often the request is cancelled
+meanwhile (the cancel is raised once it is done). Its first statement retires the copy's
+chunks under every embedding model at once. A take-back starts by its claims' cut-off, or
+right after a delete begun before it that the Postgres authority refuses, whose commit
+answers within `pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s and 5 s by
+default). After a settle it starts by the latest a send under the claims can start (10 s
+after the cut-off): the settle's verdict is due two statements' bounds before that, room for
+the read of the row and then for the ledger's three reads, which run at once, and a settle
+that starts past that time, as any after the cut-off does, keeps the copy at once with
+nothing read. With the statement's own bound (15% of the TTL, 9 s), that retirement ends by
+about 43 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move that then
 takes the claims reads the copy short: under the claims it checks again that an earlier
 move's copy is whole, answers `busy` when it is not, and on a later call writes the copy
 again; the other sources of the call still move. After the retirement the take-back drops

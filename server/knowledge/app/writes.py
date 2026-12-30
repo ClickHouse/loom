@@ -336,13 +336,25 @@ def _sha_of(fresh: _Fresh | None) -> str:
 _SETTLE_POLL_S = 1.0  # not a setting: the send's own bound ends the wait
 
 
-def _settle_by() -> float | None:
+def _settle_by(reads_after: int = 0) -> float | None:
     """When (monotonic) a settle must have its verdict by, under a lease (a source claim):
     the latest a send of the cleanup can start (`rmt_carry.lease_last_start`), less one
-    statement's bound (`ch.write_limit_s`) for the read and the cleanup's first sends. A
-    cleanup send that starts later is refused by its guard. None outside a lease."""
+    statement's bound (`ch.write_limit_s`) for the read and the cleanup's first sends, and
+    one more for each of `reads_after`, the statements its caller waits on after the settle
+    before its own cleanup's first send. A cleanup send that starts later is refused by its
+    guard. None outside a lease."""
     last = rmt_carry.lease_last_start()
-    return None if last is None else last - write_limit_s()
+    return None if last is None else last - (1 + reads_after) * write_limit_s()
+
+
+def _no_verdict(own: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """The rows of `own` kept, with no verdict on them in time (`RowSent.unlanded`)."""
+    log.warning(
+        "knowledge write: the rows of %d sources may have landed, and keep their chunks: "
+        "no verdict can come before their claim's last send",
+        len(own),
+    )
+    return []
 
 
 def _known_in(e: BaseException) -> bool:
@@ -403,20 +415,24 @@ class RowSent:
         own: list[tuple[str, int]],
         e: BaseException,
         at: float,
+        reads_after: int = 0,
     ) -> list[tuple[str, int]]:
         """Of `own` (each source and version the store wrote), those whose rows did not
         land: every one when they are known not to have (`none_landed`). Else those that no
         server holds a live row of at their version (`_live_versions`), once each send the
         server left unanswered when the store raised `e` at `at` (monotonic) can no longer
         run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or past the
-        send's own bound). Under a lease that verdict must come by `_settle_by`: when it
-        cannot, the rows are kept at once, and so they are when the read fails. A row kept
-        so keeps its chunks, and the result is empty. The deployment's listing is read
-        first, before the wait, so the read after the verdict is one statement."""
+        send's own bound). Under a lease that verdict must come by `_settle_by`, which
+        leaves room for `reads_after`: when it cannot, the rows are kept at once, unread
+        once that time has passed, and so they are when the read fails. A row kept so keeps
+        its chunks, and the result is empty. The deployment's listing is read first, before
+        the wait, so the read after the verdict is one statement."""
         if self.none_landed(e):
             return own
+        by = _settle_by(reads_after)
+        if by is not None and time.monotonic() >= by:
+            return _no_verdict(own)
         client = get_client()
-        by = _settle_by()
         try:
             with decision_reads():
                 listing = await unconfirmed.listing(client)
@@ -428,12 +444,7 @@ class RowSent:
                     left = _SETTLE_POLL_S if by is None else by - time.monotonic()
                     await asyncio.sleep(max(0.0, min(_SETTLE_POLL_S, left)))
             if over is None or (by is not None and time.monotonic() >= by):
-                log.warning(
-                    "knowledge write: the rows of %d sources may have landed, and keep "
-                    "their chunks: no verdict can come before their claim's last send",
-                    len(own),
-                )
-                return []
+                return _no_verdict(own)
             with decision_reads():
                 uris = [uri for uri, _ in own]
                 live = await _live_versions(org, namespace, uris, listing, client)
@@ -550,18 +561,20 @@ async def cleanup_unlanded(
     undo: Callable[[list[tuple[str, int]], BaseException], Awaitable[None]],
     *,
     name: str,
+    reads_after: int = 0,
 ) -> list[tuple[str, int]]:
     """`undo` of the rows of `own` (each source and version a store of document rows
     wrote, what its insert sent in `row`) that did not land once the store raised
-    `refusal` (`RowSent.unlanded`, which settles a row that may have), in one cleanup that
-    a repeated cancel does not cut (`finish_cleanup`, its task named `name`). What was
-    written for a row that is in, or may be, stays: the rows kept are answered."""
+    `refusal` (`RowSent.unlanded`, which settles a row that may have, leaving room for
+    `reads_after` of the caller's), in one cleanup that a repeated cancel does not cut
+    (`finish_cleanup`, its task named `name`). What was written for a row that is in, or
+    may be, stays: the rows kept are answered."""
     if not row.judged(refusal):
         return own
     at = time.monotonic()
 
     async def settled() -> list[tuple[str, int]]:
-        gone = await row.unlanded(org, namespace, own, refusal, at)
+        gone = await row.unlanded(org, namespace, own, refusal, at, reads_after)
         if gone:
             await undo(gone, refusal)
         return gone

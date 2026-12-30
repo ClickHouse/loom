@@ -734,9 +734,9 @@ async def _copy(
     then its catalog rows and its document row built and inserted, then `turn_map` at the
     copy's key. `label` replaces the label columns of the row and its chunks. Anything
     that does not land whole is taken back before the error answers, but a copy whose
-    row's insert failed is kept when its row is in, or may be (`writes.cleanup_unlanded`
-    settles one that may have landed), unless an erasure may reach the document
-    (`_unless_erasing`, with `arrived` and `started` as `_erasing` takes them)."""
+    row's insert failed is kept when its row is in, or may be, unless an erasure may
+    reach the document (`_settle_copy`, with `arrived` and `started` as `_erasing` takes
+    them)."""
     # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
@@ -816,22 +816,36 @@ async def _copy(
         if stored:
             await _take_back_held(copy)
         else:  # its row not known in: one that is in, or may be, keeps the copy
-            kept = await writes.cleanup_unlanded(
-                doc.org,
-                dst,
-                [(doc.source_uri, version)],
-                e,
-                sent,
-                lambda _gone, _refusal: _remove_copy(copy),
-                name=f"knowledge.move take-back {doc.source_uri}",
+            await to_its_end(
+                _settle_copy(copy, e, sent, arrived, started),
+                name=f"knowledge.move settle {doc.source_uri}",
             )
-            if kept:
-                await to_its_end(
-                    _unless_erasing(copy, arrived, started),
-                    name=f"knowledge.move kept copy {doc.source_uri}",
-                )
         raise
     return copy
+
+
+async def _settle_copy(
+    copy: _Copy, refusal: BaseException, sent: writes.RowSent, arrived: int, started: int
+) -> None:
+    """The copy whose row's insert raised `refusal`, what it sent in `sent`, settled
+    (`writes.cleanup_unlanded`): taken back when its row is known not to have landed or
+    is read absent, else kept unless an erasure may reach the document
+    (`_unless_erasing`). One task, so a cancel during the settle skips no ledger read; the
+    settle's verdict leaves room for that read (one statement: its reads run at once)
+    before the take-back's first send."""
+    doc = copy.doc
+    kept = await writes.cleanup_unlanded(
+        doc.org,
+        copy.dst,
+        [(doc.source_uri, copy.version)],
+        refusal,
+        sent,
+        lambda _gone, _refusal: _remove_copy(copy),
+        name=f"knowledge.move take-back {doc.source_uri}",
+        reads_after=1,
+    )
+    if kept:
+        await _unless_erasing(copy, arrived, started)
 
 
 async def _unless_erasing(copy: _Copy, arrived: int, started: int) -> None:
@@ -1095,14 +1109,31 @@ async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bo
     address (`legal_holds.erasure_owed`, one read for both). A legal hold's release leg
     runs a waiting erasure at the address alone: a copy carried away keeps what the leg
     rewrites, and a document brought there is deleted with what the leg deletes.
-    HoldsUnreadableError when the waiting erasures cannot be read."""
-    for ns, since in ((doc.namespace, arrived), (dst, started)):
+    HoldsUnreadableError when the waiting erasures cannot be read. The three reads run at
+    once, so the answer takes one statement's bound (`_settle_copy` leaves room for it)."""
+
+    async def listed(ns: str, since: int) -> bool:
         rows = await ledger_reads.unfinished_reaching(
             doc.org, ns, doc.user_id, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
         )
-        if any(may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
+        return any(
+            may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows
+        )
+
+    async def waiting() -> bool:
+        try:
+            return bool(
+                await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri])
+            )
+        except HoldsUnreadable as e:
+            raise HoldsUnreadableError(unreadable_message("move")) from e
+
+    reads = await asyncio.gather(
+        listed(doc.namespace, arrived), listed(dst, started), waiting(), return_exceptions=True
+    )
+    for read in reads:  # in this order: an erasure listed answers before a later read's error
+        if isinstance(read, BaseException):
+            raise read
+        if read:
             return True
-    try:
-        return bool(await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri]))
-    except HoldsUnreadable as e:
-        raise HoldsUnreadableError(unreadable_message("move")) from e
+    return False
