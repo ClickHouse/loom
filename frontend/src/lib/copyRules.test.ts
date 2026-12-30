@@ -402,7 +402,7 @@ describe("what a preview and a run say", () => {
       "2 memories would be proposed to team's reviewers.",
       "1 is already in team.",
       // The bound counts proposals this caller may not see; `pending` is the ones it sees.
-      "3 wait: a rule holds at most 25 undecided proposals, counting those some readers do not see, and you see 23 undecided now.",
+      "3 wait: a rule holds at most 25 undecided proposals, counting any that some readers do not see, and you see 23 undecided now.",
       "8 are held back.",
     ]);
     // In the order the table words them; codes this dashboard does not know are one line.
@@ -420,7 +420,7 @@ describe("what a preview and a run say", () => {
     expect(one.lines).toEqual([
       "1 memory would be proposed to team's reviewers.",
       "2 are already in team.",
-      "1 waits: a rule holds at most 25 undecided proposals, counting those some readers do not see.",
+      "1 waits: a rule holds at most 25 undecided proposals, counting any that some readers do not see.",
       "1 is held back.",
     ]);
   });
@@ -530,7 +530,7 @@ describe("runWords", () => {
     // The sentences, each under its outcome and code.
     expect(runWords("ran", "")).toBeNull();
     const waiting =
-      "Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see. Decide some and the next run proposes more.";
+      "Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.";
     expect(runWords("waiting", "deferred")).toBe(waiting);
     // A viewer whose reason is withheld still reads why the run proposed nothing.
     expect(runWords("waiting", null)).toBe(waiting);
@@ -688,7 +688,7 @@ describe("a rule's schedule in words", () => {
     expect(undecidedWords({ pending: 23 })).toBe("Undecided proposals every reader here sees: 23");
     // A run that waited, with fewer than the limit counted on the line above it.
     expect(runWords("waiting", "deferred")).toMatch(
-      /^Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see\./,
+      /^Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see\./,
     );
   });
 

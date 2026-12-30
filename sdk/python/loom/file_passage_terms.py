@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from loom import file_passage_links as connections
 from loom import file_passages as passages
@@ -45,6 +45,34 @@ _BRACES = _COMMON | {"while", "switch", "case", "throw", "try", "catch"}
 _JAVA = _BRACES | {"assert"}
 _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
 _TYPESCRIPT = (".ts", ".mts", ".cts")
+_ROLE_CALL = re.compile(rb"tor(?=[ \t]*[(<])", re.I)
+_CALL_OR_WRITE = re.compile(rb"[\w$](?=[ \t]*(?:[(<]|=(?!=)))")
+_CALLEE = {
+    "call": "function",
+    "call_expression": "function",
+    "new_expression": "constructor",
+    "method_invocation": "name",
+    "object_creation_expression": "type",
+}
+_MEMBER = {
+    "attribute": "attribute",
+    "member_expression": "property",
+    "selector_expression": "field",
+}
+_ROUTINES = {
+    "function_definition",
+    "function_declaration",
+    "function_expression",
+    "generator_function",
+    "generator_function_declaration",
+    "method_definition",
+    "method_declaration",
+    "constructor_declaration",
+    "lambda",
+    "lambda_expression",
+    "arrow_function",
+    "func_literal",
+}
 
 
 _TRANSFER = 2
@@ -57,6 +85,7 @@ _MEMO_WORDS = 4096
 _Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
 _Digest = Callable[[str], bytes]
+_ActionUse = tuple[bytes, int, Literal["call", "input", "write"]]
 
 
 def _base(word: str) -> str:
@@ -112,6 +141,125 @@ def terms(name: str, digest: _Digest) -> set[bytes]:
     return {digest(t) for t in _parts(name)}
 
 
+def role_terms(text: str, digest: _Digest) -> tuple[tuple[bytes, bytes], ...]:
+    """Keep a role such as selector separate from the operation selection in the ranking."""
+    return tuple(
+        (digest(_base(word)), digest(_base(word[:-3] + "or")))
+        for part in _PART.findall(text)
+        if (word := part.lower().removesuffix("s")).endswith("tion") and len(word) >= 7
+    )
+
+
+def _invocation(node: Node) -> Node | None:
+    if node.type not in (
+        "identifier",
+        "property_identifier",
+        "field_identifier",
+        "type_identifier",
+    ):
+        return None
+    parent = node.parent
+    if parent and (member := _MEMBER.get(parent.type)):
+        if parent.child_by_field_name(member) != node:
+            return None
+        node, parent = parent, parent.parent
+    # Java names the constructed type before its type arguments and after its qualifier.
+    if parent and parent.type == "scoped_type_identifier" and not node.next_named_sibling:
+        node, parent = parent, parent.parent
+    if parent and parent.type == "generic_type" and not node.prev_named_sibling:
+        node, parent = parent, parent.parent
+    if not parent or not (field := _CALLEE.get(parent.type)):
+        return None
+    return parent if parent.child_by_field_name(field) == node else None
+
+
+def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
+    # Parsing is unnecessary when no name has the requested suffix.
+    if not candidates.search(source):
+        return
+    extension = path[path.rfind(".") :]
+    if extension in (*_TYPESCRIPT, ".js", ".mjs", ".cjs"):
+        extension = ".ts"
+    if not (parser := _parser(extension)):
+        return
+    try:
+        root = parser.parse(source).root_node
+    except (ValueError, OverflowError):
+        return
+    if root.has_error or root.descendant_count > 30_000:
+        return
+    for match in candidates.finditer(source):
+        node = root.descendant_for_byte_range(*match.span())
+        if node and node.end_byte == match.end():
+            yield node
+
+
+def _routine(node: Node) -> int | None:
+    """Find the nearest routine body without crossing a class or a signature."""
+    while parent := node.parent:
+        if parent.type in _ROUTINES:
+            return parent.start_byte if parent.child_by_field_name("body") == node else None
+        if parent.type in ("class_definition", "class_body"):
+            break
+        node = parent
+    return None
+
+
+def _local_write(node: Node) -> bool:
+    assignment = node.parent
+    if (
+        node.type != "identifier"
+        or not assignment
+        or assignment.type not in ("assignment", "assignment_expression")
+        or assignment.child_by_field_name("left") != node
+    ):
+        return False
+    statement = assignment.parent
+    return bool(statement and statement.type == "expression_statement")
+
+
+@dataclass(frozen=True, slots=True)
+class Routine:
+    role_calls: frozenset[tuple[bytes, int]]
+    action_uses: frozenset[_ActionUse]
+
+
+def _role_evidence(path: str, source: bytes, digest: _Digest) -> tuple[Routine, ...]:
+    """Keep only the calls and writes near a role call in the same routine."""
+    if not _ROLE_CALL.search(source):
+        return ()
+    roles: dict[int, set[tuple[bytes, int]]] = defaultdict(set)
+    uses: dict[int, set[_ActionUse]] = defaultdict(set)
+    for node in _nodes(path, source, _CALL_OR_WRITE):
+        call = _invocation(node)
+        if not call and not _local_write(node):
+            continue
+        owner = _routine(node)
+        if owner is None:
+            continue
+        section = node.start_point.row // passages.SECTION_LINES
+        name = source[node.start_byte : node.end_byte].decode()
+        if call:
+            if name.lower().endswith("tor") and (parts := _parts(name)):
+                roles[owner].add((digest(parts[-1]), section))
+                continue
+            uses[owner].update((digest(word), section, "call") for word in _parts(name))
+            if arguments := call.child_by_field_name("arguments"):
+                for arg in arguments.named_children:
+                    if arg.type == "identifier":
+                        block = arg.start_point.row // passages.SECTION_LINES
+                        text = source[arg.start_byte : arg.end_byte].decode()
+                        uses[owner].update((digest(word), block, "input") for word in _parts(text))
+        else:
+            uses[owner].update((digest(word), section, "write") for word in _parts(name))
+    routines = []
+    for owner, calls in roles.items():
+        nearby = {i for _, s in calls for i in (s - 1, s, s + 1)}
+        actions = frozenset(use for use in uses[owner] if use[1] in nearby)
+        routines.append(Routine(frozenset(calls), actions))
+    return tuple(routines)
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Document:
     path: str
@@ -120,6 +268,7 @@ class Document:
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
     type_only: bool = False
+    routines: tuple[Routine, ...] = ()
 
 
 def build(
@@ -261,7 +410,15 @@ def _build(
             and _type_only(parser, source)
         )
         docs.append(
-            Document(path, layout, postings, sha256(source).digest(), bytes(active), type_only)
+            Document(
+                path,
+                layout,
+                postings,
+                sha256(source).digest(),
+                bytes(active),
+                type_only,
+                _role_evidence(path, source, digest),
+            )
         )
     return tuple(docs)
 

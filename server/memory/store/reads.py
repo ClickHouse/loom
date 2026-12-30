@@ -675,6 +675,7 @@ async def live_heads(
     strong: bool,
     ch: _CHClient | None = None,
     own_actor: str = "",
+    label: LabelScope | None = None,
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
@@ -684,9 +685,11 @@ async def live_heads(
     A head the request's label scope leaves out is absent, unless `own_actor`, a write's
     writer, wrote it in a derived shadow (`label_scope.OWN_ACTOR_COLUMNS`):
     - `namespaces` given: the heads in these and their readable shadows, the same names
-      under either authority, judged by the request's scope of them; an empty list reads
-      none. On ClickHouse the namespaces go a form field a statement, and each head is
-      judged after its version is resolved (`label_scope.admits`).
+      under either authority, judged by the request's scope of them, or by `label`, a
+      scope of them no wider than the request's, when given; an empty list reads none. On
+      ClickHouse the namespaces go a form field a statement, and each head is judged
+      after its version is resolved (`label_scope.admits`); Postgres binds the scope in
+      its statement (`label_scope.pg_namespaces`), and its heads carry no label column.
     - None: the heads of every namespace of `org` under the request's org-wide scope.
       While that scope leaves rows out, the heads carry their label columns and each is
       judged by its own namespace's scope (`_readable`). An org-wide read serves no shadow
@@ -702,7 +705,8 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
-    label = await label_scope.scope(org, namespaces)
+    if label is None:
+        label = await label_scope.scope(org, namespaces)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
@@ -973,6 +977,47 @@ async def heads_by_ids(
     served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
     for head in served.values():
         audit_label.note(head)
+    return served
+
+
+async def served_heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    label: LabelScope,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, MemoryRow]:
+    """The live head of each of `memory_ids` (dashed UUIDs, at most `LIVE_HEADS_IDS_MAX`)
+    under `namespace` or its derived shadow that `label`, a scope of `namespace` no wider
+    than the request's, admits, keyed by the id: the newest of an id held under both names,
+    each under the name it is stored in, where a write settles it. `strong` reads with
+    sequential consistency, for a write that acts on the heads.
+
+    The heads are found in one statement under `label` (`live_heads`), and only those it
+    admits are read whole, under their names (`heads_by_ids_for_write`), so a head the
+    caller may not read costs no statement of its own: the statements depend on the heads
+    served alone. Each head served is noted for the request's audit rows that name it
+    (`audit_label.note`). An id held under two keys of one name answers with that name's
+    newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
+    the id out."""
+    heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
+    by_name: dict[str, set[str]] = {}
+    for head in heads:
+        if head.tombstoned_at is None:
+            by_name.setdefault(head.namespace, set()).add(head.memory_id)
+    served: dict[str, MemoryRow] = {}
+    for name, ids in sorted(by_name.items()):
+        rows = await heads_by_ids_for_write(org, name, sorted(ids), ch=ch, strong=strong)
+        for mid, row in rows.items():
+            # Judged again: the head may have moved since it was found.
+            if label_scope.admits(row, label, table="loom.memory") and (
+                mid not in served or row.version > served[mid].version
+            ):
+                served[mid] = row
+    for row in served.values():
+        audit_label.note(row)
     return served
 
 

@@ -1533,10 +1533,6 @@ Raised in `server/knowledge/app/assigned_sources.py`, `server/transport/mcp_call
 
 HTTP 422, raised as `server.core.errors.OrderRecentNeedsAWordError`. 422 — a search ordered by date (`knowledge.search` with `order: "recent"`, or a `search.query` whose query holds no word) names no word, no `contains` and no filter that says which documents to list. Category `input`, retryable: no.
 
-#### `ORG_DELETE_GRACE`
-
-HTTP 409, raised as `server.core.errors.OrgDeleteGraceError`. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org"). Category `input`, retryable: no.
-
 #### `ORG_EXISTS`
 
 HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory"). Category `input`, retryable: no.
@@ -1561,13 +1557,9 @@ HTTP 404, raised as `server.core.errors.OrgNotFoundError`. 404 — the org a cal
 
 Raised in `server/router/identity.py`, `server/router/orgs.py`.
 
-#### `ORG_NOT_SUSPENDED`
-
-HTTP 409, raised as `server.core.errors.OrgNotSuspendedError`. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org"). Category `input`, retryable: no.
-
 #### `ORG_REGISTRY_REQUIRED`
 
-HTTP 409, raised as `server.core.errors.OrgRegistryRequiredError`. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org… Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.OrgRegistryRequiredError`. 409 — `org.delete` on a cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org… Category `input`, retryable: no.
 
 #### `ORG_REGISTRY_UNAVAILABLE`
 

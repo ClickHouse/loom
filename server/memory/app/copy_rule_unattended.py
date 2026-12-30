@@ -8,15 +8,18 @@ What asked for the run, a service account or the schedule, is named on the audit
 and is no authority for it: the run copies what the rule selects at the consented
 revision and nothing a caller names.
 
-The function reads no token. A requested run also reads the request's label scope, of the
-source for its candidates and of the destination for what it answers; a scheduled run has
-no request and reads the owner's alone. Whoever asks, the bound counts every undecided copy
-of the rule, and the run record counts the undecided copies every reader reads and the
-proposals the run wrote, a proposal written over one of those once. What is left of the
-owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
-is not allowed, or whose owner's reads of the source cannot be checked, is recorded and
-proposes nothing. Each run that was made leaves one row in
-`loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
+The function reads no token. A requested run also reads the request's label scope, of
+the source for its candidates and of the destination for the copies it answers. It names
+and counts every proposal it wrote to a requester who reads the source, whatever that
+requester reads, and to any other requester only those every reader of the destination
+reads; a scheduled run has no request and reads the owner's label scope alone. Whoever
+asks, the bound counts every undecided copy of the rule, and the run record counts the
+undecided copies and the proposals written that every reader reads, a proposal written
+over one of those once. What is left of the owner's authority is checked at every run
+(`copy_rule_standing.standing`), and a run that is not allowed, or whose owner's reads
+of the source cannot be checked, is recorded and proposes nothing. Each run that was
+made leaves one row in `loom.memory_copy_rule_runs`, written under the rule's run claim
+when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
 request ends, with what the request was told of the destination. No request ends a

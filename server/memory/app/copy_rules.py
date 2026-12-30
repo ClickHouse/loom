@@ -81,7 +81,7 @@ from server.memory.api.models_copy_rules import (
     MemoryCopyRuleSetOutput,
 )
 from server.memory.app.apply import _REFUSED_STATUS
-from server.memory.app.copy_ops import copy_one
+from server.memory.app.copy_ops import Proposed, copy_one
 from server.memory.app.copy_rule_standing import standing
 from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
@@ -213,8 +213,8 @@ async def store_run(
 
 
 # The audit subject of the preview or run this request made, which `run_audit_subject`
-# prefers to the answer served: that may withhold the source's counts from its caller,
-# and the stored row holds them for the readers of the source. Of the destination it
+# requires in place of the answer served: that may withhold the source's counts from its
+# caller, and the stored row holds them for the readers of the source. Of the destination it
 # holds what the caller was answered (`Evaluated.told`). It lives for one request.
 _RUN_SUBJECT: ContextVar[dict[str, Any] | None] = ContextVar("copy_rule_run_subject", default=None)
 
@@ -635,8 +635,7 @@ async def _run_on_request(
         input.org, [source], op="memory.copy_rule.run", transport="op"
     ):
         return _withheld(whole, made.shared_copies)
-    # The requester is answered the destination as its label scope reads it, with the
-    # outcome and reason the run was recorded with.
+    # The answer takes the outcome and reason the run was recorded with.
     return made.served.model_copy(
         update={
             "outcome": run.outcome,
@@ -718,7 +717,7 @@ async def evaluated(
     # has no copy, and the later of two candidates of one key answers `collision` whoever
     # decided it.
     made = [
-        _Made(o, None if o.status == "would_apply" or o.reason == "deferred" else copy)
+        Proposed(o, None if o.status == "would_apply" or o.reason == "deferred" else copy)
         for o, copy in zip(judged.outcomes, judged.deciding, strict=True)
     ]
     if not dry_run:
@@ -754,7 +753,7 @@ async def evaluated(
     counted: list[Mapping[str, Any]] = []
     read: list[Mapping[str, Any]] = []
     for m, first in zip(made, judged.deciding, strict=True):
-        outcome, decider = m.outcome, m.decider
+        outcome, decider = m.outcome, m.decided_by
         # The caller is told nothing of the copy that answered for the candidate when it
         # does not read it, nor of one a write found in its place, written since the
         # evaluation, which it is not known to read.
@@ -790,17 +789,6 @@ async def evaluated(
         ),
         shared_copies=shared,
     )
-
-
-class _Made(NamedTuple):
-    """What a call did with one candidate: its outcome, and the source's copy the outcome
-    was judged beside, which decided it unless the outcome is a collision; None for an
-    outcome no copy decided. `everyone`: a proposal written that every reader of the
-    destination reads (`copy_ops.Proposed.everyone`)."""
-
-    outcome: Outcome
-    decider: Mapping[str, Any] | None
-    everyone: bool = False
 
 
 def _same_row(row: Mapping[str, Any], other: Mapping[str, Any] | None) -> bool:
@@ -1109,7 +1097,7 @@ def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
     return out
 
 
-async def _propose(row: Any, judged: Outcome, **write: Any) -> _Made:
+async def _propose(row: Any, judged: Outcome, **write: Any) -> Proposed:
     """`row`, judged new, proposed (`copy_ops.copy_one`), and the row that decided the
     outcome: the copy the write judged the key again beside, or the locked copy it would
     replace. A source that changed, a refusal or a failure of the write is decided by no
@@ -1120,7 +1108,7 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> _Made:
         done = await copy_one(row, **write)
         outcome = done.outcome
         target = outcome.target_memory_id or judged.target_memory_id
-        return _Made(outcome._replace(target_memory_id=target), done.decided_by, done.everyone)
+        return done._replace(outcome=outcome._replace(target_memory_id=target))
     except HTTPException as e:
         detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
         status, code, why = e.status_code, str(detail.get("code") or ""), ""
@@ -1138,7 +1126,7 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> _Made:
             code,
             request_id_var.get() or "-",
         )
-        return _Made(Outcome("failed", code.lower(), judged.target_memory_id), None)
+        return Proposed(Outcome("failed", code.lower(), judged.target_memory_id))
     # A deleted value's refusal is the removal it records; a 423 is a lock on the key;
     # a copy whose label cannot be stored names the label rule that refused it.
     if why == "forgotten":
@@ -1147,7 +1135,7 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> _Made:
         reason = why
     else:
         reason = "held" if status == 423 else code.lower()
-    return _Made(Outcome("refused", reason, judged.target_memory_id), None)
+    return Proposed(Outcome("refused", reason, judged.target_memory_id))
 
 
 def _outcomes(
@@ -1302,6 +1290,13 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
     built here (`run_unattended`)."""
     kept = _RUN_SUBJECT.get()
     if kept is None:
+        # `audit.op_subject` drops the error for an empty subject: this line is its trace.
+        log.error(
+            "memory.copy_rule.run answered with no audit subject kept: org=%s namespace=%s rule=%s",
+            input.org,
+            input.namespace,
+            input.rule_id,
+        )
         raise RuntimeError("memory.copy_rule.run answered with no audit subject kept")
     return kept
 
