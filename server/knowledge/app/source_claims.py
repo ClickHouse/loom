@@ -23,6 +23,7 @@ from typing import Any
 from server.core import audit_label, label_scope, leases, naming
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
+from server.knowledge.app import copy_freshness
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
@@ -321,24 +322,28 @@ async def served_heads(
     *,
     deleted: bool = True,
     own_write: bool = True,
+    sized: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """The head at each of `source_uris` the request is served, a deleted one included
     unless `deleted` is False, by address, as `served_document` chooses one: of the newest
     row under `namespace`'s target and under each derived shadow the scope may read, the
     newest the request's label scope admits (`label_scope.admits`), a live one before any
-    deleted one. Each with its version, deletion, revision and label columns alone
-    (`documents_repo.head_reach`, as an own write unless `own_write` is False): one read
-    of each name for every address, the names read at once. The rows are judged in
-    process and no label set is read, so under the ClickHouse authority the statements
-    sent are the same whatever an address holds. An address with no head the scope admits
-    is absent, as one that holds nothing. Each one served is noted for the request's audit
-    rows that name its address (`audit_label.note`)."""
+    deleted one. Each with its version, deletion, revision and label columns alone, and
+    with `sized` the UTF-8 bytes of its text (`documents_repo.head_reach`, as an own write
+    unless `own_write` is False): one read of each name for every address, the names read
+    at once. The rows are judged in process and no label set is read, so under the
+    ClickHouse authority the statements sent are the same whatever an address holds. An
+    address with no head the scope admits is absent, as one that holds nothing. Each one
+    served is noted for the request's audit rows that name its address
+    (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
     found = await asyncio.gather(
         *(
-            documents_repo.head_reach(org, name, uris, deleted=deleted, own_write=own_write)
+            documents_repo.head_reach(
+                org, name, uris, deleted=deleted, own_write=own_write, sized=sized
+            )
             for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
     )
@@ -356,3 +361,15 @@ async def served_heads(
             out[uri] = served
             audit_label.note({**served, "org": org, "source_uri": uri})
     return out
+
+
+async def served_document_heads(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live head at each of `source_uris` that `knowledge.get` serves, by address, read
+    without its text, as `served_heads` serves it, with the UTF-8 bytes of its text
+    (`CONTENT_BYTES`), for each address the read of `namespace` does not withhold
+    (`copy_freshness.served`). The caller notes each head on the run's record beside the
+    reply's own rows (`citations.served_revision_heads`, `proposal_sources._documents`)."""
+    uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
+    return await served_heads(org, namespace, uris, deleted=False, sized=True)
