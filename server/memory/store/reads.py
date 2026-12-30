@@ -2740,11 +2740,12 @@ async def find_related_by_entities(
     the target and its shadow both hold, the source is the row a keyed read that hides
     expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`),
     under the same label condition: that of `loom.memory`, which reads the sets the caller
-    reads on its own rows alone and the versions a publication request lets in. The scan,
-    the excerpt fetch and the head read for trust fields (`guidance_heads(label=)`) read
-    the readable sets alone, so a row the caller reads only on its own rows or through a
-    publication request is no match; the three change together, since a match the scan let
-    in that the fetch does not name gets no excerpt and drops.
+    reads on its own rows alone and the versions a publication request lets in. The scan
+    and the head read for trust fields (`guidance_heads(label=)`) test `LabelScope.shadows`
+    alone, and the excerpt fetch names only the shadows those sets reach (`key_sql`), so a
+    row the caller reads only on its own rows or through a publication request is no
+    match; the three change together, since a match the scan let in that the fetch does
+    not name gets no excerpt and drops.
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
