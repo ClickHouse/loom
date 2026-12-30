@@ -15,6 +15,7 @@ from typing import Any, Final, NamedTuple
 import server.memory.store as memory_repo
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
+from server.core.ch import op_named
 from server.core.diagnostics import private_work
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import link_ends
@@ -139,7 +140,9 @@ class _Names(NamedTuple):
         return all(rows) and (key not in self.digests or key in self.keys.live)
 
 
-async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) -> set[TraceHit]:
+async def trace_hits_read(
+    org: str, namespace: str, hits: Collection[TraceHit], *, live_only: Collection[str] = ()
+) -> set[TraceHit]:
     """Of `hits`, as a search's trace row lists them, each a key with the row it came from
     where the trace names one (`TraceHit`), those the request's label scope serves:
 
@@ -162,6 +165,10 @@ async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) 
     - a computed hit's key (`COMPUTED_KEYS`), which names no row, unless the rows a key of
       that name holds are hidden from it.
 
+    A hit whose key is also among `live_only` is served only while the namespace holds a
+    live row at the key that the request reads, too (`keys_held`), as a per-item
+    decision's key is.
+
     It fails closed: a hit no row holds now is not served, since nothing tells whether
     the row retention or an erasure removed was labelled, nor is any hit once a read
     fails. Under the Postgres authority the reads start once ClickHouse holds every
@@ -169,10 +176,14 @@ async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) 
     session's digest is proved over the whole namespace (`WHOLE_NAMESPACE`): every op that
     lists the keys refuses a request bound below it, and run.complete names none. The
     chunks are read first, then the rest side by side, as private work
-    (`diagnostics.private_work`): which reads run, and what they read, follow the kinds of
-    key listed, the rows named and the rows hidden from the request, so none of it reaches
-    the request's `Server-Timing`. The label scope is taken before, where its notes reach
-    the request. No hit, no statement."""
+    (`diagnostics.private_work`), with the op in each statement's `log_comment`
+    (`ch.op_named`) and its log records kept: which reads run, and what they read, follow
+    the kinds of key listed, the rows named and the rows hidden from the request, so none
+    of it reaches the request's `Server-Timing`. The label scope is taken first, with or
+    without a hit, where its notes reach the request, so that they do not tell a list of
+    hits all hidden from it from an empty one. No hit, no other statement."""
+    # The scope is taken here, where its notes reach the request; the reads use it.
+    await label_scope.scope(org, [namespace])
     shadow = naming.shadow_of(namespace)
     ours = {h for h in hits if h.memory_key and h.namespace in ("", namespace, shadow)}
     if not ours:
@@ -191,9 +202,8 @@ async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) 
     # A computed hit's key is judged by the rows a key of its name holds.
     judged_keys = named | (COMPUTED_KEYS & keys)
     pairs = {(sid, idx) for sid, idx in chunk_at.values() if idx is not None}
-    # The scope is taken here, where its notes reach the request; the reads use it.
-    await label_scope.scope(org, [namespace])
-    with private_work():
+    live = {h.memory_key for h in ours}.intersection(live_only)
+    with private_work(logs_after=True), op_named():
         async with pg_validation.published_reads(org, [namespace, shadow]):
             found = await memory_repo.read_chunks(org, namespace, pairs)
             # `gather_or_cancel` takes awaitables of one type: the results are typed here.
@@ -206,12 +216,14 @@ async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) 
                     namespace,
                     {(h.namespace, h.memory_id, _row_key(h.memory_key)) for h in by_row},
                 ),
+                keys_held(org, namespace, sorted(live)),
             )
             parents: ChunkParents
             digests: set[str]
             summaries: dict[tuple[str, str], bool]
             read_rows: set[tuple[str, str, str]]
-            parents, digests, summaries, read_rows = await gather_or_cancel(*reads)
+            held: set[str]
+            parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
     judged = _Names(found, parents, digests, summaries)
     served = {h for h in by_row if (h.namespace, h.memory_id, _row_key(h.memory_key)) in read_rows}
     for h in by_name:
@@ -229,7 +241,7 @@ async def trace_hits_read(org: str, namespace: str, hits: Collection[TraceHit]) 
             ok = judged.whole(rows[key], names)
         if ok:
             served.add(h)
-    return served
+    return {h for h in served if h.memory_key not in live - held}
 
 
 class RunKeys(NamedTuple):
@@ -261,17 +273,21 @@ async def run_keys_served(
     `cut` keys are served or a page comes back short, so a key left out takes no place in
     the cut, and no bound but the keys' own decides which served keys are read. A page
     past the first is read only because hidden hits left the cut short, so it and its
-    judgment are private work. `since`, a time before the run began, lets each read skip
-    the rows logged before it; with none, each page reads every row the namespace's log
-    keeps."""
+    judgment are private work, with the op in each statement's `log_comment` and its log
+    records kept (`ch.op_named`, `private_work`'s `logs_after`). The label scope is taken
+    first, whether or not the log lists a hit, so that its notes on the request do not
+    tell a run whose hits are all hidden from one that recalled none. `since`, a time
+    before the run began, lets each read skip the rows logged before it; with none, each
+    page reads every row the namespace's log keeps."""
     judged_by = judge or partial(trace_hits_read, org, namespace)
+    await label_scope.scope(org, [namespace])
     keys: list[str] = []
     hits: list[TraceHit] = []
     pending = {TraceHit(k) for k in also if k}
     held: set[str] = set()
     after = TraceHit("")
     while True:
-        with private_work() if after.memory_key else nullcontext():
+        with private_work(logs_after=True) if after.memory_key else nullcontext(), op_named():
             page = await memory_repo.run_trace_keys(
                 org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
             )

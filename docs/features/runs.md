@@ -45,7 +45,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
 It counts the searches logged under the `run_id` from a minute before the run began; a search
-labelled with the id before its `run.begin` is not counted.
+labelled with the id more than a minute before its `run.begin` is not counted.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -72,8 +72,9 @@ The server also writes `begun_over_mcp`, which says who [closes](#one-close-a-ru
 with a coding plugin's `environment` (`true` when an agent began it over MCP; `false` once
 a `run.begin` is sent again on a run the plugin's hook began; a later begin changes neither,
 and one a client sends is dropped), `role`
-(from `run.begin`), `recalled_keys` (from `run.complete`), `retain` (on every close: the
-mode that close applied, which [rows written later
+(from `run.begin`), `recalled_keys` (from `run.complete`; `run.get` serves them and
+`run.list` leaves them out: [served is not used](#served-is-not-used)), `retain` (on
+every close: the mode that close applied, which [rows written later
 take](#what-happens-to-the-rows-a-run-wrote)), `closed_by` (on a close the server makes
 itself; every close drops the stored one, and one a client sends is dropped) and `closes`
 (on a close after the client's own: how many times the client has closed the run; one a
@@ -1175,15 +1176,17 @@ can say what was used. These lists travel on `run.complete`:
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
 people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
-it that you read. The plugins send no key served with `access: "per_item"` in
+serves no such key that a stored row holds unless the namespace holds a row at it that you
+read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
-whoever searched, and a label may have lapsed since. `run.get` and `run.list` serve, and
-`run.get` and `run.complete` count in `recalled`, only the recalled keys whose rows, chunks,
-digests or summaries your labels read now, as `memory.search_trace_log` lists them
+whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
+`run.complete` count in `recalled`, only the recalled keys whose rows, chunks, digests or
+summaries your labels read now, as `memory.search_trace_log` lists them
 ([labels](../architecture/labels.md)); a key no row holds any more is left out too.
+`run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
+namespace's rows at every key a page of runs stores.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote
 before it credits the memories you name, so a count that fails fails the call with nothing
 credited, and the call can be sent again.

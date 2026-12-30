@@ -287,11 +287,12 @@ MOVED = item_key("ci", "deploy freeze", "channel-b")
 
 def _held(monkeypatch: pytest.MonkeyPatch, target: str) -> list[list[str]]:
     """`target`, a `keys_held`, answers that the namespace holds MOVED alone; the keys of
-    each read are kept."""
+    each read are kept. A call with no key reads nothing, as the real one does."""
     asked: list[list[str]] = []
 
     async def keys_held(org: str, namespace: str, keys: list[str]) -> set[str]:
-        asked.append(sorted(keys))
+        if keys:
+            asked.append(sorted(keys))
         return {MOVED} & set(keys)
 
     monkeypatch.setattr(target, keys_held)
@@ -359,11 +360,10 @@ def test_a_run_names_no_per_item_decision_the_namespace_does_not_hold(env, monke
     assert asked == [sorted([MIRRORED, MOVED])] * 2
 
 
-def test_run_reads_serve_no_per_item_decision_the_caller_does_not_read(env, monkeypatch) -> None:
-    """Fails when run.get or run.list serves a per-item decision's key a run's row holds
-    while the namespace holds no row at it the caller reads: the decision is in the
-    namespace's mirror, served only to the people its item's list admits. A row with no
-    such key reads nothing more."""
+def test_run_get_serves_no_per_item_decision_the_caller_does_not_read(env, monkeypatch) -> None:
+    """Fails when run.get serves a per-item decision's key a run's row holds while the
+    namespace holds no row at it the caller reads: the decision is in the namespace's
+    mirror, served only to the people its item's list admits."""
     fake, _, h = env
     asked = _held(monkeypatch, "server.memory.app.key_holders.keys_held")
     stored = json.dumps({"recalled_keys": ["ci:flaky", MIRRORED, MOVED]})
@@ -372,49 +372,18 @@ def test_run_reads_serve_no_per_item_decision_the_caller_does_not_read(env, monk
     out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
     assert out.run is not None and out.run.metadata["recalled_keys"] == kept
     assert out.recalled_keys == kept
-
-    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
-    fake.one.append({"n": 2})
-    listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
-    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [None, kept]
-    # A list whose `fields` name `metadata` hides the key as the whole row does.
-    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
-    fake.one.append({"n": 2})
-    projected = RunListInput(org="o", namespace="n", fields=["run_id", "metadata"])
-    listed = asyncio.run(h.handle_run_list(projected))
-    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [None, kept]
-    assert asked == [sorted([MIRRORED, MOVED])] * 3
+    assert asked == [sorted([MIRRORED, MOVED])]
 
 
-def test_run_reads_of_no_per_item_decision_read_no_holder(env, monkeypatch) -> None:
-    """Fails when run.get or run.list reads who holds a key while no run it serves holds a
-    per-item decision's key, or while a list's `fields` leave `metadata`, where those keys
-    are kept, out of its answer."""
+def test_run_get_of_no_per_item_decision_reads_no_holder(env, monkeypatch) -> None:
+    """Fails when run.get reads who holds a key while the run holds no per-item decision's
+    key."""
     fake, _, h = env
     asked = _held(monkeypatch, "server.memory.app.key_holders.keys_held")
     plain = json.dumps({"recalled_keys": ["ci:flaky", "ci:retry"]})
     fake.one.append(_run_row(metadata=plain))
     out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
     assert out.run is not None and out.run.metadata["recalled_keys"] == ["ci:flaky", "ci:retry"]
-
-    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=plain)])
-    fake.one.append({"n": 2})
-    listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
-    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [
-        None,
-        ["ci:flaky", "ci:retry"],
-    ]
-    assert asked == []
-
-    held = json.dumps({"recalled_keys": ["ci:flaky", MIRRORED]})
-    fake.all.append([_run_row(run_id="r2", metadata=held), _run_row(metadata=held)])
-    fake.one.append({"n": 2})
-    projected = RunListInput(org="o", namespace="n", fields=["run_id", "status"])
-    listed = asyncio.run(h.handle_run_list(projected))
-    assert [r.model_dump() for r in listed.runs] == [
-        {"run_id": "r2", "status": "active"},
-        {"run_id": "r1", "status": "active"},
-    ]
     assert asked == []
 
 
@@ -422,8 +391,10 @@ def _labels_hide(
     monkeypatch: pytest.MonkeyPatch, hidden: set[str], traced: list[str] | None = None
 ) -> list[list[str]]:
     """The caller's labels read a row at every key but `hidden`, whose rows they read none
-    of; with `traced`, the log is on and the trace log holds those keys under the run.
-    Each label read's keys are kept."""
+    of; with `traced`, the log is on and the trace log holds those keys under the run,
+    each page read counting one statement on the request, as the client counts each
+    statement's summary. Each label read's keys are kept."""
+    from server.core import request_work
     from server.memory import store as memory_repo
     from server.memory.store import HiddenKeys
     from server.settings import settings
@@ -442,6 +413,7 @@ def _labels_hide(
         async def traced_keys(
             org: str, ns: str, run_id: str, after: str, limit: int, **_: Any
         ) -> list[str]:
+            request_work.note_ch_summary({"read_rows": 5, "read_bytes": 50, "elapsed_ns": 500})
             return [k for k in traced if k > after][:limit]
 
         monkeypatch.setattr(memory_repo, "run_trace_keys", traced_keys)
@@ -467,18 +439,27 @@ def test_run_get_serves_no_traced_key_the_callers_labels_hide(env, monkeypatch) 
     assert asked == [["ci:flaky", "ci:retry", "ci:stashed", "secret", "stashed-secret"]]
 
 
-def test_run_list_serves_no_stored_recalled_key_the_callers_labels_hide(env, monkeypatch) -> None:
-    """Fails when run.list serves in a run's metadata a recalled key the caller's label
-    scope does not serve, as run.get leaves it out; the page's keys are judged in one
-    read."""
+@pytest.mark.parametrize("fields", [None, ["run_id", "metadata"]], ids=["whole", "metadata"])
+def test_run_list_rows_carry_no_recalled_keys_and_read_none(env, monkeypatch, fields) -> None:
+    """Fails when run.list serves the recalled keys a run's row stores in its metadata, or
+    reads the trace log or judges a key against the caller's labels for them: judging a
+    page's keys reads the namespace's rows at every key it stores, on each page. run.get
+    serves a run's recalled keys, judged."""
+    from server.core import request_work
+
     fake, _, h = env
-    asked = _labels_hide(monkeypatch, {"stashed-secret"})
-    stored = json.dumps({"recalled_keys": ["ci:stashed", "stashed-secret"]})
-    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
+    _labels_hide(monkeypatch, {"stashed-secret"}, ["ci:flaky", "secret"])
+    _counted_judgment(monkeypatch, {"stashed-secret", "secret"})
+    stored = {"recalled_keys": ["ci:stashed", "stashed-secret", MIRRORED], "tool": "ci"}
+    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=json.dumps(stored))])
     fake.one.append({"n": 2})
-    listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
-    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [None, ["ci:stashed"]]
-    assert asked == [["ci:stashed", "stashed-secret"]]
+    bag = request_work.begin()
+    try:
+        listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", fields=fields)))
+    finally:
+        request_work._current.set(None)
+    assert [r.metadata for r in listed.runs] == [{"k": 1}, {"tool": "ci"}]
+    assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
 
 
 @pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
@@ -536,7 +517,7 @@ def test_a_client_close_whose_recalled_count_fails_writes_nothing(env, monkeypat
     fake, events, h = env
     _labels_hide(monkeypatch, set(), ["ci:flaky"])
 
-    async def keys_read(org: str, namespace: str, keys: Any) -> set[str]:
+    async def keys_read(org: str, namespace: str, keys: Any, **_: Any) -> set[str]:
         raise RuntimeError("the label read failed")
 
     monkeypatch.setattr(key_holders, "keys_read", keys_read)
@@ -707,10 +688,10 @@ def test_run_complete_counts_no_traced_key_the_callers_labels_hide(env, monkeypa
     assert asked == [["ci:flaky", "ci:retry", "secret"]]
 
 
-def test_run_reads_whose_holder_read_fails_answer_nothing(env, monkeypatch) -> None:
-    """Fails when run.get or run.list answers once the read of whether the namespace holds
-    a per-item decision's key a run's row names fails: that read decides which of those
-    keys the caller is served, so the read fails rather than serve the row as stored."""
+def test_run_get_whose_holder_read_fails_answers_nothing(env, monkeypatch) -> None:
+    """Fails when run.get answers once the read of whether the namespace holds a per-item
+    decision's key a run's row names fails: that read decides which of those keys the
+    caller is served, so the read fails rather than serve the row as stored."""
     fake, _, h = env
 
     async def keys_held(org: str, namespace: str, keys: list[str]) -> set[str]:
@@ -721,10 +702,6 @@ def test_run_reads_whose_holder_read_fails_answer_nothing(env, monkeypatch) -> N
     fake.one.append(_run_row(metadata=stored))
     with pytest.raises(RuntimeError, match="holder read"):
         asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
-    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
-    fake.one.append({"n": 2})
-    with pytest.raises(RuntimeError, match="holder read"):
-        asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
 
 
 def test_a_begin_or_close_whose_holder_read_fails_stores_nothing(env, monkeypatch) -> None:

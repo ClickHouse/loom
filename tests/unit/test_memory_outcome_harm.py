@@ -399,3 +399,49 @@ def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
     page, ordered = key_holders.TRACE_KEYS_PAGE, sorted(secret + shown)
     pages = [("", page)] if len(ordered) < page else [("", page), (ordered[page - 1], page)]
     assert reads == pages
+
+
+def test_an_outcome_of_a_run_whose_keys_are_all_hidden_counts_as_one_that_recalled_none(
+    env, monkeypatch
+) -> None:
+    """Fails when memory.outcome_run counts more on its request for a run whose trace lists
+    only keys hidden from the caller than for one whose trace lists none: the label scope,
+    whose load on a cold cache reads the label settings and grants, is taken either way,
+    and the keys' judgment is private work."""
+    from server.core import label_scope, request_work
+    from server.memory import store as memory_repo
+    from server.memory.app.ops import handle_memory_outcome_run
+    from server.memory.store import HiddenKeys
+
+    def note() -> None:
+        request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        note()
+        return HiddenKeys(set(keys), set(keys), {})
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    fake, events = env
+    counts = []
+    for traced in ([], ["secret"]):
+        loaded: set[Any] = set()
+
+        async def load(org: str, targets: Any, loaded: set[Any] = loaded) -> Any:
+            if targets not in loaded:  # the request's first load reads its cold cache
+                loaded.add(targets)
+                note()
+            return label_scope.LabelScope(targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+        _paged_trace(fake, monkeypatch, traced)
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            out = asyncio.run(
+                handle_memory_outcome_run(
+                    MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", run_id="r1")
+                )
+            )
+        assert out.keys_matched == 0
+        counts.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
+    assert counts[0] == counts[1] == (1, 10, 100)
+    assert events == []

@@ -33,7 +33,8 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 # where it would replace parts of ordinary words
 MIN_TERM_CHARS: Final = 3
 # not a setting: the longest value a stored record holds (an attribute of an entity
-# record; a facet value is shorter), so a text of a stored item never reads whole by it
+# record; a facet value is shorter), so a text of a stored item reads whole by it only
+# where it holds a value's compared form that NFKC made longer than this
 SCANNED_SPELLING_CHARS_MAX: Final = 1_024
 # schemas/migrations/393_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
