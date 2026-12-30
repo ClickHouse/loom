@@ -21,6 +21,7 @@ import { Alert, ListTime, Loading, PageHeader, SectionHeading, Unavailable } fro
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu } from "../components/ui/RowMenu";
+import { isProjectRule, ProjectSharing } from "../flows/ProjectSharing";
 import { CopyRuleDialog } from "../flows/CopyRuleDialog";
 import { CopyRulePreviewDialog } from "../flows/CopyRulePreviewDialog";
 import { PageContainer } from "../layout/PageContainer";
@@ -92,6 +93,8 @@ const PAST_HEADERS = [
 interface ListRead {
   rules: CopyRule[];
   /** False only when the answer says the deployment makes no scheduled run. */
+  project_rule_id?: string;
+  unattended_runs_enabled?: boolean;
   runsOn: boolean;
   error: unknown;
 }
@@ -145,7 +148,12 @@ function RuleList() {
         const answer = await listCopyRules(identity, { signal });
         // An answer that leaves the switch out is one of a deployment that makes the runs.
         if (live())
-          setRead({ rules: answer.rules ?? [], runsOn: answer.unattended_runs_enabled !== false, error: null });
+          setRead({
+            ...answer,
+            rules: answer.rules ?? [],
+            runsOn: answer.unattended_runs_enabled !== false,
+            error: null,
+          });
       } catch (e) {
         if (live()) setRead({ rules: [], runsOn: true, error: e });
       }
@@ -160,7 +168,12 @@ function RuleList() {
       if (was === null || was.error != null) return was;
       const listed = was.rules.find((r) => r.rule_id === rule.rule_id);
       const row = { ...rule, last_run: rule.last_run ?? listed?.last_run };
-      return { ...was, rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId) };
+      return {
+        ...was,
+        rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId),
+        project_rule_id:
+          was.project_rule_id === row.rule_id && !isProjectRule(identity.namespace, row) ? "" : was.project_rule_id,
+      };
     });
 
   const toggle = async (rule: CopyRule, enabled: boolean) => {
@@ -219,7 +232,14 @@ function RuleList() {
     busy.current.add(rule.rule_id);
     try {
       await deleteCopyRule(identity, rule.rule_id);
-      setRead((was) => was && { ...was, rules: was.rules.filter((r) => r.rule_id !== rule.rule_id) });
+      setRead(
+        (was) =>
+          was && {
+            ...was,
+            rules: was.rules.filter((r) => r.rule_id !== rule.rule_id),
+            project_rule_id: was.project_rule_id === rule.rule_id ? "" : was.project_rule_id,
+          },
+      );
       toast(`Copy rule ${rule.rule_id} deleted`);
       // The row's menu left with the row.
       focusViewHeading();
@@ -230,6 +250,8 @@ function RuleList() {
     }
   };
 
+  const projectRules = read?.rules.filter((rule) => rule.owner === subject && isProjectRule(identity.namespace, rule));
+  const project = projectRules?.length === 1 ? projectRules[0] : null;
   const add = (
     <div className="flex flex-wrap gap-2">
       <Unavailable reason={saveReason}>
@@ -263,6 +285,27 @@ function RuleList() {
         </span>
       </PageHeader>
       <MemoryTabs active="copy-rules" />
+      {!saveReason &&
+        read &&
+        read.error == null &&
+        read.runsOn &&
+        (project ? (
+          <section aria-label="Automatic sharing" className="mb-4 space-y-2 rounded-lg border border-border p-4">
+            <h2 className="m-0 text-base font-semibold">Your project lessons</h2>
+            <p className="text-sm">
+              {project.enabled && project.schedule?.live
+                ? `Loom checks for lessons marked for ${identity.namespace} every ${project.schedule.every_hours === 1 ? "hour" : project.schedule.every_hours + " hours"}. Pausing stops future copies. Existing proposals and published lessons stay.`
+                : "Automatic sharing is paused. Preview the rule below to check what will be shared before scheduling it."}
+            </p>
+            {project.enabled && project.schedule?.live && project.from_namespace && (
+              <Button htmlType="button" type="secondary" onClick={() => void toggle(project, false)}>
+                Pause sharing
+              </Button>
+            )}
+          </section>
+        ) : (
+          <ProjectSharing listed={read} onSaved={put} />
+        ))}
       {editing && (
         <CopyRuleDialog
           rule={editing.rule}
@@ -349,7 +392,14 @@ function RuleList() {
                   return {
                     id: rule.rule_id,
                     items: [
-                      { label: <span className="break-all font-mono">{rule.rule_id}</span>, overflowMode: "wrap" },
+                      {
+                        label: isProjectRule(identity.namespace, rule) ? (
+                          <span title={rule.rule_id}>{owns ? "My project lessons" : "Project lessons"}</span>
+                        ) : (
+                          <span className="break-all font-mono">{rule.rule_id}</span>
+                        ),
+                        overflowMode: "wrap",
+                      },
                       {
                         label:
                           rule.from_namespace === "" ? (

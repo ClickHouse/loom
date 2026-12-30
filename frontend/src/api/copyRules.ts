@@ -91,6 +91,7 @@ export interface CopyRuleList {
   /** False while the deployment makes no scheduled or requested run; a consent is stored
    *  either way. A server that leaves it out makes them. */
   unattended_runs_enabled?: boolean;
+  project_rule_id?: string;
 }
 
 /** POST /v1/memory.copy_rule.list: the namespace's live rules, ordered by id, or the one

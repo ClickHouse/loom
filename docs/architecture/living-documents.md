@@ -1689,10 +1689,12 @@ under the server's embedding model (the cosine of two sums is the cosine of two 
 Every chunk read leaves out the chunks of passages the original hid (`hidden = 0`, [hidden
 text](#hidden-text)), so their embeddings are never compared. The rule reads, per
 namespace and model on the chunks' sort key: each document's sections and highest chunk
-index (`section_counts`, which leaves out a document kept out of the content checks),
-then, side by side, the sections whose chunks cover 400 characters or more
-(`section_spans`, no vector; overlapping windows count once, a hidden passage between two
-chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
+index (`section_counts`, which leaves out a document kept out of the content checks; a
+person's kept document in the derived shadow and the shared one in the target at one
+address are two documents, each read by its namespace, address and version, and never a
+pair of each other), then, side by side, the sections whose chunks cover 400 characters or
+more (`section_spans`, no vector; overlapping windows count once, a hidden passage between
+two chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
 fixed-width RowBinary rows of the column's own BFloat16 (`section_vectors_page`; a cast to
 Float32 would double the bytes and take most of the statement's time). A page spans at
 most its rows of chunk indexes, so the chunks hidden passages leave out never lengthen
@@ -1719,14 +1721,15 @@ passages included: which passages a read leaves out is decided from the document
 never their text. The verified pairs and the same texts join into groups (union-find); a
 group in 5 or more documents is shared boilerplate, listed once (its first 10 places) and
 not counted. A compared section is named by its parse record when the record's section at
-the chunks' first offset has the chunks' heading path, else by that path. The full report
-compares up to 5,000 sections and skips the rule above that, naming `finding:
-near_duplicate_sections`, which compares up to 20,000 sections, whole documents in address
-order, and names the rest in `skipped`; a report of one document compares its own sections
-with those, and reads only the texts it holds. A page never splits a group, and every cut
-(documents past the bound, candidates past the 2,000 verified sections, texts past the
-first 10,000 shared ones) is a `skipped` line and leaves the finding partial. Every list a
-statement binds is cut to what one form field carries.
+the chunks' first offset has the chunks' heading path, else by that path; a same text's
+place by the record that holds it. The full report compares up to 5,000 sections and skips
+the rule above that, naming `finding: near_duplicate_sections`, which compares up to
+20,000 sections, whole documents in address order, and names the rest in `skipped`; a
+report of one document compares its own sections with those, and reads only the texts it
+holds. A page never splits a group, and every cut (documents past the bound, candidates
+past the 2,000 verified sections, texts past the first 10,000 shared ones) is a `skipped`
+line and leaves the finding partial. Every list a statement binds is cut to what one form
+field carries.
 
 **Keeping a document out.** `knowledge.update_metadata check: false` stores
 `loom.documents.check_off`, a sticky column every text write, mirror pass and sync

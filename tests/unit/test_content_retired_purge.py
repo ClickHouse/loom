@@ -1,7 +1,8 @@
 """The retired-version purge on content shards (`server/erasure/app/content_retired_purge.py`,
 docs/architecture/content-shards.md#the-retired-version-purge), on fakes: what a run stages
-and deletes, in which order, what a legal hold keeps, and the worker's cadence. The real
-statements are in tests/integration/test_content_passes_pg.py."""
+and deletes, in which order, what a legal hold keeps, the worker's cadence, and a pass that
+reaches its deadline. The real statements are in
+tests/integration/test_content_passes_pg.py."""
 
 from __future__ import annotations
 
@@ -22,7 +23,9 @@ from server.erasure.workers import content_retired_purge as worker
 from server.knowledge.app import content_holds
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, supervisor
+from server.workers.registry import worker_spec
+from tests.unit.clock_fake import ManualClock
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 TEAM = Entry(
@@ -223,6 +226,45 @@ async def test_the_worker_purges_once_a_day_and_a_failed_shard_at_each_look(
     cursor["value"] = ""
     await worker.run_pass()
     assert ran == [None, [6], [6], None]
+
+
+@pytest.mark.parametrize("pass_seconds", [1500, 2700])
+async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch, pass_seconds: int
+) -> None:
+    """`content_retired_purge_pass_seconds` is the deadline the supervisor arms a pass of
+    the worker with, and a run gives each statement what is left of it. Fails when the
+    deadline is another setting's or a constant, when a pass a second before it does not
+    purge, or when a pass at it stages, deletes or advances a watermark, or does not keep
+    its shard among the failed ones the worker runs at its next look."""
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(pass_context, "time", clock)
+    monkeypatch.setattr(supervisor, "time", clock)
+    monkeypatch.setattr(settings, "content_retired_purge_pass_seconds", pass_seconds)
+
+    async def serving_shards() -> list[int]:
+        return [5]
+
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
+    spec = worker_spec(worker.WORKER)
+    assert spec.deadline_seconds() == pass_seconds
+
+    async def look(after_s: int) -> tuple[list[int], list[str]]:
+        """A pass whose run starts `after_s` seconds in: the shards its cursor keeps as
+        failed, and the statements it sent."""
+        shard.calls.clear()
+        ctx = pass_context.begin(worker.WORKER)
+        try:
+            supervisor._arm_deadline(spec, ctx)
+            clock.advance(after_s)
+            await worker.run_pass()
+            return json.loads(ctx.cursor)["failed"], [c[0] for c in shard.calls]
+        finally:
+            pass_context.clear()
+
+    failed, sent = await look(pass_seconds - 1)
+    assert failed == [] and sent[0] == "stage" and sent[-1] == "write_marks"
+    assert await look(pass_seconds) == ([5], [])
 
 
 async def test_a_restore_starts_the_purge_watermarks_over(monkeypatch: pytest.MonkeyPatch) -> None:

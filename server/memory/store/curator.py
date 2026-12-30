@@ -690,16 +690,21 @@ _PASS_MODE_SQL = f"""
 
 
 async def opted_in(
-    *, limit: int, refused: Collection[str], ch: _CHClient | None = None
+    *,
+    limit: int,
+    refused: Collection[str],
+    findings_only: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, str]]:
     """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
     and name: each with its `org`, its `namespace` and the `mode` its registry row
     holds. It is the worker's selection, the one statement here that names no org. The
     `refused` orgs' namespaces wait and take no slot, nor under Postgres a deleted org's."""
+    eligible = _OPTED_IN + (" AND curator_mode = 'findings'" if findings_only else "")
     if pg.enabled():
         rows = await pg_registry.select(
             ("org", "namespace", "curator_mode"),
-            f"{_OPTED_IN} AND {org_registry.pg_refused_sql('namespaces.org', 1)}",
+            f"{eligible} AND {org_registry.pg_refused_sql('namespaces.org', 1)}",
             sorted(refused),
             order=("org", "namespace"),
             limit=limit,
@@ -714,7 +719,7 @@ async def opted_in(
         f"""
         SELECT org, namespace, toString(curator_mode) AS mode
         FROM loom.namespaces FINAL
-        WHERE {_OPTED_IN}{left_out}
+        WHERE {eligible}{left_out}
         ORDER BY org, namespace
         LIMIT {{lim:UInt32}}
         """,

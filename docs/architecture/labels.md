@@ -886,9 +886,12 @@ addressed one while every reader of each reads the same rows (`LabelScope.plain`
 each scope whole. An answer whose window holds a row of a namespace the key does not read,
 or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
 by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. A search document carries its memory row's
-label set and removals, which the search legs test on the document. Each leg also reads the
-namespace its row is in, which the hit keeps off the wire beside the target its
+identity with the target's row of the same key. That read names `loom.memory`, as the legs
+read the row: under per-item `own`, and for a set read on its own rows alone
+(`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
+publication request lets in, which no search serves. A search document carries its memory
+row's label set and removals, which the search legs test on the document. Each leg also
+reads the namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
 row in its shadow, and only for the hits the legs' condition admitted. So do the reads that
@@ -1079,12 +1082,15 @@ The other labelled tables follow the same placement:
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. Another person's kept version is no version of
-  the key for a reader who does not read its set: the version, bounds and reduction
-  statements of `memory.get`, `memory.list`, `memory.history` and `memory.search` at a
-  past time leave out the rows of the shadow's kept sets the request does not read
-  (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a key's versions.
-  Such a reader is answered, with the same statements, as from a namespace that never held
-  the kept version: it is no head, delete, bound or `high` version of the key. Its holder
+  the key for a reader who does not read its set. At a past time, `memory.get`,
+  `memory.list`, `memory.history`, `memory.search`, `memory.changes` and
+  `namespace.history_coverage` leave out the rows of the shadow's kept sets the request
+  does not read (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a
+  key's versions: in the versions, the bounds, the reduction, the search's as-of set, the
+  change statements, the heads the history lacks and the start of retained history. Such
+  a reader gets the answer a namespace that never held the kept version gives: it is no
+  head, delete, bound, change, `high` version or start of history. The statements depend
+  on the kept sets the scope holds, not on whether a key has a kept version. Its holder
   reads the newer of it and the shared version. A key's versions under the namespace and
   under a shadow the request reads are two lines, one row of the key under each name, and
   a delete ends its own line alone: at a bound where one name's newest version is a delete
@@ -1098,9 +1104,10 @@ The other labelled tables follow the same placement:
   with no time field finds no version. Every other hidden version stays among
   the key's versions, hides the key where it decides and labels it `high` when it is. A
   kept set the loader did not reach (a shadow read short, a set stored since the copy was
-  loaded) is not left out, and its version is judged as any hidden one is. A request whose
-  shadow holds no kept set it does not read sends the statements it sent without the
-  term. The change feed judges the two versions a change
+  loaded) is not left out, and its version is judged as any hidden one is. A request that
+  reads every kept set of the shadow, reads no set of it, or whose shadow holds none sends
+  the statements it sent without the term; the sets are bound in as many parameters as
+  they take (`ch_params.none_of`). The change feed judges the two versions a change
   compares and counts only the versions the condition admits. It compares the versions
   that stand at each bound, so a delete under one name with the key standing under the
   other changes nothing, and dates a change back to an older version under the other name
@@ -2227,8 +2234,9 @@ condition and its frontmatter in a record current for a document that condition 
 match a link, a parse record or a check-off flag to its own document by namespace and
 address, never by address alone: the target and its shadow can each hold a document at one
 address, and the reader may read only one of them. The same-text read counts the documents
-holding a text by address: the target's and its shadow's at one address count once and
-take one place.
+holding a text by address: the target's and its shadow's at one address count once, and
+take one place a section key. A place carries the namespace of the record that holds it,
+the target's when both do, and the report names it from that record.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
@@ -3829,9 +3837,9 @@ function under `server/` that calls `pair_of` without either.
   version and the shared one both match a query can get a hit for each: picking one would
   take a keyed read of every hit's versions on each search. At a past time, a reader who
   does not read the kept set reads the key's other versions alone: the kept version is
-  left out of its versions, its bounds and the keys a list or a search names ([reading
-  labelled rows](#reading-labelled-rows)). Its holder is served there as at present: a
-  delete of either version leaves the other.
+  left out of its versions, its bounds, the keys a list or a search names and the changes
+  `memory.changes` lists ([reading labelled rows](#reading-labelled-rows)). Its holder is
+  served there as at present: a delete of either version leaves the other.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
@@ -4431,14 +4439,16 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The triples are read once per request
-(`namespace_labels.requested_rows`), and each open request is checked again against the
-holder's grants, lists and sources before it admits anyone (`publish_requests.
-still_holds`), so a holder who loses one of them stops reading the row while the request
-stays open. A caller named in no request issues no statement for them: the org's open
-requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_REQUESTS`),
-which opening or closing a request drops in its process and moves the watermark of for every
-other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
+(`label_scope.without_requested`). The worklist's stale verifications and duplicates,
+and `memory.dedup_list`, report on the namespace's rows too, and list no requested
+version. The triples are read once per request (`namespace_labels.requested_rows`), and
+each open request is checked again against the holder's grants, lists and sources before
+it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
+reading the row while the request stays open. A caller named in no request issues no
+statement for them: the org's open requests by holder are one value of the grant cache
+(`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
+process and moves the watermark of for every other, with no grant map dropped and no policy
+moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
 (`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
 reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
@@ -4625,7 +4635,13 @@ already lost an item for good is left as it is.
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
-so every namespace step and census count reaches the shadow's rows. Its first step,
+so every namespace step and census count reaches the shadow's rows. While it is unfinished,
+memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
+into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
+lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
+by its target. Knowledge document writes, conversation turns and working-memory blocks
+take no intake hold (a Postgres block write refuses only while an erasure page locks its
+names or its user, `refusals.lock_postgres`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an
