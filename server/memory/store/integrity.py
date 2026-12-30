@@ -22,12 +22,17 @@ the operator's closing line read the same SQL, so they cannot disagree.
 * **high with an embedding** — a live `sensitivity = 'high'` memory with a
   live `memory_embeddings` row. A `high` row is never embedded; the
   sensitivity sweep tombstones such an embedding row.
+
+`loom integrity-repair` also lists the authored links that end at a memory that is gone
+(`dangling_links`). That is no invariant: deleting a memory leaves its links in place, so
+the list is above 0 on ordinary data, and no gauge or exit code reads it.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core import naming
 from server.core.repo_base import _CHClient, _default_client
 
 # Rows search can never return: a vector is present, the dim says none.
@@ -196,12 +201,94 @@ async def drift_sample(
     )
 
 
+# A memory row a link can still end at. A row past an `on_expire = 'demote'` end is served
+# with less weight, so it is no end; a superseded or duplicate row is retired, not gone.
+_PRESENT = """(tombstoned_at IS NULL
+        AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote'))"""
+# The row a gone one names in its place: `memory.move` can tombstone the row it moved.
+_SUCCESSOR = "if(superseded_by != '', superseded_by, duplicate_of)"
+# How many successors in a row are followed from a gone memory to a present one.
+SUCCESSOR_HOPS = 16  # not a setting: ends the walk if stored rows name each other
+
+
+async def dangling_links(
+    *,
+    limit: int,
+    org: str | None = None,
+    namespace: str | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Per (org, namespace, relation), how many live links of `loom.operator_edges` end at
+    a memory that is gone, most first: a link counts once, whoever and however many wrote
+    it and whichever of its ends is gone.
+
+    A key is gone when `loom.memory` holds rows at it, in the namespace or in its derived
+    shadow, and none is present. A key no row holds is not judged: a link may name an
+    entity, or a session's digest (`summary:<session>`), which another table holds. Nor is
+    a key gone whose row names a present one in its place, since reads follow a link to the
+    memory that was moved.
+
+    Skip indexes are off: ClickHouse would test every link's end against the ngram index
+    on `memory_key`, which takes far longer than reading the keys."""
+    ch = ch or _default_client()
+    edge_scope, params = _scope(org, namespace)
+    row_scope = " AND org = {org:String}" if org else ""
+    if namespace:
+        row_scope += " AND namespace IN {names:Array(String)}"
+        params["names"] = naming.key_names(namespace)
+    params |= {"lim": int(limit), "hops": SUCCESSOR_HOPS}
+    return await ch.query_all(
+        f"""
+        WITH RECURSIVE
+        links AS (
+            SELECT DISTINCT org, namespace, from_key, to_key, relation
+            FROM loom.operator_edges FINAL
+            WHERE tombstoned_at IS NULL {edge_scope}
+        ),
+        replaced AS (
+            SELECT toString(memory_id) AS id, {_SUCCESSOR} AS successor
+            FROM loom.memory FINAL
+            WHERE NOT {_PRESENT} AND {_SUCCESSOR} != '' {row_scope}
+        ),
+        followed AS (
+            SELECT id, 1 AS hop FROM replaced
+            WHERE successor IN (
+                SELECT toString(memory_id) FROM loom.memory FINAL
+                WHERE {_PRESENT} {row_scope}
+                  AND toString(memory_id) IN (SELECT successor FROM replaced))
+            UNION ALL
+            SELECT r.id AS id, f.hop + 1 AS hop
+            FROM replaced AS r INNER JOIN followed AS f ON r.successor = f.id
+            WHERE f.hop < {{hops:UInt8}}
+        ),
+        gone AS (
+            SELECT org, {naming.target_sql()} AS target, memory_key
+            FROM loom.memory FINAL
+            WHERE (org, target, memory_key) IN (
+                SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links) {row_scope}
+            GROUP BY org, target, memory_key
+            HAVING countIf({_PRESENT} OR toString(memory_id) IN (SELECT id FROM followed)) = 0
+        )
+        SELECT org, namespace, relation, count() AS n
+        FROM links
+        WHERE (org, namespace, from_key) IN (SELECT org, target, memory_key FROM gone)
+           OR (org, namespace, to_key) IN (SELECT org, target, memory_key FROM gone)
+        GROUP BY org, namespace, relation
+        ORDER BY n DESC, org, namespace, relation
+        LIMIT {{lim:UInt32}}
+        SETTINGS use_skip_indexes = 0
+        """,
+        params=params,
+    )
+
+
 __all__ = [
     "ACTIVE_PAST_VALID_TO_SQL",
     "DIM0_WITH_VECTOR_SQL",
     "GAUGES",
     "HIGH_WITH_EMBEDDING_SQL",
     "TOMBSTONE_STATUS_DRIFT_SQL",
+    "dangling_links",
     "dim0_with_vector_rows",
     "drift_sample",
     "integrity_counts",
