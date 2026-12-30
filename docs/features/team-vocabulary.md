@@ -449,6 +449,7 @@ A write of `usage_notes`, `code_refs`, `transitive`, an entity type's `aliases` 
 ## Related
 
 - [Ontology files](ontology-files.md)
+- [Ontology for AI coding agents](../guides/ontology-for-ai-coding-agents.md)
 - [Team vocabulary internals](../architecture/team-vocabulary.md)
 - [Entity graph](entity-graph.md#entity-types)
 - [Relation registry](../architecture/links.md#relation-registry)
