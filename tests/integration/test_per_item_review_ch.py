@@ -38,7 +38,7 @@ from typing import Any, Literal
 
 import pytest
 
-from server.core.errors import AuthInsufficientError, NotFoundError
+from server.core.errors import AuthInsufficientError, NotFoundError, PreconditionFailedError
 from server.knowledge.domain.access_list import AccessList
 from server.memory.domain.decision_schema import OWNER_TAG
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
@@ -466,11 +466,54 @@ async def test_only_a_current_reviewer_gets_the_text_for_an_edit(org: str) -> No
     writer = await read(WES)
     assert not writer["found"] and "review_text" not in writer
 
-    changed = await _review(c, mid, "correct", ANA, Role.VIEWER, fields=CorrectFields(owner=ANA))
+    guard = participant["version_text"]
+    assert guard == str(participant["version"])
+    stamp = participant["review_record_version"]
+    assert len(stamp) == 64 and set(stamp) <= set("0123456789abcdef")
+    assert "review_record_version" not in await read(ANA, editing=False)
+    assert "review_record_version" not in writer
+    changed = await _review(
+        c,
+        mid,
+        "correct",
+        ANA,
+        Role.VIEWER,
+        fields=CorrectFields(owner=ANA),
+        if_version=guard,
+        if_record_version=stamp,
+    )
     after = await read(ANA)
     assert changed.changed and (await _owner(c, key, mid))[0] == ANA
     assert after["review_text"] == participant["review_text"]
     assert after["content_sha256"] == participant["content_sha256"]
+    assert after["version_text"] != guard
+    assert after["review_record_version"] != stamp
+    for dry in (True, False):
+        with pytest.raises(PreconditionFailedError):
+            await _review(
+                c,
+                mid,
+                "correct",
+                ANA,
+                Role.VIEWER,
+                fields=CorrectFields(owner=ANA),
+                if_version=after["version_text"],
+                if_record_version=stamp,
+                dry_run=dry,
+            )
+        with pytest.raises(PreconditionFailedError):
+            await _review(
+                c,
+                mid,
+                "correct",
+                ANA,
+                Role.VIEWER,
+                fields=CorrectFields(owner=CAL),
+                if_version=guard,
+                dry_run=dry,
+            )
+    assert (await _owner(c, key, mid))[0] == ANA
+    assert (await read(ANA))["version_text"] == after["version_text"]
 
     await _mirrored_copy.set_access(c.copy, AccessList(emails=(CAL,)))
     removed = await read(ANA)

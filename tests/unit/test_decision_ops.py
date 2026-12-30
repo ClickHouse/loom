@@ -156,7 +156,7 @@ class _CH:
         self.queries.append(sql)
         if "FROM loom.agent_runs" in sql:
             return {"memories_used": list(self.run_used)}
-        if "AS rid" in sql:  # the key's newest active record
+        if "AS rid" in sql and "AS mid" in sql:  # the key's newest active record
             key = (params or {}).get("key")
             if key not in self.records:
                 return None
@@ -180,6 +180,8 @@ class _CH:
                 "record_json": json.dumps(rec),
                 "created_at": datetime(2026, 1, 1),
                 "source_class": self.classes.get(key, ""),
+                "rid": f"rec-{key}",
+                "version": 10,
             }
         return None
 
@@ -187,7 +189,9 @@ class _CH:
 @pytest.fixture
 def env(monkeypatch):
     from server.memory.app import decision as h
+    from tests.unit.claims_fake import held_leases
 
+    held_leases(monkeypatch)
     ch = _CH()
     calls: dict[str, list[Any]] = {
         "record": [],
@@ -209,7 +213,10 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
+    async def fake_record_write(
+        inp, *, retire_unless_live=False, raise_pending=True, removals=(), decision_locked=False
+    ):
+        assert decision_locked
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
         calls.setdefault("removals", []).append(list(removals))
@@ -357,6 +364,35 @@ def env(monkeypatch):
     monkeypatch.setattr(operator_edges, "_default_client", lambda: ch)
     with patch.object(h, "get_client", return_value=ch):
         yield ch, calls, h
+
+
+def test_a_record_holds_the_same_key_from_the_row_through_the_record(env, monkeypatch) -> None:
+    from server.memory.app import records
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    _, _, decision = env
+    taken = held_leases(monkeypatch)
+    row, record = decision.set_decision_row, records.write_record
+    locks = []
+
+    async def set_row(**kw):
+        saved = await row(**kw)
+        locks.extend(lock for lock in taken if not lock.released)
+        return saved
+
+    async def set_record(inp, **kw):
+        (lock,) = locks
+        assert lock.name == record_lock_name(
+            inp.org, inp.namespace, inp.schema_name, inp.memory_key
+        )
+        assert not lock.released
+        return await record(inp, **kw)
+
+    monkeypatch.setattr(decision, "set_decision_row", set_row)
+    monkeypatch.setattr(records, "write_record", set_record)
+    asyncio.run(decision.handle_decision_record(record_input()))
+    assert locks[0].released
 
 
 def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
