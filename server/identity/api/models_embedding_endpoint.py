@@ -75,6 +75,11 @@ class OrgEmbeddingEndpointOutput(AudienceEcho):
     has_key: bool = False
     fallback_to_deployment: bool = False
     concurrency: int = 0
+    # The model name the endpoint is sent and must answer as, for the deployment's current
+    # embedding space; "" while the deployment's embedder takes no route.
+    model: str = ""
+    # The width of the vectors the endpoint must return; 0 while no route can be set.
+    dims: int = 0
     # The embedding spaces the endpoint passed verification for.
     spaces: list[VerifiedSpace] = Field(default_factory=list)
     state: RouteState = "none"

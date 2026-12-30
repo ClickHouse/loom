@@ -196,6 +196,22 @@ def test_an_empty_url_clears_the_route_and_its_key(table, verify, org_admin) -> 
     assert out.state == "none" and not out.has_key
 
 
+def test_the_read_names_the_model_and_width_the_endpoint_must_answer(
+    table, org_admin, settings_override, monkeypatch
+) -> None:
+    """Fails when an org admin, before the first save, cannot learn the model name its
+    server must answer as and the width of its vectors, or when a deployment no route can
+    stand in for names one."""
+    from server.embedding import embedder
+
+    monkeypatch.setattr(embedder, "get_embedder", lambda: FakeNGramEmbedder(dim=8))
+    monkeypatch.setattr(embedder, "served_refusal", lambda: None)
+    out = _read()
+    assert (out.state, out.model, out.dims) == ("none", "fake-ngram-8", 8)
+    settings_override(embedding_model="bedrock:amazon.titan-embed-text-v2:0")
+    assert (_read().model, _read().dims) == ("", 0)
+
+
 def test_only_an_org_admin_on_its_own_token_sets_or_reads_the_route(table, verify, org_admin):
     org_admin["reach"] = False
     with pytest.raises(AuthInsufficientError):

@@ -13,7 +13,7 @@ import ipaddress
 import json
 import math
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from server.clients.embedding_route import RouteFailure
 from server.core import embedding_routes, secrets_at_rest
@@ -158,6 +158,28 @@ def current_space(role: str) -> str:
     return content_space(settings.content_model(), settings.content_embedding_base_url)
 
 
+def _serves(role: str) -> tuple[str, int]:
+    """The model name a route of `role` sends its endpoint and the width it must answer,
+    so an org admin can start its server before the first save; ("", 0) while the
+    deployment's embedder takes no route."""
+    from server.embedding.content import content_embedder
+    from server.embedding.embedder import get_embedder, served_refusal
+    from server.embedding.routed import Routable
+
+    if settings.gateway_required() or _deployment_refusal(role):
+        return "", 0
+    if role == "content":
+        embedder: object = content_embedder(settings.content_model())
+    elif served_refusal() is None:
+        embedder = get_embedder()
+    else:
+        return "", 0
+    # Routable: the refusal above leaves out bedrock, gemini and a content model on the
+    # served embedder's prefix.
+    routed = cast(Routable, embedder)
+    return routed.route_model(), routed.dim
+
+
 def health_rows() -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What Health reads of the routes this process last copied, with no read of its own:
     each route that failed verification for the space it must serve, "<org> (<role>)",
@@ -203,6 +225,7 @@ def _state(row: dict[str, Any]) -> RouteState:
 
 def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
     named = bool(row["base_url"])
+    model, dims = _serves(str(row["role"]))
     return OrgEmbeddingEndpointOutput(
         org=str(row["org"]),
         role=row["role"],
@@ -210,6 +233,8 @@ def _output(row: dict[str, Any]) -> OrgEmbeddingEndpointOutput:
         has_key=bool(row["key_enc"]),
         fallback_to_deployment=bool(row["fallback"]) and named,
         concurrency=int(row["concurrency"]) if named else 0,
+        model=model,
+        dims=dims,
         spaces=_spaces_out(str(row["spaces"])) if named else [],
         state=_state(row),
         last_error=str(row["last_error"]),
