@@ -44,9 +44,9 @@ from pydantic import BaseModel
 
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.datetimes import as_aware_utc
-from server.core.naming import is_mirror_name, target_of
+from server.core.naming import is_mirror_name, is_shadow, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -634,6 +634,22 @@ def _key(row: Row) -> MemoryKey:
     )
 
 
+def _stored_key(row: Row) -> MemoryKey:
+    """The key a decision's edges, active record and re-derivations are stored under: its
+    namespace's, whichever name holds its row, since a labelled write moves the row into
+    the derived shadow and back and the extractor writes under the namespace alone
+    (`upstream.RowRef.under_target`). A live row under each name shares them."""
+    namespace, agent, user_id, session_id, memory_key = _key(row)
+    return (target_of(namespace), agent, user_id, session_id, memory_key)
+
+
+def _kept(row: Row) -> bool:
+    """Whether `row` is a person's kept version, which keeps the decision's id beside the
+    shared version and is its person's own (`label_scope.holds_kept`): it waits for no
+    review."""
+    return label_scope.holds_kept(_field(row, "input_namespaces") or ())
+
+
 def _mined_key(key: MemoryKey) -> bool:
     """Whether `key` is under the extractor's identity."""
     return key[1:4] == (EXTRACTOR_AGENT, "-", "-")
@@ -1135,7 +1151,10 @@ async def trust_fields(
     edges, versions = await _versions_round(
         org, edges, {**records.active, **(active or {})}, _left(deadline)
     )
-    own = {mid: versions.edge(mid, _key(r), edges.get(_key(r), [])) for mid, r in mined.items()}
+    own = {
+        mid: versions.edge(mid, _stored_key(r), edges.get(_stored_key(r), []))
+        for mid, r in mined.items()
+    }
     # A row whose citation was not read is left out rather than read as a document.
     edgeless = {
         mid: cites[mid]
@@ -1163,7 +1182,9 @@ async def trust_fields(
         elif edge is not None:
             out[mid] = _edge_fields(edge, quoted.facts, readable)
             # The current row's sources, as the placement folds them.
-            out[mid].lineage_folded = folded_count(own_edges(mid, edges.get(_key(mined[mid]), [])))
+            out[mid].lineage_folded = folded_count(
+                own_edges(mid, edges.get(_stored_key(mined[mid]), []))
+            )
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
         if mid in out:
@@ -1308,7 +1329,7 @@ def _set_check_flags(
     judged by the edge that stated its text, with the recording `files` of its meeting."""
     for mid, edge in own.items():
         if edge is not None and mid in out:
-            key = _key(mined[mid])
+            key = _stored_key(mined[mid])
             stating = versions.edge(mid, key, edges.get(key, []), stated=True)
             t = out[mid]
             t.check_flags = check_flags_out(edge, stating, t.confirmation, files=files)
@@ -1414,27 +1435,28 @@ async def _records_round(
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
     them, with `with_addresses` their addresses for the reader (one lookup for the page,
     `served_addresses`): one record read per namespace, side by side, then the address
-    lookup, all within `timeout_s`. Each namespace's records are read under the label
-    scope of its target (`naming.target_of`), as `label_scope.where_stored` scopes a read
-    at stored names, and matched to the rows stored under that name: a scope built for a
-    derived shadow's own name holds none of its label sets and admits every row of it,
-    while the target's admits the shadow rows the request may read. A decision whose
-    record was not found is absent. A record read that fails, or runs past its bound,
+    lookup, all within `timeout_s`. Each is read under the key it is stored under
+    (`_stored_key`), and a live row under each name takes it: a record is stored in its
+    namespace, and the read runs under that namespace's label scope, as
+    `label_scope.where_stored` scopes a read at stored names. A scope built for a derived
+    shadow's own name holds none of its label sets and admits every row of it. A decision
+    whose record was not found is absent. A record read that fails, or runs past its bound,
     finds none and names `decision_trust: people_unread` in `degraded`; an address lookup
     that does serves no address (`decision_people: person_unread`). A per-item decision,
     read in a mirror, serves as a name alone an owner the list of its item no longer
     admits (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
-    by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
+    by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}
     for r in decisions:
-        ns, agent, user_id, session_id, key = _key(r)
-        by_ns.setdefault(ns, {})[(agent, user_id, session_id, key)] = str(_field(r, "memory_id"))
+        ns, agent, user_id, session_id, key = _stored_key(r)
+        at = by_ns.setdefault(ns, {}).setdefault((agent, user_id, session_id, key), [])
+        at.append(str(_field(r, "memory_id")))
     names = sorted(by_ns)
     try:
         found = await asyncio.gather(
             *(
                 _bounded(
-                    active_decision_records(org, target_of(ns), sorted({w[3] for w in by_ns[ns]})),
+                    active_decision_records(org, ns, sorted({w[3] for w in by_ns[ns]})),
                     timeout_s,
                 )
                 for ns in names
@@ -1448,9 +1470,10 @@ async def _records_round(
     mirrored: dict[str, dict[str, ActiveRecord]] = {}
     for ns, records in zip(names, found, strict=True):
         for rec in records:
-            mid = by_ns[ns].get((*rec.identity, rec.memory_key))
-            if mid is not None:
+            mids = by_ns[ns].get((*rec.identity, rec.memory_key), [])
+            if mids:
                 active[(ns, *rec.identity, rec.memory_key)] = rec.record_id
+            for mid in mids:
                 held[mid] = ActiveRecord.of(rec)
                 if is_mirror_name(ns):
                     mirrored.setdefault(ns, {})[mid] = held[mid]
@@ -1700,7 +1723,8 @@ async def _set_kinds(
     settles it (`reviewing`: a writer of its namespace, or of a per-item decision's
     collection, or a person who took part in its item) an open decision whose owner left,
     and a per-item decision whose owner its item's list no longer admits (`unadmitted`):
-    any other reader is not shown who left."""
+    any other reader is not shown who left. A person's kept version waits for none
+    (`_kept`)."""
     left = await owners_left(
         org, [r for r in decisions if str(_field(r, "memory_id")) in reviewing]
     )
@@ -1720,7 +1744,7 @@ async def _set_kinds(
                     owner_unadmitted=mid in unadmitted and mid in reviewing and mid not in left,
                 )
             )
-            if status == "active"
+            if status == "active" and not _kept(r)
             else []
         )
 
@@ -1741,14 +1765,17 @@ async def _review_round(
     """The review records of every decision, the heads of the rows served without the
     columns the fold reads, with `with_reviews` or `actions` the namespaces the caller may
     write, and with `actions` the caller's spellings, side by side; a failed read is named
-    in `degraded`. A row whose head was not read is left out of the facts."""
+    in `degraded`. A row whose head was not read is left out of the facts. A row stored in
+    a derived shadow folds only the records of its versions the request reads
+    (`decision_reviews.records_of` with `apart`)."""
     lacking = [r for r in decisions if _lacks_facts(r)]
     namespaces = sorted({str(_field(r, "namespace")) for r in decisions})
     pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
+    apart = [(*_key(r), str(_field(r, "memory_id"))) for r in decisions if is_shadow(_key(r)[0])]
     actor = deciding_actor() if actions else ""
     heads, records, writable, ids = await asyncio.gather(
         _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s),
-        _bounded(decision_reviews.records_of(org, pairs), timeout_s),
+        _bounded(decision_reviews.records_of(org, pairs, apart=apart), timeout_s),
         _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
         else skipped((set[str](), set[str](), True)),
@@ -1991,14 +2018,19 @@ async def rederiving_of(
     """The memory ids of the mined decisions among `rows` whose remaining sources are
     stating a version again after a privacy removal; None when the read failed, and a
     mined decision then offers no review action, on a trust read (`_apply_reviews`) as on
-    the review queue's page. `timeout_s` bounds the read: past it the read failed."""
-    keys = {_key(r): str(_field(r, "memory_id")) for r in rows if is_mined(r)}
+    the review queue's page. Each is read under the key its rows are stored under
+    (`_stored_key`), as decision.review reads it. `timeout_s` bounds the read: past it the
+    read failed."""
+    keys: dict[MemoryKey, list[str]] = {}
+    for r in rows:
+        if is_mined(r):
+            keys.setdefault(_stored_key(r), []).append(str(_field(r, "memory_id")))
     try:
-        found = await _bounded(decision_rederivations.pending_of(org, keys), timeout_s)
+        found = await _bounded(decision_rederivations.pending_of(org, list(keys)), timeout_s)
     except Exception as e:  # noqa: BLE001 — a failed read degrades the flag, never the read
         degradations.partial("decision_trust", "rederiving_unread", e)
         return None
-    return frozenset(keys[k] for k in found)
+    return frozenset(mid for k in found for mid in keys.get(k, ()))
 
 
 async def _read_round(
@@ -2013,8 +2045,9 @@ async def _read_round(
 ) -> tuple[dict[MemoryKey, list[LineageEdge]], CitedDocs]:
     """The edges of the extractor's rows and, for their quotes and their participants, the
     `CitedDocs` of the documents `cited` names (namespace -> source uris), read side by
-    side; a failed read answers empty."""
-    keys = [_key(r) for r in mined.values()]
+    side; a failed read answers empty. The edges are read, and keyed, under the key each
+    row is stored under (`_stored_key`), where the extractor writes them."""
+    keys = list(dict.fromkeys(_stored_key(r) for r in mined.values()))
     edges, docs = await asyncio.gather(
         _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s),
         _bounded(

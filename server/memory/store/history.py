@@ -385,6 +385,55 @@ async def versions_by_hashes(
     return {hash_text(r["content_sha256"]): HistoryVersion.from_row(r) for r in rows}
 
 
+# not a setting: the hashes one read of shadow-stored decisions' versions answers, about
+# 640 KB; past it the read fails and their review records count as unread
+READABLE_HASHES_MAX: Final = 10_000
+
+
+async def readable_hashes(
+    org: str,
+    rows: Sequence[tuple[str, str, str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], frozenset[str]]:
+    """(namespace, memory id) -> the content hashes of the versions of each of `rows` (the
+    name it is stored under, its writer identity, key and memory id) that the request's
+    label scope admits: the rows are read at their stored names under the scope of their
+    targets (`label_scope.where_stored`), which reads no requested version, as no history
+    read does. A row none of whose versions the scope admits is absent. Raises past
+    READABLE_HASHES_MAX hashes."""
+    if not rows:
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": sorted({row[:5] for row in rows}),
+        "ids": sorted({row[5] for row in rows}),
+        "lim": READABLE_HASHES_MAX + 1,
+    }
+    in_label = await label_scope.where_stored(params, org=org, stored={row[0] for row in rows})
+    found = await (ch or _default_client()).query_all(
+        f"""
+        SELECT namespace, toString(memory_id) AS mid, content_sha256
+        FROM loom.memory_versions FINAL
+        WHERE org = {{org:String}} AND {in_label}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {{keys:Array(Tuple(String, String, String, String, String))}}
+          AND memory_id IN {{ids:Array(UUID)}}
+        LIMIT 1 BY namespace, memory_id, content_sha256
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+    if len(found) > READABLE_HASHES_MAX:
+        raise ValueError(f"more than {READABLE_HASHES_MAX} version hashes")
+    out: dict[tuple[str, str], set[str]] = {}
+    for r in found:
+        out.setdefault((str(r["namespace"]), str(r["mid"])), set()).add(
+            hash_text(r["content_sha256"])
+        )
+    return {pair: frozenset(hashes) for pair, hashes in out.items()}
+
+
 async def key_versions(
     org: str, namespace: str, memory_key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

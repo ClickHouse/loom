@@ -964,6 +964,24 @@ async def test_a_read_by_id_serves_the_people_and_the_lead_they_wait_for(reads, 
 
 
 @pytest.mark.asyncio
+async def test_a_person_s_kept_version_waits_for_no_review(reads, ana):
+    """A person's kept version keeps the decision's id beside the shared version and takes
+    the namespace's record, its lead with it, while decision.review acts on the shared
+    version alone. Fails when the kept version is named the people lead the shared one
+    waits for."""
+    shared = _decision()
+    kept = _decision(
+        memory_id=shared["memory_id"],
+        namespace=naming.shadow_of("team"),
+        input_namespaces=["user:ana@acme.com#kept"],
+    )
+    reads.active = [_active(shared, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})]
+    assert (await _one(shared, with_actions=True)).review_kinds == ["people_lead"]
+    t = await _one(kept, with_actions=True)
+    assert (t.lead, t.review_kinds) == (True, [])
+
+
+@pytest.mark.asyncio
 async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypatch):
     """A reader below writer is not shown who left: the kind is left out of their
     `review_kinds`, and the directory is not read for them."""

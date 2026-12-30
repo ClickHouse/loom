@@ -8,6 +8,7 @@ the sort key's UUID column belongs. The id is served as `toString(memory_id) AS 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -28,6 +29,7 @@ from server.memory.domain.review_state import (
     PEOPLE_FIELDS,
     ReviewRecord,
 )
+from server.memory.store.history import readable_hashes
 from server.memory.store.sql import attested_sql
 
 log = logging.getLogger(__name__)
@@ -182,14 +184,37 @@ def _uuid_text(memory_id: str) -> str:
 
 
 async def records_of(
-    org: str, pairs: Sequence[Pair], *, ch: _CHClient | None = None
+    org: str,
+    pairs: Sequence[Pair],
+    *,
+    ch: _CHClient | None = None,
+    apart: Sequence[tuple[str, str, str, str, str, str]] = (),
 ) -> RecordsRead:
     """The records of each decision of `pairs`, the pairs bound a slice at a time
     (`ch_params.chunks`). A decision past MAX_RECORDS_PER_DECISION is named in `over_cap`
     with no records. An answer past MAX_RECORDS_READ was cut inside its last pair: the
     pairs before it are complete, and that pair and the later ones of its slice are read
-    again."""
+    again. `apart` names the decisions of `pairs` stored in a derived shadow (the stored
+    name, writer identity, key and memory id): a row key there holds the versions of one
+    label set after another (a person's kept version, then their labelled revision of it)
+    and this table holds no label, so each of their records is kept only where its
+    `sha256_after` is the hash of a version of that row the request's label scope admits
+    (`history.readable_hashes`, read beside the records). Raises when that read fails."""
     client = ch or _default_client()
+    if not apart:
+        return _folded(await _pair_rows(org, pairs, client=client), {})
+    rows_by, readable = await asyncio.gather(
+        _pair_rows(org, pairs, client=client), readable_hashes(org, apart, ch=client)
+    )
+    pairs_apart = {(row[0], _uuid_text(row[5])) for row in apart}
+    return _folded(rows_by, {pair: readable.get(pair, frozenset()) for pair in pairs_apart})
+
+
+async def _pair_rows(
+    org: str, pairs: Sequence[Pair], *, client: _CHClient
+) -> dict[Pair, list[dict[str, Any]]]:
+    """The stored rows of each decision of `pairs`, at most MAX_RECORDS_PER_DECISION + 1 a
+    decision (`records_of`)."""
     wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
     rows_by: dict[Pair, list[dict[str, Any]]] = {}
     for todo in ch_params.chunks(wanted):
@@ -211,14 +236,29 @@ async def records_of(
                 todo = []
             for r in rows:
                 rows_by.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+    return rows_by
+
+
+def _folded(
+    rows_by: Mapping[Pair, Sequence[Mapping[str, Any]]], kept: Mapping[Pair, frozenset[str]]
+) -> RecordsRead:
+    """`rows_by` as the folds read them, by memory id; a pair `kept` names keeps only the
+    records whose `sha256_after` it holds. A decision past MAX_RECORDS_PER_DECISION stored
+    rows is over the cap, whatever `kept` leaves out of them."""
     by_id: dict[str, list[ReviewRecord]] = {}
     over: set[str] = set()
-    for (_ns, mid), rows in rows_by.items():
+    for pair, rows in rows_by.items():
+        mid = pair[1]
         if len(rows) > MAX_RECORDS_PER_DECISION:
             over.add(mid)
             log.warning("decision %s holds more review records than one read folds", mid)
-        else:
-            by_id.setdefault(mid, []).extend(record_of(r) for r in rows)
+            continue
+        hashes = kept.get(pair)
+        by_id.setdefault(mid, []).extend(
+            record_of(r)
+            for r in rows
+            if hashes is None or str(r.get("sha256_after") or "") in hashes
+        )
     return RecordsRead(by_id, frozenset(over))
 
 

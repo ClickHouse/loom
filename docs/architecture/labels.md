@@ -2348,17 +2348,26 @@ does every decision trust read that lacks the head's columns, a search hit's, a
 `memory.related`, search, `context.pack`, `conflicts.list` and `memory.evidence`, the row
 it finds under an open user or session axis included, key each such row by the name it is
 stored under, a shadow's included, so the head they read is that of the row served. A
-decision's people come from its writer's active record, read under the label scope of the
-target of that name and matched to the rows stored under it
-(`decision_trust._records_round`): a scope built for a shadow's own name would admit every
-record stored there. The trust read answers by id, so `conflicts.list` reads a page that
+decision's edges, re-derivations and active record are stored under its namespace's key
+whichever name holds its row, and are read there (`decision_trust._stored_key`), the
+record under the namespace's label scope, and a live row under each name takes them: a
+scope built for a shadow's own name would admit every record stored there. A decision's
+people come from that record, and a person's kept version, its person's own, waits for no
+review kind (`decision_trust._kept`). Its review records are kept by the name the row is
+stored under and its id, in a table that holds no label, while a row key in a shadow holds
+the versions of one label set after another (a person's kept version, then their labelled
+revision of it), so a row stored in a shadow folds only the records whose hash names a
+version of that row the request reads (`decision_reviews.records_of` with `apart`,
+`history.readable_hashes`, read beside the records), and a request holder, who reads no
+history, folds none. The trust read answers by id, so `conflicts.list` reads a page that
 lists a person's kept version beside the shared row, which keeps that row's id, in one
-call per name, and fetches each row's value by its name, id and version: each takes its
-own value, review records, attestation and confirmation. Search reads its guidance, review
-and taken-up checks and its date window this way too, and a fresh search drops a hit whose
-head it cannot read, as it drops one whose head is gone. The other readers of those heads
-read them under the condition as well: the marker check of `memory.instructions_sync` and
-the decisions a links read resolves as ends.
+call per name, side by side within the page's one budget, and fetches each row's value by
+its name, id and version: each takes its own value, review records, attestation and
+confirmation. Search reads its guidance, review and taken-up checks and its date window
+this way too, and a fresh search drops a hit whose head it cannot read, as it drops one
+whose head is gone. The other readers of those heads read them under the condition as
+well: the marker check of `memory.instructions_sync` and the decisions a links read
+resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

@@ -6,23 +6,26 @@ person's kept version there shares the shared row's identity and memory id. Each
 row takes the value and the trust fields of its own stored row: a kept version and the
 shared one beside it each answer their own, and a row the caller may not read (another
 person's kept version of the same id, a version only an open publication request lets in,
-a decision record of a label set the caller does not read) moves no field and no
+a decision record of a label set the caller does not read, the review records of an
+earlier version of a shadow row's id under another label set) moves no field and no
 statement.
 
 The world: `d1` holds a shared decision in `n`, attested by a person at its content, and
 the caller's kept version of it in the shadow under set 7, with the same id and version,
-which no one attested. `d4` holds a shared decision beside another person's kept version
+which the caller confirmed there. `d4` holds a shared decision beside another person's kept version
 under set 8, with the same id and version, attested and confirmed by that person, and
 `d6` one beside a version of set 9, with the same id and version, that an open publication
 request names. The namespace's decision record of each key names its owner; the shadow
-holds a record of `d1` under set 8 naming another owner. Every row is a conflicted
-decision of one writer.
+holds a record of `d1` under set 8 naming another owner, and the history of the kept
+`d1`'s id there holds an earlier version under set 8 that another person marked wrong.
+Every row is a conflicted decision of one writer.
 """
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -33,14 +36,15 @@ from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops, decision_trust
-from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 _SHADOW = shadow_of("n")
 # The content hashes the rows store: the shared rows', each kept version's.
 _SHARED, _KEPT, _OTHERS, _ASKED = "a" * 64, "b" * 64, "e" * 64, "f" * 64
-_BEN, _MAL = "human:ben@acme.com", "human:mal@acme.com"
+_EARLIER = "c" * 64
+_ANA, _BEN, _MAL = "human:ana@acme.com", "human:ben@acme.com", "human:mal@acme.com"
 
 
 def _id(n: int) -> str:
@@ -88,21 +92,36 @@ def _record(key: str, owner: str, *, namespace: str = "n", label: int = 0) -> st
     )
 
 
-def _review(n: int, actor: str, sha: str, *, namespace: str) -> str:
-    """`actor`'s confirmation of the decision `_id(n)` stored in `namespace` at `sha`."""
+def _review(n: int, actor: str, sha: str, *, namespace: str, action: str = "confirm") -> str:
+    """`actor`'s review `action` of the decision `_id(n)` stored in `namespace` at `sha`."""
     return (
         "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent, "
-        "memory_key, action, via, actor, participant, sha256_before, sha256_after) VALUES "
-        f"('o', '{namespace}', '{_id(n)}', '2026-01-02 00:00:00', 'rv{n}', 'bot', 'k', "
-        f"'confirm', 'decision.review', '{actor}', 1, '{sha}', '{sha}')"
+        "memory_key, action, via, actor, participant, sha256_before, sha256_after, note) "
+        f"VALUES ('o', '{namespace}', '{_id(n)}', '2026-01-02 00:00:00', "
+        f"'rv{n}-{actor}', 'bot', 'k', '{action}', 'decision.review', '{actor}', 1, '{sha}', "
+        f"'{sha}', 'checked')"
     )
 
 
-# What the caller reads: the shared rows, its own kept version of `d1`, and the records
-# of the namespace.
+def _version(key: str, n: int, version: int, sha: str, *, label: int) -> str:
+    """A version of the decision `key` with the id `_id(n)` in the shadow's history, at
+    `version` under the label set `label`, holding the hash `sha`."""
+    return (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, memory_type, value, version, content_sha256, label_set_id, "
+        "input_namespaces) "
+        f"VALUES ('o', '{_SHADOW}', 'bot', '-', '-', '{key}', '{_id(n)}', 'decision', '\"v\"', "
+        f"{version}, '{sha}', {label}, ['r1#0'])"
+    )
+
+
+# What the caller reads: the shared rows, its own kept version of `d1` with its history
+# and its confirmation, and the records of the namespace.
 _VISIBLE = (
     _row("d1", 1, "Ship on Friday", _SHARED, verified_by=_BEN),
     _row("d1", 1, "Ship on Monday", _KEPT, namespace=_SHADOW, label=7),
+    _version("d1", 1, 1, _KEPT, label=7),
+    _review(1, _ANA, _KEPT, namespace=_SHADOW),
     _row("d4", 5, "Freeze on Monday", _SHARED),
     _row("d6", 6, "Hire in March", _SHARED),
     _record("d1", "Ana Ruiz"),
@@ -111,9 +130,12 @@ _VISIBLE = (
 )
 # What the caller may not read: another person's kept version of `d4`, with the shared
 # row's id and version, attested and confirmed by that person, the version of `d6` an open
-# publication request names, attested by its writer, and a record of `d1` in the shadow
-# under the other person's set.
+# publication request names, attested by its writer, a record of `d1` in the shadow
+# under the other person's set, and an earlier version of the kept `d1`'s id under that
+# set, which that person marked wrong.
 _HIDDEN = (
+    _version("d1", 1, 0, _EARLIER, label=8),
+    _review(1, _MAL, _EARLIER, namespace=_SHADOW, action="reject"),
     _row("d4", 5, "Freeze on Friday", _OTHERS, namespace=_SHADOW, label=8, verified_by=_MAL),
     _review(5, _MAL, _OTHERS, namespace=_SHADOW),
     _row("d6", 6, "Hire in May", _ASKED, namespace=_SHADOW, label=9, verified_by=_MAL),
@@ -167,10 +189,34 @@ def trust(monkeypatch: pytest.MonkeyPatch) -> _Trust:
     return spy
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, *rows: str) -> tuple[ConflictsListOutput, RecordedCH]:
-    """`conflicts.list` of `n` over the tables holding `rows`, with every statement it
-    sent."""
-    ch = RecordedCH(ddl("memory"), ddl("memory_records"), ddl("decision_reviews"), *rows)
+class _RecordedCH(KeptCH):
+    """A `KeptCH`, which answers a DateTime column as the driver does, that keeps each
+    statement, its parameters and its answer."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.answers: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        self.answers.append((sql, dict(params or {}), rows))
+        return rows
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str
+) -> tuple[ConflictsListOutput, _RecordedCH]:
+    """`conflicts.list` of `n` over the tables holding `rows`, kept under `path`, with
+    every statement it sent."""
+    path.mkdir()
+    ch = _RecordedCH(
+        path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("memory_records"),
+        ddl("decision_reviews"),
+        *rows,
+    )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     inp = ConflictsListInput(org="o", namespace="n", limit=10)
     return asyncio.run(conflicts_ops.handle_conflicts_list(inp)), ch
@@ -191,19 +237,19 @@ def _served(out: ConflictsListOutput) -> list[tuple[str, Any, str, str, str]]:
 
 
 def test_a_kept_version_and_the_shared_one_each_take_their_own_value_and_trust_fields(
-    monkeypatch: pytest.MonkeyPatch, trust: _Trust
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust, tmp_path: Path
 ) -> None:
     """The shared `d1`, attested by a person, and the caller's kept version of it, with
-    one id and version, which no one attested: each row is served its own value and
+    one id and version, which the caller confirmed: each row is served its own value and
     confirmation, and the decision's record names the owner of both. Fails when the value
     fetch matches a row by id and version alone, which serves both rows one value, when
     the trust read names every row by the target, which serves the kept version the
     shared row's confirmation, or when it reads both in one call, where one id's fields
     serve both."""
-    out, _ = _run(monkeypatch, *_VISIBLE)
+    out, _ = _run(monkeypatch, tmp_path / "page", *_VISIBLE)
     assert _served(out) == [
         ("d1", "Ship on Friday", "confirmed", "human:ben@acme.com", "Ana Ruiz"),
-        ("d1", "Ship on Monday", "unconfirmed", "", "Ana Ruiz"),
+        ("d1", "Ship on Monday", "confirmed", "human:ana@acme.com", "Ana Ruiz"),
         ("d4", "Freeze on Monday", "unconfirmed", "", "Ana Ruiz"),
         ("d6", "Hire in March", "unconfirmed", "", "Ana Ruiz"),
     ]
@@ -215,7 +261,7 @@ def test_a_kept_version_and_the_shared_one_each_take_their_own_value_and_trust_f
 
 
 def test_a_row_the_caller_may_not_read_changes_no_field_or_statement(
-    monkeypatch: pytest.MonkeyPatch, trust: _Trust
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust, tmp_path: Path
 ) -> None:
     """The page with the hidden rows and without them: the same rows with the same values
     and trust fields, and the same statements with the same parameters, so nothing in the
@@ -223,11 +269,14 @@ def test_a_row_the_caller_may_not_read_changes_no_field_or_statement(
     shared `d4` the hidden kept version's value or the shared `d6` the requested
     version's, when a requested version is listed or read beside the page, or when the
     kept version's record is read under the shadow's own name, whose scope admits every
-    row of the shadow and serves it the owner a hidden record names."""
-    without, ch_without = _run(monkeypatch, *_VISIBLE)
+    row of the shadow and serves it the owner a hidden record names, or when the kept
+    version folds the review records of every version of its id under the shadow, which
+    serves it the mark another person left on a version of a set the caller does not
+    read."""
+    without, ch_without = _run(monkeypatch, tmp_path / "without", *_VISIBLE)
     calls_without = list(trust.calls)
     trust.calls.clear()
-    held, ch_held = _run(monkeypatch, *_VISIBLE, *_HIDDEN)
+    held, ch_held = _run(monkeypatch, tmp_path / "held", *_VISIBLE, *_HIDDEN)
     assert held.model_dump() == without.model_dump()
     assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
     assert trust.calls == calls_without

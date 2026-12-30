@@ -41,7 +41,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import capture_review, definition_allow, webhooks
-from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
+from server.memory.app.decision_trust import _left, apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import protection, review_policy
@@ -272,18 +272,19 @@ async def _page_trust(
     """Set each row's trust fields from the row as listed, keyed by the name it is stored
     in, within `_TRUST_BUDGET_S` together. A person's kept version in the derived shadow
     shares its id with the shared row beside it, and the trust read answers by id, so a
-    page that lists one id under both names reads each name's rows in a call of its own;
-    any other page is one call."""
-    names: dict[str, set[str]] = {}
+    page that lists one id under both names reads each name's rows in a call of its own,
+    the calls side by side under the one deadline; any other page is one call."""
+    stored_by_id: dict[str, set[str]] = {}
     for _row, listed in pairs:
-        names.setdefault(str(listed["memory_id"]), set()).add(str(listed["namespace"]))
+        stored_by_id.setdefault(str(listed["memory_id"]), set()).add(str(listed["namespace"]))
     rounds = [pairs]
-    if any(len(stored) > 1 for stored in names.values()):
-        stored_in = sorted({str(listed["namespace"]) for _row, listed in pairs})
-        rounds = [[p for p in pairs if str(p[1]["namespace"]) == ns] for ns in stored_in]
+    if any(len(stored) > 1 for stored in stored_by_id.values()):
+        names = sorted({str(listed["namespace"]) for _row, listed in pairs})
+        rounds = [[p for p in pairs if str(p[1]["namespace"]) == ns] for ns in names]
     deadline = time.monotonic() + _TRUST_BUDGET_S
-    for part in rounds:
-        await apply_page_trust(org, part, want=want, timeout_s=deadline - time.monotonic())
+    await asyncio.gather(
+        *(apply_page_trust(org, part, want=want, timeout_s=_left(deadline)) for part in rounds)
+    )
 
 
 async def handle_conflicts_list(

@@ -869,6 +869,24 @@ async def test_a_chat_edge_serves_no_flags(reads):
 
 
 @pytest.mark.asyncio
+async def test_a_mined_decision_stored_in_the_shadow_speaks_by_its_namespace_s_edges(reads):
+    """A labelled mined decision with no shared row at its key is stored in the derived
+    shadow, while the extractor writes its edges and re-derivations under the namespace's
+    key (`upstream.RowRef.under_target`). Fails when they are read under the shadow's key,
+    which finds none: the row then serves no origin of its own, quote or check flags."""
+    row = _row(ns=f"{NS}~derived")
+    at_target = {**row, "namespace": NS}
+    _with_edge(reads, at_target, _edge(at_target, check_flags=(_flag(),)))
+    reads.rederiving[_key(at_target)] = {"v2"}
+    reads.facts[(NS, "zoom://m")] = _facts()
+    t = await _one(row, with_links=True)
+    assert t.origin == "meeting"
+    assert t.quote is not None and t.quote.text == QUOTE.text
+    assert [(f.text, f.recording_file) for f in t.check_flags] == [("18", 1)]
+    assert t.rederiving
+
+
+@pytest.mark.asyncio
 async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
     from server.memory.domain.review_state import ReviewRecord
 
