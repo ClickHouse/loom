@@ -4725,6 +4725,7 @@ _CHECKED = "the text the request sends (`check_texts`), checked and not stored"
 CLASSED_READS = frozenset(
     {
         "conflicts.list",
+        "conflicts.propose_revision",
         "knowledge.inspect",
         "knowledge.covering",
         "knowledge.list",

@@ -745,7 +745,10 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     seen: list[str] = []
 
-    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any) -> Any:
+    async def _write(
+        input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any, own_actor: str
+    ) -> Any:
+        assert own_actor == "process:sa:alerts-bot"
         seen.append(existing.namespace)
         return MemoryUpdateByIdOutput(updated=True, memory_id=existing.memory_id)
 

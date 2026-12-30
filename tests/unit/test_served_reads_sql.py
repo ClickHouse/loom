@@ -168,8 +168,8 @@ def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
 def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
     """The key's served reads and their agents as the worklist's served order counts them
     (`by_key_sql`), read through the whole ranking statement of `n` (`worklist.ranked`),
-    whose own namespace condition binds its values beside the served order's: M1 is named
-    as changed evidence, so each live copy of it the request reads is a row."""
+    whose own namespace condition binds its values beside the served order's. Only the
+    target copy of M1 needs review, even when the shadow is readable."""
     rows = asyncio.run(
         worklist.ranked(
             "o",
@@ -177,10 +177,11 @@ def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
             naive_utc_now().date() - timedelta(days=30),
             10,
             scope=WHOLE_NAMESPACE,
-            evidence_ids=[M1],
+            evidence_rows=[(M1, "n", "w", "-", "-", "k")],
             ch=db,  # type: ignore[arg-type]
         )
     )
+    assert [r["namespace"] for r in rows] == ["n"]
     (key,) = {(r["memory_key"], int(r["served_count"]), int(r["served_agents"])) for r in rows}
     return key
 

@@ -16,6 +16,17 @@ from server.memory.domain.labels import Outcome
 
 if TYPE_CHECKING:
     from server.identity.domain.ontology_layers import OntologySnapshot
+    from server.memory.store.rows import KeyInNamespace
+
+
+@dataclass(frozen=True, slots=True)
+class AdoptionTarget:
+    """The exact idea shown to the verifier. A restore can reuse its ID."""
+
+    memory_id: str
+    namespace: str
+    key: KeyInNamespace
+    version: int
 
 
 @dataclass
@@ -144,9 +155,9 @@ class WorkflowState:
     llm_cache_hits: int = 0
     llm_cache_misses: int = 0
 
-    # Populated by verify_durable step: (fact, memory_id) of each stored undecided
+    # Populated by verify_durable step: (fact, target) of each stored undecided
     # memory a user's decision adopts, one fact per memory.
-    adopting: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+    adopting: list[tuple[dict[str, Any], AdoptionTarget]] = field(default_factory=list)
 
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
