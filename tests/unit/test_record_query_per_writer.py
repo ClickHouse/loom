@@ -425,3 +425,67 @@ async def test_the_history_start_judges_a_writers_row_while_the_removals_are_unr
     assert await record_query.record_history_start(ORG, NS, holds, ch=ch) == _STAMPS[0]
     assert await record_query.record_history_start(ORG, NS, other, ch=ch) == _STAMPS[1]
     assert "arrayAll" in ch.answers[-1][0] and "loom.memory FINAL" in ch.answers[-1][0]
+
+
+async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone() -> None:
+    """The writers' memory rows are read in the request's namespace alone (its names, at
+    `/*key*/`), so a reader of one namespace never reads the org's other memory rows under
+    `FINAL`, and the writers' set goes to the primary index only up to
+    `_WRITER_INDEX_MAX_KEYS` writers. Fails when the read filters `loom.memory` by the org
+    and the writers' set alone, or keeps every set from the index."""
+    ch = RecordedCH(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+    assert await record_query.record_history_start(ORG, NS, LACKING, ch=ch) == _STAMPS[1]
+    sql, params, _ = ch.answers[-1]
+    writers_read = sql.split("FROM loom.memory FINAL", 1)[1].split(" IN (", 1)[0]
+    assert "namespace IN {lk_n:Array(String)}" in writers_read and params["lk_n"] == [NS]
+    assert sql.endswith("use_index_for_in_with_subqueries_max_values = 1000")
+
+
+async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority ClickHouse's copy of a writer's memory row trails its
+    commit, so a reader who lacks a removal waits at the namespace's delivery barrier for
+    memory rows before the history start statement; a barrier that refuses (past the wait,
+    or under a parked delivery) answers 503 PROJECTION_BEHIND with no statement sent. A
+    reader who lacks none waits at no barrier. Fails when the statement is sent without
+    the wait: a writer's row whose removal is not published yet leaves its record
+    counted."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    events: list[str] = []
+
+    class _Logged(RecordedCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+            events.append("statement")
+            return await super().query_all(sql, params, **kw)
+
+    ch = _Logged(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+    behind = False
+
+    async def admit(org: str, namespaces: list[str], **_: Any) -> bool:
+        events.append(f"barrier {org} {namespaces}")
+        if behind:
+            raise ProjectionBehindError("a memory row is not in ClickHouse yet")
+        return False
+
+    async def start(label: LabelScope) -> int:
+        fence = past_time.Fence()
+        held = await past_time_records._history_start(ORG, NS, label, _STAMPS[0], fence, held=False)
+        return held.oldest
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(settings, "past_time_retained_from", True)
+    assert await start(LACKING) == _STAMPS[1]
+    assert events == [f"barrier {ORG} {[NS]}", "statement"]
+    events.clear()
+    assert await start(PLAIN) == _STAMPS[0]
+    assert events == ["statement"]
+    events.clear()
+    behind = True
+    with pytest.raises(ProjectionBehindError):
+        await start(LACKING)
+    assert events == [f"barrier {ORG} {[NS]}"]

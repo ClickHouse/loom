@@ -1095,11 +1095,12 @@ The other labelled tables follow the same placement:
   write reads every head (`live_writer_head`). Where a query at a past time says the
   record history starts is read from ClickHouse under either authority
   (`record_query.record_history_start`), which judges a record by ClickHouse's published
-  copy of its writer's row. So for the length of the publication delay after that row
-  takes a removal, the start can still count the versions of a record whose head is now
-  left out. The answer still serves nothing of that record, since the after-check reads
-  the authority's heads; only its coverage (`before_retained_history`, `retained_from`)
-  can reflect the record until the row is published.
+  copy of its writer's row. So a scope that leaves out a removal first waits at the
+  namespace's delivery barrier until ClickHouse holds every memory row the namespace
+  committed, and answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing
+  one is parked, as a proposal list does (`pg_validation.admit_review_rows`): a writer's
+  row that took a removal is published before the start is read, so its record's versions
+  are not counted.
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
   at the key beside its own label: a record query, at present and at a past time, and a
   record history serve nothing of one whose writer's newest `loom.memory` row there,

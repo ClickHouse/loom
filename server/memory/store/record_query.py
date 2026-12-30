@@ -441,31 +441,44 @@ def _build_record_query_at(
 # at the key (`hidden_records`): a record carries the removals that row had when it was
 # written, so it lacks one the row took since, and none of its versions is served. At run
 # time the statement reads the records `hidden_records` judges (`_judged_records`) into a
-# set of their writers; reads the namespace's `loom.memory` rows under FINAL, keeping each
-# in that set whose newest version, deleted or not, carries a removal the request does not
+# set of their writers; reads `loom.memory` under FINAL in the request's namespace alone
+# (`/*key*/`, its names, as a past-time read of that table takes them), keeping each row in
+# that set whose newest version, deleted or not, carries a removal the request does not
 # hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
-# the ids of those the kept rows wrote. So every set it builds is bound by the namespace's
-# judged records, never by its memory rows. The writers' set is matched on each merged row
-# and not used to choose `loom.memory`'s granules (`_WRITER_SETTINGS`): spread over that
-# table's sort key, a set that size costs more to match against its marks (granularity
-# 128) than reading the namespace's rows does.
+# the ids of those the kept rows wrote. So it reads the namespace's memory rows at most,
+# and every set it builds is bound by the namespace's judged records.
 _HIDDEN_BY_WRITER = f"""
   AND record_id NOT IN (
     SELECT r.record_id FROM loom.memory_records AS r FINAL
     WHERE {_judged_records("r.")}
       AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
         SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
-        WHERE org = {{org:String}}
+        WHERE org = {{org:String}} AND /*key*/
           AND (namespace, agent, user_id, session_id, memory_key) IN (
             SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
             FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")})
           AND NOT (1/*removals*/)))"""
 
 
+# The most writers whose set the history start hands the primary index, as
+# `sql.INDEX_SET_CAP` caps a key set, but lower: under FINAL each writer's rows in
+# `loom.memory` (granularity 128) are a range of their own, and over 10,000,000 rows of a
+# namespace, 1,000 writers pruned read faster than all the rows, 2,000 took more CPU and
+# 5,000 five times the CPU. A set past it filters the namespace's rows unpruned.
+# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
+_WRITER_INDEX_MAX_KEYS = 1_000
 # The settings of a history start that judges the writers' rows: a decision statement's
 # consistency, as `label_heads_by_identity_keys` reads those rows, and the writers' set
-# kept out of the choice of granules.
-_WRITER_SETTINGS = f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries = 0"
+# kept from the primary index past `_WRITER_INDEX_MAX_KEYS`.
+_WRITER_SETTINGS = (
+    f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
+)
+
+
+def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
+    """Whether `record_history_start` under `label` judges records by their writers' rows in
+    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s."""
+    return bool(label_scope.removals_and(label, namespace, {}))
 
 
 async def record_history_start(
@@ -483,11 +496,14 @@ async def record_history_start(
     a version shares, and merges nothing. While the scope leaves out a removal, the
     versions of an active record whose writer's memory row carries one are left out too
     (`_HIDDEN_BY_WRITER`), as the read drops that record: the statement then judges those
-    rows as `hidden_records` does, as a decision statement at sequential consistency. So
-    no version the request may not read says where the history it is served starts. It
-    reads the namespace's whole range of the history, so a caller reads it only when its
-    answer is needed. `fenced_users` are the users an erasure's fence holds, lowercased:
-    their records are left out, as the read drops them."""
+    rows as `hidden_records` does, as a decision statement at sequential consistency, by
+    the copy of them ClickHouse holds. Under the Postgres authority that copy trails the
+    rows' commits, so a caller first waits until ClickHouse holds every memory row the
+    namespace committed (`judges_writers` says when). Then no version the request may not
+    read says where the history it is served starts. It reads the namespace's whole range
+    of the history, so a caller reads it only when its answer is needed. `fenced_users`
+    are the users an erasure's fence holds, lowercased: their records are left out, as the
+    read drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     terms = ""
