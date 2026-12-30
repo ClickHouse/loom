@@ -886,9 +886,12 @@ addressed one while every reader of each reads the same rows (`LabelScope.plain`
 each scope whole. An answer whose window holds a row of a namespace the key does not read,
 or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
 by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. A search document carries its memory row's
-label set and removals, which the search legs test on the document. Each leg also reads the
-namespace its row is in, which the hit keeps off the wire beside the target its
+identity with the target's row of the same key. That read names `loom.memory`, as the legs
+read the row: under per-item `own`, and for a set read on its own rows alone
+(`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
+publication request lets in, which no search serves. A search document carries its memory
+row's label set and removals, which the search legs test on the document. Each leg also
+reads the namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
 row in its shadow, and only for the hits the legs' condition admitted. So do the reads that
@@ -4423,7 +4426,9 @@ lessons, the memory heads a hit's code links and the out-of-date marks are read 
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
 (`label_scope.without_requested`), nor does a search: the scope its legs read under
 (`retrieval.label.labelled`), the usage counters of its hits and a parked page's label
-test (`guidance._label_denied`) hold none. The triples are read once per request
+test (`guidance._label_denied`) hold none. The worklist's stale verifications and
+duplicates, and `memory.dedup_list`, report on the namespace's rows too, and list no
+requested version. The triples are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before it admits anyone (`publish_requests.
 still_holds`), so a holder who loses one of them stops reading the row while the request
