@@ -421,7 +421,8 @@ def test_a_confirmation_on_a_mirrored_source_narrowed_to_an_audience_marks_its_r
 ) -> None:
     """A confirmation on a mirrored source of private channels marks its request when it
     is narrowed to an audience, as one for the caller alone does: its audit row names the
-    source and no channel, and its answer shows no channel and no item."""
+    source and no channel, and its answer shows no channel and no item and names no
+    channel in `confirmed`, while the confirmation is stored."""
 
     async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
         return frozenset({NS})
@@ -444,9 +445,11 @@ def test_a_confirmation_on_a_mirrored_source_narrowed_to_an_audience_marks_its_r
             return out, request_work.mirror_marked(), subject
 
     out, marked, subject = asyncio.run(narrowed())
-    assert out.confirmed == [CONFIRMED] and marked is True
+    assert (out.confirmed, out.proposed_channels) == ([], []) and marked is True
     assert (out.channels, out.items) == ([], [])
     assert subject == {"org": ORG, "namespace": NS, "name": "eng-slack"}
+    detail = json.loads(world.store.states[_stored(world).source_id]["detail"])
+    assert list(detail["follow_confirmed"]) == [CONFIRMED]
 
 
 def test_an_update_narrowed_to_an_audience_names_and_counts_the_channels_its_view_shows(

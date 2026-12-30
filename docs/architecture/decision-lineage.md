@@ -388,9 +388,10 @@ active and inside its time (not deleted, superseded, rejected, conflicted, expir
 its stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
 date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
-holds. Every review kind reads active decisions alone, so the review queue's
-`owner_inactive` rows are the decisions counted here; a conflicted one counts once
-settling its conflict leaves it active.
+holds. A decision a labelled write stored in the namespace's derived shadow is left out,
+since `decision.review` corrects no decision stored there. Every review kind reads active
+decisions alone, so the review queue's `owner_inactive` rows are the decisions counted
+here; a conflicted one counts once settling its conflict leaves it active.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's

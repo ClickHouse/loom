@@ -24701,7 +24701,7 @@ class KnowledgeEntryRefusal(TypedDict, total=False):
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
-    "Soft-delete multiple documents by source_uri, in one commit."
+    "Soft-delete multiple documents by source_uri, one commit per namespace they are stored in."
 
     org: Required[str]
     namespace: Required[str]
@@ -24709,7 +24709,7 @@ class KnowledgeBulkDeleteInput(TypedDict, total=False):
 
 
 class KnowledgeBulkDeleteBody(TypedDict, total=False):
-    "Soft-delete multiple documents by source_uri, in one commit."
+    "Soft-delete multiple documents by source_uri, one commit per namespace they are stored in."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

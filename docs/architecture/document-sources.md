@@ -3901,7 +3901,8 @@ channels as its administrator, as the update that confirms a waiting channel and
 list that names it do, and no caller is an administrator of a mirrored source (exception
 3), whose private channels are hidden. A request narrowed to an audience has no
 administrator: an update answers a chat source's channels and items as a list does, as to
-a reader who is no administrator
+a reader who is no administrator, a confirmation names in `confirmed` and
+`proposed_channels` the channels that view shows, and its audit row names no other channel
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
 the view, and the transport adds and removes nothing.
