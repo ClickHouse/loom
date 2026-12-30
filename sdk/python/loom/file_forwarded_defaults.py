@@ -594,13 +594,25 @@ def _imported_input(
 
 
 def _rejection(
-    fn: _Function, inputs: set[str], keywords: Mapping[str, ast.expr]
+    fn: _Function, inputs: set[str], keywords: Mapping[str, ast.expr], guard: str
 ) -> tuple[str, bool, set[str]] | None:
     """A check must reject the collection supplied to the guarded call."""
     if _bindings(fn)["len"] or not inputs:
         return None
     objects = dict.fromkeys(inputs, "")
-    fields: set[str] = set()
+    fields = {guard}
+    predicates: set[tuple[str, str]] = set()
+
+    def overlaps(parent: str, field: str) -> bool:
+        # An earlier predicate can exclude the case this check must reject.
+        # A child object's presence and its individual fields are separate tests.
+        path = parent, field
+        if (parent or field) == guard or path in predicates:
+            return True
+        predicates.add(path)
+        fields.update(path)
+        return False
+
     values: dict[str, ast.expr] = {
         name: d for name, d in _defaults(fn).items() if isinstance(d, ast.Constant)
     }
@@ -631,7 +643,8 @@ def _rejection(
                     | ast.Compare(ast.Name(key), [ast.Eq()], [ast.Constant(0)])
                 ):
                     if key in objects:
-                        fields.add(objects[key])
+                        if objects[key] and overlaps("", objects[key]):
+                            return None
                         continue
                     value = values.get(key)
                     if value is None:
@@ -652,8 +665,8 @@ def _rejection(
                 case ast.Compare(
                     ast.Attribute(ast.Name(obj), attr), [ast.NotEq()], [ast.Constant()]
                 ) if obj in objects:
-                    fields.update((objects[obj], attr))
-                    continue
+                    if overlaps(objects[obj], attr):
+                        return None
                 case ast.Compare(
                     ast.Call(ast.Name("len"), [ast.Attribute(ast.Name(obj), field)], []),
                     [op],
@@ -665,7 +678,8 @@ def _rejection(
                     and keywords.keys() <= checked
                     and rejected is None
                 ):
-                    fields.update((objects[obj], field))
+                    if overlaps(objects[obj], field):
+                        return None
                     if (isinstance(op, ast.Gt) and count == 1) or (
                         isinstance(op, ast.GtE) and count == 2
                     ):
@@ -833,9 +847,7 @@ def _delegate(
             or any(k != _name(v) for k, v in bound.items())
         ):
             return None
-        rejection = _rejection(fn, inputs, keywords)
-        if rejection and guard:
-            rejection[2].add(guard)
+        rejection = _rejection(fn, inputs, keywords, guard)
         return (row, *rejection, helper) if rejection else None
     return None
 

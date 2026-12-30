@@ -440,6 +440,7 @@ def _check_bindings(
     *,
     receiver: str = _RECEIVER,
     receiver_path: str = _PAIR[1],
+    query: str = _REPORT,
     **extra: str,
 ) -> None:
     receiver = receiver.replace(
@@ -453,7 +454,7 @@ def _check_bindings(
         deferred = catalog.defer_sources(read, expected_commit=_REV)
         assert eager and deferred
         for index in eager, deferred:
-            assert index.shortlist(_REPORT, expected_commit=_REV) == expected
+            assert index.shortlist(query, expected_commit=_REV) == expected
 
 
 @pytest.mark.parametrize(
@@ -1019,3 +1020,66 @@ class Unrelated: pass
 shop = {selected}()
 """
     _check_bindings(source, expected=expected, **{"shop/globals.py": config})
+
+
+@pytest.mark.parametrize(
+    "guard,condition,expected",
+    [
+        ('order.status != "ready"', 'order.status != "ready"', ()),
+        ('order.status == "waiting"', 'order.status != "ready"', ()),
+        ('order.status in {"held", "sent"}', 'order.status != "ready"', ()),
+        ("order.status", "order.status != False", ()),
+        ("order.ready", 'order.status != "ready"', _PAIR),
+        ('order.status != "held"', 'order.region != "home"', _PAIR),
+    ],
+)
+def test_delegation_and_an_early_exit_need_independent_predicates(
+    guard: str, condition: str, expected: tuple[str, ...]
+) -> None:
+    receiver = _RECEIVER.replace("order.ready", guard).replace(
+        "if not check_labels", f"if {condition}: return\n        if not check_labels"
+    )
+    _check_bindings(_SOURCE, receiver=receiver, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "guard,prefix",
+    [
+        ('order.labels == "x"', ""),
+        (
+            "order.status == None",
+            "status = order.status\n        if status is None: return\n        ",
+        ),
+        ("order.ready", 'if order.labels != "x": return\n        '),
+        (
+            "order.ready",
+            'if order.status != "held": return\n        if order.status != "sent": return\n        ',
+        ),
+    ],
+)
+def test_the_collection_check_needs_a_distinct_field(guard: str, prefix: str) -> None:
+    receiver = _RECEIVER.replace("order.ready", guard).replace("if len", prefix + "if len")
+    _check_bindings(_SOURCE, receiver=receiver)
+
+
+@pytest.mark.parametrize("field,expected", [("labels", ()), ("items", _PAIR)])
+def test_an_alias_can_exclude_empty_collections(field: str, expected: tuple[str, ...]) -> None:
+    receiver = _RECEIVER.replace(
+        "if len(order.labels) > 1:",
+        f"items = order.{field}\n        if not items: return\n        if len(order.labels) == 0:",
+    )
+    _check_bindings(
+        _SOURCE,
+        receiver=receiver,
+        expected=expected,
+        query=_REPORT.replace("several labels", "empty labels"),
+    )
+
+
+@pytest.mark.parametrize("guard", ["order.ready", 'order.status != "held"'])
+def test_distinct_attributes_on_the_same_child_can_be_checked(guard: str) -> None:
+    receiver = _RECEIVER.replace("order.ready", guard).replace(
+        "if len(order.labels)",
+        'box = order.box\n        if box is None: return\n        if box.status != "open": return\n        if len(box.labels)',
+    )
+    _check_bindings(_SOURCE, receiver=receiver, expected=_PAIR)
