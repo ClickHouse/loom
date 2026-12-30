@@ -2808,8 +2808,11 @@ readers, never to more, and a request that touches many labelled rows hides no o
 audit row. The versions a keyed write or delete leaves behind without serving them to its
 caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
 `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
-own audit row of the key or address is listed as it would be with no such version. A read
-judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past time
+own audit row of the key or address is listed as it would be with no such version. The
+summaries `memory.delete`, `memory.delete_version` and `memory.delete_unreadable` judge
+that the caller does not read are noted for no other audit row of the request either
+(`lifecycle.downgrade_consolidated_dependents`). A read judges inside
+`audit_label.unnoted` the rows it serves none of too: a search at a past time
 judges the heads of the ingestions it found under another embedding model only to tell
 whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal rules
 decide under `run.grade` are noted for none either (`run._policy_apart`): the grade notes
@@ -4264,18 +4267,18 @@ tombstoned one included.
   versions the delete removes are tombstoned, on every live version of their sources
   under either name, whoever deletes, so what a delete removes never depends on what its
   caller reads; the reply counts the ones the caller reads, and one it does not read is
-  written with no audit row of the request taking its label (`audit_label.unnoted`). The
-  cost is one bit: a summary the caller reads whose source, the deleted key included, is
-  live only in a version the caller is not served is downgraded, not tombstoned, so its
-  state and the reply's counts tell the caller that such a version exists. A summary
-  carries the labels of the versions it was built from, so a caller that reads it reads
-  those, and this needs a version of a source the summary was not built from: one
-  written or relabelled since it was built, or one that lived beside the version it was
-  built from under the other name (a proposal beside an accepted fact, a supersession
-  that failed). Judging on the served versions alone would instead let a caller without
-  the label tombstone a summary whose evidence its readers still hold. A person's delete
-  of her kept version judges the summaries its caller reads that carry her kept entry by
-  what the caller is served instead
+  noted for no other audit row of the request (`audit_label.unnoted`). The cost is one
+  bit: a summary the caller reads whose source, the deleted key included, is live only
+  in a version the caller is not served is downgraded, not tombstoned, so its state and
+  the reply's counts tell the caller that such a version exists. A summary carries the
+  labels of the versions it was built from, so a caller that reads it reads those, and
+  this needs a version of a source the summary was not built from: one written or
+  relabelled since it was built, or one that lived beside the version it was built from
+  under the other name (a proposal beside an accepted fact, a supersession that failed).
+  Judging on the served versions alone would instead let a caller without the label
+  tombstone a summary whose evidence its readers still hold. A person's delete of her
+  kept version judges the summaries its caller reads that carry her kept entry by what
+  the caller is served instead
   ([kept versions and sharing](#kept-versions-and-sharing)). `memory.unpin` answers a
   missing key when nothing is served.
 - **Version delete.** `memory.delete_version` removes the version its caller is served.
@@ -4554,17 +4557,23 @@ test fails any function under `server/` that calls `pair_of` without either.
   vectors and chunks: the key's procedure run ledger and its record rest on that version
   and stay as they are, and so do the summaries built from the key while the caller is
   served such a version. When it is served none, the summaries it reads that carry the
-  person's kept entry are judged by the versions of their sources it is served
+  person's kept entry, read as the key's versions are (its own rows of a set it reads on
+  them alone included), are judged by the versions of their sources it is served
   (`handlers._judge_kept_summaries`, `lifecycle.ReaderSummaries`), so their outcome and
   the reply's count of them are the same whether or not a version it cannot read keeps the
-  key live. Every other summary is judged on every live version once no version of the key
-  stays live, and left as it is while one does. The cost is one bit: a summary the caller
-  reads that does not carry her kept entry is left as it is while a version the caller is
-  not served keeps the key live, and tombstoned or downgraded without one, so its state
-  and the reply's counts tell the caller that such a version exists. A summary the caller
-  does not read, such as one that also carries a namespace outside a bot's reach when the
-  bot reads as the person, is never judged by what the caller is served and never counted.
-  Served the shared version, or none, they leave the kept version live.
+  key live. A caller that reads as the person with a narrower reach than hers, such as a
+  bot outside one of her namespaces, so tombstones such a summary whose sources live only
+  in versions she reads and it does not (written or relabelled since the summary was
+  built), although she still holds its evidence: judging by the versions she is served
+  would instead tell the caller that such a version exists. Every other summary is judged
+  on every live version once no version of the key stays live, and left as it is while one
+  does. The cost is one bit: a summary the caller reads that does not carry her kept entry
+  is left as it is while a version the caller is not served keeps the key live, and
+  tombstoned or downgraded without one, so its state and the reply's counts tell the
+  caller that such a version exists. A summary the caller does not read, such as one that
+  also carries a namespace outside a bot's reach when the bot reads as the person, is
+  never judged by what the caller is served and never counted. Served the shared version,
+  or none, `memory.delete` and `knowledge.delete` leave the kept version live.
 - **Cite.** A proposal or a correction item for the whole namespace may cite a shared
   document a person keeps a version of. `citations.first_unshared` reads the live row
   under both names whatever the request's scope admits, and refuses with 422

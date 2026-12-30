@@ -5492,13 +5492,15 @@ async def live_keys(
 async def consolidated_heads(
     org: str, namespaces: Sequence[str], source_key: str
 ) -> list[dict[str, Any]]:
-    """The key, tags and label columns of each live consolidated head of `namespaces`
-    built from `source_key` (`src:<key>`)."""
+    """The key, tags, label columns, writer, memory id and content hash of each live
+    consolidated head of `namespaces` built from `source_key` (`src:<key>`): what
+    `label_scope.admits` tests."""
     if pg.unstorable((org, *namespaces, source_key)):
         return []
     rows = await pg.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_key, row->'tags' AS tags, "
-        f"{_LABEL_FIELDS} "
+        f"{_LABEL_FIELDS}, row->>'actor' AS actor, memory_id::text AS memory_id, "
+        "content_sha256 "
         "FROM loom.memory_current WHERE org = $1 AND namespace = ANY($2::text[]) "
         "AND consolidated AND row->'tags' ? $3 AND row->>'tombstoned_at' IS NULL",
         org,

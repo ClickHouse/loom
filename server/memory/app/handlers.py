@@ -1550,10 +1550,7 @@ async def handle_memory_delete(
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
-    # The read takes the key's versions under every label set, and what a removal retires
-    # depends on whether a version the caller is not served keeps the key live: what the
-    # call's statements count and read would tell a hidden version from none. Every
-    # answer holds them back, whichever path it takes.
+    # Its statements would tell a version the caller is not served from none.
     request_work.withhold_store_parts()
     identity = memory_repo.Identity(
         org=input.org,
@@ -1771,7 +1768,8 @@ async def _judge_kept_summaries(existing: Any, *, key_live: bool) -> tuple[int, 
     return await _retire_summaries(
         existing,
         op="memory.delete",
-        served=functools.partial(label_scope.admits, scope=scope),
+        # The summaries read as the key's versions are (`served_source_keys`).
+        served=functools.partial(label_scope.admits, scope=scope, table="loom.memory"),
         reader=ReaderSummaries(entries, scope, alone=key_live),
     )
 

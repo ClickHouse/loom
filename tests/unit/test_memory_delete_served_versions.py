@@ -3,16 +3,21 @@ in the derived shadow under a label set the caller does not read, or under the n
 itself carrying a removal the caller does not hold, stays live, and a key whose only
 version is such a one answers as a key with none. Each case runs the same delete in a
 world that holds the hidden version and in one that does not: the answers, the
-governance records, the audit rows, the labels noted for the call's audit rows and the
-notes are the same, and the answer's `Server-Timing` and ledger row name no statement
+governance records, the audit events, the call's audit row as the transport stores it, the
+labels noted for the request's audit rows, whether the request touched a labelled row and
+the notes are the same, and the answer's `Server-Timing` and ledger row name no statement
 count or bytes read in either. The rows live in loom.memory on clickhouse-local, and
-every row a case reads back is compared whole."""
+every row a case reads back is compared whole. `memory.delete_version` and
+`memory.delete_unreadable` judge a summary their caller does not read without noting it,
+alike."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,16 +27,18 @@ import pytest
 import server.memory.app.handlers as hm
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import governance_journal, label_scope, naming, request_work
+from server.core import audit_label, governance_journal, label_scope, naming, request_work
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Rows
-from server.memory.api.models_crud import MemoryDeleteInput
+from server.memory import store as memory_repo
+from server.memory.api.models_crud import MemoryDeleteInput, MemoryDeleteVersionInput
 from server.memory.app import labels
 from server.memory.app.provenance import writer_actor
+from server.memory.store import key_write_lock
 from server.memory.store.refusals import check_clickhouse as check_consent
 from server.memory.store.rows import build_first_version_row
-from server.observability import degradations
+from server.observability import audit, degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec, view
 
 pytestmark = [
@@ -49,8 +56,9 @@ RECORD_ID = "00000000-0000-0000-0000-0000000000d1"
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 # The label sets of the shadow: the caller reads SEEN and KEPT, and not UNSEEN, OUTSIDE,
 # a set of a namespace outside its reach, or WIDE, the person's kept set joined with it.
-# MINE is read on the caller's own rows alone, when a case's scope says so.
-SEEN, UNSEEN, KEPT, OUTSIDE, WIDE, MINE = 11, 22, 33, 44, 55, 66
+# MINE, and MINE_KEPT, a kept set of the person, are read on the caller's own rows alone,
+# when a case's scope says so.
+SEEN, UNSEEN, KEPT, OUTSIDE, WIDE, MINE, MINE_KEPT = 11, 22, 33, 44, 55, 66, 77
 PERSON = "x@example.com"
 _ENTRIES = {
     SEEN: ["r1#0"],
@@ -59,6 +67,7 @@ _ENTRIES = {
     OUTSIDE: ["r3#0"],
     WIDE: ["r1#0", "r3#0", label_scope.kept_entry(PERSON)],
     MINE: ["r1#0"],
+    MINE_KEPT: ["r1#0", label_scope.kept_entry(PERSON)],
 }
 # A removal the caller does not hold: a row of the namespace itself that carries it is
 # hidden from the caller.
@@ -115,6 +124,7 @@ def _world(monkeypatch: pytest.MonkeyPatch, path: Path) -> _LoggedCH:
         ddl_less_vector_codec("memory_chunks"),
         ddl("procedure_runs"),
         ddl("memory_records"),
+        ddl("delete_version_checks"),
         ddl("publication_requests"),
         ddl("namespaces"),
     )
@@ -129,8 +139,8 @@ def _world(monkeypatch: pytest.MonkeyPatch, path: Path) -> _LoggedCH:
 def _loader(*, own_only: bool = False) -> Callable[..., Awaitable[LabelScope]]:
     """The caller's label scope loader. Its scope of the target reads the SEEN and KEPT
     sets of its shadow, and knows every set the shadow holds, as a loader that read the
-    shadow whole does; it does not hold the removal GONE. With `own_only` it reads MINE on
-    the rows its request's writer wrote."""
+    shadow whole does; it does not hold the removal GONE. With `own_only` it reads MINE and
+    MINE_KEPT on the rows its request's writer wrote."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         shadows = {naming.shadow_of(t): (SEEN, KEPT) for t in targets or ()}
@@ -139,8 +149,8 @@ def _loader(*, own_only: bool = False) -> Callable[..., Awaitable[LabelScope]]:
             unheld={t: (GONE,) for t in targets or ()},
             shadows=shadows,
             loaded={s: frozenset(_ENTRIES) for s in shadows},
-            kept={s: frozenset({KEPT, WIDE}) for s in shadows},
-            own_only={s: frozenset({MINE}) for s in shadows} if own_only else {},
+            kept={s: frozenset({KEPT, WIDE, MINE_KEPT}) for s in shadows},
+            own_only={s: frozenset({MINE, MINE_KEPT}) for s in shadows} if own_only else {},
             own_actor=writer_actor() if own_only else "",
         )
 
@@ -229,15 +239,19 @@ async def _as(caller: AuthInfo | None, call: Callable[[], Awaitable[Any]]) -> An
 
 class _Run:
     """What one delete answered and left: the answer, the statements it sent, the
-    governance records and audit rows it wrote, its notes, the request's work bag, every
-    row of loom.memory by (namespace, agent, key) as it reads before and after the call,
-    the key's run ledger rows and its records' (status, tombstoned) after it."""
+    governance records and audit events it wrote, the subject of the call's own audit row
+    as the transport stores it, whether the request touched a labelled row, its notes, the
+    request's work bag, every row of loom.memory by (namespace, agent, key) as it reads
+    before and after the call, the key's run ledger rows and its records' (status,
+    tombstoned) after it."""
 
     def __init__(self) -> None:
         self.out: Any = None
         self.log: list[tuple[Any, ...]] = []
         self.records: list[tuple[str, str, dict[str, Any]]] = []
         self.audit: list[dict[str, Any]] = []
+        self.subject: Any = None
+        self.touched = False
         self.notes: list[str] = []
         self.work = request_work.RequestWork()
         self.before: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -245,9 +259,13 @@ class _Run:
         self.runs = 0
         self.kind_records: list[tuple[str, bool]] = []
 
-    def answer(self) -> dict[str, Any]:
+    def answer(self) -> Any:
         """The answer less its version, a fresh stamp on every call."""
-        return self.out.model_dump(exclude={"version"})
+        return (
+            self.out.model_dump(exclude={"version"})
+            if hasattr(self.out, "model_dump")
+            else self.out
+        )
 
     def labels_noted(self) -> list[Any]:
         return sorted(json.dumps(v, sort_keys=True, default=str) for v in self.work.row_labels)
@@ -289,9 +307,12 @@ async def _deleted(
     *,
     agent: str = "a",
     held: bool = False,
+    op: str = "memory.delete",
 ) -> _Run:
-    """memory.delete of the key under `agent` by the caller, over a world of `rows` and,
-    when `held`, the key's run ledger and record."""
+    """`op` of the key under `agent` by the caller, over a world of `rows` and, when
+    `held`, the key's run ledger and record: memory.delete, memory.delete_version of its
+    version `_OLD` under the namespace itself, or memory.delete_unreadable's delete of its
+    version under the shadow (`delete_unread_row`), whose call names no input."""
     run = _Run()
     ch = _world(monkeypatch, path)
     if rows:
@@ -312,12 +333,29 @@ async def _deleted(
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr("server.observability.audit.emit", audited)
     monkeypatch.setattr("server.observability.audit.emit_strict", audited)
-    body = MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **{**WHO, "agent": agent})
+    who = {**WHO, "agent": agent}
+    body: Any = None
+    call: Callable[[], Awaitable[Any]]
+    if op == "memory.delete":
+        body = MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **who)
+        call = functools.partial(hm.handle_memory_delete, body)
+    elif op == "memory.delete_version":
+        _no_lease(monkeypatch)
+        body = MemoryDeleteVersionInput(org=ORG, namespace=NS, memory_key=KEY, version=_OLD, **who)
+        call = functools.partial(hm.handle_memory_delete_version, body)
+    else:
+        identity = memory_repo.Identity(org=ORG, namespace=SHADOW, **who)
+        unread = await memory_repo.get_by_key_for_write(identity, KEY, strong=True, ch=ch)
+        call = functools.partial(hm.delete_unread_row, unread)
     run.before = await _rows(ch)
     with request_work.bind(run.work), degradations.scoped() as notes:
         ch.logging = True
-        run.out = await _as(CALLER, lambda: hm.handle_memory_delete(body))
+        run.out = await _as(CALLER, call)
         ch.logging = False
+        # The op's own audit row names its input; it takes the labels the request noted.
+        if body is not None:
+            run.subject = audit_label.stored_subject(ORG, NS, audit.input_subject(body))
+        run.touched = request_work.touched_labelled()
     run.notes = [str(n) for n in notes]
     run.log = ch.log
     run.after = await _rows(ch)
@@ -331,21 +369,39 @@ async def _deleted(
     return run
 
 
+def _no_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key write lock held in the process alone, as no lease table is set up."""
+
+    @asynccontextmanager
+    async def held(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", held)
+
+
 def _shapes(log: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     """The statements of `log` without their parameters: a tombstone's version and time
     are drawn from the clock on each run."""
     return [entry[:2] if entry[0] == "query" else entry for entry in log]
 
 
-def _same_answers(hidden: _Run, none: _Run) -> None:
+def _same_told(hidden: _Run, none: _Run) -> None:
     """What the caller can tell of either delete is the same: the answer, the records, the
-    audit rows, the labels noted for them and the notes, and neither names a store
-    figure."""
+    audit events, the call's audit row as stored, the labels noted for the request's audit
+    rows, whether the request touched a labelled row (what its ledger row keeps) and the
+    notes."""
     assert hidden.answer() == none.answer()
     assert hidden.records == none.records
     assert hidden.audit == none.audit
+    assert hidden.subject == none.subject
+    assert hidden.touched == none.touched
     assert hidden.labels_noted() == none.labels_noted()
     assert hidden.notes == none.notes
+
+
+def _same_answers(hidden: _Run, none: _Run) -> None:
+    """`_same_told`, and neither delete names a store figure."""
+    _same_told(hidden, none)
     assert hidden.work.store_parts_withheld and none.work.store_parts_withheld
 
 
@@ -469,9 +525,9 @@ async def test_a_kept_delete_beside_a_hidden_version_judges_the_persons_summary_
     assert (hidden.runs, none.runs) == (1, 0)
 
 
-def _summary(label: int, *sources: str) -> dict[str, Any]:
+def _summary(label: int, *sources: str, actor: str = "process:writer") -> dict[str, Any]:
     """A live summary under the shadow, stored with label set `label`, built from the key
-    and the keys `sources`."""
+    and the keys `sources`, written by `actor`."""
     return _row(
         label=label,
         version=_NEW,
@@ -479,6 +535,7 @@ def _summary(label: int, *sources: str) -> dict[str, Any]:
         memory_key="summary",
         memory_type="semantic",
         tags=("consolidated", f"src:{KEY}", *(f"src:{s}" for s in sources)),
+        actor=actor,
     )
 
 
@@ -556,6 +613,68 @@ async def test_a_kept_delete_counts_a_source_of_the_callers_own_rows_as_served(
     run.tombstoned((SHADOW, "a", KEY))
     run.kept_whole((SHADOW, "a", "mine"))
     _downgraded(run, (SHADOW, "a", "summary"))
+
+
+async def test_a_kept_delete_judges_a_summary_of_the_callers_own_rows_as_one_it_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a person's delete of her kept version treats her summary as one she does
+    not read because it sits in a kept set she reads on her own rows alone, a summary she
+    wrote: a read of the key's versions reads it (`labels.key_pair`), so it is judged by
+    the versions she is served and counted, here tombstoned since none of its sources is,
+    alike beside a version she is not served and with none."""
+    monkeypatch.setattr(labels, "_reader", lambda: (PERSON, Rows.ADMITTED))
+    monkeypatch.setattr(label_scope, "_loader", _loader(own_only=True))
+
+    async def own() -> str:
+        return writer_actor()
+
+    summary = _summary(MINE_KEPT, actor=await _as(CALLER, own))
+    rows = [_row(label=KEPT, version=_NEW), summary]
+    beside = _row(label=UNSEEN, version=_OLD, agent="b", memory_id=OTHER_ID)
+    runs = {}
+    for world, stored in (("hidden", [beside, *rows]), ("none", rows)):
+        with monkeypatch.context() as m:
+            runs[world] = await _deleted(m, tmp_path / world, stored)
+    hidden, none = runs["hidden"], runs["none"]
+    _same_answers(hidden, none)
+    assert (hidden.out.dependents_tombstoned, hidden.out.dependents_downgraded) == (1, 0)
+    for run in (hidden, none):
+        run.tombstoned((SHADOW, "a", KEY))
+        gone = run.rewritten((SHADOW, "a", "summary"), _SUMMARY_TOMBSTONE_WRITES)
+        assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
+    hidden.kept_whole((SHADOW, "b", KEY))
+
+
+# The version each op deletes: memory.delete_version the caller's own under the namespace
+# itself, memory.delete_unreadable one of a label set nobody reads.
+_DELETED = {"memory.delete_version": 0, "memory.delete_unreadable": UNSEEN}
+
+
+@pytest.mark.parametrize("op", sorted(_DELETED))
+async def test_a_summary_its_caller_does_not_read_is_judged_unnoted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str
+) -> None:
+    """Fails when `memory.delete_version` or `memory.delete_unreadable` notes the label of
+    a summary its caller does not read, which it judges once the key's version is gone:
+    the call's audit rows would take that label, and its ledger row would mark a labelled
+    row touched where a delete with no such summary marks none. The summary is judged all
+    the same, and goes, since none of its sources lives."""
+    deleted = _row(label=_DELETED[op], version=_OLD)
+    runs = {}
+    for world, rows in (("summary", [deleted, _summary(UNSEEN)]), ("none", [deleted])):
+        with monkeypatch.context() as m:
+            runs[world] = await _deleted(m, tmp_path / world, rows, op=op)
+    judged, none = runs["summary"], runs["none"]
+    _same_told(judged, none)
+    if op == "memory.delete_version":
+        assert (judged.out.tombstoned, judged.out.dependents_tombstoned) == (True, 0)
+    else:
+        assert judged.out is True
+    for run in (judged, none):
+        assert run.after[(deleted["namespace"], "a", KEY)]["tombstoned_at"] is not None
+    gone = judged.rewritten((SHADOW, "a", "summary"), _SUMMARY_TOMBSTONE_WRITES)
+    assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
 
 
 @pytest.mark.parametrize("world", ["hidden", "none"])

@@ -151,10 +151,17 @@ async def test_dependents_are_found_by_the_src_tag_with_their_sources() -> None:
         "SELECT org, namespace, agent, user_id, session_id, memory_key, tags, "
         "input_namespaces, label_set_id, reach_removed" in sql
     )
+    assert "actor" not in sql and "content_sha256" not in sql
     assert "has(tags, 'consolidated') AND has(tags, {srctag:String})" in sql
     assert params["srctag"] == "src:k1" and "select_sequential_consistency = 1" in sql
     # A summary built from a key under either of its names is the key's.
     assert params["names"] == ["ns", "ns~derived"]
+    # A person's kept delete also reads what `label_scope.admits` tests of a summary its
+    # reader wrote or asked for by version.
+    ch.all_answers.append(_scan(summary))
+    await memory_repo.consolidated_dependents_of("o", "ns", "k1", ch=ch, versions=True)
+    versioned = ch.calls[-1][0]
+    assert "reach_removed, actor, toString(memory_id) AS memory_id, content_sha256" in versioned
 
 
 @pytest.mark.asyncio

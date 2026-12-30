@@ -1162,23 +1162,35 @@ async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) ->
 
 # What `label_scope.admits` tests a stored row by, beside its namespace.
 _LABEL_COLUMNS = "input_namespaces, label_set_id, reach_removed"
+# What it tests too of a row read as the key's versions are (`table="loom.memory"`): its
+# writer, for a set read on the reader's own rows, and its version, for a requested one.
+_VERSION_COLUMNS = "actor, toString(memory_id) AS memory_id, content_sha256"
 
 
 async def consolidated_dependents_of(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_key: str,
+    *,
+    ch: _CHClient | None = None,
+    versions: bool = False,
 ) -> dict[IdentityKey, Mapping[str, Any]]:
     """The live summaries built FROM `source_key`, rows tagged `consolidated` and
     `src:<key>` by their writer, under `namespace`'s target and the target's derived
     shadow, as the authority holds them: each key with its row's tags and label columns
-    (what `label_scope.admits` tests)."""
+    (what `label_scope.admits` tests). With `versions`, for a person's kept delete
+    (`ReaderSummaries`), each row on ClickHouse also carries its writer, memory id and
+    content hash: the scan reads those of every row of the namespace, so the other
+    judgements leave them out. Under Postgres every head carries them."""
     names = key_names(namespace)
     if pg.enabled():
         heads = await pg_memory.consolidated_heads(org, names, source_key)
         return {identity_key(h): h for h in heads}
     ch = ch or _default_client()
+    columns = f"{_LABEL_COLUMNS}, {_VERSION_COLUMNS}" if versions else _LABEL_COLUMNS
     rows = await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key, tags, {_LABEL_COLUMNS}
+        SELECT org, namespace, agent, user_id, session_id, memory_key, tags, {columns}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
@@ -1337,7 +1349,9 @@ async def _judge_dependents(
     the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
     it), and whether a moved or newly protected head refused a batch. A summary is judged
     by its key: a namespace restored into itself holds one memory id under two keys."""
-    found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
+    found = await consolidated_dependents_of(
+        org, namespace, source_key, ch=ch, versions=reader is not None
+    )
     counted = {k for k, row in found.items() if served is None or served(row)}
     # A person's own summaries the caller reads; one it does not read is judged as any
     # other, so its outcome is never decided by what the caller is served.

@@ -843,11 +843,15 @@ async def test_consolidated_heads_read_every_label_column_a_head_is_judged_by(
 ) -> None:
     """Fails when a summary's entries are left out: in a capped shadow a head is judged by
     the entries its request holds (`label_scope.admits`), so a summary the caller reads
-    would be judged unread."""
+    would be judged unread. So would one the caller reads through a set read on its own
+    rows, without its writer, or through an open publication request, without its memory
+    id and content hash."""
     await pg_memory.consolidated_heads("o", ["n", "n~derived"], "k")
     sql, args = fake.only()
     for column in ("input_namespaces", "reach_removed", "label_set_id"):
         assert f"'{column}'" in sql and f" AS {column}" in sql, column
+    assert "row->>'actor' AS actor" in sql and "memory_id::text AS memory_id" in sql
+    assert " content_sha256 FROM" in sql
     assert args == ("o", ["n", "n~derived"], "src:k")
 
 
