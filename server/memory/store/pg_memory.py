@@ -3744,8 +3744,9 @@ _GUIDANCE_HEADS = (
 async def guidance_heads(
     keys: Sequence[IdentityKey], columns: tuple[str, ...]
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """Current-head evidence and procedure lifecycle fields for authorized exact identities:
-    only a procedure's row is opened, so `columns` may hold no sealed field."""
+    """Current-head evidence and procedure lifecycle fields for authorized exact identities,
+    whatever the request may read (`reads.judged_heads`): only a procedure's row is opened,
+    so `columns` may hold no sealed field."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
@@ -3753,15 +3754,24 @@ async def guidance_heads(
 
 
 async def guidance_heads_in(
-    keys: Sequence[IdentityKey], columns: tuple[str, ...], label: LabelScope
+    org: str, keys: Sequence[IdentityKey], columns: tuple[str, ...], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """`guidance_heads` of the heads `label`'s condition keeps (`label_scope.pg_namespaces`):
-    a reader that found its rows under that scope reads their heads under it too."""
+    """`guidance_heads` of the heads of `keys`, each of `org`, the request may read, as
+    `reads.guidance_heads` reads them from ClickHouse: under the request's label scope of
+    the targets of the keys' namespaces (`naming.target_of`), on `loom.memory`'s rules,
+    and with the versions an open publication request lets in only with `requested`."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
     args: list[Any] = [*_key_arrays(keys)]
-    where = label_scope.pg_namespaces(label, label_scope.binder(args), alias="c")
+    where = await label_scope.where_pg(
+        args,
+        org=org,
+        targets={target_of(k[1]) for k in keys},
+        alias="c",
+        table="loom.memory",
+        requested=requested,
+    )
     return _guidance_evidence(await pg.fetch(f"{_GUIDANCE_HEADS}WHERE {where}", *args), columns)
 
 

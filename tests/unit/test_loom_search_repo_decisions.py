@@ -925,6 +925,7 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
         return ["changed", "fresh"][: len(rows)]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "guidance_code_states", changed)
     content = search_pages.encode_page(
         query=BASE.query,
