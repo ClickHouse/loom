@@ -117,11 +117,17 @@ def _count_applied(
     """The answer's counts once applied: what landed, and the keys that come into the
     caller's reads (`seen_reinstate`), which the pass writes. A key erased, deleted or
     protected since the plan was left as the plan leaves one, and so was a key of the shadow
-    to remove whose head was written since, whatever its label: gone already."""
+    to reinstate or remove whose head was written since, whatever its label: gone already."""
     out.skipped_no_head += (
-        out.reinstate - seen_reinstate - applied.reinstated - applied.reinstate_protected
+        out.reinstate
+        - seen_reinstate
+        - applied.reinstated
+        - applied.reinstate_protected
+        - applied.reinstate_moved
     )
-    out.skipped_already_gone += out.remove - applied.removed - applied.remove_protected
+    out.skipped_already_gone += (
+        out.remove - applied.removed - applied.remove_protected + applied.reinstate_moved
+    )
     out.skipped_protected += applied.reinstate_protected + applied.remove_protected
     out.reinstate = applied.reinstated + seen_reinstate
     out.remove = applied.removed

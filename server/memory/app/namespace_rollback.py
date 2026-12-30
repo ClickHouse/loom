@@ -14,8 +14,9 @@ and their version as of the instant (`change_rows`, `earliest_version`), and its
 those whose rows it reads whole (`bounded`); the reads that judge the others run as private
 work (`_unseen`). The call writes every key whose head the caller reads: a key whose
 version then it does not read is tombstoned under its head's label, as a key created since
-is, and a key to remove whose head was written since the plan is left as one gone already,
-whatever label that head carries (`_remove`). The keys whose head the caller does not read
+is, and a key whose head was written since the plan is left as one gone already, whatever
+label that head carries: it is neither checked, reinstated nor removed
+(`_reinstated_in_plan_order`, `_remove`). The keys whose head the caller does not read
 are written after the answer, apart and as private work too, page by page to the last, and
 nothing the call answers, counts or audits for its caller depends on what is checked or
 found there (`roll_back_apart`)."""
@@ -207,9 +208,10 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     satisfied results for that text at the suite's current revision. Read before the
     first write, so a rollback with a held key writes nothing. A plan that reinstates
     nothing reads no suite; a namespace with no required suite costs the one cover read.
-    Only the historical rows and heads of the covered keys are read, a slice at a time.
-    Suites that cannot be read raise 503: a plan that cannot say what is held is not
-    answered."""
+    Only the historical rows and heads of the covered keys are read, a slice at a time,
+    and a key of the derived shadow whose head was written since the plan is not judged:
+    the apply leaves it (`_reinstated_in_plan_order`). Suites that cannot be read raise
+    503: a plan that cannot say what is held is not answered."""
     if not plan.reinstate:
         return []
     try:
@@ -225,7 +227,7 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     stamp = naive_utc_now()
     held: list[Held] = []
     for start in range(0, len(covered), _INSERT_BATCH):
-        reinstated = await _reinstated_in_plan_order(
+        reinstated, _ = await _reinstated_in_plan_order(
             org, namespace, covered[start : start + _INSERT_BATCH], ch=ch
         )
         held += await suite_holds.held_now(
@@ -449,7 +451,7 @@ async def refuse_before_writes(
             else None
         )
         for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-            pairs = await _reinstated_in_plan_order(
+            pairs, _ = await _reinstated_in_plan_order(
                 org, namespace, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
             )
             if scope is not None:
@@ -486,16 +488,16 @@ async def apply_rollback(
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
     batch by batch: a key erased since the plan is not reinstated, one deleted since is not
     removed again but is reinstated, unless the deletion refuses the text, one of the shadow
-    whose head was written since is not removed (`_remove`), and one protected since stays
-    (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
-    answered for a check of this plan beside the others of one rollback, so a refusal comes
-    before any of them writes.
+    whose head was written since is neither reinstated nor removed
+    (`_reinstated_in_plan_order`, `_remove`), and one protected since stays
+    (`protection_gate.rejudged`). `checked` is what `refuse_before_writes` answered for a
+    check of this plan beside the others of one rollback, so a refusal comes before any of
+    them writes.
 
-    `apart`: the keys the caller is not told of (`roll_back_apart`). A key whose head is
-    no longer the one the plan read (`version_from`), compared with the head the batch
-    reads, is left, and a row written over a head a blacklist sweep deleted that a pattern
-    matches is left out without a hit or a refusal (`_unswept`). Nothing is logged here:
-    the handler logs the counts it answers, once."""
+    `apart`: the keys the caller is not told of (`roll_back_apart`). A row written over a
+    head a blacklist sweep deleted that a pattern matches is left out without a hit or a
+    refusal (`_unswept`). Nothing is logged here: the handler logs the counts it answers,
+    once."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -560,13 +562,9 @@ async def apply_rollback(
         served in place of a protected memory its key holds under the other name (`other`)."""
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
-        # Without the keys erased since the plan: a rollback never brings one back.
-        unmoved = _planned(org, namespace, part, exact=apart)
-        found = [
-            (h, head)
-            for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
-            if unmoved(head)
-        ]
+        # Without the keys erased since the plan: a rollback never brings one back. Their
+        # live heads now, read current; of the shadow, one written since is left.
+        found, moved = await _reinstated_in_plan_order(org, namespace, part, ch=ch)
         reinstated: list[tuple[store.MemoryRow, store.MemoryRow]] = []
         kept: list[tuple[store.MemoryRow, store.MemoryRow]] = []
         for h, head in found:
@@ -611,6 +609,7 @@ async def apply_rollback(
         )
         # Counted once the batch landed: a commit refused runs it again from its read.
         applied.reinstate_protected += len(kept)
+        applied.reinstate_moved += moved
         applied.noted(*(row for pair in kept for row in pair))
         applied.leave(*((p.row, p.head) for p in swept))
 
@@ -634,12 +633,15 @@ async def apply_rollback(
 
 
 def _planned(
-    org: str, namespace: str, part: list[svc.RollbackAction], *, exact: bool
+    org: str, namespace: str, part: Sequence[svc.RollbackAction]
 ) -> Callable[[store.MemoryRow], bool]:
-    """Whether a head read for `part` is the one the plan read, with `exact`; every head
-    without."""
+    """Whether a head read for `part` is the one the plan read (`version_from`), of the
+    derived shadow, whose heads may carry a label the caller does not read; every head of
+    the namespace, which carries none."""
+    if not naming.is_shadow(namespace):
+        return lambda _head: True
     read = {identity(org, namespace, a): a.version_from for a in part}
-    return lambda head: not exact or read.get(store.identity_key(head)) == head.version
+    return lambda head: read.get(store.identity_key(head)) == head.version
 
 
 def _landed(
@@ -674,7 +676,7 @@ async def _remove(
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     # Their live heads now, read current as the reinstated ones are; one gone is left.
-    unmoved = _planned(org, namespace, part, exact=naming.is_shadow(namespace))
+    unmoved = _planned(org, namespace, part)
     heads = {
         k: head
         for k, head in (
@@ -705,15 +707,18 @@ async def _remove(
 @dataclass
 class Applied:
     """The keys a rollback reinstated and removed so far, those of each part of the plan it
-    left because they turned protected since, and, of a pass (`roll_back_apart`), those a
-    check left as they were (`left`). With `labels`, also the label entry of each row
-    written, left or kept protected and of each head it was written over or left on, once
-    each (`audit_label.label_of`): those its audit row carries."""
+    left because they turned protected since, the keys to reinstate of the derived shadow
+    it left because their head was written since the plan (`reinstate_moved`), and, of a
+    pass (`roll_back_apart`), those a check left as they were (`left`). With `labels`,
+    also the label entry of each row written, left or kept protected and of each head it
+    was written over or left on, once each (`audit_label.label_of`): those its audit row
+    carries."""
 
     reinstated: int = 0
     removed: int = 0
     reinstate_protected: int = 0
     remove_protected: int = 0
+    reinstate_moved: int = 0
     left: int = 0
     labels: list[dict[str, Any]] | None = None
 
@@ -850,23 +855,28 @@ async def _reinstated(
 
 async def _reinstated_in_plan_order(
     org: str, namespace: str, actions: list[svc.RollbackAction], *, ch: Any
-) -> list[tuple[store.MemoryRow, store.MemoryRow]]:
+) -> tuple[list[tuple[store.MemoryRow, store.MemoryRow]], int]:
     """`_reinstated` as the checks and the apply read it: the historical rows whose key has
     a head now, each with that head, in the order of `actions`, which a refusal lists its
-    rows in. The version read answers in its own order. A key erased since the plan has no
-    head."""
+    rows in, and how many keys of the derived shadow it left out because their head is not
+    the one the plan read (`_planned`). The version read answers in its own order. A key
+    erased since the plan has no head. A head of the shadow written since the plan may
+    carry a label the caller does not read: no check judges the key by it, no row is
+    written over it and none of its labels is noted, and the key counts as gone already."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
     found = [
         (h, head)
         for h, head in await _reinstated(org, namespace, actions, ch=ch)
         if head is not None
     ]
+    unmoved = _planned(org, namespace, actions)
+    planned = [(h, head) for h, head in found if unmoved(head)]
     return sorted(
-        found,
+        planned,
         key=lambda pair: place[
             pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key
         ],
-    )
+    ), len(found) - len(planned)
 
 
 def _reinstate_event(historical: store.MemoryRow, head: store.MemoryRow) -> EventType:
@@ -1318,7 +1328,7 @@ async def _unrefused(
     refused = {h.identity for h in await held_by_suite(org, shadow, plan, ch=ch)}
     policy = await blacklist_guard.capture_policy(org)
     for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-        pairs = await _reinstated_in_plan_order(
+        pairs, _ = await _reinstated_in_plan_order(
             org, shadow, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
         )
         if any(is_sweep_tombstone(head) for _, head in pairs):

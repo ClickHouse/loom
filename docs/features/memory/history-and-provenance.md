@@ -1362,9 +1362,11 @@ version it was written over, and the rollback's audit row names who rolled back
   back the key under every other agent, user and session, in the namespace and its shadow,
   wherever it changed since `as_of`. A reader of that version without the administrator
   role cannot run the rollback, and no other op writes that version back.
-- In the shadow, the call deletes a key created after `as_of`, or one that goes out of
-  the caller's reads, only over the live row it read: a live row written since, whatever
-  its label, is left and counts under `skipped_already_gone`.
+- In the shadow, the call writes a key only over the live row it read: it deletes a key
+  created after `as_of`, or one that goes out of the caller's reads, and sets a key back to
+  its version at `as_of`, only over that row. A live row written since, whatever its label,
+  is left and counts under `skipped_already_gone`, and no required suite, blacklist pattern
+  or deletion check before the first write judges the key by it.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.

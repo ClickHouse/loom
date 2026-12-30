@@ -29176,6 +29176,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1123. **`namespace.rollback` sets a key of the derived shadow back to its version then only
+      over the head its plan read** (no migration, no setting, no wire field; no stored row
+      changes shape). On N a key of the shadow whose head was written since the plan read
+      it, whatever that head's label, is left as it is and counted under
+      `skipped_already_gone`, and no required suite, blacklist pattern or deletion check
+      before the first write judges the key by that head, in the call and in the task that
+      writes the keys whose head the caller does not read alike. N-1's call writes the
+      version then over whichever head it finds as it writes and counts the key under
+      `reinstate`, and N-1's checks judge the key by that head, so a suite can hold the
+      rollback, and a blacklist pattern or a deletion refuse it, for a key whose new head
+      the caller does not read, and N-1's task can count such a key under `left`. While both
+      builds serve, a rollback raced by such a write can answer other counts and refusals
+      by the replica that served it and write other rows: N-1 writes the version then over
+      the newer head, which N leaves. The rows of either build are rows of the other's
+      shape. No operator step is needed and a rollback needs none.
+      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

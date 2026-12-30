@@ -2436,15 +2436,19 @@ tombstones its head under the head's label as it tombstones a key created since
 (`rollback.plan_rollback`), so its row, the `memory.revision` row that row commits under
 the Postgres authority, its webhook and what `memory.history` lists the caller are those
 of a key created since. A head written since the call read it, whatever its label, is left
-and counted under `skipped_already_gone`, for this key and a key created since alike
-(`namespace_rollback._remove`), so the call tombstones no head the caller does not read.
-The version then is not written back over that head. The key's head would then be one the
-caller does not read, and a hidden head drops its key from the caller's history, its reads
-at a past time and the change feed ([reading labelled rows](#reading-labelled-rows)),
-where a key created since lists its delete; that version's `memory.revision` row, labelled
-as the version is, would be one the caller is not served where it is served the delete of
-a key created since. One head serves each reader the same row, so no label on the rows
-written could give the head's readers the delete and the version's readers the version.
+and counted under `skipped_already_gone`, for this key, a key created since and a key the
+call sets back to its version then alike (`namespace_rollback._remove`,
+`namespace_rollback._reinstated_in_plan_order`): the call writes over no head the caller
+does not read, notes no label of one, and no required suite, blacklist pattern or deletion
+check before its first write judges a key by such a head. The version then of a key that
+goes out of the caller's reads is not written back over its head. The key's head would
+then be one the caller does not read, and a hidden head drops its key from the caller's
+history, its reads at a past time and the change feed
+([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
+delete; that version's `memory.revision` row, labelled as the version is, would be one the
+caller is not served where it is served the delete of a key created since. One head
+serves each reader the same row, so no label on the rows written could give the head's
+readers the delete and the version's readers the version.
 Nor can the pass write the version then back after the call's tombstone: the head would
 again be one the caller does not read. So the key stays deleted to the readers of the
 version then until an administrator who reads it returns the key: a rollback to the same
