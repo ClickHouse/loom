@@ -1339,7 +1339,10 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started.
+started. A write that answered at its commit and waits for its publication later (its
+edges, a graph fence, the step after a `memory.set` answer) reads the same way, from 25 ms
+after its deliveries come due, or at once when that time has passed
+(`pg_publish.own_write_published`).
 
 A caller told not to repeat a write must not lose what follows it, so an op that answers
 `PUBLICATION_PENDING` does its other work first:

@@ -307,9 +307,9 @@ async def test_under_postgres_a_write_over_a_hidden_head_answers_pending_as_at_a
     assert new_sent["documents"] == [("document", True)]
     assert hidden_sent["documents"] == [("stub", False), ("document", True)]
     # Each step waits for the row's publication beside its embed; the stub goes in after
-    # it, and the step's document once the row is found published again.
-    assert new_sent["order"] == ["published", "published", "document"]
-    assert hidden_sent["order"] == ["published", "document", "published", "document"]
+    # it, and the step's document after both.
+    assert new_sent["order"] == ["published", "document"]
+    assert hidden_sent["order"] == ["published", "document", "document"]
     [stub] = stubs
     _assert_covers(stub, head, hidden)
 
@@ -329,8 +329,10 @@ _D = 0.02
         ("postgres", 0.5, 0.5 + _D, 0.0),
         # A provider faster than the stub: the stub's send past it.
         ("clickhouse", 0.01, 0.01 + _D, _S - 0.01),
-        # And faster than the lanes: the stub's send after the publication, no more.
+        # Faster than the lanes: the stub's send after the publication, no more.
         ("postgres", 0.01, 0.1 + _D, _S),
+        # Past the publication but not the stub: the stub's send past the provider call.
+        ("postgres", 0.12, 0.12 + _D, _S - 0.02),
     ],
 )
 async def test_the_step_over_a_hidden_head_ends_no_later_than_the_stub_allows(
