@@ -47,7 +47,7 @@ WAIT_END: Final = (2**32 - 1, UUID(int=2**128 - 1), b"\xff" * 16)
 # The namespaces with a waiting row on the shard, each with the count of its waiting rows
 # and the key of one of them, which `salt` picks.
 _WAITING_NAMESPACES = (
-    f"{WAITS} SELECT org_id, ns_id, any(org) AS org, count() AS count, "
+    f"{WAITS} SELECT org_id, ns_id, any(org) AS org, count() AS waits, "
     "argMin(hold, pick) AS hold, argMin(erasure, pick) AS erasure, "
     "hex(argMin(doc_key, pick)) AS doc_key_hex FROM ("
     "SELECT org_id, ns_id, org, hold, erasure, doc_key, "
@@ -245,7 +245,7 @@ async def waiting_namespaces(c: ch.ContentShardClient, salt: int) -> list[Waitin
             int(r["org_id"]),
             int(r["ns_id"]),
             str(r["org"]),
-            int(r["count"]),
+            int(r["waits"]),
             (int(r["hold"]), _uuid(r["erasure"]), bytes.fromhex(str(r["doc_key_hex"]))),
         )
         for r in rows
