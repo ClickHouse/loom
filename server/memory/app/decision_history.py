@@ -117,7 +117,10 @@ async def versions(
         return NO_HISTORY
     agent, user_id, session_id = writer
     read = found[(namespace, agent, user_id, session_id, key)]
-    began = guard.life_began.get((agent, user_id, session_id, key))
+    # The row's life under the name it is stored under, which `memory.history` judges
+    # apart from a row of the writer's under the other name.
+    row_key = (newest[writer].namespace, (agent, user_id, session_id, key))
+    began = guard.life_began.get(row_key)
     if began is None:
         return NO_HISTORY
     read = [v for v in read if as_aware_utc(v.ingested_at) >= began]
@@ -130,7 +133,7 @@ async def versions(
         _cited(org, namespace, read, named),
         _rederiving(org, (namespace, *writer, key)),
     )
-    mark = guard.anonymized.get((agent, user_id, session_id, key))
+    mark = guard.anonymized.get(row_key)
     through = mark[0] if mark is not None else None
     served = [
         (v, "" if at in refused or _anonymized(v, through) else v.statement)
