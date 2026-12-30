@@ -2033,10 +2033,10 @@ def refuse_kind_row_in_shadow(
 ) -> None:
     """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
     a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or memory.move, a copy (memory.copy_to, memory.cross_promote, a copy
-    rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite),
-    which set no `MemorySetInput._kind_row`. The refusal names none of its label, which the
-    caller may not read."""
+    stored there, memory.move among its writers, or a copy (memory.copy_to,
+    memory.cross_promote, a copy rule's run) or a server rewrite (a correction plan's
+    `revise`, a curator's rewrite), which set no `MemorySetInput._kind_row`. The refusal
+    names none of its label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
         raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 

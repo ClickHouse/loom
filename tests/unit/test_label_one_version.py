@@ -984,11 +984,31 @@ def _kind_write_reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return written
 
 
-async def _in_shadow(value: Any, memory_type: str) -> None:
+async def _in_shadow(value: Any, memory_type: str, *, key: str = KEY) -> None:
     """A row of `memory_type` stored in the shadow under `LABELLED` by an in-process write
-    that sets no `_kind_row`, as a previous build, memory.move, a copy or a server rewrite
-    stores a kind's row there."""
-    await mem.handle_memory_set(_body(value, label=LABELLED, memory_type=memory_type))
+    that sets no `_kind_row`, as a previous build (memory.move among its writers), a copy
+    or a server rewrite stores a kind's row there."""
+    await mem.handle_memory_set(_body(value, key=key, label=LABELLED, memory_type=memory_type))
+
+
+def _read_both_names(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> None:
+    """A key read (`get_by_key`, memory.move's source read) over the target and the shadow
+    rows the request's label scope admits, as the server's reads both names."""
+    read = store.get_by_key
+
+    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
+        held = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+        found = [
+            row
+            for name in naming.key_names(identity.namespace)
+            if (
+                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
+            )
+            and label_scope.admits(row, held)
+        ]
+        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
+
+    monkeypatch.setattr(mr, "get_by_key", get_by_key)
 
 
 async def _labelled(*_a: Any) -> LabelSet:
@@ -1147,28 +1167,34 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
 
 
 @pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
-@pytest.mark.parametrize("op", ["set", "pin", "bulk_set"])
+@pytest.mark.parametrize("op", ["set", "pin", "bulk_set", "move"])
 async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_refused(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
 ) -> None:
     """A person stands behind a decision, requirement, hypothesis or experiment stored in
-    the namespace. An agent's restatement of it, sent as a fact (memory.set, memory.pin, or
-    a memory.bulk_set entry written alone) under a label stored apart, keeps the held
-    head's type (`_as_held`), after the write was judged by its own: it is judged again,
-    and refused 422 `label_too_wide`, cause `record`, with nothing stored. Fails when the
-    restatement is stored in the shadow under the kind's type, beside the person's version
-    and apart from the namespace's record, or when only a decision is judged again."""
+    the namespace. An agent's restatement of it, sent as a fact (memory.set, memory.pin, a
+    memory.bulk_set entry written alone, or memory.move of a labelled fact of the same
+    text onto its key) under a label stored apart, keeps the held head's type
+    (`_as_held`), after the write was judged by its own: it is judged again, and refused
+    422 `label_too_wide`, cause `record`, with nothing stored. Fails when the restatement
+    is stored in the shadow under the kind's type, beside the person's version and apart
+    from the namespace's record, or when only a decision is judged again."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app import bulk_labels
+    from server.memory.app import move as move_mod
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
     await mem.handle_memory_set(_body(value, memory_type=kind))
-    before = list(store.versions)
     _scope(monkeypatch, served=True)
+    if op == "move":
+        await _in_shadow(value, "semantic", key="moved")
+        _read_both_names(monkeypatch, store)
+    before = list(store.versions)
     monkeypatch.setattr(write, "_write_label", _labelled)
-    monkeypatch.setattr(protection_gate, "holds", lambda head: True)
+    monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == KEY)
     if op == "bulk_set":
 
         async def entry_label(*_a: Any, **_kw: Any) -> LabelSet:
@@ -1183,9 +1209,15 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
         assert result.conflict_verdict == "write_refused"
         assert result.next.startswith("VALIDATION_FAILED")
     else:
-        handler = write.handle_memory_set_op if op == "set" else mem.handle_memory_pin_op
         with pytest.raises(LabelTooWideError) as refused:
-            await handler(_body(value))
+            if op == "move":
+                moved = MemoryMoveInput(
+                    org=ORG, namespace=NS, agent="a", from_key="moved", to_key=KEY
+                )
+                await move_mod.handle_memory_move(moved)
+            else:
+                handler = write.handle_memory_set_op if op == "set" else mem.handle_memory_pin_op
+                await handler(_body(value))
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
     assert store.versions == before
@@ -1258,9 +1290,9 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
 ) -> None:
     """memory.update_by_id of a decision's row stored in the shadow, or of a shadow row it
     would tag a decision, is refused 422 `label_too_wide`, cause `record`, naming no
-    namespace, with nothing stored: a previous build, memory.move, a copy or a server
-    rewrite stores such a row there. Fails when the revision stores a decision version in
-    the shadow, apart from the namespace's record."""
+    namespace, with nothing stored: a previous build (memory.move among its writers), a
+    copy or a server rewrite stores such a row there. Fails when the revision stores a
+    decision version in the shadow, apart from the namespace's record."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)

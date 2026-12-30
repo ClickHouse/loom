@@ -1988,21 +1988,21 @@ it, so the write stores only what such a record can carry:
   stored in the namespace too, since a redaction pairs a record with the namespace's
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
-  `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, each setting `MemorySetInput._kind_row`, judged by the type
-  a classify hook gives) is refused 422 `label_too_wide` with `cause: record` and
-  `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`). So is one a
-  held restatement makes a kind's row by keeping the held head's type (`_as_held`),
-  judged again by its final type and tags, and a revision or a restore of one stored in
-  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored.
-  Writers that set no flag still store one there: `memory.move`, the copies
-  (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and the server's rewrites
-  (a correction plan's `revise`, a curator's rewrite), which write under the row's type
-  and the served version's label. A move that restates a protected kind's row at the new
-  key, and so takes its type, is the exception: it is judged again and refused. Such a row
-  pairs with no record, and the key's records stay paired with its versions under the
-  target, so a redaction of the target version a record was written with purges the
-  record even while the row in the shadow states its text.
+  `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry written alone,
+  the kind and decision ops, an accepted user correction, a curated document's import and
+  `memory.move`, each setting `MemorySetInput._kind_row`, judged by the type a classify
+  hook gives) is refused 422 `label_too_wide` with `cause: record` and `limit: 0`, naming
+  the label's namespaces (`write._set_fetch_existing`). So is one a held restatement makes
+  a kind's row by keeping the held head's type (`_as_held`), a move's included, judged
+  again by its final type and tags, and a revision or a restore of one stored in the
+  shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. Writers
+  that set no flag store one there: the copies (`memory.copy_to`, `memory.cross_promote`,
+  a copy rule's run) and the server's rewrites (a correction plan's `revise`, a curator's
+  rewrite), which write under the row's type and the served version's label; a previous
+  build's `memory.move` stored one there too, under the source's type or the one the call
+  names. Such a row pairs with no record, and the key's records stay paired with its
+  versions under the target, so a redaction of the target version a record was written
+  with purges the record even while the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.

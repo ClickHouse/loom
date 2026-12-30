@@ -1144,10 +1144,10 @@ async def test_a_record_an_erasure_scrubbed_goes_with_the_version_live_at_its_re
     rows, so the record's stamp is the erasure's: 15 when it ran while version 10 was the
     head, 25 when version 20 was. The record states no text, so it is paired by that
     stamp. `memory.redact` of version 10 purges it when the erasure ran in version 10's
-    span, and keeps it when version 20, the live head, was written first: it is then of
-    the head's run, and holds no text a redaction would scrub. The erasure's own
-    redaction purges it at neither stamp. Fails when a scrubbed record is paired by the
-    text it no longer states, or purged with a version written before its stamp's."""
+    span, and keeps it when version 20 was written first: its stamp then pairs it with
+    version 20, which the call does not redact. The erasure's own redaction purges it at
+    neither stamp. Fails when a scrubbed record is paired by the text it no longer states,
+    or purged with a version written before its stamp's."""
     _ch(monkeypatch, old=_SCRUBBED, old_stamp=stamp)
     assert (
         await curation._purge_kind_records(

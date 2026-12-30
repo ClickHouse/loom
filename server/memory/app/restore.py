@@ -414,10 +414,10 @@ async def _write_restore(
 
 def _refuse_kind_row_in_shadow(row: Mapping[str, Any]) -> None:
     """A restore of a kind's or a decision's row stored in a derived shadow, refused 422
-    `label_too_wide`, cause `record`, before anything is written: one a previous build,
-    memory.move, a copy (memory.copy_to, memory.cross_promote, a copy rule's run) or a
-    server rewrite (a correction plan's `revise`, a curator's rewrite) stored there
-    (`labels.refuse_kind_row_in_shadow`)."""
+    `label_too_wide`, cause `record`, before anything is written: one a previous build
+    (memory.move among its writers), a copy (memory.copy_to, memory.cross_promote, a copy
+    rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite)
+    stored there (`labels.refuse_kind_row_in_shadow`)."""
     from server.memory.app import labels
 
     tags = [str(t) for t in row.get("tags") or ()]

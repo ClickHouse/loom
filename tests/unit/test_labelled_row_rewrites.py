@@ -1621,9 +1621,10 @@ async def test_a_move_beside_a_kept_version_leaves_what_rests_on_its_row_on_the_
         key: [dataclasses.replace(v, stamped_at=as_aware_utc(version_time(v.version))) for v in vs]
         for key, vs in versions.items()
     }
-    states, _ = upstream._states(stamped)
+    now = datetime.now(UTC)
+    states, _ = upstream._states(stamped, now)
     rows = rows_at(OLD, states)
-    found = changes(into, since, rows, SameClaims(), datetime.now(UTC))
+    found = changes(into, since, rows, SameClaims(), now)
     assert ([c.kind for c in found], list(rows)) == ([], [out.memory_id])
     retired = store.history(source["memory_id"])[-1]
     assert (retired["namespace"], retired["tombstoned_at"] is not None) == (NS, True)
