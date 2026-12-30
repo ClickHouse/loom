@@ -12,8 +12,8 @@ capture adopted. A failure stays active, the rows shown linked, while a row it n
 batch not yet published (`memory_ids`), an adopted row or one stored apart, and under the
 Postgres memory authority, the capture's row of a key under its session. With none of its
 rows live, a failure is done, one that names its rows by key alone too; one of rows stored
-apart that names no id fails each pass. A row deleted since takes no link, and a restore
-that brings it back once the failure is done brings it back without one."""
+apart that names no id is given up. A row deleted since takes no link, and a restore that
+brings it back once the failure is done brings it back without one."""
 
 from __future__ import annotations
 
@@ -327,9 +327,10 @@ async def test_a_failure_that_names_its_rows_by_key_alone_is_done_once_none_is_l
     of its keys under the capture's session is the store's own, so finding none live
     means each was deleted. Under the Postgres memory authority it stays while the
     authority holds the capture's row of a key live under its session, or its read of the
-    keys fails, and is done once it holds none."""
+    keys fails, and is done once it holds none. The user's live row of that key in another
+    session is not the capture's: it takes no link and keeps no failure active."""
     asked = _authority(monkeypatch, answer) if answer else []
-    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, True))
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, True), ("a", "s2", "k1", OTHER_SESSION, False))
     retried = await pf._retry(_failure(["k1"], session_id="s1"), ch=ch)
     assert (retried.resolved, retried.abandoned, retried.error) == (not error, False, error)
     assert await ch.query_all(_LINKS) == []
@@ -337,8 +338,8 @@ async def test_a_failure_that_names_its_rows_by_key_alone_is_done_once_none_is_l
 
 
 @needs_clickhouse
-async def test_a_stored_apart_failure_that_names_no_id_fails_each_pass(tmp_path: Path) -> None:
-    """Fails when the repair links a row stored apart by its key, or is done with a
+async def test_a_stored_apart_failure_that_names_no_id_is_given_up(tmp_path: Path) -> None:
+    """Fails when the repair links a row stored apart by its key, or keeps retrying a
     stored-apart failure that names no memory id: such rows are linked by the ids their
     failure names alone, since another user's row of the key in the derived shadow is not
     theirs to link, so no pass can link one."""
@@ -347,7 +348,11 @@ async def test_a_stored_apart_failure_that_names_no_id_fails_each_pass(tmp_path:
         _failure(["k1"]), namespace=shadow_of("n"), projection=pf.BELIEF_SOURCES_APART
     )
     retried = await pf._retry(failure, ch=ch)
-    assert (retried.resolved, retried.abandoned, retried.error) == (False, False, "ValueError")
+    assert (retried.resolved, retried.abandoned, retried.reason) == (
+        False,
+        True,
+        pf.NO_ROWS_NAMED,
+    )
     assert await ch.query_all(_LINKS) == []
 
 

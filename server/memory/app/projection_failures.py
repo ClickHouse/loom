@@ -64,7 +64,7 @@ from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_projection_repairs as pg_repairs
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.settings import settings
 
@@ -172,7 +172,8 @@ def facts_owed_payload(key: Sequence[str], memory_id: str, version: int) -> dict
 TEXT_REASON = "-"
 # Why a retry gives up a failure whose session its source name does not tell apart.
 UNREAD_SESSION = "unread_session"
-# Why a retry gives up a belief-source failure that names no row (`_retry_belief_sources`).
+# Why a retry gives up a belief-source failure that names no row it can link
+# (`_retry_belief_sources`).
 NO_ROWS_NAMED = "no_rows_named"
 
 
@@ -1036,14 +1037,14 @@ async def _retry_belief_sources(
     row of a key would replace the capture's link under FINAL.
 
     A failure that names no key and no adopted row (a capture that only adopted, recorded
-    by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`), and
-    one of rows stored apart that names no id fails each pass before any read, since no
-    pass links such a row by its key. The rows found are linked. It fails while a row it
-    names that `loom.memory` does not show is a live head (`_unpublished`), so a later pass
-    links that one; one deleted since is waited for no longer, whether named by id or by
-    key alone. A delete leaves a row's links in place, so a `memory.restore` or
-    `namespace.rollback` that brings the row back under its id once the failure is done
-    brings it back without the capture's turns as its evidence."""
+    by a build that names no adopted row), or one of rows stored apart that names no id,
+    is given up before any read (`NO_ROWS_NAMED`): no pass can tell which rows to link.
+    The rows found are linked. It fails while a row it names that `loom.memory` does not
+    show is a live head (`_unpublished`), so a later pass links that one; one deleted
+    since is waited for no longer, whether named by id or by key alone. A delete leaves a
+    row's links in place, so a `memory.restore` or `namespace.rollback` that brings the
+    row back under its id once the failure is done brings it back without the capture's
+    turns as its evidence."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
@@ -1056,10 +1057,8 @@ async def _retry_belief_sources(
     ids = named if apart else set()
     # The rows a capture adopted, (memory_key, memory_id); none from an older build.
     adopted = {(str(k), str(mid)) for k, mid in failure.payload.get("adopted") or ()}
-    if not (failure.memory_keys or adopted):
+    if not (failure.memory_keys or adopted) or (apart and not named):
         return NO_ROWS_NAMED
-    if apart and not named:
-        raise ValueError("memory_belief_sources_apart retry requires memory_ids")
     params: dict[str, Any] = {
         "org": failure.org,
         "ns": failure.namespace,
@@ -1151,7 +1150,7 @@ async def _unpublished(
     waited for until an operator retries it or the memory is deleted: ending sooner would
     lose its link. A failed read raises, and the failure stays."""
     by_id = memory_ids | {mid for _, mid in adopted}
-    heads: Mapping[str, Any] = {}
+    heads: dict[str, MemoryRow] = {}
     if by_id:
         from server.memory.store import heads_by_ids_for_write
 
@@ -1159,12 +1158,14 @@ async def _unpublished(
             failure.org, failure.namespace, sorted(by_id), ch=ch, strong=True
         )
     live = [(mid, h) for mid, h in heads.items() if h.agent == failure.agent]
-    named = [h for mid, h in live if mid in memory_ids and h.memory_key in failure.memory_keys]
+    named_heads = [
+        h for mid, h in live if mid in memory_ids and h.memory_key in failure.memory_keys
+    ]
     if owner is None:
         # Rows stored apart: named by id under any user and session, with no adopted row.
-        return bool(named)
+        return bool(named_heads)
     uid, session = owner
-    if any((h.user_id, h.session_id) == owner for h in named) or any(
+    if any((h.user_id, h.session_id) == owner for h in named_heads) or any(
         (h.memory_key, mid) in adopted and h.user_id == uid for mid, h in live
     ):
         return True
