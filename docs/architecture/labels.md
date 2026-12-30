@@ -1132,11 +1132,11 @@ shadow that a granule at the edge of them holds: it holds the figures back in an
 may hold a labelled row, as a read at a key does, and keeps them in one that holds none.
 
 Those two reads judge each row they read by the label condition, so no row the caller is
-not served decides their answers. The read of the spellings keeps a spelling only when a
-row the request reads names it, each version judged by its own label columns. A held
-spelling joins the names the legs bind, and the search's `identity` entry lists it. The
-audience's read asks only about rows of one user that the caller reads
-([reading a shadow](#reading-a-shadow)).
+not served decides their answers. The read of the spellings keeps a spelling only when it
+names a version whose own label columns the condition admits, a replaced or deleted one
+included. A held spelling joins the names the legs bind, and the search's `identity` entry
+lists it. The audience's read asks only about rows of one user that the request reads under
+its audience's removals ([reading a shadow](#reading-a-shadow)).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -2968,20 +2968,22 @@ user, and no count covers those rows, so beside these reads the memory search as
 statement whether such a row lies in a namespace it reads or one the audience cut, and
 leaves the leg partial when one does (`embeddings.holds_user_rows`). The statement reads
 the rows of each namespace's scope and those of the sets the audience withheld there, under
-the removals the request leaves out, so it never reads a row its caller could not read: a
-row of a set the caller does not read, or one carrying a removal the request leaves out,
-marks nothing. `memory.record.query` and `memory.record.history` count the rows of the
-withheld sets too, with one statement beside their read that repeats its conditions over
-those rows and over the records of one user, which a read for an audience never serves
-(`record_query.build_audience_cost`, `history_audience_cost`): the query counts the records
-updated no earlier than the last row of a full page, or every one of its first `limit` when
-the page is shorter, and the history every version of the record. A record of one user
-among them leaves the leg partial, as does a request whose scope leaves out rows by their
-removals: it judges a record by its writer's memory row too, which no count reads, so no
-count is sent. The count reads only sets the caller's own entries admit, so it never counts
-a row its caller could not read. Each read that takes
-the scope notes the shadow on the count open around it (`reach.note_label_withheld`), and
-the leg reads partial for the audience until a count of that shadow ran
+the removals the request leaves out, so it never marks for a row its caller could not
+read: a row of a set the caller does not read, or one carrying a removal the request leaves
+out, marks nothing. A row of one user that carries a removal the caller holds and the
+audience does not is left out too and goes uncounted, so the leg can read whole while the
+caller could read such a row there. `memory.record.query` and `memory.record.history` count
+the rows of the withheld sets too, with one statement beside their read that repeats its
+conditions over those rows and over the records of one user, which a read for an audience
+never serves (`record_query.build_audience_cost`, `history_audience_cost`): the query
+counts the records updated no earlier than the last row of a full page, or every one of its
+first `limit` when the page is shorter, and the history every version of the record. A
+record of one user among them leaves the leg partial, as does a request whose scope leaves
+out rows by their removals: it judges a record by its writer's memory row too, which no
+count reads, so no count is sent. The count reads only sets the caller's own entries admit,
+so it never counts a row its caller could not read. Each read that takes the scope notes
+the shadow on the count open around it (`reach.note_label_withheld`), and the leg reads
+partial for the audience until a count of that shadow ran
 (`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
 section, a keyword-only search, a search of one memory namespace, and a count that fails,
 runs past its wait or finds no free pool slot leave the leg partial, never a zero. A

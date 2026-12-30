@@ -63,9 +63,13 @@ VECTOR = [0.1] * 4
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 LEAVES_REMOVED_OUT = LabelScope(targets=(NS,), unheld={NS: ("other",)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
+# A caller whose audience withholds their set 3 of the shadow: the scope reads no shadow,
+# and the read of what the audience withheld takes the shadow by its name.
+WITHHOLDS_A_SET = LabelScope(targets=(NS,), withhold={SHADOW: (3,)}, org=ORG)
 SCOPES = {
     "reads a set": READS_A_SET,
     "leaves removed rows out": LEAVES_REMOVED_OUT,
+    "withholds a set": WITHHOLDS_A_SET,
     "plain": PLAIN,
 }
 
@@ -78,6 +82,7 @@ SERVED: list[Row] = [(NS, 0, ()), (NS, 0, ()), (SHADOW, 1, ())]
 HIDDEN: dict[str, Row] = {
     "reads a set": (SHADOW, 2, ()),
     "leaves removed rows out": (NS, 0, ("other",)),
+    "withholds a set": (SHADOW, 2, ()),
     "plain": (SHADOW, 2, ()),
 }
 
@@ -368,6 +373,20 @@ async def test_a_hidden_row_changes_no_figure_of_a_scan(
     scope_of(SCOPES[scope])
     alone = await _figures(READERS[name], SERVED, monkeypatch)
     beside = await _figures(READERS[name], [*SERVED, HIDDEN[scope]], monkeypatch)
+    assert alone == beside
+
+
+async def test_an_audience_read_of_user_rows_holds_its_figures_under_a_withheld_set(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope that reads no shadow, whose audience withholds a set of it: a scan of NS
+    takes the plain filter and reads no row of the shadow, but an audience's read of user
+    rows reads the withheld set's rows too, by the shadow's name, so a row of another set
+    there grows what it reads."""
+    scope_of(SCOPES["withholds a set"])
+    read = READERS["audience user rows, a namespace the legs never reached"]
+    alone = await _figures(read, SERVED, monkeypatch)
+    beside = await _figures(read, [*SERVED, HIDDEN["withholds a set"]], monkeypatch)
     assert alone == beside
 
 

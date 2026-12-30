@@ -264,12 +264,12 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
     """Whether any of `namespaces` holds a row of one user the search would serve its
     caller, and the main vector search of each of `cut` under `nested`'s plan, at once
     (`_gathered`). The first reads every one of `namespaces`, those the search's legs never
-    reached too, under its scope, the one `_withheld_scopes` takes, and the label sets the
-    audience withheld there: the rows its caller reads, so a row the caller is not served
-    marks nothing. It prunes by the names and applies the condition after, so the rows and
-    bytes it reads grow with a row that condition leaves out: both scopes decide first
-    whether the request's store figures are held back
-    (`request_work.withhold_store_parts_under`)."""
+    reached too, under its scope, the one `_withheld_scopes` takes, and under the scope of
+    the label sets the audience withheld there (`label_scope.withheld_scope`): the rows its
+    caller reads, so a row the caller is not served marks nothing. It prunes by the names
+    and applies the condition after, so the rows and bytes it reads grow with a row that
+    condition leaves out: each scope it reads under decides first whether the request's
+    store figures are held back (`request_work.withhold_store_parts_under`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
@@ -278,13 +278,13 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
     )
     with query_step_tag("audience_count"), stops_when_cut():
         names = list(dict.fromkeys(namespaces))
-        scopes = await gather_or_cancel(*(label_scope.scope(input.org, [ns]) for ns in names))
+        loaded = await gather_or_cancel(*(label_scope.scope(input.org, [ns]) for ns in names))
+        scopes = [
+            *loaded,
+            *(label_scope.withheld_scope(scope) for scope in loaded if scope.withhold),
+        ]
         for scope in scopes:
             await request_work.withhold_store_parts_under(input.org, scope)
-            if scope.withhold:
-                await request_work.withhold_store_parts_under(
-                    input.org, label_scope.withheld_scope(scope)
-                )
         user_rows, *found = await _gathered(
             embeddings.holds_user_rows(input.org, scopes, statuses),
             *(_read(nested, ns) for ns in cut),

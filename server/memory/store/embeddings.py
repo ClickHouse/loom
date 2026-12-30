@@ -1408,28 +1408,21 @@ async def holds_user_rows(
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether a live memory vector of one user (a `user_id` other than `-`) in one of
-    `statuses`, the ones the search serves, is a row the request's caller reads under
-    `labels`, one namespace's label scope each: a row the scope reads, or one of a label
-    set the request's audience withheld (`label_scope.withheld_scope`). A row the caller
-    is not served answers as no row. Read without `FINAL`, each version judged by its own
+    `statuses`, the ones the search serves, is a row one of `labels` reads. A row none of
+    them reads answers as no row. Read without `FINAL`, each version judged by its own
     label columns: a version a later one replaced or tombstoned answers until the two
-    merge, so the answer can overstate for that long, never understate. The sort key
-    holds the user after the agent, so a namespace whose every row is `-` can be read
-    whole."""
-    params: dict[str, Any] = {"org": org, "statuses": list(statuses)}
-    read = []
-    for i, label in enumerate(labels):
-        read.append(label_scope.namespaces_sql(label, params, prefix=f"u{i}", table=EMBEDDINGS))
-        if label.withhold:
-            withheld = label_scope.withheld_scope(label)
-            read.append(
-                label_scope.namespaces_sql(withheld, params, prefix=f"w{i}", table=EMBEDDINGS)
-            )
-    if not read:
+    merge, so the answer can overstate for that long, never understate. The sort key holds
+    the user after the agent, so a namespace whose every row is `-` can be read whole."""
+    if not labels:
         return False
+    params: dict[str, Any] = {"org": org, "statuses": list(statuses)}
+    read = " OR ".join(
+        label_scope.namespaces_sql(label, params, prefix=f"u{i}", table=EMBEDDINGS)
+        for i, label in enumerate(labels)
+    )
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS held FROM loom.memory_embeddings "
-        f"WHERE org = {{org:String}} AND ({' OR '.join(read)}) AND user_id != '-' "
+        f"WHERE org = {{org:String}} AND ({read}) AND user_id != '-' "
         "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} "
         "LIMIT 1",
         params,
