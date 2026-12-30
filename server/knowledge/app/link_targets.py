@@ -24,7 +24,8 @@ from server.auth.authz import Role, row_reach
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.code.domain.index.repo_documents import repo_document_of
-from server.core import ch_params
+from server.core import ch_params, label_scope, naming
+from server.core.ch import uncounted_in_request
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import copy_freshness, frontmatter_reads
@@ -41,7 +42,7 @@ from server.knowledge.domain.document_links import (
 )
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.store import document_links, document_parses, documents
-from server.knowledge.store.document_links import BOTH_KINDS
+from server.knowledge.store.document_links import BOTH_KINDS, LinkRow
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.observability.invocation import call_transport
 from server.settings import settings
@@ -178,6 +179,43 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     wanted = set(targets)
     reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
     return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
+
+
+async def replacing(org: str, docs: Iterable[Address]) -> list[LinkRow]:
+    """The live replaces edges naming one of `docs` whose declaring document no label hides
+    from the caller, at most `NAMING_MAX`: what decides whether a live document replaces
+    one a write plans marks for, raises a source part on, or whose marks or sources its
+    effects close or observe. A request judges them by its label scope of the documents'
+    targets, without its requested versions, by the rule a list's `exclude_replaced`
+    judges them by (`document_links.replaced_targets_sql`), so a write whose only replacer
+    is hidden from its writer answers and writes as for a document no one replaces. With no
+    caller (the links leg, the follow leg, a worker's parse) only a plain document that
+    carries no removal counts, one no label hides from any reader, so no worker closes or
+    holds back what a write by any reader answered open. Inside a request the read counts
+    in none of its work (`uncounted_in_request`): the edges and documents it reads and
+    leaves out would tell their bytes apart from none."""
+    wanted = sorted(set(docs))
+    if not wanted:
+        return []
+    if current_auth() is None:
+        scope = label_scope.LabelScope(targets=())
+    else:
+        targets = {naming.target_of(ns) for ns, _ in wanted}
+        scope = label_scope.without_requested(await label_scope.scope(org, targets))
+    with uncounted_in_request():
+        return await document_links.naming(
+            org,
+            wanted,
+            kind="replaces",
+            limit=document_links.NAMING_MAX,
+            declared_under=scope,
+        )
+
+
+async def replaced(org: str, docs: Iterable[Address]) -> set[Address]:
+    """Those of `docs` a live replaces edge names whose declaring document no label hides
+    from the caller (`replacing`)."""
+    return {(e["target_namespace"], e["target_uri"]) for e in await replacing(org, docs)}
 
 
 def address(org: str, page_namespace: str, namespace: str | None, source_uri: str) -> Address:

@@ -72,7 +72,7 @@ async def _page_reads(org: str, edges: Sequence[LinkRow]) -> _PageReads:
     )
     targets = {_target(e) for e in edges if e["target_key"] and e["kind"] in BOTH_KINDS}
     live = set(await link_targets.document_heads(org, declaring))
-    replaced = await document_links.replaced(org, pages) if pages else set()
+    replaced = await link_targets.replaced(org, pages) if pages else set()
     heads = await link_targets.heads(org, targets) if targets else {}
     indexed = await document_links.indexed_keys(org, edges)
     named = sorted(

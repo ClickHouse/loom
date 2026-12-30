@@ -4648,7 +4648,10 @@ tombstoned one included.
   namespace that carries no removal entry, which a get names `readable: false` to a caller
   without a grant there. A document of another namespace's shadow, or one there that
   carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
-  (`document_links.replaced_targets_sql`). `knowledge.outline`, `knowledge.citations.check`
+  (`document_links.replaced_targets_sql`). A write judges whether a live document replaces
+  one it writes or affects by the same rule under its writer's scope, and a worker counts a
+  plain declaring document that carries no removal alone (`link_targets.replacing`,
+  [living documents](living-documents.md#replaces)). `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

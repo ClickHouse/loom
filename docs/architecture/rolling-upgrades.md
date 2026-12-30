@@ -29416,6 +29416,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needed. `tests/unit/test_label_one_document.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1133. **Whether a live document replaces one a write or a worker plans counts only a
+      replacer no label hides from the caller** (no migration, no setting, no stored form,
+      no wire field; `link_targets.replacing`, `link_targets.replaced`,
+      `document_links.naming` with `declared_under`, `anchoring._replaced`,
+      `link_effects.plan_links`, `link_effects._standing`, `link_pass._page_reads`,
+      `anchor_subject.write_edits`). N counts, inside a request, a replaces edge whose
+      declaring document the writer's label scope admits or a plain document of another
+      namespace that carries no removal entry, and with no caller only a plain document
+      that carries no removal; N-1 counts every live replaces edge. So a write whose only
+      replacer its writer cannot read opens the code marks and raises the source part on N
+      that it opens and raises with no replacer, and its effects observe a page whose only
+      replacer the writer cannot read; on N-1 the write opens and raises none and its
+      effects skip the page. N-1's links leg closes the open marks of a document a labelled
+      document, or one that carries a removal, replaces, those N's writes opened too, and
+      its follow leg and worker parses raise no part on such a document; N's leave the
+      marks open and raise the parts. N's read counts in none of the request's work, so
+      its `Server-Timing` and ledger row carry none of what it read; N-1 counts it. While
+      both serve, a mark N opened over such a replacer may be closed by N-1's links leg,
+      and stays closed until a later change of the document opens a part. A rollback needs
+      no step: N-1 then closes those marks as its links leg reaches them. No operator step
+      is needed. `tests/unit/test_replacers_the_writer_reads.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -22,7 +22,7 @@ from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.core.yaml_shape import FRONTMATTER_BYTES_MAX
-from server.knowledge.app import anchor_views, anchoring, document_reads
+from server.knowledge.app import anchor_views, anchoring, document_reads, link_targets
 from server.knowledge.app.document_rules import NamespaceAnchorRules
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
@@ -41,7 +41,6 @@ from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import (
     document_anchors,
-    document_links,
     document_marks,
     document_parses,
 )
@@ -182,7 +181,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(document_parses, "records", records)
     monkeypatch.setattr(document_anchors, "for_documents", for_documents)
     monkeypatch.setattr(document_marks, "open_of_documents", open_marks)
-    monkeypatch.setattr(document_links, "replaced", unreplaced)
+    monkeypatch.setattr(link_targets, "replaced", unreplaced)
     return w
 
 
@@ -1782,7 +1781,7 @@ async def test_a_write_opens_no_mark_on_a_document_another_one_replaces(
         reads.append(list(docs))
         return set(docs) if replaced else set()
 
-    monkeypatch.setattr(document_links, "replaced", replacing)
+    monkeypatch.setattr(link_targets, "replaced", replacing)
     first = _doc(GUIDE)
     world.store(await _plan(first))
     world.defs = [d for d in world.defs if d.name != "charge"]

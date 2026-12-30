@@ -616,7 +616,7 @@ async def plan_links(
             for i in held
         ]
         raising = [i.key for i, diff in planned if diff.raise_parts]
-        replaced = await document_links.replaced(wave.org, raising) if raising else set()
+        replaced = await link_targets.replaced(wave.org, raising) if raising else set()
     for item, diff in planned:
         row = item.row or item.prior
         assert row is not None  # a held item names a stored or deleted document
@@ -755,14 +755,11 @@ class _Standing:
 async def _standing(
     org: str, docs: list[DocKey], effects: Mapping[DocKey, Sequence[Effect]]
 ) -> _Standing:
-    """Liveness of `docs`, and the replaces edges naming them when an effect asks."""
+    """Liveness of `docs`, and the replaces edges naming them when an effect asks, those
+    whose declaring document no label hides from the caller (`link_targets.replacing`)."""
     live = set(await link_targets.document_heads(org, docs))
     asks = any(isinstance(e, ObserveEdges | CloseReplaced) for d in docs for e in effects[d])
-    edges = (
-        await document_links.naming(org, docs, kind="replaces", limit=document_links.NAMING_MAX)
-        if asks
-        else []
-    )
+    edges = await link_targets.replacing(org, docs) if asks else []
     named = {(e["target_namespace"], e["target_uri"]) for e in edges}
     return _Standing(live, named, {e["edge_id"] for e in edges})
 

@@ -2432,6 +2432,20 @@ leg writes no raise (`anchor_subject.write_edits`) and a source observation skip
 The links leg ends an edge whose declaring document is no longer live or whose target is
 gone (`EndReplaces`), and closes the marks a crash left open on a target.
 
+Each of these counts only an edge whose declaring document no label hides from the
+caller (`link_targets.replacing`, S2 with the declaring documents judged in the same
+statement). A request judges them by its label scope of the documents' targets, as a
+list's `exclude_replaced` does (S5): one the scope admits, or a plain document of another
+namespace that carries no removal entry. So a write whose only replacer its writer cannot
+read opens and answers the marks, raises the source part and writes the observations it
+would with no replacer, and its statements are the same. The read counts in none of the
+request's work (`ch.uncounted_in_request`), so `Server-Timing` and the ledger row carry
+none of what it read. With no caller (the links leg, the follow leg, a worker's parse)
+only a plain document that carries no removal counts, which no label hides from any
+reader, so a worker never closes or holds back a mark a write opened because its writer
+could not read the replacer. A labelled replacer's own write still closes its target's
+marks when its writer reads it.
+
 **Upgrade.** The edges come with `PARSE_VERSION` 5. The reconcile leg re-parses the
 documents parsed before, and its `plan_links` call with frontmatter-only items creates
 their frontmatter edges; field edges exist only from writes. An older build keeps no
@@ -2855,9 +2869,9 @@ not be read.
   `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
   `server/knowledge/app/link_confirm.py`: `confirm_sources`.
 - `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
-  `server/knowledge/app/link_targets.py`: `frontmatter_targets`;
+  `server/knowledge/app/link_targets.py`: `frontmatter_targets`, `replacing`, `replaced`;
   `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
-  `replaced`, `replaced_targets_sql`.
+  `naming`, `replaced_targets_sql`.
 
 ## Related
 

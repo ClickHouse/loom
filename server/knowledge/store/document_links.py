@@ -186,6 +186,7 @@ async def naming(
     limit: int | None,
     per_target: int | None = None,
     include_ended: bool = False,
+    declared_under: label_scope.LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
     """S2: the live edges of `kind` whose newest version names one of `targets` (or every
@@ -195,13 +196,24 @@ async def naming(
     bound the read): keys from those point ranges, decided on this table's newest
     versions, the exact address matched (a key collision names nothing). With
     `per_target`, at most that many of each target's, the first by declaring address, so
-    one target cannot take another's share of `limit`."""
+    one target cannot take another's share of `limit`. With `declared_under`, only the
+    edges whose declaring document no label hides from the caller that scope is of
+    (`_declarers_sql`), judged in the same statement, so an edge it leaves out takes no
+    place of `limit`."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
     each, bound = "", {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
         bound = {"each": per_target}
+    declared = ""
+    if declared_under is not None:
+        declaring = (
+            f"SELECT namespace, source_uri FROM {TARGETS_TABLE} WHERE org = {{org:String}}"
+            " AND (target_namespace, target_key) IN {keys:Array(Tuple(String, UInt64))}"
+            f" AND kind = {{kind:String}}{live}"
+        )
+        declared = "AND " + _declarers_sql(bound, "org", declared_under, declaring)
     cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
@@ -216,6 +228,7 @@ async def naming(
                     AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
                     AND kind = {{kind:String}}{live})
               AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
+              {declared}
               {each}
             {cap}
             """,
@@ -240,27 +253,37 @@ def _naming_widths(pair: tuple[tuple[str, str], tuple[str, int]]) -> tuple[int, 
     return ch_params.rendered_width(key), ch_params.rendered_width(target)
 
 
-async def replaced(
-    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> set[tuple[str, str]]:
-    """S2 for replaces: those of `docs` a live replaces edge names."""
-    edges = await naming(org, docs, kind="replaces", limit=NAMING_MAX, ch=ch)
-    return {(e["target_namespace"], e["target_uri"]) for e in edges}
-
-
 # S5's edges: the live replaces edges naming a document of the names a list reads, from
 # the reverse table's (org, target_namespace) range.
 _REPLACED_RANGE = f"""
     FROM {TARGETS_TABLE}
     WHERE org = {{replaced_org:String}} AND target_namespace IN {{replaced_ns:Array(String)}}
       AND kind = 'replaces' AND tombstoned_at IS NULL"""
-# A declaring document outside the names a list's scope judges that no label hides from a
+# A declaring document outside the names a scope judges that no label hides from a
 # reader of its namespace: a plain document that carries no removal entry. A shadow's
-# document, or one that carries a removal, the list's scope cannot judge.
+# document, or one that carries a removal, the scope cannot judge. A scope of no targets
+# admits nothing, so under it only such a plain document counts.
 _PLAIN_ELSEWHERE = (
     "(NOT has({replaced_targets:Array(String)}, namespace)"
     f" AND NOT {shadow_name_sql()} AND empty(reach_removed))"
 )
+
+
+def _declarers_sql(
+    params: dict[str, Any], org: str, scope: label_scope.LabelScope, declaring: str
+) -> str:
+    """'(namespace, source_uri) IN (…)' keeping the edges whose declaring document, one of
+    those the subquery `declaring` selects, no label hides from the caller `scope` is of:
+    one its condition admits, or one `_PLAIN_ELSEWHERE` keeps. The documents are read at
+    those addresses and judged on their newest versions; `org` names the statement's
+    parameter that holds the org."""
+    params["replaced_targets"] = list(scope.targets or ())
+    admitted = label_scope.namespaces_sql(scope, params, prefix="rp")
+    return f"""(namespace, source_uri) IN (
+              SELECT namespace, source_uri FROM loom.documents FINAL
+              WHERE org = {{{org}:String}}
+                AND (namespace, source_uri) IN ({declaring})
+                AND ({admitted} OR {_PLAIN_ELSEWHERE}))"""
 
 
 def replaced_targets_sql(params: dict[str, Any], org: str, scope: label_scope.LabelScope) -> str:
@@ -276,8 +299,8 @@ def replaced_targets_sql(params: dict[str, Any], org: str, scope: label_scope.La
     live replacer). It binds the org and names it reads, so it needs no parameter of the
     statement it is nested in."""
     params["replaced_org"], params["replaced_ns"] = org, label_scope.read_names(scope)
-    params["replaced_targets"] = list(scope.targets or ())
-    admitted = label_scope.namespaces_sql(scope, params, prefix="rp")
+    declaring = f"SELECT namespace, source_uri {_REPLACED_RANGE}"
+    declared = _declarers_sql(params, "replaced_org", scope, declaring)
     return f"""
     AND (namespace, source_uri) NOT IN (
         SELECT target_namespace, target_uri FROM {TABLE} FINAL
@@ -285,11 +308,7 @@ def replaced_targets_sql(params: dict[str, Any], org: str, scope: label_scope.La
           AND target_namespace IN {{replaced_ns:Array(String)}} AND tombstoned_at IS NULL
           AND (org, namespace, source_uri, kind, edge_id) IN (
               SELECT org, namespace, source_uri, kind, edge_id {_REPLACED_RANGE})
-          AND (namespace, source_uri) IN (
-              SELECT namespace, source_uri FROM loom.documents FINAL
-              WHERE org = {{replaced_org:String}}
-                AND (namespace, source_uri) IN (SELECT namespace, source_uri {_REPLACED_RANGE})
-                AND ({admitted} OR {_PLAIN_ELSEWHERE})))"""
+          AND {declared})"""
 
 
 def resting_term(org: str, namespace: str, key: str) -> Callable[[dict[str, Any]], str]:

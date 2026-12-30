@@ -139,7 +139,7 @@ class _World:
         monkeypatch.setattr(document_links, "page", page)
         monkeypatch.setattr(document_links, "indexed_keys", indexed_keys)
         monkeypatch.setattr(link_targets, "document_heads", document_heads)
-        monkeypatch.setattr(document_links, "replaced", replaced)
+        monkeypatch.setattr(link_targets, "replaced", replaced)
         monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
         monkeypatch.setattr(link_targets, "heads", heads)
         monkeypatch.setattr(link_effects, "write_effects", write_effects)

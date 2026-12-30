@@ -54,7 +54,13 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import client_channel, decision_gate, frontmatter_reads, mark_refs
+from server.knowledge.app import (
+    client_channel,
+    decision_gate,
+    frontmatter_reads,
+    link_targets,
+    mark_refs,
+)
 from server.knowledge.app.document_rules import (
     NamespaceAnchorRules,
     anchor_rules_of,
@@ -1005,9 +1011,10 @@ def _auto_found(inp: PlanInput, heads: Mapping[str, _Head]) -> bool:
 
 
 async def _replaced(row: DocumentRow) -> bool:
-    """Whether a live document replaces `row`'s: then the write opens no part."""
+    """Whether a live document no label hides from the writer replaces `row`'s
+    (`link_targets.replaced`): then the write opens no part."""
     with sequential_reads():
-        found = await document_links.replaced(row.org, [(row.namespace, row.source_uri)])
+        found = await link_targets.replaced(row.org, [(row.namespace, row.source_uri)])
     return bool(found)
 
 

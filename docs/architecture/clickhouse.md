@@ -4726,8 +4726,9 @@ one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
-tag alone under `ch.op_named` (`<op>` for an audit page's reads and for a derived shadow's
-document heads read by address, `ch.uncounted_in_request`; for a links read's pages and the
+tag alone under `ch.op_named` (`<op>` for an audit page's reads, for a derived shadow's
+document heads read by address and for the replaces edges a write judges by its writer's
+label scope (`link_targets.replacing`), `ch.uncounted_in_request`; for a links read's pages and the
 reads that find its starting items, `knowledge.links.read`, `knowledge.links.expand`,
 `knowledge.links.filter`, `knowledge.links.derived` or `code.bisect.causes`, and the op
 itself for a tracker's edges, the decision chain and the code plane's closing read), it
