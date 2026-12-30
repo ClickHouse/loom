@@ -57,6 +57,7 @@ from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.provenance import copied_of
 from server.memory.store import pg_memory, protection_gate
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 
@@ -70,7 +71,11 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
+    # As a key read with an open axis picks it; the name and identity make it total (target
+    # and shadow can share an identity).
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,
@@ -80,6 +85,8 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
           AND {in_label}
           AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
+        ORDER BY {WILDCARD_KEY_ORDER}, namespace, agent, user_id, session_id
         LIMIT 1
         """,
         params=params,
