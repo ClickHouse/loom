@@ -6,16 +6,19 @@ rows and bytes a read takes grow with a row at an asked key that its caller is n
 and `Server-Timing` and the request's ledger row would tell that row from no row. So each
 holds the request's store figures back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), and a caller that judges the rows by the
-request's scope hands that scope to the decision (`judged_under`, `reads.hold_figures_at`):
+request's scope hands that scope to the decision (`judged_under`, `reads.hold_figures_at_keys`):
 one that can leave a row out holds them back whatever this replica knows yet of the org's
-labels (`reads.hold_figures_under`).
+labels (`reads.hold_figures_under`). When every key is of one of that scope's own names,
+the scope decides alone.
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
 authority; a reader that holds the figures back in an org that holds no labelled row; a
 caller that judges the rows by a scope that reads a label set and keeps its figures where
-the org's check has not seen one; and `heads_by_ids` under the plain filter, which judges
-its heads by its own scope, holding them back because the org may hold a labelled row.
+the org's check has not seen one; a caller whose keys are all of its scope's own names
+holding them back under the plain filter; and `heads_by_ids` under the plain filter, which
+judges its heads by its own scope, holding them back because the org may hold a labelled
+row.
 """
 
 from __future__ import annotations
@@ -34,11 +37,11 @@ import pytest
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.memory.app import instructions_plan, older_notes
-from server.memory.app import namespace_rollback as memory_rollback
+from server.memory.app import bulk_set, conflicts, instructions_plan, older_notes
+from server.memory.app.retrieval import pool
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.summary_provenance import render_summary
-from server.memory.store import pg_memory, reads, summary_sources
+from server.memory.store import pg_memory, reads, refusals, summary_sources
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -204,6 +207,40 @@ async def test_the_scope_a_caller_judges_by_decides_what_the_org_check_has_not_s
     assert work.store_parts_withheld is withheld
 
 
+@pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize(
+    ("namespaces", "judged_under", "withheld"),
+    [
+        ((NS,), PLAIN, False),
+        ((NS,), READS_A_SET, True),
+        ((NS,), None, True),
+        ((NS, SHADOW), PLAIN, True),
+    ],
+    ids=[
+        "the plain filter",
+        "a scope that reads a set",
+        "no scope",
+        "the plain filter, a key of the shadow too",
+    ],
+)
+async def test_keys_of_the_scopes_own_names_are_decided_by_the_scope_alone(
+    namespaces: tuple[str, ...],
+    judged_under: LabelScope | None,
+    withheld: bool,
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """In an org that may hold a labelled row, the plain filter of the keys' own names
+    leaves no row there out and keeps the figures, as a read under those names does; a
+    key of another name, or no scope, takes the org's check."""
+    asked = org_labels(True)
+    keys = [(ORG, namespace, *KEY[2:]) for namespace in namespaces]
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await reads.memory_rows_by_identity_keys(keys, ch=_KeysCH(False), judged_under=judged_under)
+    assert work.store_parts_withheld is withheld
+    assert asked == ([] if judged_under is not None and namespaces == (NS,) else [ORG])
+
+
 # Other keys of the namespace and its shadow, another agent's, a part each, as a namespace
 # written over time holds them, and the shadow's head of KEY of label set 2.
 _OTHER_KEYS = [
@@ -273,12 +310,15 @@ async def test_heads_by_ids_under_the_plain_filter_keeps_its_figures_where_label
 ) -> None:
     """`heads_by_ids` reads the heads of the ids it locates in the namespace it names and
     judges them by that namespace's scope (`reads.hold_figures_under`), which under the
-    plain filter leaves no row of the target out, so its key read decides nothing more."""
+    plain filter leaves no row of the target out, so its key read, which runs here after
+    the locate finds the key, decides nothing more."""
     org_labels(True)
     scope_of(PLAIN)
+    ch = _KeysCH(True)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        await reads.heads_by_ids(ORG, NS, [MID], ch=_KeysCH(False))
+        await reads.heads_by_ids(ORG, NS, [MID], ch=ch)
+    assert ch.statements == 2
     assert not work.store_parts_withheld
 
 
@@ -309,7 +349,8 @@ async def _older_notes(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(older_notes, "effective_abstain_threshold", lambda scalar, _: 0.6)
     monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
     asked = SimpleNamespace(org=ORG, namespace=NS)
-    new = {"namespace": NS, "user_id": "-", "session_id": "-", "memory_type": "semantic"}
+    new: dict[str, Any] = {"namespace": NS, "user_id": "-", "session_id": "-"}
+    new |= {"memory_type": "semantic"}
     new |= {"tags": [], "valid_at": None, "valid_to": None}
     return await older_notes._read(asked, new, [(KEY[1:], 0.9)])  # type: ignore[arg-type]
 
@@ -340,17 +381,15 @@ async def _plan_moved(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
     return await instructions_plan._Planner.read_moved(plan)  # type: ignore[arg-type]
 
 
-async def _rollback(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """namespace.rollback's judgement of a move of the shadow that removes KEY."""
-    removes = SimpleNamespace(
-        action="remove", agent="a", user_id="-", session_id="-", memory_key="k"
-    )
-    return await memory_rollback.readable(ORG, SHADOW, [removes], ch=ch)  # type: ignore[list-item]
-
-
 async def _summaries(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A read's check of a session digest of the shadow whose one fact KEY holds."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    return await _digest_check(ch, SHADOW)
+
+
+async def _digest_check(ch: _KeysCH | None, namespace: str) -> Any:
+    """A read's check, under the request's scope of NS, of a session digest of `namespace`
+    whose one fact is the key `k` there."""
     digest = {
         "agent": "a",
         "user_id": "-",
@@ -361,11 +400,11 @@ async def _summaries(ch: _KeysCH, monkeypatch: pytest.MonkeyPatch) -> Any:
     }
     scope = await label_scope.scope(ORG, [NS])
     return await summary_sources.current_summary_sources(
-        ch,
+        ch,  # type: ignore[arg-type]
         [digest],
         org=ORG,
-        namespace=SHADOW,
-        scope=scope,  # type: ignore[arg-type]
+        namespace=namespace,
+        scope=scope,
     )
 
 
@@ -375,7 +414,6 @@ JUDGING: dict[str, Callable[[_KeysCH, pytest.MonkeyPatch], Awaitable[Any]]] = {
     "older_notes._read": _older_notes,
     "instructions_plan.read_heads": _plan_heads,
     "instructions_plan.read_moved": _plan_moved,
-    "namespace_rollback.readable": _rollback,
     "summary_sources.current_summary_sources": _summaries,
 }
 
@@ -404,3 +442,180 @@ async def test_a_caller_that_judges_by_the_scope_decides_the_figures_by_it(
     with request_work.bind(work):
         await JUDGING[name](_KeysCH(True), monkeypatch)
     assert work.store_parts_withheld is withheld
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("namespace", "scope", "possible", "withheld"),
+    [
+        (NS, PLAIN, True, False),
+        (NS, READS_A_SET, False, True),
+        (SHADOW, PLAIN, True, True),
+        (SHADOW, READS_A_SET, False, True),
+    ],
+    ids=[
+        "the scope's own name, the plain filter",
+        "the scope's own name, a scope that reads a set",
+        "the shadow, the plain filter",
+        "the shadow, a scope that reads a set",
+    ],
+)
+async def test_a_digest_check_of_one_of_the_readers_names_is_decided_by_its_scope_alone(
+    authority: str,
+    namespace: str,
+    scope: LabelScope,
+    possible: bool,
+    withheld: bool,
+    org_labels: Callable[[bool], list[str]],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every source key of a digest is of the digest's namespace. Of a name the reader's
+    scope reads, the plain filter leaves no row out, so `memory.search` and a digest
+    listing keep their figures in an org that may hold a labelled row, and a scope that
+    reads a set holds them back where the org check has seen none; of the shadow, the
+    keys decide as the generic reads do. The same under the Postgres authority, whose
+    heads the check reads directly."""
+    org_labels(possible)
+    scope_of(scope)
+    ch: _KeysCH | None = _KeysCH(False)
+    if authority == "postgres":
+        heads_read: list[Any] = []
+
+        async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+            heads_read.append(list(keys))
+            return {}
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+        ch = None
+    else:
+        monkeypatch.setattr(pg, "enabled", lambda: False)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await _digest_check(ch, namespace)
+    assert work.store_parts_withheld is withheld
+    if authority == "postgres":
+        assert heads_read == [[(ORG, namespace, "a", "-", "-", "k")]]
+
+
+# KEY's identity columns, as a candidate or a result row names them.
+_IDENT = dict(
+    zip(("namespace", "agent", "user_id", "session_id", "memory_key"), KEY[1:], strict=True)
+)
+
+
+def _pg_heads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The Postgres authority, its heads of every key none; the keys of each read."""
+    read: list[Any] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        read.append(list(keys))
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    return read
+
+
+async def _keepers(label: LabelScope) -> Any:
+    """`memory.bulk_set`'s check of a keeper of KEY on the authority."""
+    asked = SimpleNamespace(org=ORG, namespace=SHADOW, agent="a", user_id="-")
+    rows = [{"session_id": "-", "memory_key": "k", "head_sha": "0" * 64}]
+    return await bulk_set._keepers_on_the_authority(asked, rows, label)  # type: ignore[arg-type]
+
+
+async def _peers(label: LabelScope) -> Any:
+    """A conflict check's Postgres heads of its candidate at KEY."""
+    return await conflicts._peer_heads({"org": ORG, "mt": "semantic"}, [_IDENT], label)
+
+
+async def _row_values(label: LabelScope) -> Any:
+    """A search's Postgres read of the values of its rows, KEY's among them."""
+    q = SimpleNamespace(scope="private", org=ORG, namespace=NS, label=label)
+    return await pool._row_values(None, q, [_IDENT])  # type: ignore[arg-type]
+
+
+async def _embedding_sources(label: LabelScope) -> Any:
+    """The embeddings insert's Postgres check of the head of KEY its vector row is of."""
+    return await refusals._embedding_sources(None, [_hidden_row()])  # type: ignore[arg-type]
+
+
+# Each Postgres read of heads that goes to the authority directly and judges them after,
+# and whether it judges them by a scope it is handed.
+AUTHORITY_READS: dict[str, tuple[Callable[[LabelScope], Awaitable[Any]], bool]] = {
+    "bulk_set._keepers_on_the_authority": (_keepers, True),
+    "conflicts._peer_heads": (_peers, True),
+    "pool._row_values": (_row_values, True),
+    "refusals._embedding_sources": (_embedding_sources, False),
+}
+
+
+@pytest.mark.parametrize("name", sorted(AUTHORITY_READS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(PLAIN, True), (PLAIN, False), (READS_A_SET, False)],
+    ids=["plain, org may hold labels", "plain, org holds none", "reads a set, org holds none"],
+)
+async def test_a_postgres_read_of_heads_at_keys_decides_before_it_reads(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org decides for every one of them, and a scope that reads a set decides for the
+    reads it is handed to, whatever the org check has seen."""
+    read = _pg_heads(monkeypatch)
+    org_labels(possible)
+    run, judged = AUTHORITY_READS[name]
+    label = dataclasses.replace(scope, targets=(NS,))
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await run(label)
+    assert len(read) == 1
+    assert work.store_parts_withheld is (possible or (judged and scope is READS_A_SET))
+
+
+async def test_a_digest_read_on_a_transactions_connection_follows_the_read_before_it(
+    org_labels: Callable[[bool], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Postgres digest insert reads its sources twice, before its transaction and inside
+    it (`_send_delivered`): the first decides, so the second asks nothing again."""
+    asked = org_labels(True)
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def on_connection(conn: Any, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(pg_memory, "heads_on_connection", on_connection)
+    digest = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "derived_from": ["k"],
+        "key_facts": ["a fact"],
+        "summary_text": render_summary(["a fact"]),
+    }
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await summary_sources._source_heads(
+            None,  # type: ignore[arg-type]
+            [digest],
+            org=ORG,
+            namespace=NS,
+            conn=object(),
+        )
+        assert asked == [] and not work.store_parts_withheld
+        await summary_sources._source_heads(
+            None,  # type: ignore[arg-type]
+            [digest],
+            org=ORG,
+            namespace=NS,
+            durable=True,
+        )
+    assert asked == [ORG] and work.store_parts_withheld

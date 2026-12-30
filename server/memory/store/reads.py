@@ -158,18 +158,28 @@ async def hold_figures_under(org: str, label: LabelScope, own_actor: str = "") -
         await request_work.withhold_store_parts_in(org)
 
 
-async def hold_figures_at(orgs: Iterable[str], judged_under: LabelScope | None) -> None:
-    """Hold the request's store figures back for a read of the rows at identity keys of
-    `orgs` whatever any label scope admits, whose caller decides what it serves: the rows
-    and bytes it reads grow with a row at a key that caller is not served. Each key names
-    its own namespace, a derived shadow's too, so in an org that may hold such a row they
-    are held back whoever reads (`request_work.withhold_store_parts_in`). A caller that
-    judges the rows by the request's scope passes it as `judged_under`, and a scope that
-    can leave a row out holds them back whatever this replica knows of the org's labels
-    (`hold_figures_under`). Decided before the read, whatever it finds."""
-    for org in sorted(set(orgs)):
+async def hold_figures_at_keys(
+    keys: Iterable[Sequence[str]], judged_under: LabelScope | None
+) -> None:
+    """Hold the request's store figures back for a read of the rows at `keys`, identity
+    keys or a session's identity led by their org and namespace, whatever any label scope
+    admits, whose caller decides what it serves: the rows and bytes it reads grow with a
+    row at a key that caller is not served. Each key names its own namespace, a derived
+    shadow's too, so in an org that may hold such a row they are held back
+    (`request_work.withhold_store_parts_in`). A caller that judges the rows by the
+    request's scope passes it as `judged_under`, and a scope that can leave a row out holds
+    them back whatever this replica knows yet of the org's labels (`hold_figures_under`).
+    When every key of an org is of one of that scope's own names, the scope decides alone,
+    as it does for a read under those names: the plain filter there leaves no row out.
+    Decided before the read, whatever it finds."""
+    by_org: dict[str, set[str]] = {}
+    for key in keys:
+        by_org.setdefault(str(key[0]), set()).add(str(key[1]))
+    for org, namespaces in sorted(by_org.items()):
         if judged_under is not None:
             await hold_figures_under(org, judged_under)
+            if namespaces <= set(judged_under.targets or ()):
+                continue
         await request_work.withhold_store_parts_in(org)
 
 
@@ -1171,7 +1181,8 @@ async def _clickhouse_heads_by_ids(
             for r in located
         }
     )
-    # The caller decides whether the heads' figures count (`heads_by_ids`).
+    # `heads_by_ids`, `heads_by_ids_for_write` and `served_heads_by_ids` decide the store
+    # figures themselves, so the heads are read without a decision of their own.
     rows = await _rows_by_identity_keys(keys, ch=ch, sequential=sequential)
     # An id found under two keys (a restore) answers with its newer head. A key whose head
     # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
@@ -1201,11 +1212,11 @@ async def memory_rows_by_identity_keys(
 
     The rows are read whatever any label scope admits, and the caller decides what it
     serves, so where a row at a key may be one its caller is not served the request holds
-    its store figures back (`hold_figures_at`); a caller that judges the rows by the
+    its store figures back (`hold_figures_at_keys`); a caller that judges the rows by the
     request's scope passes it as `judged_under`."""
     if not keys:
         return {}
-    await hold_figures_at((k[0] for k in keys), judged_under)
+    await hold_figures_at_keys(keys, judged_under)
     return await _rows_by_identity_keys(
         keys,
         ch=ch,
@@ -1223,7 +1234,8 @@ async def _rows_by_identity_keys(
     include_tombstoned: bool = False,
     max_value_chars: int | None = None,
 ) -> dict[IdentityKey, MemoryRow]:
-    """`memory_rows_by_identity_keys`' read, which holds no figure back."""
+    """`memory_rows_by_identity_keys`' read, which decides no store figure: for the
+    readers by id that decided them before it (`_clickhouse_heads_by_ids`)."""
     if not keys:
         return {}
     if pg.enabled():
@@ -1316,10 +1328,10 @@ async def live_ids_by_identity_keys(
     `label_heads_by_identity_keys` reads the head, and nothing else of it. Keyed by the
     six-tuple; a key with no live head is absent. Under Postgres, the authority's heads.
     The heads are read whatever any label scope admits, so where one may be a row its
-    caller is not served the request holds its store figures back (`hold_figures_at`)."""
+    caller is not served the request holds its store figures back (`hold_figures_at_keys`)."""
     if not keys:
         return {}
-    await hold_figures_at((k[0] for k in keys), None)
+    await hold_figures_at_keys(keys, None)
     if pg.enabled():
         return await pg_memory.live_ids_by_keys(keys)
     rows = await query_all_sliced(
@@ -1549,10 +1561,10 @@ async def clickhouse_head_versions(
     sequential consistency: what the projections derived from `loom.memory` judge from,
     whichever store is the authority. A key with no row is absent. The heads are read
     whatever any label scope admits, so where one may be a row its caller is not served the
-    request holds its store figures back (`hold_figures_at`)."""
+    request holds its store figures back (`hold_figures_at_keys`)."""
     if not keys:
         return {}
-    await hold_figures_at((k[0] for k in keys), None)
+    await hold_figures_at_keys(keys, None)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -2359,12 +2371,12 @@ async def session_writers(
     own actor names no principal and is passed over; a session whose memories record
     none is absent. Every row of each session is read whatever any label scope admits, so
     where one may be a row its caller is not served the request holds its store figures
-    back (`hold_figures_at`)."""
+    back (`hold_figures_at_keys`)."""
     from server.memory.domain.provenance import CLI_ACTOR_PREFIX, PIPELINE_ACTORS
 
     if not keys:
         return {}
-    await hold_figures_at((str(k[0]) for k in keys), None)
+    await hold_figures_at_keys(keys, None)
     ch = ch or _default_client()
     out: dict[tuple[str, str, str, str, str], str] = {}
     for part in chunks(sorted({tuple(str(x) for x in k) for k in keys})):

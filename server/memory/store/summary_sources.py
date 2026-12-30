@@ -22,7 +22,7 @@ from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.memory.domain.trust import attests
 from server.memory.store import blacklist_policy, pg_memory
-from server.memory.store.reads import hold_figures_at, memory_rows_by_identity_keys
+from server.memory.store.reads import hold_figures_at_keys, memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, _hydrate
 from server.settings import settings
 
@@ -77,7 +77,10 @@ async def _source_heads(
     """The current head of each source key of `rows`' complete digests, whatever any label
     scope admits. A reader that judges them by its scope passes it as `judged_under`, which
     decides the request's store figures under either authority, as
-    `memory_rows_by_identity_keys` decides them (`reads.hold_figures_at`)."""
+    `memory_rows_by_identity_keys` decides them (`reads.hold_figures_at_keys`): every key is
+    of `namespace`, so where that is one of the scope's own names the scope decides alone,
+    and a digest read under the plain filter keeps its figures. A read on a transaction's
+    connection (`conn`) follows the read before it that decided (`_send_delivered`)."""
     candidates = [r for r in rows if _complete(r)]
     keys = sorted(
         {(org, namespace, *_identity(r), key) for r in candidates for key in r["derived_from"]}
@@ -87,10 +90,10 @@ async def _source_heads(
     # A JSON string may use two UTF-16 escapes per code point, plus its quotes.
     cap = 12 * max(len(f) for r in candidates for f in r["key_facts"]) + 2
     if pg.enabled():
-        await hold_figures_at([org], judged_under)
         if conn is not None:
             found = await pg_memory.heads_on_connection(conn, keys, lock=True, max_value_chars=cap)
         else:
+            await hold_figures_at_keys(keys, judged_under)
             found = await pg_memory.heads_by_keys(keys, durable=durable, max_value_chars=cap)
         return {key: _hydrate(row) for key, row in found.items()}
     with sequential_reads():

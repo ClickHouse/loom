@@ -495,10 +495,14 @@ async def _peer_heads(
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
     live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
     `label` admits and, for a check made once its own row is in, written before it
-    (`head_written_before`), as `peer_row` shapes it."""
+    (`head_written_before`), as `peer_row` shapes it. The heads are read whatever `label`
+    admits, so it decides the request's store figures first (`reads.hold_figures_at_keys`)."""
     from server.memory.store import pg_memory
+    from server.memory.store.reads import hold_figures_at_keys
 
-    heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
+    keys = [(params["org"], *_ident(c)) for c in candidates]
+    await hold_figures_at_keys(keys, label)
+    heads = await pg_memory.heads_by_keys(keys)
     return [
         peer_row(h)
         for h in heads.values()

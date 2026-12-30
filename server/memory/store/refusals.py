@@ -296,7 +296,7 @@ async def source_publication(
     (`pg_shared.commit`)."""
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
-    from server.memory.store.reads import memory_rows_by_identity_keys
+    from server.memory.store.reads import hold_figures_at_keys, memory_rows_by_identity_keys
     from server.memory.store.rows import build_memory_version_row, identity_key
     from server.memory.store.write_fence import lease_name
 
@@ -328,6 +328,7 @@ async def source_publication(
         async with AsyncExitStack() as stack:
             conn = None
             if pg.enabled():
+                await hold_figures_at_keys([key], None)
                 durable = await pg_memory.heads_by_keys(
                     [key], include_tombstoned=True, durable=True
                 )
@@ -1886,11 +1887,12 @@ async def _embedding_sources(
     ch: _CHClient, rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
     from server.memory.store import pg_memory
-    from server.memory.store.reads import memory_rows_by_identity_keys
+    from server.memory.store.reads import hold_figures_at_keys, memory_rows_by_identity_keys
     from server.memory.store.rows import build_memory_version_row, identity_key
 
     keys = [identity_key(r) for r in rows]
     if pg.enabled():
+        await hold_figures_at_keys(keys, None)
         heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
     else:
         found = (

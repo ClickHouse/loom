@@ -142,7 +142,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
-from server.memory.store.reads import CURRENT_ROWS
+from server.memory.store.reads import CURRENT_ROWS, hold_figures_at_keys
 from server.memory.store.rows import Identity, IdentityKey, MemoryRow, identity_of, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -458,7 +458,8 @@ async def _keepers_on_the_authority(
     on the authority still has one of `statuses`, is not past its end, holds those bytes and
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
-    row the caller cannot read."""
+    row the caller cannot read. The heads are read whatever `label` admits, so it decides
+    the request's store figures first (`reads.hold_figures_at_keys`)."""
     keys = [
         (
             input.org,
@@ -470,6 +471,7 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
+    await hold_figures_at_keys(keys, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.

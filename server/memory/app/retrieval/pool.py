@@ -44,6 +44,7 @@ from server.memory.domain.search_types import (
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from server.memory.store import pg_memory
 from server.memory.store import shared as shared_store
+from server.memory.store.reads import hold_figures_at_keys
 from server.memory.store.rows import parse_memory_value
 from server.observability import degradations
 from server.settings import settings
@@ -486,10 +487,11 @@ async def _row_values(
 ) -> dict[RowKey, tuple[str, str]]:
     """The current stored value text and memory_type of each live row the read's
     namespace condition admits, read by `loom.memory`'s sort key a form field at a time;
-    under Postgres from the rows' heads, each tested by `label_scope.admits`. Each value is
-    keyed by its stored row (`row_key_of`: a row that names no namespace is in the read's),
-    as `_set_chunk_rows` looks it up, so a person's kept version in the shadow and the
-    shared row of its identity in the namespace each take their own."""
+    under Postgres from the rows' heads, each tested by `label_scope.admits` after the read,
+    so the scope decides the request's store figures first (`reads.hold_figures_at_keys`).
+    Each value is keyed by its stored row (`row_key_of`: a row that names no namespace is
+    in the read's), as `_set_chunk_rows` looks it up, so a person's kept version in the
+    shadow and the shared row of its identity in the namespace each take their own."""
     if q.scope == "shared":
         copies = await shared_store.live_copies(
             q.org, q.namespace, [r["memory_key"] for r in rows], ch=ch
@@ -503,7 +505,9 @@ async def _row_values(
     keys = sorted({row_key_of(q.namespace, r) for r in rows})
     if pg.enabled():
         label = label_of(q)
-        heads = await pg_memory.heads_by_keys([(q.org, *k) for k in keys])
+        wanted = [(q.org, *k) for k in keys]
+        await hold_figures_at_keys(wanted, label)
+        heads = await pg_memory.heads_by_keys(wanted)
         return {
             RowKey(ns, agent, user_id, session_id, key): (str(h["value"]), str(h["memory_type"]))
             for (_org, ns, agent, user_id, session_id, key), h in heads.items()
