@@ -854,8 +854,10 @@ def _holds(rows: Sequence[MemoryRow], label: LabelScope) -> bool:
     `rows` holds the key for the request: the newest of them under one of the namespace's
     names is a version `label` admits. `store.holders_at` judges every other identity
     so, and a read with no time field takes the caller's own head only where the label
-    scope admits it: an identity that holds only versions the request may not read
-    holds nothing, and a read by key widens past it."""
+    scope admits it: an identity whose newest version under each name is one the request
+    may not read holds nothing, whatever older version it may read, and a read by key
+    widens past it. `rows` are at most `store.VERSIONS_PER_KEY` of the newest versions
+    across the names, so a name whose newest version is below them counts for nothing."""
     newest: dict[str, MemoryRow] = {}
     for r in rows:
         if r.namespace not in newest or r.version > newest[r.namespace].version:
@@ -884,13 +886,13 @@ async def _content(
     widen: bool,
 ) -> _Content[str]:
     """The identity each asked key is read under, with its versions, its bounds and its
-    head, and the namespace's directory row. The exact identity answers when it holds a
-    version of the key at or below the record bound that the request may read (`_holds`);
-    otherwise, with `widen`, the identity of the same user whose version then a read
-    serves, a live one before a retired one (`store.holders_at`), as a read with no time
-    field widens. The `*` agent takes that
-    holder in the caller's scope at once, of a named user and session.
-    The bounds and the heads are read once, for the identities settled on. The statements
+    head, and the namespace's directory row. The exact identity answers when, under one of
+    the namespace's names, its newest version of the key at or below the record bound is
+    one the request may read (`_holds`); otherwise, with `widen`, the identity of the same
+    user whose version then a read serves, a live one before a retired one
+    (`store.holders_at`), as a read with no time field widens. The `*` agent takes that
+    holder in the caller's scope at once, of a named user and session. The bounds and the
+    heads are read once, for the identities settled on. The statements
     run one after another: a read holds one ClickHouse connection at a time, as a read
     with no time field does."""
     scope = request_scope()

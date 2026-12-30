@@ -28105,12 +28105,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the condition leaves out at the time asked as one that found none. N-1 reads them
       over every version under those names and counts them in `Server-Timing`. A
       `memory.get` at a past time whose own identity's newest version at the record time
-      is one the caller may not read widens on N to another identity of the same user, as
-      a read with no time field does; N-1 stays on that identity and answers as for a key
-      never written. So while both builds serve, a caller who may not read an older
-      version gets a gap or a later start from N that N-1 does not give, and may get
-      another agent's version from N where N-1 gives none; a reader of every version gets
-      the same answer from both. `namespace.rollback` bounds `as_of` by the same version
+      under each of the namespace's names is one the caller may not read widens on N to
+      another identity of the same user, as a read with no time field does; N-1 stays on
+      that identity and answers from its versions there, where a hidden version that
+      decides answers as a key never written. So while both builds serve, a caller who may
+      not read an older version gets a gap or a later start from N that N-1 does not give,
+      and may get another agent's version from N where N-1 answers from the caller's own
+      identity; a reader of every version gets the same answer from both. `namespace.rollback` bounds `as_of` by the same version
       on both builds. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.

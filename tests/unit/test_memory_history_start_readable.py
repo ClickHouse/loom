@@ -9,9 +9,10 @@ removal the reader does not hold, answers as one never written. So the coverage,
 statements the read sends and their answers are those of a namespace without it. The
 statements that read where the history starts pass over the hidden version, so they run
 as private work under the op's name and count in no `Server-Timing`. A read by key widens
-past the caller's identity when it holds only the hidden version, as a read with no time
-field does. The oldest version under one name, which a rollback reads for the namespace
-and for its derived shadow each by its own name, reads that name alone."""
+past the caller's identity when its newest version under each of the namespace's names is
+hidden, as a read with no time field does. The oldest version under one name, which a
+rollback reads for the namespace and for its derived shadow each by its own name, reads
+that name alone."""
 
 from __future__ import annotations
 
@@ -347,6 +348,64 @@ async def test_a_read_by_key_widens_past_an_identity_that_holds_only_a_version_i
     (served, coverage, sent), without = answers
     assert served == ("value", True, ("b", record_bound_ns(_READ)))
     assert (served, coverage, sent) == without
+
+
+# Under each name, a version the reader reads and one it may not read.
+_UNDER = {
+    NS: ((0, ()), {"label": (0, ()), "removed": (REMOVAL,)}),
+    SHADOW: (_MINE, {"label": _THEIRS}),
+}
+
+
+def _widened(ch: _Recorded) -> bool:
+    """Whether the read looked up another identity to widen to (`store.holders_at`)."""
+    return any("argMax(identity" in sql for sql, _, _ in ch.answers)
+
+
+@pytest.mark.parametrize("name", sorted(_UNDER))
+async def test_a_read_by_key_widens_past_an_identity_whose_newest_version_it_hides(
+    world: Any, name: str
+) -> None:
+    """`memory.get` at a past time of a key the caller's agent wrote under one name in a
+    version the reader reads and then in a newer one it may not read, and which another
+    agent of the same user wrote in a version the reader reads: the read looks up another
+    identity and serves the other agent's version, as a read with no time field, whose
+    own head is the hidden version, falls back to the any-agent row. Fails when the
+    caller's identity holds the key by any version the reader reads: the read stays on
+    it, where the hidden version decides and nothing is served."""
+    readable, hidden = _UNDER[name]
+    newer = _values(name, _ASKED, hidden["label"], hidden.get("removed", ()))
+    other = _values(NS, _READ, (0, ()), agent="b")
+    setup = _setup(_values(name, _OLDER, readable), newer, other, heads=(newer, other))
+    ch = world(setup)
+    instants = resolve_instants(known_as_of=_SETTLED, now=_NOW)
+    assert instants is not None
+    answer = (await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)).answers["k"]
+    assert answer.row is not None and answer.serves_value
+    assert (answer.row.agent, answer.row.version) == ("b", record_bound_ns(_READ))
+    assert _widened(ch)
+
+
+async def test_a_read_by_key_stays_on_an_identity_whose_newest_version_under_a_name_it_reads(
+    world: Any,
+) -> None:
+    """`memory.get` at a past time of a key the caller's agent holds under the namespace's
+    own name in a version the reader may not read, and under its derived shadow in an
+    older one it reads, beside another agent's readable version: the caller's identity
+    holds the key, so the read looks up no other identity and serves nothing of the
+    other agent, as `holders_at` counts an identity by each name's newest version. The
+    hidden version is the newer, so it decides and the key answers as one never written.
+    Fails when the identity is judged by its newest version across the names: the read
+    widens to the other agent."""
+    hidden = _values(NS, _READ, (0, ()), (REMOVAL,))
+    shadow = _values(SHADOW, _ASKED, _MINE)
+    other = _values(NS, _OLDER, (0, ()), agent="b")
+    ch = world(_setup(hidden, shadow, other, heads=(hidden, shadow, other)))
+    instants = resolve_instants(known_as_of=_SETTLED, now=_NOW)
+    assert instants is not None
+    answer = (await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)).answers["k"]
+    assert (answer.verdict, answer.row) == ("no_recorded_assertion", None)
+    assert not _widened(ch)
 
 
 async def test_the_oldest_version_under_a_name_reads_that_name_alone(world: Any) -> None:
