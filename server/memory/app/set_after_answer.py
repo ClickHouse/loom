@@ -62,7 +62,7 @@ from datetime import timedelta
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import audit_label, label_scope, pg, pg_lease
+from server.core import audit_label, label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -189,9 +189,8 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
                     ch,
                     cfg_task,
                     embedder,
-                    # a receipt that failed is held in `pending`, which fails the request too;
-                    # a write not yet published is stored, and its request counts nothing
-                    counted=failed or not isinstance(w.pending, pg_lease.PublicationPending | None),
+                    # a receipt that failed is held in `pending`, which fails the request too
+                    counted=failed or w.pending is not None,
                 ),
                 name=VERDICT_STEP,
                 # a graph walk waits for it, since it can retire or flag a peer

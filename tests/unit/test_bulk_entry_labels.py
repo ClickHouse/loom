@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -55,6 +56,7 @@ from server.memory.domain.labels import (
 )
 from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.suite_gate import Held
+from server.memory.store import pg_memory
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -758,6 +760,85 @@ async def test_an_entry_never_sent_counts_in_a_call_that_raises(
     with pytest.raises(BackendUnavailableError):
         await bulk_labels.write_labelled(_input(*down), op="memory.bulk_set", dry_run=dry_run)
     assert counted == ([] if dry_run else ["error"] * 2)
+
+
+@pytest.mark.parametrize(
+    ("fails", "keyed"),
+    [("publication", True), ("publication", False), ("documents", False), ("lock", False)],
+)
+async def test_a_batch_whose_rows_are_in_counts_them_when_its_landing_fails(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, fails: str, keyed: bool
+) -> None:
+    """Fails when a batch whose rows are stored counts nothing, or `error`, because a later
+    step of the insert raised: the poll for its publication under Postgres, the insert of
+    its search documents on ClickHouse, the end of a lock held around the insert."""
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
+    insert, commit_enabled = bulk_set._bulk_insert, fails == "publication"
+
+    async def commit(state: Any, *_: Any) -> Any:
+        if keyed:
+            idempotency.note_committed(state.memory_rows)
+        return SimpleNamespace(seqs=[("o", "n", 1)], due=0.0, deadline=time.monotonic() + 5)
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise pg.PostgresUnavailableError("gone")
+
+    @contextlib.asynccontextmanager
+    async def lost_lock() -> Any:
+        yield
+        await down()
+
+    async def pairs(_ch: Any, _input: Any, _state: Any, locks: Any) -> list[Any]:
+        await locks.enter_async_context(lost_lock())
+        return []
+
+    async def reach(_state: Any) -> list[Any]:
+        return []
+
+    async def under(ch: Any, state: Any) -> None:
+        with monkeypatch.context() as m:
+            m.setattr(pg, "enabled", lambda: commit_enabled)
+            await insert(ch, state)
+
+    bulk_write_stubs(monkeypatch)
+    if fails == "publication":
+        monkeypatch.setattr(bulk_set, "_reach_of", reach)
+        monkeypatch.setattr(bulk_set, "_commit_batch", commit)
+        monkeypatch.setattr(pg_memory, "owing", down)
+    elif fails == "lock":
+        monkeypatch.setattr(bulk_set, "_bulk_intra_batch_pairs", pairs)
+    else:
+        monkeypatch.setattr("server.memory.store.insert_embedding_rows", down)
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", BULK_SET)
+    monkeypatch.setattr(bulk_set, "_bulk_insert", under)
+    idempotency._committed.set([])
+    body = _input({"memory_key": "plain", "value": "Deploys run on Friday"})
+    with contextlib.nullcontext() if keyed else pytest.raises(pg.PostgresUnavailableError):
+        await bulk_labels.handle_memory_bulk_set_op(body)
+    assert counted == ["created"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_labelled_entry_counts_when_the_batch_before_it_raises(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Fails when an entry not sent, since the batch before it ended the call, counts
+    nothing, or counts on a dry run."""
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("down")
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", down)
+    body = _input(
+        {"memory_key": "plain", "value": "1"},
+        {"memory_key": "labelled", "value": "2", "labels": ["r1"]},
+    )
+    with pytest.raises(BackendUnavailableError):
+        await bulk_labels.write_labelled(body, op="memory.bulk_set", dry_run=dry_run)
+    assert calls.alone == [] and counted == ([] if dry_run else ["error"])
 
 
 async def test_a_refused_entry_counts_in_a_call_that_raises(

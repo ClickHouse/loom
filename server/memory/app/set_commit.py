@@ -161,8 +161,8 @@ def count_write(outcome: str) -> None:
     is indistinguishable from one that is ingesting steadily.
 
     `error` also counts a bulk entry never sent, since an earlier entry of its
-    key failed (`bulk_labels._write_keys`), and one of a batch whose commit's
-    answer was lost, which may be stored.
+    key or the batch before it failed (`bulk_labels`), and one of a batch whose
+    commit's answer was lost, which may be stored.
 
     Outcome is a bounded enum:
 
@@ -1059,7 +1059,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             await finish_followups(_plain_graph_followups(w, ch), name="memory.set.graph")
     # Non-searchable types skip the conflict check entirely, so there is no
     # verdict to map: the insert always happened.
-    count_write("updated" if had_existing_row else "created")
+    _count_stored(w, "updated" if had_existing_row else "created")
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,
@@ -1720,6 +1720,13 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     return conflict_result
 
 
+def _count_stored(w: _SetWrite, outcome: str) -> None:
+    """`count_write` for a stored row, but not when its receipt failed: `finished` then
+    raises, which `write.handle_memory_set` counts as an `error`."""
+    if not isinstance(w.pending, BackendUnavailableError):
+        count_write(outcome)
+
+
 async def _set_after_write(
     w: _SetWrite,
     ch: Any,
@@ -1774,7 +1781,7 @@ async def _set_after_write(
         [_projections(), _chunks(), restates.after_set(w, conflict_result, _cfg)]
     )
     # The insert happened either way; the verdict says what kind of row it is.
-    count_write(_set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
+    _count_stored(w, _set_write_outcome(duplicate_of_id, conflict_result.verdict, had_existing_row))
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=version,

@@ -200,7 +200,8 @@ async def write_labelled(
     share one read of the call's evidence, readers and item sets (`labels.one_call`). An
     entry refused before a write counts `rejected` on `loom.memory.writes`, as memory.set
     counts the refusal of its label, also in a call that then raises; the batch path and a
-    write alone count their own, but a batch that fails before its commit counts none.
+    write alone count their own. A batch that fails before its commit counts none, and each
+    entry that was to be written alone after it counts `error`.
     A write committed but not yet published leaves the other entries to be written, and its
     refusal is returned, that of one whose own follow-up failed before any other's."""
     with labels.one_call():
@@ -257,7 +258,7 @@ async def write_labelled(
                 count_write("rejected")
         writes = {i: (body, _label(found[i])) for i, body in bodies.items()}
         out, unpublished = await _write_plain(
-            input, plain, dry_run=dry_run, reinforce=reinforce, **batch
+            input, plain, len(bodies), dry_run=dry_run, reinforce=reinforce, **batch
         )
         for i, r in zip(plain, out.written, strict=True):
             # A batch entry stored a row when it answers a version, but on a dry run.
@@ -316,13 +317,14 @@ def _raise_lone_lost(out: MemoryBulkSetOutput) -> None:
 
 
 async def _write_plain(
-    input: MemoryBulkSetInput, plain: list[int], **options: Any
+    input: MemoryBulkSetInput, plain: list[int], alone: int, **options: Any
 ) -> tuple[MemoryBulkSetOutput, PublicationPending | None]:
     """`_write_batch` of the entries at `plain`, none for an empty list. A batch that fails
     in a step after its commit still answers what it stored and refused, when it is not yet
     published or a repeat of the request would answer the commit (`idempotency.committed`)
     and so leave out what the batch refused and every entry still to be written; one whose
-    commit's answer was lost answers its rows as unknown."""
+    commit's answer was lost answers its rows as unknown. When its error is raised, the
+    `alone` entries still to be written alone each count `error`, but on a dry run."""
     if not plain:
         return MemoryBulkSetOutput(written=[]), None
     batch = input.model_copy(update={"entries": [input.entries[i] for i in plain]})
@@ -332,6 +334,8 @@ async def _write_plain(
     except Exception as e:
         rows = idempotency.committed()
         if not rows:
+            for _ in range(0 if options["dry_run"] else alone):  # never sent: the call ends
+                count_write("error")
             raise
         out, unpublished = batch._answer[0](), None
         if any(r.lost for r in rows):

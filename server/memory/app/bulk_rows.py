@@ -185,6 +185,9 @@ class _BulkWriteState:
 
     # Whether the entries are counted (`bulk_set._bulk_record_write_metrics`).
     counted: bool = False
+    # Whether the memory rows are in, whatever then fails: committed under Postgres, inserted
+    # on ClickHouse (`bulk_set._bulk_set_once`).
+    landed: bool = False
     # False: a restatement, merge or identity duplicate records no `evidence` event.
     reinforce: bool = True
     # True: a stored row whose value runs past its excerpt is also cut into verbatim

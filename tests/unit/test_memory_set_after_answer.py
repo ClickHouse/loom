@@ -17,7 +17,7 @@ import pytest
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import audit_label, pg_lease
+from server.core import audit_label
 from server.core.datetimes import utc_now
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
@@ -498,6 +498,27 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
     await _steps_ran()
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.check) == 1
+    assert outcomes == ["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"sensitivity": "high"}], ids=["embedded", "high"])
+async def test_a_write_that_waits_and_whose_receipt_fails_counts_once(
+    monkeypatch, sent: dict[str, str]
+) -> None:
+    """Fails when a stored row whose audit receipt failed counts its result beside the
+    `error` of the failed request."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes: list[str] = []
+    for module in (set_commit, write_mod):
+        monkeypatch.setattr(module, "count_write", outcomes.append)
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the receipt failed")
+
+    monkeypatch.setattr("server.observability.audit.emit_strict", fails)
+    with pytest.raises(BackendUnavailableError):
+        await write_mod.handle_memory_set(_input(wait_for_verdict=True, **sent))
     assert outcomes == ["error"]
 
 
@@ -2009,27 +2030,6 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     [check] = calls.check
     written_s = calendar.timegm(row["updated_at"].utctimetuple())
     assert check["inserted"] == (written_s, out.version) and check["candidate_rows"] is None
-
-
-@pytest.mark.asyncio
-async def test_under_postgres_a_write_not_yet_published_counts_once_by_its_verdict(
-    monkeypatch,
-) -> None:
-    """Fails when a request refused as not yet published counts `error`, or its step, which
-    knows the verdict of the stored row, counts nothing."""
-    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _under_postgres(monkeypatch)
-    outcomes = _counted(monkeypatch)
-    monkeypatch.setattr(write_mod, "count_write", outcomes.append)
-
-    async def unpublished(_committed: Any, *, wait: bool) -> None:
-        raise pg_lease.PublicationPending
-
-    monkeypatch.setattr(pg_publish, "publish", unpublished)
-    with pytest.raises(pg_lease.PublicationPending):
-        await write_mod.handle_memory_set(_new())
-    await _steps_ran()
-    assert outcomes == ["created"]
 
 
 @pytest.mark.asyncio
