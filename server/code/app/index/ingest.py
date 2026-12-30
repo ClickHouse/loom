@@ -175,8 +175,10 @@ async def ingest_file(
     name-resolved edges; tombstone rows that disappeared. A file the denylist refuses or no
     parser reads indexes nothing and has the path's earlier rows tombstoned; one no parser
     reads keeps them under `edges_only` and under a scoped heal over unchanged bytes
-    (`heal_scope`). `parsed` is the `(ParsedFile, error)` a round's `parse_for_round`
-    already produced for this source, so a batched file is parsed once.
+    (`heal_scope`). One over `code_ingest_max_file_bytes` keeps only its file row, which
+    records why, except under `edges_only`, which writes nothing for it. `parsed` is the
+    `(ParsedFile, error)` a round's `parse_for_round` already produced for this source,
+    so a batched file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
     namespace last converged (`extractor_stamp.STAGES`). None runs every stage — the
@@ -398,9 +400,9 @@ async def _refused(
     stats: FileIngestStats,
 ) -> tuple[bool, bool]:
     """(refused, declared_only) before the parse: the denylist's refusal tombstones the
-    path; an oversized file records its reason in the file row and indexes nothing else
-    (a dependents re-extraction just skips it). A generated file indexed for its
-    declarations only is not refused."""
+    path; an oversized file has its earlier rows tombstoned, records its reason in the
+    file row and indexes nothing else (a dependents re-extraction just skips it). A
+    generated file indexed for its declarations only is not refused."""
     from server.settings import settings as _settings
 
     # Denylist first: an excluded path indexes nothing, its existing rows tombstoned
@@ -417,11 +419,21 @@ async def _refused(
         stats.skipped = True
         return True, declared_only
     if cap and len(source) > cap:
-        # A multi-megabyte JSON test fixture is not code to chunk: its one chunk
-        # would be an embedding input the provider rejects, retried by the
-        # recovery worker. Record the file with the reason instead, so
-        # code.coverage / code.index_errors show it, and index nothing else.
+        # A multi-megabyte JSON test fixture is not code to chunk: its one chunk would be an
+        # embedding input the provider rejects, retried by the recovery worker. Record the
+        # file with the reason instead, so code.coverage / code.index_errors show it, and
+        # index nothing else. The earlier content's rows would answer for bytes the path no
+        # longer holds.
         stats.error = f"{SKIPPED}: {len(source)} bytes > code_ingest_max_file_bytes ({cap})"
+        await _retire(
+            repo,
+            org,
+            ns,
+            path=path,
+            embedding_model=embedding_model,
+            stats=stats,
+            keep_file_row=True,
+        )
         await _write_error_row(
             repo,
             org,
@@ -451,8 +463,9 @@ async def record_oversize(
     `code_ingest_max_file_bytes`, from its size and its first bytes: the repository
     chose the size, so the rest is not read. A file the denylist refuses, by its path
     or by those bytes (binary, generated), is tombstoned as `ingest_file` does; any
-    other file row records the reason and its blob id, so the reconcile does not ask
-    again until the bytes change."""
+    other file has the rows of its earlier content tombstoned and its file row records
+    the reason and its blob id, so the reconcile does not ask again until the bytes
+    change."""
     from server.settings import settings as _settings
 
     stats = FileIngestStats(path=path)
@@ -465,6 +478,9 @@ async def record_oversize(
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
+    await _retire(
+        repo, org, ns, path=path, embedding_model=embedding_model, stats=stats, keep_file_row=True
+    )
     row = _file_row(
         org,
         ns,
@@ -912,11 +928,26 @@ def _file_row(
 
 
 async def _retire(
-    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str, stats: FileIngestStats
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    path: str,
+    embedding_model: str,
+    stats: FileIngestStats,
+    keep_file_row: bool = False,
 ) -> None:
     """Tombstones the path's rows and keeps the callers they leave in `stats` for the risk
-    refresh."""
-    gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+    refresh. `keep_file_row` leaves the file row to the caller, which writes the row that
+    replaces it."""
+    gone = await tombstone_file(
+        repo,
+        org,
+        ns,
+        path=path,
+        embedding_model=embedding_model,
+        file_tombstones=[] if keep_file_row else None,
+    )
     stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
 
 
@@ -930,14 +961,16 @@ async def tombstone_file(
     file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
     """A file deleted at HEAD, refused or no longer read by any parser: tombstone its
-    chunks, treesitter symbols, edges, caller guards, declined sites, contract facts,
-    registration facts and the file row. Returns the names and ids it retired, so the
-    commit's dependents set can re-resolve the files that called into this one.
+    chunks, treesitter symbols, edges, caller guards, declined sites, test facets,
+    contract facts, registration facts and the file row. Returns the names and ids it
+    retired, so the commit's dependents set can re-resolve the files that called into
+    this one.
 
     `file_tombstones`: a caller that passes a list gets the file row's tombstones
-    appended to it in place of the write, and writes them itself once the path's other
-    rows have landed. The apply of a shipped index does (`paths_apply._retire_path`):
-    it finds the paths it has still to retire by their live file rows."""
+    appended to it in place of the write. The apply of a shipped index writes them once
+    the path's other rows have landed (`paths_apply._retire_path`): it finds the paths it
+    has still to retire by their live file rows. A caller that writes a row in place of
+    the file row drops them (`_retire` for a file past the size cap)."""
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
@@ -976,9 +1009,15 @@ async def tombstone_file(
         stats.misses_tombstoned = len(misses)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
-    # Contract and registration rows go with the file: one left live names a caller at a
-    # path that no longer exists. Not best effort like the two steps above: a failed read
-    # or insert fails the delete before the file row goes, so the next pass deletes again.
+    # Test facet, contract and registration rows go with the file: one left live names a
+    # test or a caller for content the path no longer holds. Not best effort like the two
+    # steps above: a failed read or insert fails the delete before the file row goes, so the
+    # next pass deletes again.
+    facets = await repo.live_facets_for_path(org, ns, path)
+    if facets:
+        await repo.insert_rows(
+            "code_test_facets", [CodeRepo.tombstone_of("code_test_facets", r) for r in facets]
+        )
     contracts = await repo.live_contracts_for_path(org, ns, path)
     if contracts:
         await repo.insert_rows(

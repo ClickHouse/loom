@@ -244,7 +244,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5 and 6$"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5, 6 and 7$"),
         ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
@@ -4143,12 +4143,43 @@ def test_activity_sections_are_required_and_history_is_independent(
         _finish(w, meta)
     with w.section("todos"):
         pass
+    with w.section("review_tasks"):
+        pass
     _finish(w, meta)
     bundle = Bundle.open(w.out)
     assert bundle.manifest["version"] == ACTIVITY_VERSION
     assert carries_history(bundle.manifest) is history
     assert bundle.rows("turns") == 1
     assert bundle.rows("todos") == 0
+    assert bundle.rows("review_tasks") == 0
+
+
+def test_saved_activity_requires_a_mapped_user() -> None:
+    from server.cli import instance_activity as activity
+
+    d = NsDecision("acme", "n", "acme", "west", "merge")
+    row = {
+        "agent": "a",
+        "thread_id": "thread",
+        "msg_id": "msg",
+        "role": "user",
+        "content": "hello",
+        "ts": AT,
+        "tokens": 1,
+        "writer": "human:reader",
+        "user_id": "person",
+        "is_saved": True,
+        "saved_at": AT,
+    }
+    turn = activity._turn("s", d, row, user="mapped")
+    assert turn.user_id == "mapped"
+    assert activity._turn("s", d, row, user="x" * 256).user_id == "x" * 256
+    with pytest.raises(TransferRefused, match="256"):
+        activity._turn("s", d, row, user="x" * 257)
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, row, user="-")
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, {**row, "saved_at": None}, user="mapped")
 
 
 def test_activity_replays_in_separate_threads_and_inboxes_without_source_permissions() -> None:

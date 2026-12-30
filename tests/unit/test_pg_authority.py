@@ -3246,6 +3246,7 @@ def current_parked_heads(monkeypatch: pytest.MonkeyPatch) -> None:
         return {key: {"version": 42 if key[-1] == "k1" else 5, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
 
 
 @pytest.mark.asyncio
@@ -3301,6 +3302,7 @@ async def test_a_page_parked_for_a_date_filter_answers_as_expired(
 
     monkeypatch.setattr(pg_validation, "stale_flags", _unread)
     monkeypatch.setattr(guidance, "guidance_heads", _unread)
+    monkeypatch.setattr(guidance, "judged_heads", _unread)
     monkeypatch.setattr(search_pages, "load_page", _load)
     monkeypatch.setattr(output, "get_client", lambda: None)
     page = MemorySearchInput(
@@ -3412,6 +3414,7 @@ async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
         hits.append(hit)
     # The tail as a search parks it: after the head read that records what it served.
     monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=not held_when_parked))
+    monkeypatch.setattr(guidance, "judged_heads", _heads(after_the_loss=not held_when_parked))
     tail = await guidance.attach_search_guidance(_page_input(3), hits, snapshot_only=True)
     payload = _parked_page(tail)
     parked = {row["memory_key"]: row["guidance_content_sha256"] for row in payload["hits"]}
@@ -3420,6 +3423,7 @@ async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
     assert parked == {"held": head} | dict.fromkeys(lost_keys, lost)
 
     monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=True))
+    monkeypatch.setattr(guidance, "judged_heads", _heads(after_the_loss=True))
     served, nxt, dropped = await _parked_slice(_page_input(3), payload, 0, {"n"})
     assert [h.memory_key for h in served] == ["held"]
     assert (nxt, dropped) == (-1, len(lost_keys))

@@ -144,8 +144,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     def note_answered_unverified() -> None:
         w.unverified += 1
@@ -556,7 +556,9 @@ async def test_the_stack_reads_the_callers_own_rows_of_a_clamped_set(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        # a stack section serves its holder a requested version: its head filter reads alike
+        assert requested is True
         return rows, 0
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
@@ -613,7 +615,7 @@ async def test_for_file_serves_a_shadow_row_with_its_label_set(
 
     asked_heads: list[Any] = []
 
-    async def guidance_heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+    async def guidance_heads(keys: list[Any], **_: Any) -> dict[Any, dict[str, Any]]:
         asked_heads.extend(keys)
         return {k: {**row, "status": "active"} for k in keys if k[1] == SHADOW}
 
