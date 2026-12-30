@@ -377,7 +377,7 @@ async def test_the_history_start_is_read_under_the_label_condition() -> None:
         assert "FINAL" in lacking and "loom.memory FINAL" in lacking
 
 
-async def test_the_history_start_runs_as_private_work_named_for_its_op(
+async def test_the_history_start_is_uncounted_in_a_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The history start reads past the versions of records the reader may not read, so
@@ -459,24 +459,23 @@ async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone()
         assert sql.endswith("use_index_for_in_with_subqueries_max_values = 1000")
 
 
-async def test_the_history_start_judges_the_writers_rows_as_the_barrier_does(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The statement reads the writers' rows exactly when `judges_writers` says so, the test
-    the Postgres barrier before it takes, so the two cannot disagree. Fails when the
-    statement decides that on its own."""
-    judges, asked = record_query.judges_writers, list[bool]()
-
-    def noted(label: LabelScope, namespace: str) -> bool:
-        asked.append(judges(label, namespace))
-        return asked[-1]
-
-    monkeypatch.setattr(record_query, "judges_writers", noted)
+async def test_the_history_start_judges_the_writers_rows_as_the_barrier_does() -> None:
+    """The statement reads the writers' rows exactly when `judges_writers`, the test the
+    Postgres barrier before it takes, answers yes, so the two cannot disagree: not for a
+    scope that leaves out nothing or only a removal of another namespace, and for one that
+    leaves out a removal of the namespace or reads the removals unread."""
+    scopes = (
+        PLAIN,
+        LACKING,
+        LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"hr#3"})),
+        LabelScope(targets=(NS,), unheld={"elsewhere": (REMOVAL,)}),
+    )
     ch = RecordedCH(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
-    for scope in (PLAIN, LACKING):
+    for scope in scopes:
         await record_query.record_history_start(ORG, NS, scope, ch=ch)
-    assert asked == [False, True]
-    assert ["loom.memory FINAL" in sql for sql, _, _ in ch.answers] == asked
+    judged = [record_query.judges_writers(scope, NS) for scope in scopes]
+    assert judged == [False, True, True, False]
+    assert ["loom.memory FINAL" in sql for sql, _, _ in ch.answers] == judged
 
 
 async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first(

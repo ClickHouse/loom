@@ -514,8 +514,8 @@ async def record_history_start(
     if fenced_users:
         terms = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
-    writers = judges_writers(label, namespace)
-    if writers:
+    judged = judges_writers(label, namespace)
+    if judged:
         # A writer's row at a record's key is in the record's namespace, never a shadow.
         names = label_scope.key_sql(
             label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
@@ -527,11 +527,11 @@ async def record_history_start(
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
         f"WHERE org = {{org:String}} AND /*label*/{terms}"
     )
-    if writers:
+    if judged:
         sql += _WRITER_SETTINGS
     # The places left are the record tables', which name no writer column.
     sql = label_scope.fill(sql, label, params, table="loom.memory_record_versions")
-    with decision_reads() if writers else nullcontext():
+    with decision_reads() if judged else nullcontext():
         row = await ch.query_one(sql, params)
     return int(row["oldest"]) if row else 0
 
