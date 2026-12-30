@@ -3347,21 +3347,22 @@ checking each key against each granule's ngram filter took seconds for 75,000 ke
 by exact key that names no identity (`reads.rows_at_keys`, `usage.newest_key_ids`,
 `private_notes.keys_held`) narrows to its namespace through the sort key and no further.
 `memory_key_ngram` drops a granule only when it lacks one of the key's 3-grams, which
-granules of keys that differ only in a number never do. `memory_key_bloom`, a
+granules of keys that differ only in a number often do not. `memory_key_bloom`, a
 `bloom_filter(0.001)` on the whole key in blocks of four granules, drops the granules that
 do not hold the key: a point read of a key that a few rows hold reads a few blocks of the
 namespace instead of all of it. A key that hundreds of sessions hold has a row in a
 granule of each, and its read still reads those blocks; a read of tens of such keys reads
 most of the namespace. The filter is sized for 0.1% rather than the 1% of the other bloom
 filters because each false positive adds a block of four scattered granules to a read
-under `FINAL`. Migration 535 builds it in the parts stored before it
-(`MATERIALIZE INDEX`), since an old month's parts rarely merge again. Under `FINAL`, a read
-whose other conditions use an index on a column outside the sort key (`status_skip`,
-`type_skip`) reads back every granule whose key range meets one the indexes kept
-(`use_skip_indexes_if_final_exact_mode`), which in a namespace of many sessions is nearly
-all of them, so the key's index narrows such a read little. The review queue's page
-statement, which ignores `memory_key_ngram`, keeps `memory_key_bloom`: its pass over
-75,000 keys costs a few milliseconds.
+under `FINAL`. Inserts and merges write it into every new part; a part stored before
+migration 535 has it once the out-of-band build has run
+([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), since an old month's
+parts rarely merge again. Under `FINAL`, a read whose other conditions use an index on a
+column outside the sort key (`status_skip`, `type_skip`) reads back every granule whose
+key range meets one the indexes kept (`use_skip_indexes_if_final_exact_mode`), which in a
+namespace of many sessions is nearly all of them, so the key's index narrows such a read
+little. The review queue's page statement, which ignores `memory_key_ngram`, keeps
+`memory_key_bloom`: its pass over 75,000 keys costs a few milliseconds.
 
 ### The word split
 

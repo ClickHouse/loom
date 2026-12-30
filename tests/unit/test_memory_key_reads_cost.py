@@ -8,11 +8,17 @@ rows.
 
 - `memory_key_ngram` alone narrows nothing: a read that ignores `memory_key_bloom` reads
   every row of the namespace;
-- `reads.rows_at_keys` (FINAL, by key) and `usage.newest_key_ids` (FINAL, by namespace
-  and key, with and without a label condition) answer the key's row and read at most two
-  of `memory_key_bloom`'s blocks of four granules.
+- `reads.rows_at_keys` (FINAL, by key), `usage.newest_key_ids` (FINAL, by namespace and
+  key, with and without a label condition), `usage.live_memories_by_key` (FINAL, the
+  newest live copy) and `private_notes.keys_held` (by key) answer the key's row and read
+  at most two of `memory_key_bloom`'s blocks of four granules;
+- on a table whose rows were stored before migration 535, the migration issues no mutation
+  and builds nothing in the stored part, a part inserted after it has the index, and
+  `scripts.ops.materialize_partitions` builds it in the stored part with one mutation; the
+  build refuses an index its probe cannot judge.
 
-A defect these fail on: no index on the exact key, or one a FINAL read does not use.
+A defect these fail on: no index on the exact key, one a FINAL read does not use, or a
+build that leaves a stored part without it.
 """
 
 from __future__ import annotations
@@ -22,9 +28,12 @@ from typing import Any
 
 import pytest
 
+from scripts.ops import materialize_partitions as mp
 from server.core.label_scope import LabelScope
-from server.memory.store import reads, usage
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
+from server.core.schema.table_rebuild import OK, REFUSED, UNCONFIRMED
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.store import private_notes, reads, usage
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptClient, ddl, migration, rows_read, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -33,12 +42,12 @@ ROWS = 8_000
 # The table's index_granularity times the bloom filter index's GRANULARITY.
 BLOCK = 128 * 4
 # Row n's key: unique for n below 97 * 89, with 3-grams every granule holds.
-_KEY = "concat('k_', toString(number % 97), '_', toString(number % 89))"
-_ROWS = (
+_KEY_SQL = "concat('k_', toString(number % 97), '_', toString(number % 89))"
+_INSERT = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
     " memory_type, value, version)"
-    f" SELECT '{ORG}', '{NS}', 'a1', concat('u', toString(intDiv(number, 32) % 30)),"
-    f" concat('s', toString(intDiv(number, 32))), {_KEY}, 'fact', 'v', 1"
+    f" SELECT '{ORG}', {{ns:String}}, 'a1', concat('u', toString(intDiv(number, 32) % 30)),"
+    f" concat('s', toString(intDiv(number, 32))), {_KEY_SQL}, 'fact', 'v', 1"
     f" FROM numbers({ROWS})"
 )
 KEY = f"k_{4321 % 97}_{4321 % 89}"
@@ -62,7 +71,7 @@ class Measured:
 
 @pytest.fixture
 def ch(tmp_path: Path) -> Measured:
-    run([ddl("memory"), _ROWS], "SELECT 1", path=tmp_path)
+    run([ddl("memory"), _INSERT], "SELECT 1", {"ns": NS}, path=tmp_path)
     return Measured(tmp_path)
 
 
@@ -102,3 +111,85 @@ async def test_the_newest_row_of_a_key_reads_the_blocks_that_hold_it(
     )
     assert [(r["namespace"], r["memory_key"]) for r in rows] == [(NS, KEY)]
     assert ch.read[-1] <= 2 * BLOCK
+
+
+async def test_the_live_copy_of_a_key_reads_the_blocks_that_hold_it(ch: Measured) -> None:
+    rows = await usage.live_memories_by_key(
+        ch,  # type: ignore[arg-type]
+        ORG,
+        NS,
+        [KEY],
+        scope=WHOLE_NAMESPACE,
+    )
+    assert [r["memory_key"] for r in rows] == [KEY]
+    assert ch.read[-1] <= 2 * BLOCK
+
+
+async def test_a_held_key_reads_the_blocks_that_hold_it(
+    ch: Measured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(private_notes, "get_client", lambda: ch)
+    assert await private_notes.keys_held(ORG, NS, [KEY, "absent"]) == {KEY}
+    assert ch.read[-1] <= 2 * BLOCK
+
+
+INDEX = "memory_key_bloom"
+_INDEX_DDL = f"INDEX {INDEX} memory_key TYPE bloom_filter(0.001) GRANULARITY 4"
+
+
+class Synced(KeptClient):
+    """`KeptClient` whose statements return once the mutation they issue is done:
+    clickhouse-local stops a running mutation when its process ends."""
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        run(
+            ["USE loom", stmt],
+            "SELECT 1",
+            parameters,
+            path=self.path,
+            settings={"mutations_sync": 2},
+        )
+
+
+async def test_stored_parts_get_the_index_from_the_out_of_band_build(tmp_path: Path) -> None:
+    stored = ddl("memory").replace(f",\n    {_INDEX_DDL}", "")
+    assert _INDEX_DDL in ddl("memory") and INDEX not in stored
+    run([stored, _INSERT], "SELECT 1", {"ns": NS}, path=tmp_path)
+    run(migration("535_memory_key_bloom.sql"), "SELECT 1", path=tmp_path)
+    run([_INSERT], "SELECT 1", {"ns": "n2"}, path=tmp_path)
+    ch = Measured(tmp_path)
+
+    def issued() -> list[str]:
+        found = run(
+            [], "SELECT command FROM system.mutations WHERE database = 'loom'", path=tmp_path
+        )
+        return [r["command"] for r in found]
+
+    async def read(namespace: str) -> int:
+        label = LabelScope(targets=(namespace,))
+        rows = await reads.rows_at_keys(ORG, namespace, [KEY], label=label, ch=ch)  # type: ignore[arg-type]
+        assert [r["memory_key"] for r in rows] == [KEY]
+        return ch.read[-1]
+
+    # The migration changes metadata alone: it issues no mutation, the stored part is read
+    # whole (some rows of it twice, for the columns this read takes after its filter), and
+    # the part inserted after it has the index.
+    assert issued() == []
+    assert await read(NS) >= ROWS
+    assert await read("n2") <= 2 * BLOCK
+    args = ["--table", "memory", "--index", INDEX, "--poll-s", "0"]
+    assert mp.main(args, ch=Synced(tmp_path)) == UNCONFIRMED
+    assert mp.main([*args, "--yes"], ch=Synced(tmp_path)) == OK
+    assert await read(NS) <= 2 * BLOCK
+    assert await read("n2") <= 2 * BLOCK
+    # One mutation for the partition; the rerun finds every part built and issues nothing.
+    assert mp.main([*args, "--yes"], ch=Synced(tmp_path)) == OK
+    [build] = issued()
+    assert f"MATERIALIZE INDEX {INDEX} IN PARTITION ID" in build
+
+
+@pytest.mark.parametrize("index", ["memory_key_ngram", "entities_skip"])
+def test_the_build_refuses_an_index_it_cannot_probe(tmp_path: Path, index: str) -> None:
+    # An n-gram filter, and a bloom filter on an array, which a probe by value misjudges.
+    run([ddl("memory")], "SELECT 1", path=tmp_path)
+    assert mp.main(["--table", "memory", "--index", index], ch=KeptClient(tmp_path)) == REFUSED

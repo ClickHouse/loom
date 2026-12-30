@@ -29419,21 +29419,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1133. **A read of `loom.memory` by exact key narrows through a bloom filter index both
       builds use** (migration `535_memory_key_bloom.sql`; no wire field, no stored row
       changes shape): the migration adds the skip index `memory_key_bloom`, a
-      `bloom_filter(0.001)` on `memory_key`, and builds it in every stored part with
-      `MATERIALIZE INDEX`. No statement of either build names it. ClickHouse uses it in
-      both builds' reads that filter by an exact key, which read fewer granules and answer
-      the same rows, and inserts and merges on either build write it into every new part.
-      The mutation reads each part's key column and writes the part's skip index file
-      again, in a time that grows with the table's rows; both builds read and write the
-      table meanwhile, and a part not yet rewritten is read as before. The migration waits
-      for the mutation ([upgrades](../operations/upgrades.md#how-migrations-run)): one
-      that outlasts `LOOM_MIGRATE_MUTATION_WAIT_S` stops the boot with the file
-      unrecorded and goes on in ClickHouse, and the next boot waits on it instead of
-      issuing it again. N-1's page statement of `decision.review_queue`, which ignores
+      `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
+      either build names it. Inserts and merges on either build write it into every new
+      part, and ClickHouse uses it in both builds' reads that filter by an exact key,
+      which read fewer granules of those parts and answer the same rows. A part stored
+      before the migration is read as before until the out-of-band build writes the index
+      into it ([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), which an
+      operator may run while either build serves. The build issues one mutation per
+      partition, and a mutation of `loom.memory` that either build issues meanwhile (an
+      erasure step, a decision purge, a redaction scrub, a retention recalculation)
+      changes that partition's parts only once the build ends. A stopped build leaves its
+      partition's mutation running, and the next run waits for it instead of issuing
+      another. N-1's page statement of `decision.review_queue`, which ignores
       `memory_key_ngram` for its large set of keys, checks the new index as N's does, a
       pass of a few milliseconds for 75,000 keys. A rollback needs no step: the index
-      stays and N-1 reads through it. `tests/unit/test_memory_key_reads_cost.py` checks
-      what a read by key reads; the mixed-version gate does not check this rule.
+      stays and N-1 reads through it, and a partition's build still running goes on, with
+      N-1's mutations of that partition waiting for it.
+      `tests/unit/test_memory_key_reads_cost.py` checks what a read by key reads, on a
+      table created with the index and on one migrated with rows stored before it; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

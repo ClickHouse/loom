@@ -1,5 +1,5 @@
-"""Build MATERIALIZED columns and text indexes into a table's existing parts,
-one partition at a time.
+"""Build MATERIALIZED columns, text indexes and bloom filter indexes into a
+table's existing parts, one partition at a time.
 
 A migration that adds a MATERIALIZED column or a skip index changes only the
 metadata: inserts and merges write it into every new part, and the parts
@@ -29,17 +29,19 @@ in partition order (the oldest month first for a monthly key):
    mutation yet: the run waits up to `--settle-s` for it to be listed, then
    stops, and also stops when it goes unlisted that long (a KILL MUTATION).
 3. Check every active part of the partition now stores each column
-   (system.parts_columns) and each index (a lookup of a token no row holds
-   keeps no part that has the index, `server.core.schema.build_check`),
-   checking again for up to `--settle-s`, since a replica can serve the old
-   parts for a few seconds after the mutation is done. A build issued right
+   (system.parts_columns) and each index (a lookup of a value no row holds
+   keeps no granule of a part that has the index, bar a bloom filter's false
+   positives, `server.core.schema.build_check`), checking again for up to
+   `--settle-s`, since a replica can serve the old parts for a few seconds
+   after the mutation is done. A build issued right
    after its `ADD INDEX` can write nothing on ClickHouse Cloud, so a
    partition still missing something gets the mutation once more, then fails
    the run.
 
 A rerun skips the finished partitions and waits for a partition's mutation
 that a stopped run left running instead of issuing another, so the run can
-be stopped (Ctrl-C) and started again. Only text indexes are checked.
+be stopped (Ctrl-C) and started again. An index is a text index or a bloom
+filter on a String column; the run refuses any other.
 
 Exit codes: 0 done or nothing to do, 3 refused, 4 needs `--yes`,
 7 a partition still misses something, 8 a mutation failed or was not listed.
@@ -82,6 +84,7 @@ class Build:
         self.table = args.table
         self.columns: list[str] = args.column or []
         self.indexes: dict[str, str] = {}
+        self.blooms: dict[str, str] = {}
         materialized = {
             name
             for (name,) in self.q(
@@ -94,12 +97,22 @@ class Build:
             if c not in materialized:
                 raise Refused(f"loom.{self.table} has no MATERIALIZED column {c}")
         text = dict(self.q(bc.TEXT_INDEXES_SQL, table=self.table))
+        bloom = dict(self.q(bc.BLOOM_INDEXES_SQL, table=self.table))
         for i in args.index or []:
-            if i not in text:
-                raise Refused(f"loom.{self.table} has no text index {i}")
-            self.indexes[i] = str(text[i])
-        if not self.columns and not self.indexes:
+            if i in text:
+                self.indexes[i] = str(text[i])
+            elif i in bloom:
+                self.blooms[i] = str(bloom[i])
+            else:
+                raise Refused(
+                    f"loom.{self.table} has no text index or bloom filter index "
+                    f"on a String column named {i}"
+                )
+        if not self.columns and not self.indexes and not self.blooms:
             raise Refused("name at least one --column or --index")
+        # A bloom filter's probe leaves the table's other indexes out.
+        names = [str(n) for (n,) in self.q(bc.INDEX_NAMES_SQL, table=self.table)]
+        self.others = {i: [n for n in names if n != i] for i in self.blooms}
 
     def q(self, sql: str, **params: Any) -> list[Any]:
         return list(self.ch.query(sql, parameters=params, settings=CONSISTENT).result_rows)
@@ -120,7 +133,24 @@ class Build:
                 plan = "\n".join(str(r[0]) for r in self.q(sql, partition=partition))
                 if bc.parts_lacking_index(plan, name):
                     out.setdefault(partition, []).append(name)
+        if self.blooms:
+            for partition, part in self.q(bc.PART_NAMES_SQL, table=self.table):
+                if str(partition) not in parts:
+                    continue
+                for name in self.blooms:
+                    if name not in out.get(str(partition), []) and self.lacks(str(part), name):
+                        out.setdefault(str(partition), []).append(name)
         return out
+
+    def lacks(self, part: str, name: str) -> bool:
+        """Whether `part` lacks the bloom filter index `name`: each of
+        `bc.BLOOM_PROBES` lookups of a fresh value kept every granule of it."""
+        for _ in range(bc.BLOOM_PROBES):
+            sql = bc.bloom_probe_sql(f"loom.{self.table}", self.blooms[name], self.others[name])
+            plan = "\n".join(str(r[0]) for r in self.q(sql, part=part))
+            if not bc.part_kept_whole(plan, name):
+                return False
+        return True
 
     def materialize(self, partition: str, names: list[str]) -> str:
         """Issue one mutation building `names` in `partition` and wait for it,
@@ -239,7 +269,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     )
     ap.add_argument("--table", required=True, help="table name without the database")
     ap.add_argument("--column", action="append", help="a MATERIALIZED column to build")
-    ap.add_argument("--index", action="append", help="a text index to build")
+    ap.add_argument(
+        "--index",
+        action="append",
+        help="a text index, or a bloom filter index on a String column, to build",
+    )
     ap.add_argument("--yes", action="store_true", help="build what the plan prints")
     ap.add_argument(
         "--poll-s",
