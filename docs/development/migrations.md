@@ -335,6 +335,18 @@ spaces. Other expressions, included columns and additional statements are
 refused before the ledger changes. This is not a general escape from
 transactional migrations.
 
+A partitioned table takes no concurrent build, so the runner builds such a table's
+declared index in steps (`206_memory_journal_by_key.sql`, on the journal). It builds the
+index on each partition concurrently, under the name `<index>_<partition oid>`, dropping
+an incomplete one of that name first and passing over a partition dropped meanwhile. Then
+it creates the index on the table in one short transaction, under the session's
+`lock_timeout` and retried as an ordinary file is: Postgres adopts each partition's index
+and builds one only on a partition attached since, which the partition worker adds an
+hour ahead and empty. A partition attached later gets the index as it is attached. The
+catalog check takes the table's index as a partitioned one. Postgres drops no partitioned
+index concurrently, so an incomplete one found at a build, and one a drop file names, is
+dropped with its partitions' indexes in a short transaction on the same terms.
+
 An online index is retired by a later file of this form alone, which drops it
 concurrently (`063_drop_memory_current_newest_live.sql`):
 

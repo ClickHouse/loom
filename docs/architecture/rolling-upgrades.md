@@ -28390,8 +28390,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_name_lines.py` checks N's side.
 
 1106. **A read at a past time takes a row key's head from its history where the stored head
-      is another person's kept version** (no migration, no setting, no wire field, no
-      stored form; `store.past_time._heads_taken`). For a request that reads a set of the
+      is another person's kept version** (Postgres migration
+      `206_memory_journal_by_key.sql`, an index; no setting, no wire field, no stored form;
+      `store.past_time._heads_taken`). For a request that reads a set of the
       shadow, N's heads leg of `bounds_and_heads`, behind a read by key, a list, the guards
       of `memory.history`, `read_versions`, `served_lives`, the past-time `memory.search`
       (`read_ranked`) and the check of a `memory.changes` page, and the change statement's
@@ -28419,7 +28420,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lagging where its namespace head is one the history lacks, where N-1 may check the
       other head. Neither build serves a version the reader does not read, both read the
       rows of the baseline schema with their own statements, and nothing is stored, so a
-      rollback restores N-1's answers and needs no step.
+      rollback restores N-1's answers and needs no step. N's two Postgres statements read
+      the revisions of the asked keys by the journal's row key index that migration 206
+      builds online, and each one's delivery by its primary key; N-1 reads no such index,
+      each build's commits maintain it, and a rollback leaves it in place.
       `tests/unit/test_past_time_kept_heads.py` checks N's side; the mixed-version gate
       does not check this rule.
 

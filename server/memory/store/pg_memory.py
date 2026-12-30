@@ -3361,18 +3361,23 @@ async def kept_heads_at_keys(
     statement, so one snapshot of the heads and the deliveries, sent for every request
     that reads a set of the shadow, whatever the shadow holds. It names the journal, which
     alone holds those revisions' rows, so Postgres plans, and locks, every journal
-    partition for it whatever it finds. It reads the shadow's whole undelivered backlog
-    whenever `kept_sets` is not empty, whatever heads the asked keys hold, and nothing of
-    the deliveries or the journal otherwise."""
+    partition for it whatever it finds. Whenever `kept_sets` is not empty it reads the
+    journal rows of `memory_keys` inside `scope` and the delivery of each, whatever heads
+    the asked keys hold, and nothing of the deliveries or the journal otherwise."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(shadow):
         return []
     args: list[Any] = [org, shadow, keys, list(kept_sets)]
+    scoped = pg_scope_and(scope, args)
     heads = (
         "FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
-        f"AND c.memory_key = ANY($3::text[]){pg_scope_and(scope, args)}"
+        f"AND c.memory_key = ANY($3::text[]){scoped}"
     )
-    return [dict(r) for r in await _kept_with_undelivered(heads, "$4", args)]
+    journal = (
+        "(SELECT j.* FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
+        f"AND j.memory_key = ANY($3::text[]){scoped}) j"
+    )
+    return [dict(r) for r in await _kept_with_undelivered(heads, journal, "$4", args)]
 
 
 async def head_by_key(
@@ -3660,42 +3665,39 @@ async def label_heads_by_identity_keys(
     return {identity_key(r): dict(r) for r in rows}
 
 
-def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Awaitable[Any]:
+def _kept_with_undelivered(
+    heads: str, journal: str, kept_sets: str, args: list[Any]
+) -> Awaitable[Any]:
     """The heads `heads` names (a `FROM loom.memory_current c` clause and its filter, on
     the parameters `$1` the org and `$2` the namespace) whose label set is one of the
     parameter `kept_sets`, each with `undelivered`, the revisions of its row key whose
-    memory row ClickHouse's history lacks: an unsettled delivery owes it, owed
-    (memory_deliveries_owed) or parked (memory_deliveries_parked), but one parked with
-    nothing to send (`PAYLOAD_CLEARED`), which the history holds. Each revision is its label
-    columns and a head's fields (`memory_id`, `version`, `status`, and `created_at`,
-    `tombstoned_at` and `expires_at` as the stored row's text), read from the journal by
-    primary key.
+    memory row ClickHouse's history lacks: an unsettled delivery owes it, owed or parked,
+    but one parked with nothing to send (`PAYLOAD_CLEARED`), which the history holds. Each
+    revision is its label columns and a head's fields (`memory_id`, `version`, `status`,
+    and `created_at`, `tombstoned_at` and `expires_at` as the stored row's text), read from
+    its journal row.
 
-    The backlog, the namespace's owed and parked deliveries each joined to its journal
-    row, is read whole whenever `kept_sets` is not empty, which the request's label scope
-    alone decides, and never otherwise: each leg tests the parameter, which names no row.
-    It keeps each journal row's payload as stored, unparsed, and every backlog row is then
-    tested against the heads by a sub-select, which Postgres hashes and `IS TRUE` keeps
-    from becoming a join that could skip the backlog when no head is found. A row that
-    matches no row key stands in the hash table beside the heads, so it is never empty and
-    every backlog row computes, hashes and looks up its row key whatever heads were found,
-    where an empty table would answer each row without its key. The last branch counts the
-    revisions that test keeps under a filter no count meets: it returns no row, and the
-    backlog is read and tested whole whatever heads the asked keys hold. What depends on
-    those heads is the revisions of their row keys, whose payloads alone are parsed (once
-    each: `OFFSET 0` keeps the parsed row out of each field's expression) and aggregated,
-    the count over their row keys, and the final join, O(K) for K heads. No index of the
-    deliveries or the journal reads by key, so the backlog cannot be bounded by those
-    heads."""
-
-    def leg(state: str) -> str:
-        return (
-            "SELECT d.org, d.namespace, d.seq, d.committed_at FROM loom.memory_deliveries d "
-            f"WHERE d.org = $1 AND d.namespace = $2 AND {state} "
-            f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}' "
-            f"AND cardinality({kept_sets}::numeric[]) > 0"
-        )
-
+    The backlog is the journal rows `journal` names (a `FROM` item `j`, those of the asked
+    keys inside the read scope, which the journal's row key index `memory_journal_by_key`
+    reads), each with its delivery read by primary key in a lateral sub-select that
+    `OFFSET 0` keeps from becoming a join a plan could hash over the whole table. It is
+    read whenever `kept_sets` is not empty, which the request's label scope alone decides,
+    and never otherwise: the filter tests the parameter, which names no row. Neither read
+    names the heads found, so both run for each asked key whether or not it holds a kept
+    head, and neither grows with the shadow's other deliveries: the work is the asked keys'
+    probes and their own revisions in the journal. The backlog keeps each journal row's
+    payload as stored, unparsed, and each of its rows is then tested against the heads by
+    a sub-select, which Postgres hashes and `IS TRUE` keeps from becoming a join that
+    could skip the backlog when no head is found. A row that matches no row key stands in
+    the hash table beside the heads, so it is never empty and every backlog row computes,
+    hashes and looks up its row key whatever heads were found, where an empty table would
+    answer each row without its key. The markers are integers: Postgres folds an equality
+    on a boolean constant to the column itself, which it does not hash. The last branch
+    counts the revisions that test keeps under a filter no count meets: it returns no row,
+    and the backlog is read and tested whole whatever heads the asked keys hold. What
+    depends on those heads is the revisions of their row keys, whose payloads alone are
+    parsed (once each: `OFFSET 0` keeps the parsed row out of each field's expression) and
+    aggregated, the count over their row keys, and the final join, O(K) for K heads."""
     return pg.fetch(
         f"""WITH kept AS MATERIALIZED (
     SELECT c.agent, c.user_id, c.session_id, c.memory_key, c.memory_id::text AS memory_id,
@@ -3703,8 +3705,13 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
     {heads} AND (c.row->>'label_set_id')::numeric = ANY({kept_sets}::numeric[])
 ), backlog AS MATERIALIZED (
     SELECT j.agent, j.user_id, j.session_id, j.memory_key, j.memory_id, j.version, j.payload
-    FROM (({leg(_OWED_DELIVERY)}) UNION ALL ({leg(_PARKED_DELIVERY)})) d
-    JOIN loom.memory_journal j ON {_POINTED}
+    FROM {journal}
+    CROSS JOIN LATERAL (
+        SELECT FROM loom.memory_deliveries d WHERE {_POINTED} AND NOT d.settled
+            AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'
+        OFFSET 0
+    ) d
+    WHERE cardinality({kept_sets}::numeric[]) > 0
 ), undelivered AS MATERIALIZED (
     SELECT r.agent, r.user_id, r.session_id, r.memory_key, jsonb_agg(jsonb_build_object(
             'label_set_id', coalesce((r.stored->>'label_set_id')::numeric, 0),
@@ -3718,9 +3725,9 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
         SELECT b.agent, b.user_id, b.session_id, b.memory_key, b.memory_id, b.version,
             b.payload->'row' AS stored
         FROM backlog b
-        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, true) IN (
-            SELECT agent, user_id, session_id, memory_key, true FROM kept
-            UNION ALL SELECT '', '', '', '', false)) IS TRUE
+        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, 1) IN (
+            SELECT agent, user_id, session_id, memory_key, 1 FROM kept
+            UNION ALL SELECT '', '', '', '', 0)) IS TRUE
         OFFSET 0
     ) r
     GROUP BY r.agent, r.user_id, r.session_id, r.memory_key
@@ -3751,13 +3758,24 @@ async def heads_with_undelivered(
     if not held:
         return []
     args: list[Any] = [org, namespace, *([i[n] for i in held] for n in range(4)), list(kept_sets)]
-    heads = (
-        "FROM loom.memory_current c JOIN unnest($3::text[], $4::text[], $5::text[], "
-        "$6::text[]) AS i(agent, user_id, session_id, memory_key) "
-        "USING (agent, user_id, session_id, memory_key) WHERE c.org = $1 AND c.namespace = $2"
-        f"{pg_scope_and(scope, args)}"
+    scoped = pg_scope_and(scope, args)
+    asked = (
+        "unnest($3::text[], $4::text[], $5::text[], $6::text[]) "
+        "AS i(agent, user_id, session_id, memory_key)"
     )
-    return [dict(r) for r in await _kept_with_undelivered(heads, "$7", args)]
+    heads = (
+        f"FROM loom.memory_current c JOIN {asked} "
+        "USING (agent, user_id, session_id, memory_key) WHERE c.org = $1 AND c.namespace = $2"
+        f"{scoped}"
+    )
+    # Each identity's journal rows, by the row key index: a lateral sub-select that
+    # `OFFSET 0` keeps from becoming a join a plan could hash over the journal.
+    journal = (
+        f"{asked} CROSS JOIN LATERAL (SELECT j.* FROM loom.memory_journal j "
+        "WHERE j.org = $1 AND j.namespace = $2 AND (j.memory_key, j.agent, j.user_id, "
+        f"j.session_id) = (i.memory_key, i.agent, i.user_id, i.session_id){scoped} OFFSET 0) j"
+    )
+    return [dict(r) for r in await _kept_with_undelivered(heads, journal, "$7", args)]
 
 
 async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:

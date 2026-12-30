@@ -1105,8 +1105,9 @@ async def _authority_kept(
     sets the request does not read (`label_scope.kept_unread`). None when the request reads
     no set of the shadow, and so none of its rows. One statement reads the shadow's heads of
     the keys inside `scope` under those sets, sent whether any is kept, and reads the
-    shadow's whole undelivered backlog whenever there is such a set, whatever the keys hold,
-    so neither the statements nor what they read depend on a kept head. A kept set the
+    journal rows of the keys and the delivery of each whenever there is such a set,
+    whatever the keys hold, so neither the statements nor what they read depend on a kept
+    head. A kept set the
     loader did not reach (a shadow read short, a set stored since the request's copy was
     loaded) is not among them: such a head stays one the request may not read, and its key
     has no head there, which fails closed.

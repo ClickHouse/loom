@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime
 from typing import Any
 
@@ -342,13 +342,14 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
     owed too, the history need hold no version at or above it (`answer.heads` binds 0).
     `kept_heads_at_keys` reads the same revisions beside a kept head at the asked keys, each
     with its memory id. Neither returns a head outside the read scope. With a kept set the
-    reader does not read, the ladder's statement reads the same deliveries and journal rows,
-    and tests the same stored backlog against the heads, whether the asked keys hold a kept
-    head or not, and with none it reads no delivery. Fails when either statement does not
-    run on Postgres, reads parked revisions alone, reads a revision the history holds, reads
-    a revision's fields wrong, returns a head outside the read scope, or reads or tests the
-    backlog by whether the asked keys hold a kept head rather than by the reader's kept
-    sets."""
+    reader does not read, each statement reads the journal rows of the asked key and the
+    delivery of each, and tests that backlog against the heads, alike whether the key holds
+    a kept head or not; another key's backlog is none of it, and with no such set it reads
+    no delivery. Fails when either statement does not run on Postgres, reads parked
+    revisions alone, reads a revision the history holds, reads a revision's fields wrong,
+    returns a head outside the read scope, reads or tests the backlog by whether the asked
+    keys hold a kept head rather than by the reader's kept sets, or reads the backlog of
+    keys it was not asked."""
     org = unique_org("past-time-undelivered-pg")
     await _write(
         heads,
@@ -406,35 +407,54 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
     assert lacking(row) == [*expected, (9, UNREAD_SET, True)]
     assert all(uuid.UUID(r["memory_id"]) for r in [row, *row["undelivered"]])
 
-    # The ladder's statement reads the deliveries and their journal rows, and tests the
-    # stored backlog against the heads, by the reader's kept sets alone: the same scans,
-    # with the same rows, whether a kept head is asked. The four revisions owed or parked
-    # with something to send are the backlog.
-    asked = await _kept_heads_plan(heads, monkeypatch, org, ["kept"], [UNREAD_SET])
-    reads = _backlog_reads(asked)
-    assert [r for r in reads if r[1] == "backlog"] == [("CTE Scan", "backlog", 1, 4)], reads
-    delivered = [r for r in reads if r[1].startswith("memory_deliveries")]
-    assert delivered and all(loops for _, _, loops, _ in delivered), reads
-    unasked = await _kept_heads_plan(heads, monkeypatch, org, ["other"], [UNREAD_SET])
-    assert _backlog_reads(unasked) == reads
-    assert any(
-        n.get("CTE Name") == "undelivered" and n.get("Actual Loops")
-        for n in _nodes(unasked["Plan"])
-    )
-    unkept = await _kept_heads_plan(heads, monkeypatch, org, ["kept"], [])
-    assert not any(loops for _, name, loops, _ in _backlog_reads(unkept) if name != "backlog")
+    # Each statement reads the asked key's journal rows and their deliveries, and tests
+    # that backlog against the heads, by the reader's kept sets and the asked key alone: the
+    # same scans, with the same rows, whether the key's head is under a kept set (8) or
+    # under none (9 holds no head). The key's four revisions owed or parked with something
+    # to send are the backlog; the key "other" has none.
+    for read in _KEPT_READS:
+        asked = await _kept_heads_plan(heads, monkeypatch, read, org, "kept", [UNREAD_SET])
+        reads = _backlog_reads(asked)
+        assert [r for r in reads if r[1] == "backlog"] == [("CTE Scan", "backlog", 1, 4)], reads
+        delivered = [r for r in reads if r[1].startswith("memory_deliveries")]
+        assert delivered and all(loops for _, _, loops, _ in delivered), reads
+        unheld = await _kept_heads_plan(heads, monkeypatch, read, org, "kept", [UNREAD_SET + 1])
+        assert _backlog_reads(unheld) == reads
+        assert any(
+            n.get("CTE Name") == "undelivered" and n.get("Actual Loops")
+            for n in _nodes(unheld["Plan"])
+        )
+        unasked = await _kept_heads_plan(heads, monkeypatch, read, org, "other", [UNREAD_SET])
+        assert [r for r in _backlog_reads(unasked) if r[1] == "backlog"] == [
+            ("CTE Scan", "backlog", 1, 0)
+        ]
+        unkept = await _kept_heads_plan(heads, monkeypatch, read, org, "kept", [])
+        assert not any(loops for _, name, loops, _ in _backlog_reads(unkept) if name != "backlog")
+
+
+# The kept heads statements: the ladder's, by memory keys, and a past-time read's, by
+# identities, each sent for one key of agent "a" under the given kept sets.
+_KEPT_READS: dict[str, Callable[[str, str, list[int]], Awaitable[Any]]] = {
+    "ladder": lambda org, key, kept_sets: pg_memory.kept_heads_at_keys(
+        org, SHADOW, [key], kept_sets, scope=WHOLE_NAMESPACE
+    ),
+    "past time": lambda org, key, kept_sets: pg_memory.heads_with_undelivered(
+        org, SHADOW, [("a", "-", "-", key)], kept_sets, scope=WHOLE_NAMESPACE
+    ),
+}
 
 
 async def _kept_heads_plan(
     conn: Any,
     monkeypatch: pytest.MonkeyPatch,
+    read: str,
     org: str,
-    keys: list[str],
+    key: str,
     kept_sets: list[int],
     *,
     measured: bool = False,
 ) -> dict[str, Any]:
-    """The executed plan of the ladder's kept heads statement for `keys` under `kept_sets`,
+    """The executed plan of the kept heads statement `read` for `key` under `kept_sets`,
     as `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON)` returns it, with no clock read at each
     node: with `measured`, with its costs, its buffers and the statement's planning and
     execution times; otherwise without them, so that two runs compare."""
@@ -446,7 +466,7 @@ async def _kept_heads_plan(
 
     with monkeypatch.context() as patched:
         patched.setattr(pg, "fetch", recorded)
-        await pg_memory.kept_heads_at_keys(org, SHADOW, keys, kept_sets, scope=WHOLE_NAMESPACE)
+        await _KEPT_READS[read](org, key, kept_sets)
     ((sql, args),) = sent
     options = "BUFFERS" if measured else "COSTS OFF, SUMMARY OFF"
     explain = f"EXPLAIN (ANALYZE, TIMING OFF, {options}, FORMAT JSON) {sql}"
@@ -462,6 +482,13 @@ def _nodes(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
         yield from _nodes(child)
 
 
+def _read_rows(node: dict[str, Any]) -> int:
+    """The rows plan node `node` read over all its runs, those its filter removed
+    included."""
+    rows = node.get("Actual Rows", 0) + node.get("Rows Removed by Filter", 0)
+    return round(rows * int(node.get("Actual Loops", 0)))
+
+
 def _backlog_reads(plan: dict[str, Any]) -> list[tuple[str, str, int, int]]:
     """Each node of `plan` that reads the deliveries, the journal or the stored backlog:
     its type, what it reads, how often it ran, and the rows it read, those its filter
@@ -470,29 +497,41 @@ def _backlog_reads(plan: dict[str, Any]) -> list[tuple[str, str, int, int]]:
     for n in _nodes(plan["Plan"]):
         name = n.get("Relation Name") or n.get("CTE Name") or ""
         if name.startswith(("memory_deliveries", "memory_journal")) or name == "backlog":
-            loops = int(n.get("Actual Loops", 0))
-            rows = n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0)
-            reads.append((n["Node Type"], name, loops, round(rows * loops)))
+            reads.append((n["Node Type"], name, int(n.get("Actual Loops", 0)), _read_rows(n)))
     return reads
+
+
+async def _row_key_indexes(conn: Any) -> set[str]:
+    """The partitions' indexes of the journal's row key index."""
+    rows = await conn.fetch(
+        "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+        "WHERE i.inhparent = 'loom.memory_journal_by_key'::regclass"
+    )
+    return {r[0] for r in rows}
 
 
 # The backlog of the measured case: owed and parked deliveries of other row keys.
 _BACKLOG = 10_000
 
 
-async def test_the_kept_heads_statement_reads_a_large_backlog_alike(
-    heads: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("read", list(_KEPT_READS))
+async def test_the_kept_heads_statement_reads_the_asked_keys_backlog_alone(
+    heads: Any, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
     """Over a backlog of `_BACKLOG` owed and parked deliveries of other row keys beside the
-    kept head's own revisions, the ladder's kept heads statement reads, for a key with no
-    kept head, the same deliveries, journal rows and stored backlog as for the kept key,
-    and tests each backlog row against the heads by a hashed sub-select, whose table also
-    holds a row that matches none, so each row is hashed and looked up either way. With no
-    parallel worker, so that the two runs take one plan, it prints each plan's nodes with
-    their rows and buffers, and the statement's planning and execution times with no clock
-    read at each node: the measurement of what such a backlog costs a read (shown under
-    `-s` or `-rP`). Fails when the two read different rows, or the backlog is matched by
-    anything but a hashed sub-select."""
+    kept head's own two revisions, each kept heads statement reads, for the kept key, those
+    two journal rows through the journal's row key index (`memory_journal_by_key`) and
+    their deliveries by primary key, and none of the other keys' backlog; it reads the
+    same rows whether the key's head is under a kept set or not, and none for a key with
+    no revision. It tests each backlog row against the heads by a hashed sub-select, whose
+    table also holds a row that matches none, so each row is hashed and looked up either
+    way. With no parallel worker, so that the runs take one plan, it prints each plan's
+    nodes with their rows and buffers, and the statement's planning and execution times
+    with no clock read at each node: the measurement of what such a backlog costs a read
+    (shown under `-s` or `-rP`). Fails when a statement reads the journal by anything but
+    that index, the deliveries by anything but their primary key, any row of the other
+    keys' backlog, different rows by whether a kept head is found, or matches the backlog
+    by anything but a hashed sub-select."""
     org = unique_org("past-time-backlog-pg")
     await _write(
         heads,
@@ -546,10 +585,16 @@ async def test_the_kept_heads_statement_reads_a_large_backlog_alike(
     await heads.execute("SET max_parallel_workers_per_gather = 0")
 
     measured: dict[str, dict[str, Any]] = {}
-    for key in ("kept", "other"):
-        plan = await _kept_heads_plan(heads, monkeypatch, org, [key], [UNREAD_SET], measured=True)
-        measured[key] = plan
-        print(f"kept heads statement, key {key!r}, backlog {_BACKLOG + 2}:")
+    for case, key, kept_sets in (
+        ("kept", "kept", [UNREAD_SET]),
+        ("unheld", "kept", [UNREAD_SET + 1]),
+        ("other", "other", [UNREAD_SET]),
+    ):
+        plan = await _kept_heads_plan(heads, monkeypatch, read, org, key, kept_sets, measured=True)
+        measured[case] = plan
+        print(
+            f"{read} kept heads statement, key {key!r} under {kept_sets}, backlog {_BACKLOG + 2}:"
+        )
         print(f"  planning {plan['Planning Time']} ms, execution {plan['Execution Time']} ms")
         for n in _nodes(plan["Plan"]):
             print(
@@ -561,10 +606,21 @@ async def test_the_kept_heads_statement_reads_a_large_backlog_alike(
                 f" {n.get('Temp Written Blocks')}"
             )
     reads = _backlog_reads(measured["kept"])
-    assert [r for r in reads if r[1] == "backlog"] == [("CTE Scan", "backlog", 1, _BACKLOG + 2)], (
-        reads
-    )
-    assert _backlog_reads(measured["other"]) == reads
-    for plan in measured.values():
-        (scan,) = [n for n in _nodes(plan["Plan"]) if n.get("CTE Name") == "backlog"]
+    assert [r for r in reads if r[1] == "backlog"] == [("CTE Scan", "backlog", 1, 2)], reads
+    assert _backlog_reads(measured["unheld"]) == reads
+    other = _backlog_reads(measured["other"])
+    assert [r for r in other if r[1] == "backlog"] == [("CTE Scan", "backlog", 1, 0)], other
+    row_key = await _row_key_indexes(heads)
+    for case, plan in measured.items():
+        nodes = list(_nodes(plan["Plan"]))
+        (scan,) = [n for n in nodes if n.get("CTE Name") == "backlog"]
         assert "hashed SubPlan" in scan.get("Filter", ""), scan
+        journal = [n for n in nodes if n.get("Relation Name", "").startswith("memory_journal")]
+        # The partition holding the rows is read through its row key index; an empty one
+        # may be scanned, reading nothing.
+        assert any(n.get("Index Name") in row_key for n in journal), (case, journal)
+        for n in journal:
+            assert n.get("Index Name") in row_key or not _read_rows(n), (case, n)
+        delivered = [n for n in nodes if n.get("Relation Name") == "memory_deliveries"]
+        assert all(n.get("Index Name") == "memory_deliveries_pkey" for n in delivered), delivered
+        assert sum(_read_rows(n) for n in [*journal, *delivered]) <= 4, (case, reads)

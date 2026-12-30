@@ -441,7 +441,12 @@ the row without the fields its typed columns hold (`pg_memory.slim_row`), as a h
 Every reader of a revision reads the journal, and no statement names `memory_revisions`,
 which migration 138 drops ([older versions](#older-versions)). A delivery points at
 its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`): a lane's
-claim, a parked head and a republish join on it. A read by range (an admission's gap,
+claim, a parked head and a republish join on it. The revisions a kept head's row key still
+owes ClickHouse are read the other way, by key: the journal rows of the asked keys by the
+index `memory_journal_by_key` on `(org, namespace, memory_key, agent, user_id,
+session_id)` (migration 206), then each one's delivery by its primary key
+(`pg_memory._kept_with_undelivered`), so the read never scans the namespace's delivery
+backlog. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
 carry-forward copies a row under its seq into the current hour. The history reads
 (`history_target`, `status_before`, `revisions_at`, the moved-source refusal) read the

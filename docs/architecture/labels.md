@@ -1240,21 +1240,24 @@ The other labelled tables follow the same placement:
   reads a set of the shadow sends that statement before the ladder, so a revision
   delivered between the two reads is in the ladder, and reads the other heads beside the
   ladder: a kept head among them that the statement did not see, or saw at another
-  version, was written between the two and cuts the identity. The statement reads the
-  shadow's whole owed and parked delivery backlog, each delivery with its journal row,
-  whenever the request has a kept set of the shadow it does not read, whatever the asked
-  keys hold, and tests every row of it against the kept heads it found by a hashed
-  sub-select, which no plan skips as it can a join, and whose table holds a row that
-  matches none beside them, so every row is hashed and looked up whether or not a head was
-  found: no index of the deliveries or the journal reads by key. Only the revisions of the
-  kept heads' row keys are parsed and returned. So under the Postgres authority its time,
-  in the `pg` part of `Server-Timing`, grows with that backlog for such a request on every
-  read, for every key alike, and a large backlog can run the upstream notes past their
-  slice (`upstream.SLICE_S`), which answers them `unknown` with `upstream_unavailable`, or
-  a read past the Postgres statement timeout, for every key alike. Beyond the request's
-  scope and that backlog, what a kept head among the asked keys adds to the statement's
-  work is its own row key's revisions, which are parsed and aggregated, the count over the
-  row keys that hold them, and the join that returns them, O(K) for K kept heads. A
+  version, was written between the two and cuts the identity. Whenever the request has a
+  kept set of the shadow it does not read, whatever the asked keys hold, the statement
+  reads the journal rows of the asked keys inside the read scope, by the journal's row key
+  index (`memory_journal_by_key`), and the delivery of each by its primary key, keeping
+  the revisions an owed or parked delivery still owes. Neither read is driven by the kept
+  heads it found, so a key reads the same rows whether or not it holds a kept head, and
+  neither reads another key's deliveries, so the shadow's delivery backlog, which grows
+  while ClickHouse refuses inserts, does not set its time. It tests every revision it read
+  against those heads by a hashed sub-select, which no plan skips as it can a join, and
+  whose table holds a row that matches none beside them, so every row is hashed and looked
+  up whether or not a head was found. Only the revisions of the kept heads' row keys are
+  parsed and returned. So under the Postgres authority its time, in the `pg` part of
+  `Server-Timing`, grows for such a request with the asked keys, the revisions the
+  journal holds at them within its horizon, whoever wrote them, and the journal's
+  partitions, each of which it plans and probes. Beyond the request's scope and those
+  reads, what a kept head among the asked keys adds to the statement's work is its own row
+  key's revisions, which are parsed and aggregated, the count over the row keys that hold
+  them, and the join that returns them, O(K) for K kept heads. A
   statement that only names keys or versions, or reads a fact of a key's whole history
   (its newest version, whether any version is `high`), reads the names alone, and the text
   of a version is read again under the whole condition. The upstream notes and the marks
@@ -1297,11 +1300,12 @@ The other labelled tables follow the same placement:
   request does not read, with each revision of their row keys whose memory row an
   unsettled delivery still owes, owed or parked (`pg_memory.heads_with_undelivered`), and
   the bounds statement takes the history's head of each kept one. Like the ladder's
-  statement, it reads the shadow's whole delivery backlog and tests every row of it
-  against the kept heads whenever the request has such a set, whatever the asked keys
-  hold, so its time, in the `pg` part of `Server-Timing`, grows with that backlog for
-  every key alike, and a large backlog can run the read past the Postgres statement
-  timeout for every key alike. A past-time read waits only for its target namespace's
+  statement, it reads the journal rows of each asked identity inside the read scope and
+  the delivery of each by its primary key, and tests every revision it read against the
+  kept heads, whenever the request has such a set, whatever the asked keys hold, so its
+  time, in the `pg` part of `Server-Timing`, grows with the asked keys and the revisions
+  the journal holds at them, not with the shadow's delivery backlog. A past-time read
+  waits only for its target namespace's
   deliveries, so a shadow revision can still be owed when the kept version over it has
   landed. Of the revisions of a kept row key that the history lacks and the request does
   not leave out, the newest is the row key's head where it is newer than the history's
