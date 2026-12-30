@@ -915,9 +915,10 @@ keys of the memories it quotes, as its leg read them: a chunk's parent memory
 observation repeats and the memories whose derived facts a derived aggregate lists
 (`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
 and lists the object, amount and date of up to eight of them; a sum also prints the unit of
-the first fact that carries one, and names that fact's memory. The parent of a chunk of a
-long value is the memory it was cut from. The parent of a session passage is the first
-memory its extraction served; the other memories that extraction served are linked in
+the first fact that carries one, and names that fact's memory. The count, the total and a
+span's two dates are computed over every matching fact and add no key. The parent of a
+chunk of a long value is the memory it was cut from. The parent of a session passage is the
+first memory its extraction served; the other memories that extraction served are linked in
 `loom.memory_chunk_sources`, from which the chunk search reads no memory key, and no delete
 by their keys removes the passage, so the row does not list them. A synthesis prompt stands
 for the ranked rows the window leaves out with one line (their count, a date span and some
@@ -946,9 +947,10 @@ finds a row written from such a hit through the other rows of its window, and th
 otherwise leaves with its TTL. A typed record written for a memory is keyed by that memory.
 A precedent (`loom.memory_ask_precedents`) lists each hit of its window under the hit's own
 key alone, since the read that serves a precedent compares that list with the fresh window.
-So an answer is stored as no precedent when its window holds a hit that quotes a memory
-under another key (a chunk with a parent memory, a digest of memories it names, an
-observation, a derived aggregate) or an entity summary.
+So an answer is stored as no precedent when its window holds an entity summary, or a hit
+that quotes a memory under another key (a chunk with a parent memory, a digest of memories
+it names, an observation, a derived aggregate) while the window does not hold that memory's
+own row.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

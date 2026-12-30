@@ -4420,8 +4420,9 @@ WRITER_FIELDS_UNFENCED: dict[str, str] = {
     ),
     "derived_from": (
         "on a search hit, the keys a digest compressed, the key of the row an observation "
-        "repeats and the keys of the memories whose derived facts an aggregate lists "
-        "(`_MemorySearchHit.derived_from`), which Loom's legs read off their rows"
+        "repeats and the keys of the memories whose derived facts an aggregate lists or "
+        "reads a sum's unit from (`_MemorySearchHit.derived_from`), which Loom's legs read "
+        "off their rows"
     ),
     "audience": "the caller's own request, echoed (`AudienceEcho`), not the stored row's",
 }

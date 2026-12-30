@@ -1098,18 +1098,20 @@ the memories a session digest compressed, the memory a current-state observation
 and the memories whose derived facts a derived aggregate lists (`derived_from`). A
 derived aggregate is a count, a sum or a date span over derived facts, and lists the
 object, amount and date of up to eight of them; a sum also prints the unit of the first
-fact that carries one, and names that fact's memory. A synthesis prompt stands for the
-ranked rows the window leaves out with one line (their count, a date span and some of
-their keys), the choice of the facts whose source turns to open prints them as
-candidates, and the consistency check reads an answer written from such a prompt. An
-entity summary restates memories and carries none of their keys, so a call that prints
-one runs outside the cache too. A hit that neither quotes nor restates a memory row (the
-interval between two event dates, which prints the dates alone, and a typed record or a
-session passage with no parent memory) is listed under its own key. A stored answer lists
-each hit of its window under the hit's own key alone, since the read that serves it
-compares that list with the fresh window. So an answer is not stored when its window
-holds a hit that quotes a memory under another key (a chunk with a parent memory, a
-digest of memories it names, an observation, a derived aggregate) or an entity summary.
+fact that carries one, and names that fact's memory. The count, the total and a span's two
+dates are computed over every matching fact and add no key. A synthesis prompt stands for
+the ranked rows the window leaves out with one line (their count, a date span and some of
+their keys), the choice of the facts whose source turns to open prints them as candidates,
+and the consistency check reads an answer written from such a prompt. An entity summary
+restates memories and carries none of their keys, so a call that prints one runs outside
+the cache too. A hit that neither quotes nor restates a memory row (the interval between
+two event dates, which prints the dates alone, and a typed record or a session passage
+with no parent memory) is listed under its own key. A stored answer lists each hit of its
+window under the hit's own key alone, since the read that serves it compares that list
+with the fresh window. So an answer is not stored when its window holds an entity summary,
+or a hit that quotes a memory under another key (a chunk with a parent memory, a digest of
+memories it names, an observation, a derived aggregate) while the window does not hold
+that memory's own row.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

@@ -761,7 +761,8 @@ recorded, was deleted or is out of reach.
   `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items.
 - A session digest lists the keys it compressed, a current-state observation the key of the
   memory row it repeats and a derived aggregate the keys of the memories whose derived
-  facts it lists (`derived_from` on a `summary`, an `observation` and a `derived` hit).
+  facts it lists or reads a sum's unit from (`derived_from` on a `summary`, an
+  `observation` and a `derived` hit).
 - `memory.lineage` (`scope="shared"`) walks a shared memory's promotion: the event, who
   promoted it, the supporting rows, the learnings candidate it came from when one matches
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is

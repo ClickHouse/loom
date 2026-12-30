@@ -300,8 +300,8 @@ async def delete_llm_response_cache_by_key(
 ) -> int:
     """`memory.redact`: every cached answer of the org whose window held the redacted
     key leaves with the value it quoted. Answers the number of them an ask of
-    `namespace`, the redacted memory's, stored: the others are answers to asks of
-    namespaces the redact's caller may not read."""
+    `namespace`, the redacted memory's, stored: the others are answers to asks of other
+    namespaces."""
     return await delete_by_key(
         "loom.llm_response_cache",
         "org = {org:String} AND has(window_keys, {key:String})",
@@ -317,7 +317,7 @@ async def delete_code_answers_by_key(
     """`memory.redact`: every cached code.ask answer of the org whose memory excerpts held
     the redacted key, its tombstone versions included. Answers the number of them written
     from the memory of `namespace`, the redacted memory's (`memory_namespace`): the others
-    quote a key of the same name in a namespace the redact's caller may not read. The
+    quote a key of the same name in another namespace. The
     count that decides whether to delete reads sequentially, so it sees an answer another
     replica just stored. A lightweight delete, gone from every replica's reads when this
     returns: the table carries a vector column a mutation would rewrite."""

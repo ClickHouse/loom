@@ -586,7 +586,7 @@ async def test_the_premise_check_is_cached_beside_an_entity_summary(
     assert out.answer == ANSWER and len(prec_env.llm.calls) == 2
     [row] = cache.rows.values()
     assert (row["stage"], row["text"]) == ("ask_premise", NO_CONFLICT)
-    assert "m1" in row["window_keys"]
+    assert sorted(row["window_keys"]) == ["entity_summary:oslo", "m1"]
 
 
 @pytest.mark.asyncio
@@ -595,17 +595,20 @@ async def test_a_hit_serves_the_keys_of_the_memories_it_quotes() -> None:
     """A search serves the keys a digest compressed, the key of the memory row an
     observation repeats and the keys of the memories whose derived facts an aggregate
     lists in the hit's `derived_from`, the field an ask reads the keys a hit quotes from,
-    and `context.pack` prints them on the hit's line. Fails when the field of a served
-    digest, observation or aggregate is empty: a client then cannot tell which memories
-    the hit stands for, and an ask lists the hit under its own key alone."""
+    and `context.pack`, which prints no observation, prints them on a digest's and an
+    aggregate's line. Fails when the field of a served digest, observation or aggregate is
+    empty: a client then cannot tell which memories the hit stands for, and an ask lists
+    the hit under its own key alone."""
     quoted = {
         "digest": (await _digest(), ["user_city", "user_job"]),
         "observation": (await _observation("user_city", "Oslo"), ["user_city"]),
         "aggregate": (await _aggregate(), ["hall_paint", "door_paint"]),
     }
-    for hit, keys in quoted.values():
+    for kind, (hit, keys) in quoted.items():
         assert hit.model_dump()["derived_from"] == keys
         assert synthesis._quoted_keys(hit) == keys
+        if kind == "observation":
+            continue
         line = _hit_evidence(hit, "ns", group="fact", score=0.5, author="")
         assert f" derived_from={','.join(keys)}" in pack_evidence([line], char_budget=2000).rendered
     assert (await _entity_summary()).derived_from == []
@@ -736,6 +739,23 @@ async def test_no_precedent_is_stored_when_a_window_hit_names_a_memory_under_ano
     assert prec_env.inserts == []
     again = await _ask()
     assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_is_stored_when_the_window_holds_the_row_a_hit_quotes(
+    prec_env: Any,
+) -> None:
+    """A window of the cited memory row, a second memory's row and the observation that
+    repeats that second row: the precedent's row lists the second memory under its own
+    key, so a delete by it finds the row, and the answer is stored. Fails when a hit that
+    quotes a row of its own window keeps the answer out of the precedents."""
+    prec_env.hits = await _beside_the_cited_row("row_and_its_observation")
+    prec_env.hashes["user_city"] = "c" * 64
+    out = await _ask()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    [stored] = prec_env.inserts
+    assert sorted(stored["window_keys"]) == ["m1", "observation:user_city", "user_city"]
 
 
 @pytest.mark.asyncio

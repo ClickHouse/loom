@@ -786,12 +786,13 @@ def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> lis
 
 def _listed_by_their_own_keys(hits: list[Any]) -> bool:
     """Whether a row that lists each of `hits` under the hit's own key alone lists every
-    key a delete finds their text by: none of them quotes a memory under another key
-    (`_quoted_keys`) and none prints text no memory key names (`_unkeyed_hit`). A precedent
-    lists its window that way, since the read that serves it compares the listed keys with
-    the fresh window (`precedents.validity`), so an answer over any other window is stored
-    as no precedent (`cascade._audit_answer`)."""
-    return not any(_unkeyed_hit(m) or _quoted_keys(m) for m in hits)
+    key a delete finds their text by: each memory one of them quotes under another key
+    (`_quoted_keys`) is itself one of `hits`, and none prints text no memory key names
+    (`_unkeyed_hit`). A precedent lists its window that way, since the read that serves it
+    compares the listed keys with the fresh window (`precedents.validity`), so an answer
+    over any other window is stored as no precedent (`cascade._audit_answer`)."""
+    own = set(_keys_of(hits))
+    return not any(_unkeyed_hit(m) or set(_quoted_keys(m)) - own for m in hits)
 
 
 def _publish_window_keys(pool: list[Any], omitted: list[Any]) -> None:

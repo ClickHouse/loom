@@ -52,7 +52,8 @@ class EvidenceItem:
     # memory the caller wrote.
     author: str = ""
     # The keys of the memories the hit quotes: those a digest compressed, the one an
-    # observation repeats, those an aggregate's printed facts were read from.
+    # observation repeats, those an aggregate's printed facts and a sum's unit were read
+    # from.
     derived_from: tuple[str, ...] = ()
     # The state of a memory that names code, as `<state>@<commit>` when a commit put it
     # there (`code_change.label`); "" for one that names none. The line shows it as
