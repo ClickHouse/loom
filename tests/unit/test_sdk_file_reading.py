@@ -373,6 +373,10 @@ _EMPTY_RECEIPT = (
         "function notify(r) { const cancel = r.empty; return cancel; }\n",
         "function notify(r) { const cancel = r.empty(); return cancel; }\n",
         "function notify(r) { const cancel = empty(r); return cancel; }\n",
+        "function notify(r) { const cancel = empties(r); return cancel; }\n",
+        "const state = 'empty';\n",
+        "type State = 'empty' | 'ready';\n",
+        "type Message = Receipt;\n",
     ],
 )
 def test_a_second_check_can_start_in_a_declaration(helper: str) -> None:
@@ -383,6 +387,57 @@ def test_a_second_check_can_start_in_a_declaration(helper: str) -> None:
         + helper
     )
     assert source.count("\n") in _selected({"jobs.ts": source}, _EMPTY_RECEIPT)["jobs.ts"]
+
+
+@pytest.mark.parametrize(
+    ("name", "statement"),
+    [
+        ("Retry", "return new Retry();"),
+        ("Timeout", "throw new Timeout();"),
+        ("Retry", "return new jobs.Retry<Item>();"),
+    ],
+)
+def test_a_requested_constructor_keeps_its_call(name: str, statement: str) -> None:
+    source = (
+        "class Jobs {\n  void process(Items items) {\n    if (items.expired) discard(items);\n"
+        + "    prepare();\n" * 48
+        + "    if (items.pending) enqueue(items);\n  }\n"
+        f"  Object fallback() {{\n    {statement}\n  }}\n}}\n"
+    )
+    question = "How does process() handle expired and pending items?"
+    files = {"Jobs.java": source}
+    assert _selected(files, question)["Jobs.java"] == set(range(2, 54))
+    both = f"{question} Where is {name} constructed?"
+    assert {54, 55, 56} <= _selected(files, both)["Jobs.java"]
+
+
+@pytest.mark.parametrize(
+    ("middle", "body"),
+    [
+        ("prepare()", "    return status == 'suspended'\n"),
+        ("prepare()", "    assert status != 'suspended'\n"),
+        ("prepare()", "    match status:\n        case 'suspended': return False\n"),
+        ("prepare()", "    return labels['suspended']\n"),
+        ("prepare()", "    return status == 'temporarily suspended'\n"),
+        ("suspended = True", "    return status == 'suspended-account'\n"),
+        ("suspended = True", "    return status == 'suspended'\n"),
+        ("record('suspended')", "    return status == 'suspended'\n"),
+    ],
+)
+def test_a_requested_string_keeps_its_use_outside_the_routine(middle: str, body: str) -> None:
+    source = (
+        "def process(status):\n    if status == 'expired':\n        discard()\n"
+        + "    prepare()\n" * 24
+        + f"    {middle}\n"
+        + "    prepare()\n" * 23
+        + "    if status == 'pending':\n        enqueue()\n\ndef fallback(status):\n"
+        + body
+    )
+    question = (
+        "How does process() handle expired and pending status? Where is suspended status checked?"
+    )
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    assert {1, 2, 3, 52, 53, 55, source.count("\n")} <= selected
 
 
 def test_a_loop_check_can_need_a_separate_routine() -> None:

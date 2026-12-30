@@ -10,7 +10,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _items, _nodes, _text
-from loom.file_passage_terms import _PART, _ROUTINES, _invocation, _root, _tokens
+from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 _LINES = 96
 _BYTES = 4800
+_IDENTIFIERS = ("identifier", "property_identifier", "field_identifier", "type_identifier")
 _CALL = re.compile(r"([\w$.:]+)\s*\(")
 _QUOTED = re.compile(r"""([`'"])([^\s`'"]+)\1""")
 
@@ -122,14 +123,7 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
     for path, root in roots.items():
         if root is None:
             continue
-        for node in _nodes(
-            root,
-            *_ROUTINES,
-            "identifier",
-            "property_identifier",
-            "field_identifier",
-            "type_identifier",
-        ):
+        for node in _nodes(root, *_ROUTINES, *_IDENTIFIERS):
             if node.type in _ROUTINES:
                 name = _text(node.child_by_field_name("name"))
                 if name:
@@ -317,7 +311,7 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     return set()
 
 
-def _other_evidence(root: Node, matches: list[set[str]], selected: set[int], question: str) -> bool:
+def _other_evidence(root: Node, matches: list[set[str]], selected: set[int]) -> bool:
     # A second occurrence can be an independent comparison or call, even
     # when the same number or compound name appears in the chosen routine.
     if any(
@@ -331,30 +325,37 @@ def _other_evidence(root: Node, matches: list[set[str]], selected: set[int], que
     # declaration and some grammars leave the controlling expression unnamed.
     inside: set[str] = set()
     outside: set[str] = set()
-    spellings = {part.lower() for part in _PART.findall(question)}
-    stack = [(root, "")]
+    stack = [root]
     while stack:
-        node, context = stack.pop()
-        if node.type.endswith(("_statement", "_clause", "_declaration")) or node.type in _ROUTINES:
-            context = node.type
-        if node.type in ("identifier", "property_identifier", "field_identifier"):
-            i = node.start_point.row
-            if not matches[i]:
+        node = stack.pop()
+        if node.named_child_count:
+            stack.extend(_items(node))
+            continue
+        i = node.start_point.row
+        if not matches[i]:
+            continue
+        name = _text(node)
+        words = matches[i] & _words(name)
+        if not words:
+            continue
+        # A type annotation can share words with the selected routine.
+        # Construction is a separate action even for a familiar type.
+        if i not in selected and node.type == "type_identifier" and _invocation(node):
+            return True
+        parent = node.parent
+        if node.type not in _IDENTIFIERS:
+            # Keep a single status or an operand such as the string in
+            # status == "on hold". A standalone sentence can be prose.
+            operand = parent and (parent.prev_named_sibling or parent.next_named_sibling)
+            if i not in selected and (operand or re.fullmatch(r"\S+", name)):
+                return True
+            continue
+        # A directly returned field is identified by the field it selects.
+        if node.next_sibling and node.next_sibling.type == ".":
+            if parent and parent.parent and parent.parent.type == "return_statement":
                 continue
-            # A stem alone can match a different operation in an initializer.
-            if context.endswith("_declaration") and _invocation(node):
-                if not any(part.lower() in spellings for part in _PART.findall(_text(node))):
-                    continue
-            # A returned field is identified by the field it selects.
-            if (
-                context == "return_statement"
-                and node.next_sibling
-                and node.next_sibling.type == "."
-            ):
-                continue
-            terms = inside if i in selected else outside
-            terms.update(matches[i] & _words(_text(node)))
-        stack.extend((child, context) for child in _items(node))
+        terms = inside if i in selected else outside
+        terms.update(words)
     return bool(outside - inside)
 
 
@@ -370,7 +371,7 @@ def _routine_lines(
     if len(body) - len(omit) > _LINES:
         return set()
     selected = set(body) - set(omit)
-    return set() if _other_evidence(root, matches, selected, question) else selected
+    return set() if _other_evidence(root, matches, selected) else selected
 
 
 def _plan(
