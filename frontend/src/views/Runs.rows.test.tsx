@@ -377,21 +377,32 @@ describe("Runs rows", () => {
   });
 
   // Fails when a search that empties a folded page whose lists were also unread keeps the
-  // notice mounted: its status line does not change, so a screen reader is told nothing of
-  // the empty answer. The notice mounts again beside the filtered row and says it anew.
-  it("says the notice anew when a search empties a folded page whose lists were also unread", async () => {
+  // notice mounted, so its unchanged status line tells a screen reader nothing of the empty
+  // answer, or when it mounts again while the search's read is in flight: it mounts again
+  // once, beside the filtered row, when the empty answer replaces the rows.
+  it("says the notice anew, once, when a search empties a folded page whose lists were also unread", async () => {
+    let answer: (page: RunListPage) => void = () => {};
     listRunsPage.mockImplementation(async (_id, opts) => {
       if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
-      return opts.q
-        ? { runs: [], total: 0, paged: true, listsUnread: true }
-        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true };
+      if (opts.q)
+        return new Promise<RunListPage>((resolve) => {
+          answer = resolve;
+        });
+      return {
+        runs: [run("r-1", "still going", "s-1", { status: "active" })],
+        total: 1,
+        paged: true,
+        listsUnread: true,
+      };
     });
     render(<Runs />);
     await screen.findByRole("button", { name: "still going" });
     const over = screen.getByText(FOLD_UNREAD).closest('[role="status"]');
     expect(over).not.toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.q).toBe("lane"));
+    expect(over?.isConnected).toBe(true);
+    await act(async () => answer({ runs: [], total: 0, paged: true, listsUnread: true }));
     await waitFor(() => expect(over?.isConnected).toBe(false));
     const beside = (await screen.findByText(FOLD_UNREAD)).closest('[role="status"]');
     expect(beside).not.toBeNull();
@@ -399,6 +410,48 @@ describe("Runs rows", () => {
     expect(screen.getByText(/^Nothing shown for/).closest('[role="status"]')).toHaveTextContent(
       "Nothing shown for lane",
     );
+  });
+
+  // The filtered state of a folded search whose lists were not read, with the notice beside
+  // it; every read after it is held while `held()` says so.
+  async function filteredUnread(held: () => boolean) {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      if (held()) return new Promise<RunListPage>(() => {});
+      if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
+    await screen.findByText(/^Nothing shown for/);
+    const beside = screen.getByText(FOLD_UNREAD).closest('[role="status"]');
+    expect(beside).not.toBeNull();
+    return beside;
+  }
+
+  // Fails when another search from the filtered state mounts the notice again while its read
+  // is in flight: the page on screen has not changed, and the notice would be said again.
+  it("keeps the notice beside the filtered row while another search's read is in flight", async () => {
+    let held = false;
+    const beside = await filteredUnread(() => held);
+    held = true;
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lanes" } });
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.q).toBe("lanes"));
+    expect(beside?.isConnected).toBe(true);
+  });
+
+  // Fails when Show hidden runs, from the filtered state, mounts the notice again while the
+  // unfolded read is in flight: right after the reader asked to see them, it would say
+  // again that closed runs may not be shown.
+  it("keeps the notice beside the filtered row while Show hidden runs reads", async () => {
+    let held = false;
+    const beside = await filteredUnread(() => held);
+    held = true;
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.memoryActivity).not.toBe("with"));
+    expect(beside?.isConnected).toBe(true);
   });
 
   // Fails when the notice follows the toggle rather than the page on screen: folding again
