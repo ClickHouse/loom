@@ -282,21 +282,24 @@ async def served_document(
 
 
 async def served_documents(
-    org: str, namespace: str, source_uris: Sequence[str], *, own_write: bool = True
+    org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """The live document at each of `source_uris` the request is served, by address, as
-    `served_document` chooses one, with its version, revision and label columns alone
-    (`documents_repo.head_reach`, as an own write unless `own_write` is False): one read
-    of each name for every address, the names read at once. An address with no served
-    document is absent. Each one served is noted for the request's audit rows that name
-    its address (`audit_label.note`)."""
+    """The live document at each of `source_uris` the request is served, by address, with
+    its version, revision and label columns alone (`documents_repo.head_reach`, as an own
+    write): one read of each name for every address, the names read at once. The heads
+    are split as a write's pair is (`write_labels.served_by`), not by `label_scope.admits`
+    as `served_document` chooses: a kept version is served to its person alone, none under
+    the per-item mode `none`, and a capped shadow's sets the loader did not read are read
+    by id, which a failure refuses. A read that judges heads by `label_scope.admits` uses
+    `served_heads`. An address with no served document is absent. Each one served is
+    noted for the request's audit rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
     held: dict[str, list[dict[str, Any]]] = {}
     for found in await asyncio.gather(
         *(
-            documents_repo.head_reach(org, name, uris, own_write=own_write)
+            documents_repo.head_reach(org, name, uris)
             for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
     ):

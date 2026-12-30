@@ -2238,10 +2238,10 @@ caller, under the other name or hidden from it (`tombstone_unannounced`, a docum
 `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
 own audit row of the key or address is listed as it would be with no such version. A read
 judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past time
-judges the heads of the ingestions it found under another embedding model only to count
-them (`past_time._left_out`). The rows the owner's proposal rules decide under `run.grade`
-are noted for none either (`run._policy_apart`): the grade notes only the decided rows its
-answer names, those its caller's label scope admits.
+judges the heads of the ingestions it found under another embedding model only to tell
+whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal rules
+decide under `run.grade` are noted for none either (`run._policy_apart`): the grade notes
+only the decided rows its answer names, those its caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`

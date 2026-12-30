@@ -543,7 +543,8 @@ class _Search:
     `tables`, where the statements run for real. Each document is live now under the
     namespace, or in its derived shadow alone under the label set `in_shadow` names for
     it, was live then, is unfenced and holds no chunk under today's model unless a case
-    says otherwise. `heads_read` lists the addresses of each read of heads under the
+    says otherwise: one of `deleted` was deleted since, its head a tombstone read only
+    by a read of deleted heads, and one of `empty` holds no row. `heads_read` lists the addresses of each read of heads under the
     namespace, `shadow_heads_read` of each under its shadow, and `own_writes` whether
     each was read as an own write. `postgres` reads under the Postgres authority, with
     ClickHouse holding what the namespace committed."""
@@ -560,6 +561,7 @@ class _Search:
         self.k = record_bound_ns(self.at)
         self.unread: list[tuple[str, int]] = []
         self.deleted: set[str] = set()
+        self.empty: set[str] = set()
         self.in_shadow: dict[str, int] = {}
         # The addresses whose ingestion holds a chunk under today's model too.
         self.read_by_legs: set[str] = set()
@@ -626,7 +628,14 @@ class _Search:
         ]
 
     async def head_reach(
-        self, org: str, namespace: str, uris: list[str], *, own_write: bool = True, **_: Any
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        deleted: bool = False,
+        own_write: bool = True,
+        **_: Any,
     ) -> dict[str, dict[str, Any]]:
         shadow = naming.is_shadow(namespace)
         (self.shadow_heads_read if shadow else self.heads_read).append(uris)
@@ -635,7 +644,7 @@ class _Search:
             u: {
                 "source_uri": u,
                 "version": self.k + 1,
-                "superseded_at": None,
+                "superseded_at": self.at + timedelta(hours=1) if u in self.deleted else None,
                 "namespace": namespace,
                 "revision": 2,
                 "label_set_id": self.in_shadow.get(u, 0),
@@ -643,7 +652,9 @@ class _Search:
                 "reach_removed": [],
             }
             for u in uris
-            if u not in self.deleted and (u in self.in_shadow) is shadow
+            if u not in self.empty
+            and (deleted or u not in self.deleted)
+            and (u in self.in_shadow) is shadow
         }
 
     async def run(self, **filters: Any) -> KnowledgeSearchOutput:
@@ -1499,11 +1510,12 @@ async def test_a_search_at_a_past_time_serves_a_document_stored_in_the_shadow_al
     """The legs find a passage, live at the time asked, at one address a search: of
     `_SHADOWED`, stored in the namespace's derived shadow alone under the set its reader
     holds; of `hidden`, stored there under a set no reader holds; of `empty`, which holds
-    no head; and of `plain`, stored under the namespace. A restore that recorded no delete
-    time is filed under the namespace at `_SHADOWED` and at `plain`. Fails when a reader
-    of the set is not served `_SHADOWED`'s hit, judged by its head in the shadow, or
-    `plain`'s; when anything of `hidden` or `empty` is served, or of the shadow to a reader
-    who may not read it; when the heads of `hidden` and `empty` are read under other names
+    no head; of `gone`, stored under the namespace and deleted since; and of `plain`,
+    stored under the namespace. A restore that recorded no delete time is filed under the
+    namespace at `_SHADOWED` and at `plain`. Fails when a reader of the set is not served
+    `_SHADOWED`'s hit, judged by its head in the shadow, or `plain`'s; when anything of
+    `hidden`, `empty` or `gone` is served, or of the shadow to a reader who may not read
+    it; when the heads of `hidden` and `empty` are read under other names
     than each other's; or when the restore filed under the namespace marks the shadow's
     hit restored since, or leaves `plain`'s unmarked; or when a head is read as an own
     write, outside the search's own consistency."""
@@ -1511,8 +1523,9 @@ async def test_a_search_at_a_past_time_serves_a_document_stored_in_the_shadow_al
 
     world = _Search(monkeypatch, now)
     hidden, empty, plain = "notes/hidden.md", "notes/empty.md", "notes/plain.md"
+    gone = "notes/gone.md"
     world.in_shadow = {_SHADOWED: _READ_SET, hidden: _UNHELD_SET}
-    world.deleted = {empty}
+    world.empty, world.deleted = {empty}, {gone}
     restore = {"namespace": NS, "labels": "", "absent": 0, "in_second": 0, "unrecorded": 1}
     monkeypatch.setattr(
         past_store,
@@ -1528,7 +1541,7 @@ async def test_a_search_at_a_past_time_serves_a_document_stored_in_the_shadow_al
         world.unread, world.read_by_legs = [(uri, world.k - 5)], {uri}
         world.heads_read.clear()
         world.shadow_heads_read.clear()
-        name = NS if uri == plain else _SHADOW
+        name = NS if uri in (plain, gone) else _SHADOW
         hit = ChunkHit(
             name,
             uri,
@@ -1555,6 +1568,7 @@ async def test_a_search_at_a_past_time_serves_a_document_stored_in_the_shadow_al
     )
     assert await search(hidden) == ([], *names_read(hidden))
     assert await search(empty) == ([], *names_read(empty))
+    assert await search(gone) == ([], *names_read(gone))
     assert await search(plain) == ([(plain, True)], *names_read(plain))
     # Every head is read at the search's own consistency, never as an own write.
     assert set(world.own_writes) == {False}
@@ -1651,16 +1665,18 @@ async def test_a_hidden_head_under_a_capped_shadow_costs_what_an_empty_address_d
     """A search at a past time under a label scope whose loader read the shadow short (a
     capped shadow, its loaded sets lacking `_UNHELD_SET`) judges the hit the legs find and
     an ingestion under another model of one address: `hidden`, stored in the shadow alone
-    under that set, or `empty`, which holds no head. Fails when anything of either is
-    served, or when the hidden head sends a statement the empty address does not, such
-    as a read of its label set by id, whose failure would refuse the search."""
+    under that set, or `empty`, which holds no head. Fails when the two answers differ in
+    anything, their coverage blocks included, or in the rows noted for the request's
+    audit rows, when anything of either is served, or when the hidden head sends a
+    statement the empty address does not, such as a read of its label set by id, whose
+    failure would refuse the search."""
     from server.auth import namespace_labels
     from server.knowledge.app import hit_documents
 
     world = _Search(monkeypatch, now)
     hidden, empty = "notes/hidden.md", "notes/empty.md"
     world.in_shadow = {hidden: _UNHELD_SET}
-    world.deleted = {empty}
+    world.empty = {empty}
     monkeypatch.setattr(hit_documents, "fill", AsyncMock())
     capped = LabelScope(
         targets=(NS,),
@@ -1677,7 +1693,7 @@ async def test_a_hidden_head_under_a_capped_shadow_costs_what_an_empty_address_d
 
     monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
 
-    async def statements(uri: str) -> tuple[int, int, int]:
+    async def search(uri: str) -> tuple[tuple[int, int, int], dict[str, Any], Any]:
         world.unread, world.read_by_legs = [(uri, world.k - 5)], {uri}
         world.heads_read.clear()
         world.shadow_heads_read.clear()
@@ -1694,13 +1710,20 @@ async def test_a_hidden_head_under_a_capped_shadow_costs_what_an_empty_address_d
             reach_removed=(),
         )
         monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=[hit]))
-        out = await world.run(collapse_sections=False)
+        work = request_work.RequestWork()
+        with request_work.bind(work):
+            out = await world.run(collapse_sections=False)
         assert out.results == []
-        return len(world.heads_read), len(world.shadow_heads_read), len(sets_read)
+        reads = len(world.heads_read), len(world.shadow_heads_read), len(sets_read)
+        return reads, out.model_dump(), (work.labelled_noted, work.row_labels)
 
+    (hidden_reads, hidden_answer, hidden_noted) = await search(hidden)
+    (empty_reads, empty_answer, empty_noted) = await search(empty)
     # Heads under the namespace and its shadow, for the hits and the other model's
     # ingestions, and no label set read by id.
-    assert await statements(hidden) == await statements(empty) == (2, 2, 0)
+    assert hidden_reads == empty_reads == (2, 2, 0)
+    assert hidden_answer == empty_answer
+    assert hidden_noted == empty_noted == (False, {})
 
 
 async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head(
