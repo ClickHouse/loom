@@ -103,8 +103,8 @@ class CountedCH(KeptCH):
 
 
 async def _admin_reads(ch: CountedCH) -> list[set[str]]:
-    """The namespaces each counted ledger read of an org admin's `cost.summary` by
-    namespace answers: the roll-up's, the scan's and the turn ledger's."""
+    """The namespaces each counted ledger read of an org admin answers by namespace:
+    `cost.summary`'s roll-up and scan, then `cost.agent_summary`'s turn ledger."""
     scope = await auth_context.every_namespace_scope(ORG)
     assert naming.not_reserved_sql() in scope.where
     where, params = cost_store.summary_where(

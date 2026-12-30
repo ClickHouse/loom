@@ -267,8 +267,7 @@ ledger table carries a skip index on it (`reserved_namespace_minmax`), and Click
 the granules that hold only those namespaces' rows. A part written before migration 535
 has no such index until a merge rewrites it, and the read counts its rows of those
 namespaces. The granule at each end of a namespace's key range can also hold rows of the
-namespace next to it, and the read counts those rows; a read under `FINAL`, as the turn
-ledger's is, can also read the granule past each end.
+namespace next to it, and the read counts those rows.
 
 What the measures leave out:
 
@@ -534,7 +533,10 @@ A value outside these, or a version that is not 1 to 32 letters, digits or
 
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
 `agent`, `day`, `model` (default), `consumer`, `session_id` or `prompt_id`. Rows carry
-turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`.
+turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`. An org
+admin's read of the whole org skips the granules of mirrors, code stores and derived
+shadows through the same skip index as `cost.summary`'s ledger read. It reads with `FINAL`,
+so it can also read the granule past each end of a shown namespace's key range.
 
 ### Track token usage and cost by session
 
