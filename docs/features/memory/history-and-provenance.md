@@ -1195,20 +1195,23 @@ personal detail that leaked into an earlier version.
 
 Such a record holds the fields its version's text was built from, so it is deleted with
 the version: `memory.record.history` of that record returns nothing. `records_deleted`
-counts the deleted records the caller's labels admit, by the removal entries each record
-carries; a record they hide is deleted all the same. It is 0 for any other memory. A
-later call, a repeat included, also deletes and counts the records an earlier call kept
-for the live head of that time. The redacted version row stays as the marker. A record
-and the row its record op writes with it are stored in the namespace itself: a write of a
-decision's or another kind's row under a label apart from the namespace is refused
-(`label_too_wide`). A `memory.move` or a copy (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) can still store such a row in the derived shadow, where it pairs with no
-record. A record goes with the version it was written with among the key's
-versions under the target, found by its stamp and the text it states, once that version is
-redacted, by this call or an earlier one, and is not of the live head's run of copies. The
-record of a version no redaction scrubbed stays even when it states the redacted text. A
-record that could be either of two versions with its text, an earlier one and a later
-one, goes only once both are redacted. A version stored in the derived shadow keeps no
+counts the deleted records the caller's labels admit, as a record read judges them: by
+the removal entries each record carries, and by those of its writer's newest memory row at
+the key. A record they hide is deleted all the same. It is 0 for any other memory. A later
+call, a repeat included, also deletes and counts the records an earlier call kept for the
+live head of that time. The redacted version row stays as the marker. A record and the row
+its record op writes with it are stored in the namespace itself: a write of a decision's
+or another kind's row under a label apart from the namespace is refused
+(`label_too_wide`). A `memory.move`, a copy (`memory.copy_to`, `memory.cross_promote`, a
+copy rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite)
+can still store such a row in the derived shadow, where it pairs with no record. A record
+goes with the version it was written with among the key's versions under the target,
+found by its stamp and the text it states, once that version is redacted, by this call or
+an earlier one, and is not of the live head's run of copies. The record of a version no
+redaction scrubbed stays even when it states the redacted text. A record that could be
+either of two versions with its text, an earlier one and a later one, goes only once both
+are redacted. A record whose text no version under the target holds, written beside a
+version stored in the derived shadow, goes only with a redaction of that version. A version stored in the derived shadow keeps no
 record, so the count does not depend on one the caller is not served. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it, and so does a decision proposal built on it (`loom.decision_proposals`), which

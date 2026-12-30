@@ -122,12 +122,10 @@ MEMORY_SET = "memory.set"
 # A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
 # stored in the namespace, and a redaction pairs a record with the namespace's versions.
 _KIND_ROW_APART: Final = (
-    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
-    "namespace, beside the typed record written with it, which a redaction pairs with the "
-    "namespace's versions of the key. This write's row would be stored under a label, its "
-    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
-    "Write the key from a call that reads none of it and is served no labelled version of "
-    "the key, or save the content with memory.set under another type."
+    labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
+    "that of the version of the key it replaces, that {what}. Nothing was written. Write "
+    "the key from a call that reads none of it and is served no labelled version of the "
+    "key, or save the content with memory.set under another type."
 )
 KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
     "{what}", "names namespaces or a person not every reader there reads: {names}"
@@ -1439,6 +1437,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
+    kind_judged = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
     input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
@@ -1479,6 +1478,14 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     if held and existing is not None:
         input = _as_held(input, existing)
+    if not input._kind_row and not kind_judged:
+        # A held restatement takes the head's type, after `_set_fetch_existing` judged the
+        # write by its own: a caller's write it makes a kind's row is judged again. A write
+        # of a kind's type was judged there, or is an in-process copy of a stored row.
+        input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
+        if input._kind_row and stored_label is not None and stored_label.stored_apart:
+            text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
+            raise labels.not_carried(text, stored_label.names, cause="record")
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(

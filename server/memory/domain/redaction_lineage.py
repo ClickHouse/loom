@@ -117,11 +117,14 @@ def records_of_versions(
     text the record states. A record that could be either of two versions' (one before
     its stamp and a later one with the same text) goes only when both are scrubbed and
     neither is of the head's run. A version stored under the key's other name is never
-    paired with a record. One redacted now there names its text in `apart_texts`, and a
-    record that states it and no text of `history` goes with it: no version of the
-    record's own name was written with it. With `stated_only` a record goes only when it
-    also states a redacted version's text: a person erasure judged each record by its own
-    texts. The ids come back in the order of `records`, each once."""
+    paired with a record, and a record whose text no live version of `history` holds is
+    paired with none: a previous build wrote it beside a version stored apart, so a
+    redaction of the versions here keeps it. A record an erasure scrubbed states its texts
+    no more and is paired by its stamp. One redacted now under the other name names its
+    text in `apart_texts`, and a record that states it and no text of `history` goes with
+    it. With `stated_only` a record goes only when it also states a redacted version's
+    text: a person erasure judged each record by its own texts. The ids come back in the
+    order of `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
     scrubbed = set(redacted)
@@ -147,7 +150,9 @@ def records_of_versions(
         if stated & apart and not stated & texts:
             goes = True
         else:
-            written = _written_with(marks, seen, r.first_version, stated)
+            # An erasure emptied a scrubbed record's texts: it is paired by its stamp alone.
+            texts_of = set() if _scrubbed(r.record_json) else stated
+            written = _written_with(marks, seen, r.first_version, texts_of)
             goes = bool(written) and all(v in scrubbed and v not in run for v in written)
         if goes and r.record_id not in out:
             out.append(r.record_id)
@@ -204,19 +209,20 @@ def _written_with(
     version of other text lies between it and the stamp and a later version holds a
     stated text, that later version too: the record may have landed late, after another
     call's row, or its row may have been stamped above it on a faster clock. With none
-    before it, the earliest after it holding one; else the newest at or before the
-    stamp. Empty when no live version precedes a record whose text none holds."""
+    before it, the earliest after it holding one. Empty for a record whose text none of
+    them holds: it was written beside a version stored under the key's other name, and
+    goes only with a redaction of that version (`apart_texts`). A record that states no
+    text goes with the newest version at or before the stamp, empty with none."""
     at = bisect_right(marks, stamp)
-    if stated:
-        later = next((v for v in marks[at:] if hashes[v] in stated), None)
-        for i in range(at - 1, -1, -1):
-            if hashes[marks[i]] in stated or not is_content_hash(hashes[marks[i]]):
-                if later is not None and i < at - 1:
-                    return (marks[i], later)
-                return (marks[i],)
-        if later is not None:
-            return (later,)
-    return (marks[at - 1],) if at else ()
+    if not stated:
+        return (marks[at - 1],) if at else ()
+    later = next((v for v in marks[at:] if hashes[v] in stated), None)
+    for i in range(at - 1, -1, -1):
+        if hashes[marks[i]] in stated or not is_content_hash(hashes[marks[i]]):
+            if later is not None and i < at - 1:
+                return (marks[i], later)
+            return (marks[i],)
+    return (later,) if later is not None else ()
 
 
 def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int:
@@ -229,6 +235,15 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int
                 break
             start = v
     return start
+
+
+def _scrubbed(record_json: str) -> bool:
+    """Whether a record's fields are marked `scrubbed`: an erasure emptied its texts."""
+    try:
+        fields: Any = json.loads(record_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(fields, dict) and fields.get("scrubbed") is True
 
 
 def statement_hashes(record_json: str, schema: str) -> set[str]:

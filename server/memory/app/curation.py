@@ -28,6 +28,7 @@ from server.core import (
     namespace_write_marks,
     naming,
     per_item_scope,
+    pg,
     request_work,
 )
 from server.core.background import gather_or_cancel
@@ -119,7 +120,7 @@ from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import operator_edges as operator_edges_repo
-from server.memory.store import protection_gate
+from server.memory.store import protection_gate, record_query
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import audit as _audit
@@ -702,7 +703,6 @@ async def _lost_versions(
     the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
     which the history lists no more than a read of the key serves it. No version is lost
     on the ClickHouse authority."""
-    from server.core import pg
     from server.memory.store import pg_memory
 
     if not rows or not pg.enabled():
@@ -1501,7 +1501,9 @@ async def _purge_kind_records(
     of the key's versions an earlier redaction scrubbed (`redaction_lineage.
     records_of_versions`, with `stated_only` those stating their text alone); returns
     how many of them the caller's label scope admits by the removal entries each carries
-    (`label_scope.kept_rows`), as memory.delete counts: every record goes, served or not.
+    (`label_scope.kept_rows`) and, under ClickHouse, by its writer's newest memory row at
+    the key (`record_query.hidden_records`), as a record read judges it and as
+    memory.delete counts: every record goes, served or not.
     The records are read and purged under the target of the version's namespace, where
     every record is stored with the row it was written with: a record carries no label
     that names a namespace (`memory.record.write` refuses one), and a write of a kind's
@@ -1524,8 +1526,8 @@ async def _purge_kind_records(
     if not records:
         return 0
     head = heads.get(home)
-    # A key written again takes a new id.
-    memory_ids = sorted({target.memory_id, *(str(h.memory_id) for h in heads.values())})
+    # A key written again takes a new id; the shadow's head names none of the target's.
+    memory_ids = sorted({target.memory_id, *([str(head.memory_id)] if head is not None else [])})
     history = await memory_repo.key_versions((org, home, *writer), memory_ids)
     # A version stored in the shadow pairs with no record: its text alone is named.
     apart = target.namespace != home
@@ -1540,10 +1542,24 @@ async def _purge_kind_records(
     )
     if not record_ids:
         return 0
+    # A record read also judges a record by its writer's newest memory row at the key,
+    # whose removals the record may lack; read before the purge, which leaves none to
+    # judge. Under Postgres the heads read carry that row's removals already.
+    hidden = (
+        set()
+        if pg.enabled()
+        else await record_query.hidden_records(
+            org,
+            home,
+            record_ids,
+            schema_name=schemas[0] if len(schemas) == 1 else "",
+            memory_keys=[target.memory_key],
+        )
+    )
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
     await namespace_write_marks.bump(org, home, "record")
-    gone = set(record_ids)
+    gone = set(record_ids) - hidden
     purged = [
         {"namespace": home, "reach_removed": r.reach_removed}
         for r in records
@@ -1713,7 +1729,6 @@ async def _kept_set_chunks(
     """Under Postgres, the chunk hashes the key's live heads write, in any session; None
     on the ClickHouse authority, whose live chunks are the heads'."""
     import server.memory.store as memory_repo
-    from server.core import pg
     from server.memory.app.set_chunks import set_chunk_identities
     from server.memory.store import pg_memory
 

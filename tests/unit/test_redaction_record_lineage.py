@@ -239,6 +239,21 @@ def test_a_text_redacted_under_the_other_name_takes_the_records_no_version_here_
     assert records_of_versions(held, [], records[:1], live=20, apart_texts=[_sha("x")]) == []
 
 
+def test_a_record_whose_text_no_version_here_holds_is_paired_with_none() -> None:
+    """X at 10 (record r11), the target deleted at 21 by a previous build's labelled write
+    of Y beside it, whose record r22 states Y, and Z at 30, the live head. A redaction of
+    version 10 takes r11 alone: no version here holds Y, so r22 belongs to the version
+    stored apart and goes only when that version is redacted, which names its text. A
+    record an erasure scrubbed states no text and is paired by its stamp."""
+    history = [Version(10, _sha("x")), Version(21, _sha("x"), tombstoned=True)]
+    history.append(Version(30, _sha("z")))
+    records = [_record("r11", 11, "x"), _record("r22", 22, "y")]
+    assert records_of_versions(history, [10, 21], records, live=30) == ["r11"]
+    assert records_of_versions(history, [], records, live=30, apart_texts=[_sha("y")]) == ["r22"]
+    scrubbed = RecordStamp("r22", 22, json.dumps({"outcome": "", "scrubbed": True}), "decision")
+    assert records_of_versions(history, [10, 21], [scrubbed], live=30) == ["r22"]
+
+
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
     records = [

@@ -1965,16 +1965,21 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
     )
 
 
+# Why a kind's or a decision's row is never stored apart, the first sentence of each
+# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`).
+KIND_ROW_STORED: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key."
+)
 # A revision or a restore of a kind's or a decision's row stored in a derived shadow
 # (`refuse_kind_row_in_shadow`); a write that would store one there is refused in
 # `write._set_fetch_existing`.
 KIND_ROW_SHADOW_TEXT: Final = (
-    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
-    "namespace, beside the typed record written with it, which a redaction pairs with the "
-    "namespace's versions of the key. This row is stored apart from the namespace, under a "
-    "label, so a version {op} wrote from it would be stored apart too. Nothing was written. "
-    "Write the content again from a call that reads none of the label and is served no "
-    "labelled version of the key, or save it with memory.set under another type."
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
+    "content again from a call that reads none of the label and is served no labelled "
+    "version of the key, or save it with memory.set under another type."
 )
 
 

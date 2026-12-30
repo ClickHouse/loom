@@ -3282,7 +3282,9 @@ embedding and chunk purges; a failed read or purge fails the redaction. Every pa
 record is purged, and `records_deleted` counts those the caller's label scope admits by
 the removal entries each carries (`label_scope.kept_rows`), as `memory.delete` counts the
 rows it removes: under Postgres the removals of each copy read, the record's head judged
-by its writer's memory row at the key. The mirror `loom.memory_record_versions` is purged
+by its writer's memory row at the key, and under ClickHouse without the records a record
+read hides by that row's newest version, read before the purge
+(`record_query.hidden_records`). The mirror `loom.memory_record_versions` is purged
 last, because the purge finds a record by its version rows: a repeat reaches what a failed
 run left.
 
@@ -3297,16 +3299,18 @@ labelled entries, the kind and decision ops, `decision.review`'s corrections and
 revisions, an accepted user correction's write, a curated document's import), each of which
 sets `MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose
 label, joined with that of the version of the key it is served, is stored apart
-(`write._set_fetch_existing`), and a revision
+(`write._set_fetch_existing`), and again by its final type and tags when a held
+restatement keeps the held head's type (`_as_held`), and a revision
 (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`, an accepted change
 request, a pipeline's) or a restore (`memory.restore`, an Undo) of such a row stored in the
 shadow (`labels.refuse_kind_row_in_shadow`), which names no namespace. The record is not
 filtered by its row's label alone either: a record read judges it by its writer's memory
 row at the key (`record_query.hidden_records`), so the reason is the pairing, which reads
-the namespace's versions. `memory.move` and the copies (`memory.copy_to`,
-`memory.cross_promote`, a copy rule's run) set no flag and still store a kind's row in the
-shadow when their label is stored apart, until they refuse it too, and an in-process copy
-of a stored row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
+the namespace's versions. `memory.move`, the copies (`memory.copy_to`,
+`memory.cross_promote`, a copy rule's run) and the server's rewrites (a correction plan's
+`revise`, a curator's rewrite) set no flag and still store a kind's row in the shadow when
+their label is stored apart, until they refuse it too, and an in-process copy of a stored
+row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
 record: a move's source records stay at the old key, retired when the move deletes the
 source, and paired with that key's versions under the target; a copy writes no record; and
 the destination key's records stay paired with its target versions, so a redaction of the
@@ -3324,8 +3328,11 @@ overlapping writes, still names its version. When a live version of other text l
 between that version and the record and a later version holds the record's text, the
 record could be either's: it landed after another call's row, or its row was stamped
 above a head from a faster clock. A record that no version before it states goes with
-the earliest later version that does, and a record whose text no version holds goes with
-the newest live version before it.
+the earliest later version that does. A record whose text no version holds is paired with
+none: a previous build wrote it beside a version it stored in the shadow, and it goes only
+when that version is redacted, which names its text. A record an erasure scrubbed, whose
+texts are emptied, goes with the newest live version at or before its stamp, and so does a
+record that states no text.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of

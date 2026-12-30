@@ -1721,14 +1721,17 @@ it, so the write stores only what such a record can carry:
   `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
   curated document's import, each setting `MemorySetInput._kind_row`, judged by the type
   a classify hook gives) is refused 422 `label_too_wide` with `cause: record` and
-  `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`), and so is a
-  revision or a restore of one stored in the shadow, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. `memory.move` and the copies
-  (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) set no flag and still
-  store one there, until they refuse it too. Such a row pairs with no record, and the
-  key's records stay paired with its versions under the target, so a redaction of the
-  target version a record was written with purges the record even while the row in the
-  shadow states its text.
+  `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`). So is one a
+  held restatement makes a kind's row by keeping the held head's type (`_as_held`),
+  judged again by its final type and tags, and a revision or a restore of one stored in
+  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. This
+  change leaves writers that set no flag and still store one there, until they refuse it
+  too: `memory.move`, the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's
+  run) and the server's rewrites (a correction plan's `revise`, a curator's rewrite),
+  which write under the row's type and the served version's label. Such a row pairs with
+  no record, and the key's records stay paired with its versions under the target, so a
+  redaction of the target version a record was written with purges the record even while
+  the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
@@ -3956,12 +3959,17 @@ tombstoned one included.
   redacted, by this call or an earlier one, unless that version is of the run of copies of
   the target's live head. A version no redaction scrubbed keeps its record whatever text
   the record states, and a record that could be either of two versions with its text goes
-  only once both are redacted. A version stored in the shadow is paired with no record and
-  keeps none, so no shadow version but the one redacted, served to the caller or not,
-  changes which records go or the count, which takes the purged records the caller's
-  labels admit. A redaction of a shadow version names its text: a record that states it
-  and no text of a target version goes, and one whose text a target version holds, a
-  declassified copy's for one, is paired with that version. A request to change the memory
+  only once both are redacted. A record whose text no version under the target holds, as
+  one a previous build wrote beside a version it stored in the shadow, is paired with no
+  version there, and one an erasure scrubbed is paired by its stamp. A version stored in
+  the shadow is paired with no record and keeps none, so no shadow version but the one
+  redacted, served to the caller or not, changes which records go or the count, which
+  takes the purged records the caller's labels admit, by each record's removal entries
+  and, under ClickHouse, by those of its writer's newest memory row at the key, as a
+  record read judges it (`record_query.hidden_records`). A redaction of a shadow version
+  names its text: a record that states it and no text of a target version goes, and one
+  whose text a target version holds, a declassified copy's for one, is paired with that
+  version. A request to change the memory
   is filed under the name of the head it was refused on or under the target a caller
   names, so the key's requests are purged under both names. A definition's drafts and
   plans are filed under the target and scrubbed there, unless the key's live head stored
