@@ -717,7 +717,7 @@ class _Chain:
             return self.decided
 
         async def facts(*_: Any) -> chain._Facts:
-            return chain._Facts({}, set(), {})
+            return chain._Facts({}, set(), {}, [])
 
         async def nothing(*_: Any) -> list[Any]:
             return []
