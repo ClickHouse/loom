@@ -38744,6 +38744,7 @@ class DedupCluster(TypedDict, total=False):
     canonical_agent: NotRequired[str]
     canonical_created_at: NotRequired[Optional[str]]
     bulk_revision: NotRequired[str]
+    ambiguous_ids: NotRequired[list[str]]
     dup_count: Required[int]
     duplicates: NotRequired[list["DedupDuplicate"]]
 
@@ -38753,6 +38754,7 @@ class DedupDuplicate(TypedDict, total=False):
     memory_key: Required[str]
     agent: Required[str]
     created_at: NotRequired[Optional[str]]
+    pair_revision: NotRequired[str]
 
 
 class MemoryDedupResolveInput(TypedDict, total=False):
@@ -38764,6 +38766,7 @@ class MemoryDedupResolveInput(TypedDict, total=False):
     duplicate_id: Required[str]
     decision: Required[Literal["keep_canonical", "keep_duplicate", "keep_both"]]
     confirm_canonical_key: Required[str]
+    if_match_pair: NotRequired[str]
     canonical_key: NotRequired[str]
     duplicate_key: NotRequired[str]
 
@@ -38777,6 +38780,7 @@ class MemoryDedupResolveBody(TypedDict, total=False):
     duplicate_id: Required[str]
     decision: Required[Literal["keep_canonical", "keep_duplicate", "keep_both"]]
     confirm_canonical_key: Required[str]
+    if_match_pair: NotRequired[str]
     canonical_key: NotRequired[str]
     duplicate_key: NotRequired[str]
 

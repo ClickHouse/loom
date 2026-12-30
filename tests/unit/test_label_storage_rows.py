@@ -368,6 +368,8 @@ async def test_a_labelled_set_the_review_rule_would_hold_is_refused(
             await memory_write._review_outcome(refused, None)
         assert e.value.extra["reason"] == "review_required"
         assert e.value.message == review_policy.HELD_APART
+        assert "Keep the draft private" in e.value.message
+        assert "without proposed" not in e.value.message
     held = w(REMOVALS_ONLY)
     assert await memory_write._review_outcome(held, None) == review_policy.INDEPENDENT
     assert held.input.proposed is True

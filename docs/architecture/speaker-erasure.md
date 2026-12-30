@@ -725,6 +725,11 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
+A rewrite in a namespace that another unfinished erasure may reach (of the namespace, or
+of a list that names it) is held back by the funnel with `ErasureUnfinished` and fails the
+step, and the run counts no attempt: no namespace, list or session step writes through a
+held path, so that erasure ends, and the recovery worker runs the speaker saga again.
+
 Under the Postgres authority a removal the privacy removal funnel refuses over a head at a
 version ClickHouse does not hold fails its step with `SpeakerHeadsUnpublished`, as
 `speaker.rewrite` fails before it records a listed document: `speaker.derived` and
