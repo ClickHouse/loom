@@ -914,6 +914,11 @@ class MemorySetInput(
     # (memory.move's source's), whose outcome over a version that carries items is kept
     # as it was, or the write refused (`labels.with_revised_items`).
     _label_carried: bool = PrivateAttr(default=False)
+    # Not on the wire: the write stores a decision's or another kind's row, whose typed
+    # record is stored in the namespace, so a label stored apart refuses it
+    # (`write._set_fetch_existing`). Set by memory.move for the row it moves, with or
+    # without a `value` (`labels.is_kind_row`).
+    _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: the stored label of the row a rename writes again under another key
     # (memory.move's source's), which `_label` is built over: the row is held to its width
     # as to that of the version it is served (`write._label_over`).

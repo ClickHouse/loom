@@ -33,7 +33,9 @@ class MemoryMoveInput(_Identity, PerItemInput, AudienceInput):
     The destination row takes the source's value, type, tags, entities,
     confidence, validity and provenance pointer unless an override below says
     otherwise; the source row becomes a `status='duplicate'` redirect to it
-    (`keep_redirect`, default) or is tombstoned. A source that is already a
+    (`keep_redirect`, default), served only to the new row's readers where its label is
+    narrower, or is tombstoned: with `keep_redirect: false`, or where a narrower redirect
+    would replace a person's kept version of `from_key`. A source that is already a
     redirect answers 409 `ALREADY_REDIRECTED`. A requirement, hypothesis, experiment or
     decision source that holds a kind status or set-aside tag answers 503 `OVERLOADED`
     (`retry_after_s` 30, nothing written) while a replica runs a build that drops them.
@@ -78,9 +80,11 @@ class MemoryMoveInput(_Identity, PerItemInput, AudienceInput):
     source_resource_id: str = Field(default="", description="Default: the source's.")
     keep_redirect: bool = Field(
         default=True,
-        description="true: the old key stays readable (`memory.get(from_key)` "
-        "returns the old row with `canonical_key = to_key`; `follow: true` "
-        "serves the new row). false: the old key is tombstoned instead.",
+        description="true: the old key redirects to the new row (`memory.get(from_key)` "
+        "returns the old row with `canonical_key = to_key`; `follow: true` serves the new "
+        "row), only for the new row's readers where its label is narrower, and is "
+        "tombstoned where such a redirect would replace a person's kept version of it. "
+        "false: the old key is tombstoned instead.",
     )
     if_match_sha256: str = Field(
         default="",
@@ -111,8 +115,10 @@ class MemoryMoveOutput(AudienceEcho):
     from_key: str
     # Echo of the destination key.
     to_key: str
-    # True when the source row now redirects to the destination; False when it
-    # was tombstoned (`keep_redirect: false`) or nothing was written (dry run).
+    # True when the old key now redirects to the destination, only for the destination's
+    # readers where its label is narrower; False when the source was tombstoned
+    # (`keep_redirect: false`, or where a narrower redirect would replace a person's kept
+    # version of the old key) or nothing was written (dry run).
     redirected: bool
     # The destination row (empty / 0 on a dry run).
     memory_id: str = ""

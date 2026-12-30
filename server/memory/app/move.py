@@ -8,6 +8,13 @@ through the real `memory.set` path and the SOURCE row gains a version with
 hash-collapsed duplicate has (search and list hide it, `memory.get(follow: true)` serves the
 canonical), so every reader that already understands duplicates understands a move.
 
+The redirect names its row as stored, and is read by no reader that row hides: where that
+row's label is narrower than the source's, the redirect takes it, and a reader of the
+source alone finds the old key missing, as after memory.set of the text over it. A
+person's kept version of the old key is never written over: the move is refused as
+memory.set of its label there is, or, where only the new key's version narrowed it, the
+source is tombstoned as without a redirect.
+
 The upstream notes (`server.memory.app.upstream`) read across a move. The watched edges
 out of the old key, what the moved row rests on, are copied to the new key with their
 write times and declaring authors, every author's row of an edge, and leave the old key
@@ -250,22 +257,14 @@ async def _destination_label(
     readers than the source (`MemorySetInput._renamed_user`): kept for one person or
     withheld for its writer where the source is not, shared where the source is kept, or
     filed under another user, 422 `renamed_readers`. A kind row's record is kept only
-    beside a row of its namespace, so the value of one stored there is refused as the
-    decision and record ops refuse text drawn from restricted documents, 422
-    `derived_from_mirror`, and as a typed record's label is, 422 `label_too_wide` (cause
-    `record`), when its label would store it in the derived shadow."""
+    beside a row of its namespace, so memory.set refuses a kind row, the moved one with
+    or without a value, whose final label, joined with that of the version of the new key
+    it is served, would store it apart, by namespaces or by restricted documents' items
+    alike (`MemorySetInput._kind_row`, 422 `label_too_wide`, cause `record`)."""
     if input.value is None:
         label = await _carried_label(source)
         return label, label is not None
-    kind = set_input.memory_type in KIND_TYPES and not naming.is_shadow(source.namespace)
-    if kind:
-        # Under memory.set, as the value's label is computed (`write.rewritten_label`).
-        ctx = labels.WriteContext.current(set_input.org, set_input.namespace, write_mod.MEMORY_SET)
-        await labels.refuse_drawn_from_items(ctx, labels.KIND_FROM_ITEMS_TEXT)
-    label = await write_mod.rewritten_label(set_input, source)
-    if kind and label.stored_apart:
-        raise labels.not_carried(labels.KIND_LABEL_TEXT, label.names, cause="record")
-    return label, False
+    return await write_mod.rewritten_label(set_input, source), False
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,12 +607,13 @@ async def _refuse_redirect_beside(set_input: MemorySetInput, source: MemoryRow) 
     as memory.set refuses a write of that label at the old key
     (`labels.refuse_over_other_side`): 422 `kept_beside_shared`, or `row_key_held` when
     the request does not read that version, which confirms only that a version holds the
-    row key. Returns whether the move may delete the source with no redirect instead: a
-    kept version is there, and the version of the new key the request is served, which
-    memory.set joins into the destination's label, is of another label set than the
-    source's (`_new_key_served`). The old key and the new one are read together, and only
-    when a refusal can follow: a narrower label, or a lock that refuses the source's
-    deletion, which the caller then raises (423 `LOCKED`) before anything is stored."""
+    row key. Returns whether the source's lock refuses the deletion the move may make in
+    place of a redirect, which the caller raises (423 `LOCKED`) before anything is
+    stored: a kept version is there, the version of the new key the request is served,
+    which memory.set joins into the destination's label, is of another label set than the
+    source's (`_new_key_served`), and the lock refuses `delete`. The old key and the new
+    one are read together, and only when a refusal can follow: a narrower label, or a
+    lock that refuses the source's deletion."""
     if naming.is_shadow(source.namespace):
         return False
     label = set_input._label
@@ -632,6 +632,7 @@ async def _refuse_redirect_beside(set_input: MemorySetInput, source: MemoryRow) 
         pair.kept_version(beside)
         and served is not None
         and served.label_set_id != source.label_set_id
+        and _lock.refuses(source, "delete")
     )
 
 
@@ -690,11 +691,27 @@ async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any, *, dest: An
     # The source key now reads as a redirect to the destination.
     await webhooks.announce([("memory.revised", row)])
     try:
+        await _restamp_redirect(source, row, columns, ch)
+    finally:
+        # Also when the move fails retiring a narrowed redirect's vectors: its writes stand.
+        if is_searchable_type(source.memory_type):
+            await _set_chunks.tombstone_row_chunks_fail_open(source, ch=ch)
+    return True
+
+
+async def _restamp_redirect(
+    source: MemoryRow, row: dict[str, Any], columns: dict[str, Any], ch: Any
+) -> None:
+    """The source identity's vectors restamped `duplicate` at the redirect `row`'s version,
+    with the read columns `columns` it took, if any: a vector takes its head's label set
+    and removals, so a redirect a search serves with `include_duplicates` reaches the
+    readers memory.get serves it to. A failed restamp is logged, and the redirect stands;
+    under the source's label a narrowed redirect's vector would reach readers who do not
+    read the row it names, so its vectors are then retired, or the move fails."""
+    try:
         mirror = await memory_repo.embedding_mirror_for_keys(
             source.org, source.namespace, [source.memory_key], ch=ch
         )
-        # A vector takes its head's label set and removals, so a redirect a search serves
-        # with `include_duplicates` reaches the readers memory.get serves it to.
         relabel = {c: columns[c] for c in ("label_set_id", "reach_removed") if c in columns}
         mine = [
             {**r, **relabel}
@@ -710,9 +727,6 @@ async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any, *, dest: An
             "%s: mirror restamp failed for %s (non-fatal): %s", MEMORY_MOVE, source.memory_key, e
         )
         if columns:
-            # Under the source's label a vector would serve the redirect to readers who do
-            # not read the row it names: the identity's vectors are retired, or the move
-            # fails.
             await memory_repo.tombstone_embeddings_for_key(
                 source.org,
                 source.namespace,
@@ -724,9 +738,6 @@ async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any, *, dest: An
                 version=row["version"],
                 ch=ch,
             )
-    if is_searchable_type(source.memory_type):
-        await _set_chunks.tombstone_row_chunks_fail_open(source, ch=ch)
-    return True
 
 
 async def _redirect_apart(
@@ -747,11 +758,13 @@ async def _redirect_apart(
     (`_tombstone_source`), once its `delete` lock allows, its tombstone naming the
     destination so the upstream rule follows the row."""
     old = await _old_key_beside(source, deleted=True)
-    if old is not None and old[0].tombstoned_at is None and old[1].kept_version(old[0]):
-        _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
-        await _tombstone_source(source, dest_id)
-        return False
-    there = old[0] if old is not None else None
+    there = None
+    if old is not None:
+        there, pair = old
+        if there.tombstoned_at is None and pair.kept_version(there):
+            _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
+            await _tombstone_source(source, dest_id)
+            return False
     retired_at = version_over(source)
     tombstone = memory_repo.build_memory_version_row(
         source,
@@ -878,12 +891,17 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     # The row it renames: held to its width, and for a value to its readers.
     set_input._renamed_label = label_rules.row_label(source)
     set_input._renamed_user = source.user_id if input.value is not None else None
+    # A kind's or a decision's row, one already in the shadow too, is stored apart by no
+    # move: its record is kept beside a row of its namespace.
+    set_input._kind_row = labels.is_kind_row(set_input.memory_type, set_input.tags)
     with write_mod.outcome_counted(set_input):  # a refused label is counted as memory.set's
         set_input._label, set_input._label_carried = await _destination_label(
             input, set_input, source
         )
-        deletes = input.keep_redirect and await _refuse_redirect_beside(set_input, source)
-    if deletes:
+        lock_refuses_deletion = input.keep_redirect and await _refuse_redirect_beside(
+            set_input, source
+        )
+    if lock_refuses_deletion:
         # The source may be deleted with no redirect: its lock refuses that as it refuses
         # a move without one, above, outside the write's outcomes.
         _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)

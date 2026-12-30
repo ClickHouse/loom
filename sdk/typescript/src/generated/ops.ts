@@ -23768,7 +23768,7 @@ export interface MemoryMoveInput {
   valid_at?: string | null;
   /** Default: the source's. */
   source_resource_id?: string;
-  /** true: the old key stays readable (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row). false: the old… */
+  /** true: the old key redirects to the new row (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row), only… */
   keep_redirect?: boolean;
   /** Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. */
   if_match_sha256?: string;

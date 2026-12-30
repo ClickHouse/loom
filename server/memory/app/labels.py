@@ -132,6 +132,7 @@ from server.memory.api.models_labels import (
 )
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
     Evidence,
     LabelSet,
@@ -148,6 +149,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -303,24 +305,6 @@ RENAMED_READERS_TEXT: Final = (
     "its writer where that row is not, shared where that row is kept, or filed under "
     "another user. Nothing was stored; save the value with memory.set, or move the row "
     "without a value."
-)
-# A kind row's value drawn from per-item reads (`refuse_drawn_from_items`), as the
-# decision and record ops refuse such text: its record is kept beside it in its namespace.
-KIND_FROM_ITEMS_TEXT: Final = (
-    "This value draws on restricted documents this writer read, each served through its "
-    "own access list, and a decision, requirement, hypothesis or experiment is served to "
-    "every reader of its namespace; nothing was stored. Save it with memory.set, which "
-    "serves it only to readers those documents admit, or move it from a run that read none "
-    "once this writer's reads of them have left labels_token_run_window_s."
-)
-# A kind row's value move whose label would store it in the derived shadow
-# (`not_carried`): its record is kept only beside a row of its namespace.
-KIND_LABEL_TEXT: Final = (
-    "A decision, requirement, hypothesis or experiment is stored in its namespace and "
-    "served to every reader there, and the label of this move's value names namespaces or "
-    "a person that not every reader of it reads: {names}. Nothing was stored; save the "
-    "value with memory.set, which serves it only to the readers its label admits, or move "
-    "it from a run that read none of them."
 )
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
@@ -2008,6 +1992,12 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         limit=limit,
         cause=out.cause,
     )
+
+
+def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
+    """A row whose typed record its kind's or decision's ops write beside it: of a kind's
+    type (`KIND_TYPES`), or tagged a decision."""
+    return memory_type in KIND_TYPES or is_decision(memory_type, tags)
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:

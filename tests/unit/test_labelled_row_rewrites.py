@@ -35,7 +35,6 @@ from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, naming, pg, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
-    DerivedFromMirrorError,
     LabelTooWideError,
     LoomServerError,
     PerItemLabelOverLimitError,
@@ -1391,6 +1390,22 @@ async def test_a_moves_value_over_a_kept_version_beside_its_row_is_refused_as_me
     assert _live(store, OLD) == {NS: source, SHADOW: kept}
 
 
+def _target_webhooks(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The outbox rows of a webhook of the target that accepts every event, in order."""
+    hook = SimpleNamespace(webhook_id="wh", accepts=lambda event, change: True)
+    sent: list[dict[str, Any]] = []
+
+    async def hooks() -> dict[tuple[str, str], tuple[Any, ...]]:
+        return {(ORG, NS): (hook,)}
+
+    async def outbox(rows: list[dict[str, Any]]) -> None:
+        sent.extend(rows)
+
+    monkeypatch.setattr(webhooks, "_fresh_hooks", hooks)
+    monkeypatch.setattr(webhook_store, "insert_outbox", outbox)
+    return sent
+
+
 def _lock_no_delete(store: MemoryStore, row: dict[str, Any]) -> dict[str, Any]:
     """A version of `row` that a `no_delete` lock holds."""
     locked = {**row, "version": row["version"] + 1, "lock_mode": "no_delete", "locked_by": "u"}
@@ -1427,12 +1442,28 @@ async def test_a_move_onto_a_narrower_version_beside_a_kept_version_leaves_no_re
     written over x's kept version of the old key in the shadow, or the shared row stays
     served with a redirect only that label's readers can follow: the kept version stays
     as it is, the shared row is deleted as a move without a redirect deletes it, its
-    tombstone naming the new row, and the old key holds no redirect, as the answer says."""
+    tombstone naming the new row, the target's webhooks told `memory.tombstoned`, its
+    vectors retired and its key's summaries judged (`handlers._retire_derived`), and the
+    old key holds no redirect, as the answer says."""
     await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS)
     await _set("Deploys freeze on Friday.", key=OLD, label=None)
     (source,) = _live(store, OLD).values()
     kept = _kept_beside(store, source)
     _reads(monkeypatch, ITEMS.label_set_id)
+    sent = _target_webhooks(monkeypatch)
+    vectors: list[tuple[str, ...]] = []
+    judged: list[str] = []
+
+    async def retire_vectors(*key: str, version: int, **_: Any) -> int:
+        vectors.append((*key, str(version)))
+        return 0
+
+    async def judge(existing: Any, **_: Any) -> tuple[int, int]:
+        judged.append(str(existing.memory_id))
+        return 0, 0
+
+    monkeypatch.setattr(mr, "tombstone_embeddings_for_key", retire_vectors)
+    monkeypatch.setattr(handlers, "_retire_summaries", judge)
     out = await mv.handle_memory_move(_move())
     assert out.redirected is False
     assert _live(store, OLD) == {SHADOW: kept}
@@ -1440,6 +1471,11 @@ async def test_a_move_onto_a_narrower_version_beside_a_kept_version_leaves_no_re
     assert (retired["namespace"], retired["tombstoned_at"] is not None) == (NS, True)
     assert (retired["status"], retired["duplicate_of"]) == ("active", out.memory_id)
     assert retired["source_trace"] == ""
+    at_old = [(r["event_type"], r["memory_version"]) for r in sent if r["memory_key"] == OLD]
+    assert at_old == [("memory.tombstoned", retired["version"])]
+    identity = tuple(source[c] for c in ("org", "namespace", "agent", "user_id", "session_id"))
+    assert vectors == [(*identity, OLD, str(retired["version"]))]
+    assert judged == [str(source["memory_id"])]
 
 
 async def test_a_no_delete_rows_move_onto_a_narrower_version_beside_a_kept_one_is_refused(
@@ -1456,12 +1492,14 @@ async def test_a_no_delete_rows_move_onto_a_narrower_version_beside_a_kept_one_i
     kept = _kept_beside(store, source)
     _reads(monkeypatch, ITEMS.label_set_id)
     counted = _outcomes(monkeypatch)
+    at_new = _live(store, NEW)
     before = list(store.versions)
     with pytest.raises(HTTPException) as refused:
         await mv.handle_memory_move(_move())
     assert refused.value.status_code == 423
     assert store.versions == before
     assert _live(store, OLD) == {NS: locked, SHADOW: kept}
+    assert _live(store, NEW) == at_new != {}
     # Uncounted, as the move's refusal by a lock on the row's value is.
     read_only = {**locked, "version": locked["version"] + 1, "lock_mode": "read_only"}
     store.versions.append(read_only)
@@ -1736,6 +1774,40 @@ async def test_a_redirect_whose_vectors_cannot_be_relabelled_retires_them(
     _reads(monkeypatch, LABELLED.label_set_id)
     scope = await label_scope.scope(ORG, [NS])
     assert [v for v in vectors if v["tombstoned_at"] is None and label_scope.admits(v, scope)] == []
+
+
+async def test_a_redirect_whose_vectors_cannot_be_retired_fails_the_move_its_chunks_retired(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move whose narrowed redirect's vectors could neither be restamped nor
+    retired answers as done, or leaves the row's verbatim chunks searchable: the move
+    fails, its chunks are tombstoned first, and what it wrote stands, the new row and the
+    redirect."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    (source,) = _live(store, OLD).values()
+    chunks: list[str] = []
+
+    async def mirror(*_a: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    async def unwritten(*_a: Any, **_kw: Any) -> int:
+        raise RuntimeError("memory_embeddings insert failed")
+
+    async def tombstone_chunks(row: Any, **_: Any) -> None:
+        chunks.append(str(row.memory_id))
+
+    monkeypatch.setattr(mr, "embedding_mirror_for_keys", mirror)
+    monkeypatch.setattr(mr, "restamp_embedding_rows", unwritten)
+    monkeypatch.setattr(mr, "tombstone_embeddings_for_key", unwritten)
+    monkeypatch.setattr(mv._set_chunks, "tombstone_row_chunks_fail_open", tombstone_chunks)
+    with pytest.raises(RuntimeError):
+        await mv.handle_memory_move(_move(value=REWRITTEN))
+    assert chunks == [str(source["memory_id"])]
+    (dest,) = _live(store, NEW).values()
+    (redirect,) = _live(store, OLD).values()
+    assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", dest["memory_id"])
 
 
 async def test_under_postgres_the_redirect_is_committed_over_a_deleted_version_in_the_shadow(
@@ -2161,21 +2233,20 @@ async def test_a_kind_rows_move_with_a_value_stays_in_its_namespace_or_is_refuse
 ) -> None:
     """Fails when a decision of the namespace itself, moved with a value its bot drew from
     what its runs read, is stored in the derived shadow, apart from the record a decision
-    keeps beside its row in the namespace. Text drawn from a restricted document is
-    refused as the decision and record ops refuse it, 422 `derived_from_mirror`; a label
-    naming a namespace as a typed record's is, 422 `label_too_wide` (cause `record`);
-    nothing is stored, and the refusal is counted `rejected` once. With nothing read, the
-    decision moves within its namespace."""
+    keeps beside its row in the namespace: refused 422 `label_too_wide`, cause `record`,
+    naming the label's namespaces, or for text drawn from a restricted document alone
+    naming none; nothing is stored, and the refusal is counted `rejected` once. With
+    nothing read, the decision moves within its namespace."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, *((READ_S,) if read == "namespace" else ()))
     if read == "item":
         # The bot's run read the restricted document `ITEM`, which attributes its text.
         entry = ItemEntry(ITEM, "", "", "", datetime(2031, 5, 2), "tok:jti-b::")
 
-        async def drawn(ctx: labels.WriteContext) -> ItemEvidence:
+        async def drawn(ctx: labels.WriteContext, *_: Any) -> ItemEvidence:
             return ItemEvidence(entries=(entry,), recorded=True)
 
-        monkeypatch.setattr(labels, "item_reads_for_write", drawn)
+        monkeypatch.setattr(labels, "item_evidence", drawn)
     await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
     (source,) = _live(store, OLD).values()
     before = list(store.versions)
@@ -2187,21 +2258,70 @@ async def test_a_kind_rows_move_with_a_value_stays_in_its_namespace_or_is_refuse
         assert _changed(source, dest[NS]) == REWRITE_CHANGES
         return
     counted = _outcomes(monkeypatch)
-    with pytest.raises(ValidationError) as refused:
+    with pytest.raises(LabelTooWideError) as refused:
         await mv.handle_memory_move(_move(value=REWRITTEN))
     assert store.versions == before
     assert counted == ["rejected"]
+    names = ("s",) if read == "namespace" else ()
+    text = write.KIND_ROW_LABEL_TEXT if names else write.KIND_ROW_ITEMS_TEXT
+    expected = labels.not_carried(text, names, cause="record").to_detail()
+    assert refused.value.to_detail() == expected
+    # Refused before its item set is stored: no outcome of it is counted.
+    assert recorded.counted == []
+
+
+@pytest.mark.parametrize("value", [None, REWRITTEN], ids=["no-value", "value"])
+@pytest.mark.parametrize("served", [LABELLED, ITEMS_ONLY], ids=["labelled", "items-only"])
+async def test_a_decision_moved_over_a_labelled_version_is_refused_as_a_kind_row_apart(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, served: LabelSet, value: str | None
+) -> None:
+    """Fails when a decision of the namespace, moved with or without a value onto a key
+    whose version the caller is served is labelled, or apart only by restricted items,
+    lands in the derived shadow apart from its record: memory.set joins that version's
+    label into the new row's and refuses the final label, 422 `label_too_wide`, cause
+    `record`, naming its namespaces, none for items alone; nothing is stored, and the
+    refusal is counted `rejected` once."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    await _set("Freezes start at noon.", key=NEW, label=served)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    counted = _outcomes(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=value))
+    assert store.versions == before
+    assert counted == ["rejected"]
+    text = write.KIND_ROW_LABEL_TEXT if served.names else write.KIND_ROW_ITEMS_TEXT
+    expected = labels.not_carried(text, served.names, cause="record").to_detail()
+    assert refused.value.to_detail() == expected
+
+
+@pytest.mark.parametrize("value", [None, REWRITTEN], ids=["no-value", "value"])
+async def test_a_kind_row_already_in_the_shadow_is_refused_when_moved(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    """Fails when a decision an older build stored in the derived shadow is moved, with or
+    without a value, and stays there, apart from the record a decision keeps in its
+    namespace: its label, carried or joined, is stored apart, so the move is refused 422
+    `label_too_wide`, cause `record`, nothing stored, counted `rejected` once."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    (source,) = _live(store, OLD).values()
+    source["memory_type"] = "decision"
+    counted = _outcomes(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=value))
+    assert store.versions == before
+    assert counted == ["rejected"]
     detail = refused.value.to_detail()
-    if read == "item":
-        assert isinstance(refused.value, DerivedFromMirrorError)
-        assert (detail["reason"], detail["message"]) == (
-            "derived_from_mirror",
-            labels.KIND_FROM_ITEMS_TEXT,
-        )
-        assert recorded.counted == [("refused", "service_account")]
-    else:
-        assert isinstance(refused.value, LabelTooWideError)
-        assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
+    assert (detail["cause"], detail["limit"], detail["namespaces"]) == (
+        "record",
+        0,
+        list(LABELLED.names),
+    )
+    assert _live(store, OLD) == {SHADOW: source}
 
 
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(

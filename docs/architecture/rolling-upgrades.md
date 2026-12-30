@@ -28145,9 +28145,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       nothing stored and the refusal counted in the write outcomes. A move whose row
       would hold other kept entries than the source's, which the move retires, or land
       under another user, is refused 422 `renamed_readers`
-      (`labels.refuse_renamed_readers`), and so is a kind row's value whose label would
-      store it in the shadow (422 `derived_from_mirror`, or `label_too_wide` with cause
-      `record`). Where the row the old key's redirect names, the destination or the row
+      (`labels.refuse_renamed_readers`). On N a move of a kind's or a decision's row,
+      with or without a `value`, one already in the shadow included, is refused where its
+      final label, joined with that of the version of the new key it is served, would
+      store it in the shadow, by namespaces or by restricted documents' items alike (422
+      `label_too_wide`, cause `record`, `MemorySetInput._kind_row`); N-1 stores such a
+      row in the shadow, and N reads it as before. Where the row the old key's redirect names, the destination or the row
       a merge went into, is labelled more narrowly than the source, the redirect takes
       that row's label columns (`move._redirect_source`): in the shadow, over the
       identity's version there, a deleted one included, with the source's version under
