@@ -28414,7 +28414,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1107. **A labelled document write that cannot remove the hidden document at its address
+1108. **A labelled document write that cannot remove the hidden document at its address
       stores nothing, and a hold on a document the caller is not served answers as a
       hidden kept version does** (no migration, no setting, no wire field; no stored row
       changes shape; `writes._target_holds`, `writes._holds_under_claim`,
