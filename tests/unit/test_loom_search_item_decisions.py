@@ -232,6 +232,68 @@ def test_no_decision_merged_from_the_mirror_is_recorded_as_exposed(
     assert Q in [h.memory_key for h in out.results] and exposed == []
 
 
+def test_a_marked_section_credits_recall_for_its_own_rows_and_none_from_the_mirror(
+    mirror: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the memory section of a request marked as reading the namespace's mirror
+    credits recall for the decision it serves from the mirror (Q) or for one the mirror's
+    search ranked (P), or credits none for the namespace's own row served beside them,
+    which is credited while the request is marked, as any search's rows are. Both searches
+    are the real memory.search."""
+    from server.memory.app.loom_search import repo_decisions
+    from server.memory.app.search import handle_memory_search, telemetry
+    from server.memory.domain.search_types import SearchHit
+    from tests.unit.memory_search_fakes import install_search_fakes
+
+    def stored(key: str, sim: float) -> SearchHit:
+        return SearchHit(
+            memory_key=key,
+            memory_type="decision",
+            content_excerpt=f"text of {key}",
+            distance=1 - sim,
+            rank_score=sim,
+        )
+
+    fakes = install_search_fakes(monkeypatch)
+    fakes.hits_by_ns["eng"] = [stored("decision:a", 0.85)]
+    fakes.hits_by_ns[MIRROR] = [stored(P, 0.9), stored(Q, 0.8)]
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        # As a plan that binds the namespace's mirrored source marks the request.
+        assert request_work.mark_mirrored()
+        return SimpleNamespace(marked=True, failed=False, unread=False)
+
+    async def closes_the_loop(inp: Any) -> Any:
+        return SimpleNamespace(credited=True, disclosure=None)
+
+    credited: list[tuple[str, list[str], bool]] = []
+
+    def credit(inp: Any, hits: list[Any]) -> None:
+        keys = [h.memory_key for h in hits]
+        credited.append((inp.namespace, keys, request_work.mirror_marked()))
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(
+        item_decisions, "search_repo_decisions", repo_decisions.search_repo_decisions
+    )
+    monkeypatch.setattr(telemetry, "_recall_credit_decision", closes_the_loop)
+    monkeypatch.setattr(telemetry, "_schedule_recall_credit", credit)
+
+    async def section() -> MemorySearchOutput:
+        with request_work.bind(request_work.RequestWork()):
+            # Marked before the home search starts, as by the request's knowledge leg, so
+            # its credit is written while the request is marked.
+            assert request_work.mark_mirrored()
+            return await item_decisions.with_item_decisions(BASE, handle_memory_search(BASE))
+
+    out = asyncio.run(section())
+    assert [(h.memory_key, h.access) for h in out.results] == [
+        ("decision:a", ""),
+        (Q, "per_item"),
+    ]
+    assert credited == [("eng", ["decision:a"], True)]
+
+
 def test_each_admitted_decision_is_noted_as_a_read_of_its_item(mirror: dict[str, Any]) -> None:
     """Fails when a per-item decision the section serves leaves the run's record without its
     governing item, so what the reader writes from it reaches the namespace's readers that

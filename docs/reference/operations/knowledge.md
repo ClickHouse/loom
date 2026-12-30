@@ -3612,7 +3612,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
-| `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
+| `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50, each an address of at most 2,048 characters; this, `datasets` or both); unknown URIs contribute nothing, and an address named again is read once. |
 | `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call, each chunk counted with the markers it is read between; the reduce folds notes into batches of the same size, counted the same way, and a calculation's note is at most half of it. |
@@ -3632,7 +3632,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `reduce_rounds` | `int` | How many fold rounds merged the notes into the answer; 1 when they fit one call. |
 | `citations` | `list[str]` | Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or a list of them, each source an address as stored with the index or range after its last `#`, and `knowledge.query#1`. |
 | `cited_chunks` | `list[_CitedChunk]` | Each chunk the kept `citations` name, once, in the order first cited: its address as stored, its revision and its locator, so a caller can open the passage the answer came from. |
-| `unsupported_citations` | `list[str]` | Citations removed from `answer`: of a chunk the passes did not read, an address two of the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a character a reader does not see, or a calculation not run. |
+| `unsupported_citations` | `list[str]` | Citations removed from `answer`: of a chunk the passes did not read, a range that holds one, an address two documents named print alike or share once normalized (NFKC), an address that cannot stand in a citation, or a calculation not run. |
 | `truncated` | `bool` | True when the documents needed more than `max_windows` windows and only the first were read. |
 | `abstain` | `bool` | True when there is no answer to give; `abstain_reason` says why. |
 | `abstain_reason` | `str` | Why it abstained: `budget_capped` (over the cost cap), `llm_disabled` (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`, `ambiguous`, `invalid_plan` (see `clarification`), `empty_answer` or `timed_out` (240 s). |
