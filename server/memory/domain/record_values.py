@@ -9,6 +9,7 @@ from typing import Any, Final
 
 from fastapi import HTTPException
 
+from server.core.hashing import valid_unicode
 from server.core.listed_names import names_fit, quoted_name, quoted_names
 from server.memory.domain import record_constraints
 from server.memory.domain.record_constraints import quoted_value
@@ -83,7 +84,9 @@ def coerce_record_value(
     Non-'value' states (unknown/absent/rejected) carry no concrete value, so
     they store type-neutral zeros — an explicitly-unknown field is never
     recorded as a real 0 / '' / false. Constraints are checked on the coerced surfaces,
-    after type and enum, so the value the check saw is the value the row stores.
+    after type and enum, so the value the check saw is the value the row stores. A text
+    UTF-8 cannot encode (half of a surrogate pair, which JSON can carry) is refused: no
+    field row stores it, and ClickHouse reads no field of a record text that holds it.
     """
     if state != "value":
         return ("", 0.0, False)
@@ -96,6 +99,8 @@ def coerce_record_value(
         _check_constraints(field_name, field_type, constraints, out_n[0], n)
         return out_n
     s = "" if value is None else str(value)
+    if not valid_unicode(s):
+        _bad_value(field_name, f"expected text UTF-8 can encode, got {quoted_value(s)}")
     if enum_values and s not in set(enum_values):
         raise HTTPException(
             status_code=400,

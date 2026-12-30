@@ -7,14 +7,16 @@ undeclared field and of a missing required one, which name the schema as
 one quoted name. A refusal lists the undeclared fields together by the rule
 for a listed name or counts them, and quotes a value it refuses cut as an
 error's text is. A write refused for a value sends no statement that changes
-a row, and a number no float holds is refused. The refusals are held through
-the record write handler over a recording ClickHouse fake. The coercion cases
-are pure functions — no CH.
+a row, and a number no float holds is refused. A text field stores such a
+number as its text, in the record's text too, and refuses a text UTF-8 cannot
+encode. The refusals are held through the record write handler over a
+recording ClickHouse fake. The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
@@ -317,6 +319,56 @@ def test_a_number_no_float_holds_is_refused_and_stores_nothing(
     assert refusal.detail == {
         "code": "BAD_FIELD_VALUE",
         "message": f"field 'f': expected a finite {kind}, got {shown}",
+        "field": "f",
+    }
+    assert _changes(ch) == []
+
+
+_TEXT = {"field_type": "string"}
+
+
+def _no_constant(token: str) -> Any:
+    raise AssertionError(f"the record's text holds {token}, which JSON has no token for")
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        pytest.param(float("nan"), "nan", id="nan"),
+        pytest.param(float("inf"), "inf", id="infinity"),
+        pytest.param(float("-inf"), "-inf", id="negative-infinity"),
+    ],
+)
+def test_a_text_field_stores_a_number_json_has_no_token_for_as_its_text(
+    value: float, text: str
+) -> None:
+    """Fails when the record text of a stored write holds `NaN` or `Infinity`: a text
+    field takes a number as its text, which its field row stores, and the record's text
+    holds that text too, so it stays one ClickHouse's JSON functions read."""
+    declared = [{"field_name": name} | _TEXT for name in ("f", "g")]
+    refusal, ch = _attempt({"f": {"value": value}, "g": {"value": "kept"}}, declared=declared)
+    assert refusal is None
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"], parse_constant=_no_constant)
+    assert stored == {"f": text, "g": "kept"}
+    rows = {r["field_name"]: r["value_string"] for r in ch.inserted("loom.memory_record_fields")}
+    assert rows == {"f": text, "g": "kept"}
+
+
+@pytest.mark.parametrize("through", list(_WRITES))
+def test_a_text_utf8_cannot_encode_is_refused_and_stores_nothing(through: str) -> None:
+    """Fails when a text field takes a text UTF-8 cannot encode, half of a surrogate pair,
+    which no field row stores: it is refused as a value of the field, quoted as its
+    escape, and the write sends no statement that changes a row."""
+    write, key, _sent = _WRITES[through]
+    refusal, ch = _attempt(
+        {"f": {"value": "a\ud800b"}}, declared=[{"field_name": "f"} | _TEXT], key=key, write=write
+    )
+    assert refusal is not None, "the write was stored"
+    assert refusal.status_code == 400
+    assert refusal.detail == {
+        "code": "BAD_FIELD_VALUE",
+        "message": "field 'f': expected text UTF-8 can encode, got 'a\\ud800b'",
         "field": "f",
     }
     assert _changes(ch) == []
