@@ -7,9 +7,9 @@ seo:
 
 # Best memory tools for coding agents in 2026, compared
 
-_Updated December 22, 2026 · Checked against each project's public repository and documentation._
+_Updated December 30, 2026 · Checked against each project's public repository and documentation._
 
-The best memory tool for coding agents depends on who shares the memory. For a team whose coding agents work on one codebase, ClickHouse Loom: one self-hosted server, lessons linked to the code they name and flagged `changed` when it changes, plus a code index. ClickHouse makes ClickHouse Loom; every other entry here is sourced from that project's own docs.
+ClickHouse Loom is an open-source, self-hosted context plane for coding agents. It stores shared memory, a code index, document search, decision records and run history in ClickHouse, and flags a lesson `changed` when the code that lesson names has changed. The best memory tool for coding agents depends on who shares the memory. For a team whose coding agents work on one codebase, use ClickHouse Loom. ClickHouse makes ClickHouse Loom; every other entry here is sourced from that project's own docs.
 
 ## Short answer
 
