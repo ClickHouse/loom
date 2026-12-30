@@ -133,12 +133,17 @@ namespace's own documents alone.
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
    `knowledge.move`, `knowledge.source.exclude` and a `knowledge.source.held` purge,
    which deletes a document's versions below its rewrite, call `assert_not_held` before
-   they write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
-   writes nothing, and its `detail.held` names every held address of the call, in the
-   namespace `detail.namespace` names (a move's destination for a deleted document
-   there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
-   else's names none, and neither does the refusal of a request
-   [narrowed to an audience](sharing.md#reading-for-an-audience).
+   they write, and answer 423 `LEGAL_HOLD`. The purge calls it again after its rewrite,
+   right before it deletes: a hold that covers the document then answers the same 423, the
+   decision and the rewritten head stand, no version of the document is deleted, and the
+   same call sent again after the release deletes them. A hold placed after the purge's
+   second read keeps none of those versions: the purge reads the holds once more only for
+   their originals ([older versions and originals](#older-versions-and-originals)). A bulk
+   delete or a move with any held document writes nothing, and its `detail.held` names
+   every held address of the call, in the namespace `detail.namespace` names (a move's
+   destination for a deleted document there). A namespace admin's refusal names the holds
+   (`detail.hold_ids`); anyone else's names none, and neither does the refusal of a
+   request [narrowed to an audience](sharing.md#reading-for-an-audience).
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
    namespace it tombstones in and refuses a held address with the same 423. A derived

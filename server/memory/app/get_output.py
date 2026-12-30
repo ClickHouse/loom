@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import naming, pg
 from server.core.hashing import served_content_sha256
 from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_narrowed
@@ -205,12 +205,13 @@ def set_input_from_row(
     row: MemoryRow, *, namespace: str | None = None, **changes: Any
 ) -> MemorySetInput:
     """A `memory.set` of `row` as it stands (its identity, key, value, type and tags), into
-    `namespace` (the row's own for None), with `changes` beside it: what a write that
-    changes one thing of a stored row, or copies it into another namespace, sends. A change
-    that names a field taken from the row raises `TypeError`."""
+    `namespace` (the row's target for None: memory.set names a target, and stores a
+    labelled row in the target's derived shadow), with `changes` beside it: what a write
+    that changes one thing of a stored row, or copies it into another namespace, sends. A
+    change that names a field taken from the row raises `TypeError`."""
     return MemorySetInput(
         org=row.org,
-        namespace=row.namespace if namespace is None else namespace,
+        namespace=naming.target_of(row.namespace) if namespace is None else namespace,
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
