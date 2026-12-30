@@ -194,7 +194,7 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
             break
     if count:
         listed, unlisted = leading_names(named)
-        more = ", ..." if count > len(named) - unlisted else ""
+        more = ", ..." if unlisted or count > len(named) else ""
         raise CutoverMismatch(
             f"{quoted_scope(entry.org, entry.namespace)}: heads whose chunks under the served "
             f"model do not hold their text, {count} in all: {listed}{more}"
