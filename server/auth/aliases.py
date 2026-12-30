@@ -101,7 +101,8 @@ _CACHE: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
 _GENERATION: dict[str, int] = {}
 # The cache's reads running, by (org, subject, `_GENERATION`): a miss joins the read of its
 # subject begun since the org's last invalidation rather than sending its own. Other
-# requests may await a read, so it runs outside its starter's best-effort claim and cut.
+# requests may await a read, so it runs outside its starter's best-effort claim and cut,
+# and as its private work (`_read_and_keep`).
 _READS: SingleFlight[tuple[str, str, int], list[str]] = SingleFlight()
 
 
@@ -233,8 +234,16 @@ async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> lis
 
 
 async def _read_and_keep(org: str, subject: str, ch: object | None, generation: int) -> list[str]:
+    """The read of a miss, kept unless the org's directory changed while it ran. Under
+    ClickHouse-only it takes in the org's whole account registry, `loom.namespaces` being
+    sorted by `(org, namespace)`, and whether a request misses depends on other principals'
+    changes, so inside a request it is private work (`ch.uncounted_in_request`), as a grant
+    map's read is (`grant_cache`). A failure still raises to every reader."""
+    from server.core.ch import uncounted_in_request
+
     started = time.monotonic()
-    out = await read_aliases(org, subject, ch)
+    with uncounted_in_request():
+        out = await read_aliases(org, subject, ch)
     if _GENERATION.get(org, 0) == generation:  # else the directory changed while it ran
         _CACHE.put((org, subject), tuple(out), started=started)
     return out

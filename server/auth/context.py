@@ -441,18 +441,21 @@ def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     """Namespaces of `org` where any of `subjects`, in any case, holds a live grant, read
     from ClickHouse: under Postgres the grants' head holds the rows, and its callers take
-    the grant maps instead."""
-    from server.core.ch import get_client
+    the grant maps instead. The table is sorted by `(org, namespace, subject)`, so the read
+    takes in every grant row of the org, whoever holds it: inside a request it is private
+    work (`ch.uncounted_in_request`), and a failed read still raises."""
+    from server.core.ch import get_client, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
-    rows = await get_client().query_all(
-        """
-        SELECT DISTINCT namespace
-        FROM (SELECT * FROM loom.namespace_grants FINAL)
-        WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "subs": [s.lower() for s in subjects]},
-    )
+    with uncounted_in_request():
+        rows = await get_client().query_all(
+            """
+            SELECT DISTINCT namespace
+            FROM (SELECT * FROM loom.namespace_grants FINAL)
+            WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)} AND {live}
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": org, "subs": [s.lower() for s in subjects]},
+        )
     return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
