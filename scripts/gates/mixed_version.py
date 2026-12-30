@@ -8233,12 +8233,9 @@ class Scenario:
 
     def private_channels_across(self) -> None:
         """A chat source whose private channels' copies their members read, with one
-        channel and no copy, as `knowledge.source.list` and `inspect` answer it. N-1's
-        answer to a platform admin and to the namespace's admin is within N's to the same
-        caller, channel by channel and field by field, and item by item; N shows the admin
-        the channel by name, so the comparison is not empty; and neither build shows a
-        viewer the channel or its id: a fleet mid-upgrade never shows a caller more of a
-        private channel than N does (skipped where N-1 reads no private channel)."""
+        channel and no copy. A namespace admin sees the channel on N, and at most
+        the same fields on N-1. A viewer sees no channel id. Both builds refuse
+        list and inspect to a platform operator without a namespace grant."""
         from server.core.naming import new_mirror_name
         from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
         from server.knowledge.store import mirrors as mirrors_store
@@ -8302,21 +8299,30 @@ class Scenario:
                     ch=rows,
                 )
             )
-            for who in ("platform admin", "namespace admin"):
-                old, new = shown("N-1", who), shown("N", who)
-                self.check(
-                    all(within(o, n) for o, n in zip(old, new, strict=True)),
-                    f"N-1 shows the {who} no more of a private channel than N does",
-                )
-                self.check(
-                    all(channel in [c.get("id") for c in n.get("channels") or []] for n in new),
-                    f"N shows the {who} the private channel",
-                )
+            old = shown("N-1", "namespace admin")
+            new = shown("N", "namespace admin")
+            self.check(
+                all(within(o, n) for o, n in zip(old, new, strict=True)),
+                "N-1 shows the namespace admin no more of a private channel than N does",
+            )
+            self.check(
+                all(channel in [c.get("id") for c in n.get("channels") or []] for n in new),
+                "N shows the namespace admin the private channel",
+            )
             for label in self.builds:
                 self.check(
                     channel not in json.dumps(shown(label, "viewer")),
                     f"{label} shows a viewer no private channel and no id of one",
                 )
+                for op, body in (
+                    ("knowledge.source.list", scope),
+                    ("knowledge.source.inspect", {**scope, "name": name}),
+                ):
+                    status, answer = self.post_as(label, op, body, tokens["platform admin"])
+                    self.check(
+                        status == 403 and channel not in json.dumps(answer),
+                        f"{label} refuses {op} to a platform admin with no namespace role",
+                    )
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers list and inspect of a source of private channels")
