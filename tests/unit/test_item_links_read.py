@@ -14,7 +14,7 @@ import pytest
 from server.auth import fail_closed
 from server.auth.reader_identity import ReaderIdentity
 from server.code.domain import units
-from server.core import ch_params, cursor_envelope, cursors, request_tail, request_work
+from server.core import ch_params, cursor_envelope, cursors, label_scope, request_tail, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
@@ -71,8 +71,10 @@ from tests.fixtures.links.link_world import AT, ORG, LinkWorld, next_call
 from tests.unit.ch_fake import RecordingCH
 
 SEED = "docs/seed.md"
-# The reader's check of a link's ends, before a world stands in for it.
+# The reader's check of a link's ends and the request's label scopes, before a world stands
+# in for them.
 _READABLE = link_targets.readable
+_LABEL_SCOPE = label_scope.scope
 
 
 @pytest.fixture
@@ -711,6 +713,140 @@ async def test_a_links_read_leaves_no_fact_a_later_read_of_the_request_takes(
     assert refused[1:] == readable[1:]
 
 
+async def test_a_links_read_leaves_no_label_scope_a_later_read_of_the_request_takes(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a links read builds a label scope into the request's memo: the other end
+    of a row the owner check drops is a decision in a second namespace that carries a
+    removal entry, so the decision read takes that namespace's scope, whose build reads the
+    incarnations of the entry's names. A later read of the request that takes the same
+    scope would find it built and send no such statement, where it sends one after a read
+    with no such row."""
+    from server.auth import context, namespace_labels
+    from server.auth.jwt import AuthInfo
+    from server.core.label_scope import Removal
+    from server.operations.base import Role
+
+    entries = (Removal("decisions", "hr", 0, "org_readable"),)
+    builds: list[tuple[str, ...]] = []
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(entries)
+
+    async def built(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        if any(r.target in (targets or ()) for r in removals.entries):
+            builds.append(targets)
+            request_work.note_ch_summary({"read_rows": 1, "read_bytes": 512, "elapsed_ns": 10**6})
+        return LabelScope(targets=targets)
+
+    async def with_shadows(org: str, scope: LabelScope, **_: Any) -> LabelScope:
+        return scope
+
+    resolve = item_links_read.decision_ends.resolve
+
+    async def decisions(org: str, namespaces: Any, addresses: Any, **kw: Any) -> Any:
+        # As `active_decision_records` does, a decision is read under its namespace's scope.
+        held = {world.decisions[a][0] for a in addresses if a in world.decisions}
+        for ns in sorted(held & set(namespaces)):
+            await label_scope.scope(org, [ns])
+        return await resolve(org, namespaces, addresses, **kw)
+
+    decision = decision_address("decisions", "db-choice")
+    world.reach.add("decisions")
+    world.decisions[decision] = ("decisions", "Use the column store")
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+    scope = await item_links_read.scope_for(ORG, "pub")
+    monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", decisions)
+    reader = AuthInfo(
+        subject="ana",
+        org=ORG,
+        namespaces=("pub", "decisions"),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+    async def read_then_scope() -> list[str]:
+        context.set_current_auth(reader)
+        try:
+            got = await links_of(scope, seed_ref(), 1)
+            await label_scope.scope(ORG, ["decisions"])
+        finally:
+            context.set_current_auth(None)
+        return sorted(link.other_address for link in got.links)
+
+    readable = await _work_of(read_then_scope())
+    world.link("docs/hidden.md", SEED, decision)
+    refused = await _work_of(read_then_scope())
+    assert readable[0] == refused[0] == ["docs/a.md"]
+    assert readable[2]["out_ch_statements"] == "2"
+    assert refused[1:] == readable[1:]
+    assert builds == [("decisions",)] * 3
+
+
+async def test_a_per_item_decision_only_a_dropped_row_names_marks_no_mirror_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check that admits a per-item decision at the other end of a row the
+    owner check drops marks the request as one that read a mirror: its `Server-Timing`
+    would lose its store parts and its reply say it read a mirror, where a read without
+    that row does neither. A link the reader keeps toward the decision still marks it."""
+    from server.memory.app.decision_ends import DecisionEnd
+
+    world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    shown = decision_address("pub", "db-choice")
+    end = DecisionEnd(
+        _PER_ITEM_MIRROR,
+        "Use the column store",
+        "derived",
+        shown="pub",
+        shown_address=shown,
+        access="per_item",
+    )
+
+    async def resolve(
+        org: str, namespaces: Any, addresses: Any, *, mirrors: Any = None
+    ) -> dict[str, DecisionEnd | None]:
+        # As `decision_mirror.admit` does, the check admits the decision once it marks.
+        admitted = (mirrors or {}).get(_PER_ITEM_MIRROR) in namespaces
+        return {
+            a: end if a == stored and admitted and request_work.mark_mirrored() else None
+            for a in addresses
+            if parse_decision_address(a) is not None
+        }
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", resolve)
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md")
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+    scope = await item_links_read.scope_for(ORG, "pub")
+
+    async def answered() -> tuple[int, str, bool]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            request_work.note_ch_summary(dict(_OWN))
+            got = await links_of(scope, seed_ref(), 5)
+            header = server_timing_header(9, 8, narrowed=False)
+        return len(got.links), header, bag.mirror_marked
+
+    readable = await answered()
+    world.link("docs/hidden.md", SEED, stored)
+    dropped = await answered()
+    world.link(SEED, SEED, stored)
+    kept = await answered()
+    assert readable == dropped == (1, _OWN_TIMING, False)
+    assert kept == (2, "app;dur=9, handler;dur=8", True)
+
+
 async def test_a_links_read_that_raises_keeps_the_mark_of_a_check_it_could_not_verify(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -747,23 +883,34 @@ async def test_placing_a_hit_counts_no_head_the_reader_may_not_read(
     address, which may be one the reader may not read where the search served a shadow's
     document or a copy, and its rows and bytes would tell it from an address that holds
     none."""
+    counted = _counted(world.owned_alias_addresses)
+
+    async def aliases(org: str, owners: Any, **kw: Any) -> Any:
+        # The store sends no statement for no item.
+        return await (counted if owners else world.owned_alias_addresses)(org, owners, **kw)
+
     monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+    monkeypatch.setattr(item_links_read.store, "owned_alias_addresses", aliases)
     scope = await item_links_read.scope_for(ORG, "pub")
     follows = {"pub": item_links_read.Following(relations.index(()))}
-    hit = item_links_read.HitAt("pub", "docs/x.md")
 
-    async def expanded() -> list[Any]:
+    async def expanded(uri: str) -> list[Any]:
+        hit = item_links_read.HitAt("pub", uri)
         [got] = await item_links_read.expand(scope, [hit], ExpandLinks(), 1, follows)
         return list(got.linked)
 
     reads = len(world.head_reads)
-    missing = await _work_of(expanded())
+    missing = await _work_of(expanded("docs/x.md"))
     world.doc("docs/x.md")
     world.withheld.add(("pub", "docs/x.md"))
-    hidden = await _work_of(expanded())
+    hidden = await _work_of(expanded("docs/x.md"))
     assert len(world.head_reads) - reads == 2
     assert hidden == missing
     assert missing[1] == _OWN_TIMING
+    # The alias read of a hit placed at an item the reader is served is the request's own.
+    world.doc("docs/y.md")
+    served = await _work_of(expanded("docs/y.md"))
+    assert served[2]["out_ch_statements"] == "2"
 
 
 @pytest.mark.parametrize("read", ["seed_refs", "linked_to"])

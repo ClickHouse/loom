@@ -1558,15 +1558,22 @@ and those alias reads run as private work (`item_links_read.uncounted`, through
 `ch.uncounted_in_request`). Their statements count in no `ch` or `pg` part of
 `Server-Timing` and in none of the ledger row's statement figures, and they carry no
 request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves them
-out. Each such read reads and fills memos of its own (`request_work.memos_apart`), so no
-later read of the request skips a statement for a fact it learned. The rest of the request
-stays counted: a `code.search` whose history route reads the links that close an issue
-counts its ledger and index reads, and a read of the aliases of an item the reader was
-served counts as its caller's work. A check inside that could not verify still marks the
-answer the server's, whether the read answers or raises
+out. Each such read reads and fills its own copies of the request's memos and of those
+bound to its principal (`request_work.memos_apart`, `context.request_memos_apart`, which
+starts it from empty label scopes, gate checks and item loads), so no later read of the
+request skips a statement for a fact it learned, such as the label scope of a namespace
+that a dropped row's decision end made it build. A check inside that admits a per-item
+decision marks nothing (`request_work.mirror_marks_unnoted`): the end read marks the
+request as one that read a mirror once a link it keeps serves one, so a dropped row
+neither drops the store parts of `Server-Timing` nor makes the reply say it read a mirror.
+The rest of the request stays counted: a `code.search` whose history route reads the links
+that close an issue counts its ledger and index reads, and a read of the aliases of an
+item the reader was served counts as its caller's work. A check inside that could not
+verify still marks the answer the server's, whether the read answers or raises
 (`fail_closed.noting_unverified_private`), the records it logs are logged once it ends,
-the metrics it records are dropped, and no span of it is recorded. Inside private work the
-reads run as that work does, and a worker's pass counts them as it counts its own.
+the metrics it records are dropped, and no span of it is recorded. Inside private work
+their statements count as that work's do, and a worker's pass counts them as it counts its
+own.
 
 The end read has no bound of pages or time: a bound that the dropped rows could reach would
 make the answer depend on them. So the pages one request sends, and with them its time and

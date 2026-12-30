@@ -50,7 +50,7 @@ from enum import Enum
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth.context import current_auth
+from server.auth.context import current_auth, request_memos_apart
 from server.auth.fail_closed import noting_unverified_private
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
@@ -538,14 +538,19 @@ async def _named_heads(
 async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     """`work`'s answer, its statements counted in no part of the request
     (`ch.uncounted_in_request`): a read whose statements, rows and bytes follow rows the
-    reader may not read, which its checks drop after the read. It reads and fills memos of
-    its own (`request_work.memos_apart`), so no later read of the request skips a
-    statement for a fact it learned. Its logs are logged once it ends, the time stays in
-    the request's, and a check it could not verify still marks the answer the server's,
-    whether it answers or raises (`fail_closed.noting_unverified_private`). Inside private
-    work it runs as that work does, and outside a request as written. `work` is an
-    unstarted coroutine, awaited inside the block."""
-    return await noting_unverified_private(work, uncounted_in_request(memos_apart=True))
+    reader may not read, which its checks drop after the read. It reads and fills the
+    request's memos and those bound to its principal as copies of its own
+    (`request_work.memos_apart`, `context.request_memos_apart`, which starts it from empty
+    label scopes, gate checks and item loads), so no later read of the request skips a
+    statement for a fact it learned, such as a label scope a dropped row's decision end
+    made it build. Its logs are logged once it ends, the time stays in the request's, and a
+    check it could not verify still marks the answer the server's, whether it answers or
+    raises (`fail_closed.noting_unverified_private`). Inside private work its statements
+    count as that work's do, and outside a request as the pass counts its own. `work` is
+    an unstarted coroutine, awaited inside the block."""
+    return await noting_unverified_private(
+        work, uncounted_in_request(memos_apart=True), request_memos_apart()
+    )
 
 
 def _read_uncounted[**P, T](
@@ -1387,7 +1392,9 @@ async def node_links(
     rows the checks drop, a mirror bound or not, so the read runs uncounted in the request
     (`uncounted`), its pages sharing the memos it keeps apart. It reads pages until each
     seed holds its links or its keys end, with no bound of pages or time: a bound the
-    dropped rows reach would cut the answer by them."""
+    dropped rows reach would cut the answer by them. A check that admits a per-item
+    decision marks nothing (`request_work.mirror_marks_unnoted`): the read marks the
+    request as one that read a mirror once a link it keeps serves one (`_per_item`)."""
     stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
@@ -1431,7 +1438,10 @@ async def node_links(
             }
         )
         owners = {(r.namespace, r.owner_uri) for mine in whole for r in mine} - checked
-        found, seen, owned = await _resolve(scope, others, owners, readable=readable)
+        # A check that admits a per-item decision marks the request as one that read a
+        # mirror: marked below for the links kept, never for a row the checks drop.
+        with request_work.mirror_marks_unnoted():
+            found, seen, owned = await _resolve(scope, others, owners, readable=readable)
         checked |= owners
         readable |= seen
         owner_rows |= owned
@@ -1441,6 +1451,8 @@ async def node_links(
                 for r in mine
                 if (r.namespace, r.owner_uri) in readable and (stored or (i, r.link) in found)
             ]
+            if any(_per_item(scope, r, None if stored else found[(i, r.link)]) for r in kept):
+                request_work.mark_mirrored()
             read.parts += collapse(kept)
             if stored:
                 read.links = list(read.parts)
@@ -1452,6 +1464,15 @@ async def node_links(
         read.seed: _served(read, want, past.get(read.seed), readable, owner_rows, stored)
         for read in reads
     }
+
+
+def _per_item(scope: LinkScope, row: EndRow, end: Resolved | None) -> bool:
+    """Whether a link kept of `row`, its other end resolved to `end`, serves a per-item
+    decision: at that end (`access`), or as the owner of the row, a decision stored in a
+    mirror."""
+    if end is not None and end.access == "per_item":
+        return True
+    return row.namespace in scope.mirrors and parse_decision_address(row.owner_uri) is not None
 
 
 def _ends(rows: Sequence[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
