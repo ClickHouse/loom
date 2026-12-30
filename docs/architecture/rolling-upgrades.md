@@ -28651,13 +28651,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       let N-1 finish a partial copy and purge the rows the move had not carried (memory
       versions, proposals, and the rows the decision's memory id or key names), and
       writing them after the purge would lose them if it stopped there. A widening's
-      move writes its records last too, and N-1's widening counts a head and a live or
-      kept edge at the target as a landed copy whatever its records: where N stopped a
-      widening's copy before its records and the source's row went since, an N-1 run
-      finishes that move, keeps the copy with no record, and purges what the source
-      still holds, its records among them. No step is needed before the rollback. A
-      split N began after the gate of a `~s` or widened key is copied again by an N-1
-      run at N-1's form, which leaves N's copy as a second decision of the part.
+      move writes its records last too, and N-1's `_finish_gone`, which its widening and
+      its narrowing's move share, counts a head and a live or kept edge at the target as
+      a landed copy whatever its records: where N stopped a move's copy before its
+      records and the source's row went since, an N-1 run finishes that move, keeps the
+      copy with no record, and purges what the source still holds, its records among
+      them. No step is needed before the rollback. A split N began after the gate of a
+      `~s` or widened key is copied again by an N-1 run at N-1's form, which leaves N's
+      copy as a second decision of the part.
       `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_moves.py`,
       `tests/unit/test_decision_gates.py`, `tests/unit/test_decision_scope.py`,
       `tests/unit/test_decision_extract.py`, `tests/unit/test_decision_strata_draw.py`,

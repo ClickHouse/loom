@@ -149,6 +149,8 @@ class _World:
     written: list[tuple[str, str]] = field(default_factory=list)
     # Memory ids the source's key held before its head's.
     earlier: set[str] = field(default_factory=set)
+    # Each read of records or edges: what it read, the store and the keys.
+    read: list[tuple[str, str, list[str]]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -326,6 +328,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def edges_of(org: str, keys: list[Any], **_: Any) -> dict[Any, list[LineageEdge]]:
         assert {k[0] for k in keys} == {COLLECTION}
+        w.read.append(("edges", COLLECTION, [k[4] for k in keys]))
         there = _row(namespace=COLLECTION)
         theirs = _row(namespace=COLLECTION, memory_id=OTHER_ID)
         other = [_edge(theirs, f"page-2#{SOURCE_ID}")] if w.other_edge else []
@@ -335,6 +338,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {k: [*own, *other] for k in keys if w.target_edges}
 
     async def record_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
+        w.read.append(("records", namespace, list(keys)))
         if not (w.records_there if namespace == COLLECTION else w.source_records):
             return {}
         return {k: {"22222222-2222-4222-8222-222222222222"} for k in keys}
@@ -1171,16 +1175,17 @@ def test_a_gone_decision_is_not_moved(world: _World) -> None:
 
 
 @pytest.mark.parametrize(
-    ("pinned", "source_records"),
-    [("live", False), ("", True), ("retired", False)],
+    ("pinned", "source_records", "to_key"),
+    [("live", False, KEY), ("", True, KEY), ("retired", False, KEY), ("", True, NEW_KEY)],
     ids=[
         "an edge of the copy names a record",
         "the source still holds records, its edges never placed",
         "only a retired edge names one",
+        "the source still holds records, the copy under another key",
     ],
 )
 def test_a_copy_stopped_before_its_records_is_no_landed_copy(
-    world: _World, pinned: str, source_records: bool
+    world: _World, pinned: str, source_records: bool, to_key: str
 ) -> None:
     """A move wrote the decision's head and edges at the target and stopped before its
     records, which go last; the source's rows went since, by another writer than the move,
@@ -1189,12 +1194,18 @@ def test_a_copy_stopped_before_its_records_is_no_landed_copy(
     still holds, as a memory retention window or a purge stopped before its record deletes
     leaves them under a decision whose edges no placement pinned. Fails when that copy is
     taken for a landed move, which would purge the source's records and keep a decision
-    with no record at the target, or when it is not removed at the head's version."""
+    with no record at the target, or when it is not removed at the head's version, at the
+    key it was copied to. Fails too when the source's records are looked for at that key
+    rather than the source's own, or when the copy's edges are read where the source's
+    records already show the cut."""
     world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
     world.pinned, world.source_records = pinned, source_records
-    assert _move() == decision_moves.Moved(KEY, "gone")
-    assert world.log == [("undo", [KEY])]
+    assert _move(to_key) == decision_moves.Moved(KEY, "gone")
+    assert world.log == [("undo", [to_key])]
     assert not world.target_edges
+    assert ("records", MIRROR, [KEY]) in world.read
+    edges_read = [r for r in world.read if r[0] == "edges"]
+    assert edges_read == ([] if source_records else [("edges", COLLECTION, [to_key])])
 
 
 def test_the_copy_of_a_decision_with_no_record_finishes_its_move(world: _World) -> None:

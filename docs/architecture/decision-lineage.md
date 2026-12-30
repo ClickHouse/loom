@@ -2188,11 +2188,11 @@ what an earlier one left.
   holds records, or one of its edges names one, is a move stopped before its records
   whose source went since by another hand (its own purge runs only once the records
   landed): it is removed at the head's version, and the key is `purging` until that is
-  confirmed. An edge names records only once a placement pins it, so a decision mined
-  from its documents and never placed, a one-version decision in every build among them,
-  has edges that name none: its copy stopped before its records, whose source's records
-  a purge took with its rows, reads as one of a decision with none and is kept, by
-  choice, since a copy is deleted only where the stores show what it lacks.
+  confirmed. An edge names records only once a placement pins it, so a decision no other
+  document was placed onto, such as one only the document it was mined from states, has
+  edges that name none: its copy stopped before its records, whose source's records a
+  purge took with its rows, reads as one of a decision with none and is kept, by choice,
+  since a copy is deleted only where the stores show what it lacks.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
