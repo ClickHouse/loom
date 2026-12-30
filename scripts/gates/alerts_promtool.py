@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +82,11 @@ def main() -> int:
             shutil.copy(test, tmp)
         if promtool("check", "rules", RENDERED, cwd=tmp):
             return 1
-        if promtool("test", "rules", *(t.name for t in tests), cwd=tmp):
+        # Long evaluation windows can exhaust one invocation's timeout. Each file
+        # reads the same rendered rules and builds its own time series.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            runs = [pool.submit(promtool, "test", "rules", t.name, cwd=tmp) for t in tests]
+        if any(run.result() for run in runs):
             return 1
     objectives = yaml.safe_load((TESTS / OBJECTIVES).read_text(encoding="utf-8"))
     at_critical(groups, objectives)
