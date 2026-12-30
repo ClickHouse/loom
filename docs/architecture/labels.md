@@ -3591,7 +3591,10 @@ tombstoned one included.
   missing; an edit of one stored in the shadow that names a document in `replaces` is
   refused 422, as a labelled write is, and an empty `replaces` there changes nothing.
   `knowledge.dedup_resolve` retires the served document under the name it is stored
-  under, and leaves a live document the caller is not served as it is. A list reads the
+  under, and leaves a live document the caller is not served as it is. A guarded
+  `knowledge.delete` or `knowledge.bulk_add` entry whose commit a head moved since refused
+  names that head in its conflict as none, as a deleted one, when the caller is not served
+  it. A list reads the
   parse records and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
   matches protection rules, `protected_prefix` and the items under stewardship of a

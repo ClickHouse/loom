@@ -3258,7 +3258,9 @@ async def _delete_found(
             if input.expected_revision is None:
                 # The commit refused over a head above the row this delete read: say which.
                 raise await head_refusal(org, namespace, uri) from refused
-            moved = await _settled_after_head_moved(org, namespace, uri)
+            # A head the caller's labels hide is named as none, as a deleted one is.
+            scope = await label_scope.scope(org, [naming.target_of(namespace)])
+            moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
             return _delete_conflict(moved.live.current())
         effects = await document_effects.after_delete(
             WriteContext.deleted(doc, route="knowledge.delete", actor=writer_actor())
@@ -4937,7 +4939,9 @@ async def _commit_bulk_rows(
                 _drop_own_chunks(org, ns, own, moved, b.now, b.embedder.model_name)
             )
             await asyncio.shield(held.undo({moved.source_uri}))
-            settled = await _settled_after_head_moved(org, ns, moved.source_uri)
+            # A head the caller's labels hide is named as none, as a deleted one is.
+            scope = await label_scope.scope(org, [naming.target_of(ns)])
+            settled = await _settled_after_head_moved(org, ns, moved.source_uri, scope=scope)
             b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
 
 
