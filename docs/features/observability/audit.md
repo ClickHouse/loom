@@ -342,11 +342,12 @@ a restored snapshot's row the snapshot's. A row of a worker, or of a route that 
 id such as a sign-in, has an empty `request_id`.
 
 `audit.list`, `erasure.export` and `namespace.snapshot` return an `erasure.failed` or
-`erasure.abandoned` row's subject with its failure reason cut to the step and the error's
-kind, and every subject without the labels of the rows it names (`row_labels`), so a hash
-recomputed from those rows can differ from the stored one. So does one
-from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
-`loom compliance verify-chain` checks the stored rows.
+`erasure.abandoned` row's subject with its failure reason (`error`, `last_error`) cut to
+the forms the saga writes (the step that failed, then a Loom error's code and message, a
+residue failure's counts or any other error's kind alone), and every subject without the
+labels of the rows it names (`row_labels`), so a hash recomputed from those rows can
+differ from the stored one. So does one from a `mirror` row of `audit.list`, whose stored
+namespace is the mirror's name. `loom compliance verify-chain` checks the stored rows.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
