@@ -920,13 +920,14 @@ async def _refuse_table_ttl(org: str, namespace: str) -> None:
 
 
 async def _refuse_key_step(org: str, namespace: str) -> None:
-    """Under the Postgres authority, refuse a placement while an erasure of a content
-    namespace the hold would keep is between its hold read and its key deletion
-    (`content_directory.begin_key_step`): it reads the holds under this directory row."""
+    """Under the Postgres authority, refuse a placement, or an update that adds targets,
+    while an erasure of a content namespace the hold would keep is between its hold read
+    and its key deletion (`content_directory.begin_key_step`): it reads the holds under this
+    directory row."""
     if pg.enabled() and await pg_legal_holds.in_key_step(org, namespace):
         raise ErasureRunningError(
-            "an erasure of this namespace is running: place the hold once it finishes "
-            "(erasure.status)"
+            "an erasure of this namespace is running: place the hold or add its targets once "
+            "it finishes (erasure.status)"
         )
 
 
@@ -1518,7 +1519,14 @@ async def handle_knowledge_legal_hold_update(
                 updated_at=naive_utc_now_ms(),
                 version=_version(hold),
             )
-            await store.write(hold_row(hold))
+            if add and pg.enabled():
+                # Added targets keep content documents as a placement's do: written under
+                # its claim, refused while a content erasure reads the holds.
+                async with _directory_row(org, ns):
+                    await _refuse_key_step(org, ns)
+                    await store.write(hold_row(hold))
+            else:
+                await store.write(hold_row(hold))
     if not changed:
         # A hold write whose record write failed fails the call, and the next pass of the
         # release leg records the stored row. The repeat of an update that changes nothing

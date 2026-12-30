@@ -12873,11 +12873,11 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   build that recorded no delete time: it may have been deleted then.
 - **The block.** `knowledge.get` answers it as `history_coverage` (`extraction` on that
   op says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
-  It names `documents` at `identified` with `retained_from`, the oldest stored
-  ingestion of the namespace, and what in the answer is today's: the access check, for
-  the passages of a `knowledge.get` the title, description and tags, and for a search
-  the title, tags, ranking and vectors. The gaps and what each means:
-  [past-time reads](memory/past-time-reads.md#documents).
+  It names `documents` at `identified` with `retained_from`, the oldest stored ingestion
+  the caller may read in the namespace or its derived shadow, and what in the answer is
+  today's: the access check, for the passages of a `knowledge.get` the title,
+  description and tags, and for a search the title, tags, ranking and vectors. The gaps
+  and what each means: [past-time reads](memory/past-time-reads.md#documents).
 - **What is never returned.** A chunk an erasure stamped, a document an unfinished
   erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
   and the original file. Access is the caller's access now.
