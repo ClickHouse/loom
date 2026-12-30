@@ -73,7 +73,8 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer: the card adds, subtracts and compares none, and shows a null as words, never 0.
+ * answer: the card adds and subtracts none, compares only the suggestions' count with that
+ * kind's rows (below), and shows a null as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
