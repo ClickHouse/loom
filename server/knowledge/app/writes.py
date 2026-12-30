@@ -3082,25 +3082,26 @@ async def handle_knowledge_delete(
     A live source's schema card is deleted by its cards writer alone (`LIVE_CARD_LOCKED`).
 
     The address is one document across the namespace and its derived shadow
-    (`source_claims.document_pair`): the delete acts on the one the caller is served,
-    judged by the namespace's rules wherever it is stored, then removes the other name's
-    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document
-    the caller is served there is judged first, as the delete of it (`_judge_removed`),
-    so a protected one refuses the call, and one left once the served one is deleted
-    fails it, since reads would serve it next: a hold placed since the check (423),
-    holds that cannot be read (503), a head that moved, or one ClickHouse does not hold
-    (409). With none served it removes the ones it is not served, a hold on one of those
-    keeping it, and then runs as for a missing document: the namespace's orphan chunks
-    at the address go, unless a hidden document there holds them. A failure removing a
-    document the caller is not served is logged and leaves it (`_remove_hidden`), so no
-    answer tells it from none. A head the caller is not served that a writer taking no
-    claim stored since the address was read is left, and the delete runs as for a
-    deleted one: it answers as none and removes the other name's document. The
-    namespace's legal holds cover the address under both names. They are checked before
-    the claim on the address and the namespace's own head, read through the request's
-    label scope, so a head the caller is not served reads as none and no refusal says
-    more of it than of none; a served document under the shadow, deleted or removed with
-    the one deleted, is checked again under the claim on its own source tags.
+    (`source_claims.document_pair`), and the delete removes what the caller is served
+    there, nothing else (`_removed_with`): the document it is served, judged by the
+    namespace's rules wherever it is stored, then an older one under the other name that
+    the caller's label scope admits, which reads would serve next (`_remove_unserved`),
+    unless it kept the served one (a `conflict`). That one is judged first, as the delete
+    of it (`_judge_removed`), so a protected one refuses the call, and one left once the
+    served one is deleted fails it: a hold placed since the check (423), holds that
+    cannot be read (503), a head that moved, or one ClickHouse does not hold (409). A
+    document the caller is not served, live or deleted, under either name, stays as it
+    is: an address where the caller is served none answers as a missing one (`_delete`),
+    with a missing one's statements and no governance record, and the namespace's chunks
+    there are no orphans when a hidden document holds them. A head the caller is not
+    served that a writer taking no claim stored since the address was read is left so
+    too: the delete answers as for a missing document, and still removes the one
+    `_removed_with` the document it was served. The namespace's legal holds cover the
+    address under both names. They are checked before the claim on the address and the
+    namespace's own head, read through the request's label scope, so a head the caller is
+    not served reads as none and no refusal says more of it than of none; a served
+    document under the shadow, deleted or removed with the one deleted, is checked again
+    under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -3111,15 +3112,9 @@ async def handle_knowledge_delete(
             pair = await source_claims.document_pair(org, input.namespace, uri)
             served = pair.served
             if served is None:
-                await _remove_hidden(org, pair.unserved())
-                if any(doc.namespace == input.namespace for doc in pair.hidden):
-                    # The address's chunks there are the hidden document's, not orphans.
-                    return _nothing_served()
-                out = await _delete(input, review_route, input.namespace, scope=scope)
-                return out or _nothing_served()
-            # A delete served a kept document removes that one alone, and none removes one.
-            others = pair.others(served.namespace, kept=pair.serves_kept)
-            removed = pair.admitted(others)
+                # A document under either name the caller is not served stays as it is.
+                return await _delete(input, review_route, input.namespace, scope=scope)
+            removed = _removed_with(pair, served)
             # The check before the claim read the target's head alone. A served document
             # under the shadow, deleted or removed with the one deleted, is checked on its
             # own source tags too: a removed one a hold kept would be served next.
@@ -3130,43 +3125,34 @@ async def handle_knowledge_delete(
                 )
             await _judge_removed(org, removed, review_route)
             # A head the caller is not served that took the served one's place is left, and
-            # the delete runs as for a deleted head.
+            # the delete answers as for a missing document.
             out = await _delete(input, review_route, served.namespace, scope=scope)
-            out = out or _nothing_served()
             if out.outcome != "conflict":
-                # The delete has landed: a failure over a document the caller is not served
-                # stays out of the answer, one over a served document fails the call.
-                await _remove_hidden(org, [] if pair.serves_kept else pair.unserved())
+                # The delete has landed: one left that the caller is served fails the call.
                 for doc in removed:
                     await _remove_unserved(org, doc)
             return out
 
 
-async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
-    """`_remove_unserved` of `docs`, documents a delete's caller is not served, each on its
-    own: a failure leaves the document and is logged, never raised, since an error would
-    tell the caller the address holds a document it cannot read. What stays goes with the
-    next delete or write of the address; reads resolve the two names by the served one."""
-    for doc in docs:
-        try:
-            await _remove_unserved(org, doc)
-        except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden document
-            log.warning(
-                "knowledge.delete: a document the caller is not served stays: %s",
-                error_summary(e),
-            )
+def _removed_with(pair: Pair[DocumentRow], served: DocumentRow) -> tuple[DocumentRow, ...]:
+    """What a delete of `served`, the document `pair` serves its caller at an address,
+    removes with it: a live document under the other name that the caller's label scope
+    admits, which reads would serve next once `served` went. None beside a kept document,
+    and never a kept one or one the scope does not admit (`Pair.others`, `Pair.admitted`):
+    a document the caller is not served is no part of its delete."""
+    return pair.admitted(pair.others(served.namespace, kept=pair.serves_kept))
 
 
 async def _remove_unserved(org: str, doc: DocumentRow) -> None:
     """Delete `doc`, a live document at an address under a target or its derived shadow
-    that a write or delete of the address leaves behind (under the other name than the one
-    it acted on, or not served to its caller), under the address's claim, which the caller
-    holds: unjudged, and named in no answer, webhook, count or audit row's label
-    (`audit_label.unnoted`), as a delete removes a version it does not serve. One erased
-    since its read is gone. One that stays raises: LegalHoldError (423) for a legal hold on
-    it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for a head moved since
-    its read, its subclass HeadUnpublished for a head ClickHouse does not hold, and any
-    other failure as raised. A caller that may leave the document catches
+    that a write or delete of the address removes with the one it acted on (under the
+    other name, or, for a write, a head not served to its caller), under the address's
+    claim, which the caller holds: unjudged here, and named in no answer, webhook, count
+    or audit row's label (`audit_label.unnoted`). One erased since its read is gone. One
+    that stays raises: LegalHoldError (423) for a legal hold on it, HoldsUnreadableError
+    (503) for unread holds, HeadMoved (409) for a head moved since its read, its subclass
+    HeadUnpublished for a head ClickHouse does not hold, and any other failure as
+    raised. A caller that may leave the document catches
     `STORE_REFUSALS`: reads resolve the two names by the served one."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -3249,16 +3235,6 @@ def _delete_answer(
     )
 
 
-def _nothing_served() -> KnowledgeDeleteOutput:
-    """`knowledge.delete`'s answer where the caller is served no document to delete, as
-    for a deleted document with no chunks: a hidden document under the name the delete
-    addresses holds the address's chunks, which are no orphans; or the head `_delete`
-    read is one the caller is not served (`_delete` answers None), stored since the
-    address was read under both names, whether the caller was served a document there or
-    none."""
-    return _delete_answer(None, deleted=False, chunks=0)
-
-
 def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
     """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
     named: the document is kept."""
@@ -3275,12 +3251,16 @@ def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteO
 
 async def _delete(
     input: KnowledgeDeleteInput, review_route: str, namespace: str, *, scope: LabelScope
-) -> KnowledgeDeleteOutput | None:
+) -> KnowledgeDeleteOutput:
     """The delete of `input`'s address as the document is stored under `namespace`, the
     input's own or its derived shadow, judged by the rules of that namespace's target.
-    None, with nothing judged or deleted, when the live head read here is one the request
-    is not served under `scope`, its label scope of the target (`_seen`): a writer that
-    takes no claim stored it since the address was read under both names."""
+    A head read here, live or deleted, that the request is not served under `scope`, its
+    label scope of the target (`_seen`), stays as it is with its chunks, and the delete
+    runs as for an address with no document and no chunks: it sends the statements such
+    an address takes, its check for a head ClickHouse does not hold read at that head's
+    version, writes no record and answers as for one. Such a head is the namespace's at
+    an address that serves the caller none, or one a writer that takes no claim stored
+    since the address was read under both names."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3290,12 +3270,13 @@ async def _delete(
     # The doc row regardless of chunk count: a doc whose chunks were never embedded still
     # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(org, namespace, uri, include_superseded=True, own_write=True)
+    read = documents_repo.version_of(doc)
+    if doc is not None and await _seen(doc, scope) is None:
+        doc, active = None, 0  # its chunks are that head's, no orphans
     live = write_outcome.live_of(doc)
-    if live.exists and await _seen(doc, scope) is None:
-        return None
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
-    if not live.exists and await unpublished_head(org, namespace, {uri: doc.version if doc else 0}):
+    if not live.exists and await unpublished_head(org, namespace, {uri: read}):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
             raise await head_refusal(org, namespace, uri)
@@ -5808,24 +5789,25 @@ async def handle_knowledge_bulk_delete_op(
     input: KnowledgeBulkDeleteInput,
 ) -> KnowledgeBulkDeleteOutput:
     """knowledge.bulk_delete over the wire: `handle_knowledge_bulk_delete` of each address
-    as the caller's label scope of the target serves it. An address is one document across
-    the namespace and its derived shadow (`write_labels.document_pairs`): the call deletes
-    the live one its caller is served, under the name it is stored under, judged by the
-    namespace's rules, and counts that name's chunks; a document under the other name stays
-    as it is, and is served next. An address where the caller is served no live document
-    answers as a missing one: a document there the caller is not served is neither judged,
-    deleted nor counted, and the namespace's chunks at the address are not taken for orphans
-    when such a document under the namespace holds them. The namespace's legal holds are
-    checked before the claims on the namespace's heads, read through the caller's label
-    scope (a hold reaches a document the caller is not served only by its address, as it
-    reaches a missing one), and again under the claims on the own source tags of each served
-    shadow document. The governance record names every address and is filed under the
-    namespace. The served shadow documents are deleted in a commit of their own, before the
-    namespace's: a refusal of the second leaves the first in place, so the call can partly
-    succeed, and a resend of it then deletes the namespace's document at an address whose
-    shadow document went, which `knowledge.delete` removes in its first call. A shadow
-    commit whose publication is owed (PublicationPending) still lets the namespace's pass
-    run, then is raised; a refused namespace pass answers its own refusal instead."""
+    as the caller's label scope of the target serves it, as `knowledge.delete` deletes one.
+    An address is one document across the namespace and its derived shadow
+    (`write_labels.document_pairs`): the call deletes the live one its caller is served,
+    under the name it is stored under, judged by the namespace's rules, and an older one
+    under the other name that the scope admits, which reads would serve next
+    (`_removed_with`), judged too; it counts the chunks of the one served. A document the
+    caller is not served, live or deleted, under either name, stays as it is, neither
+    judged, deleted nor counted, and the namespace's chunks it holds are no orphans: an
+    address where the caller is served no live document answers as a missing one. The
+    namespace's legal holds are checked before the claims on the namespace's heads, read
+    through the caller's label scope (a hold reaches a document the caller is not served
+    only by its address, as it reaches a missing one), and again under the claims on the
+    own source tags of each shadow document deleted. The governance record names every
+    address and is filed under the namespace. The shadow documents are deleted in a
+    commit of their own, before the namespace's: a refusal of the second leaves the first
+    in place, so the call can partly succeed, and a resend of it then deletes what the
+    namespace's commit left. A shadow commit whose publication is owed
+    (PublicationPending) still lets the namespace's pass run, then is raised; a refused
+    namespace pass answers its own refusal instead."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     org = input.org
     writer = writer_actor()
@@ -5843,11 +5825,12 @@ async def _bulk_delete_served(
 ) -> KnowledgeBulkDeleteOutput:
     """`handle_knowledge_bulk_delete_op` under its claims: each address's live documents
     under the namespace and under its derived shadow when `scope`, the caller's label scope
-    of the target, reads it, split by that scope; the served ones in the shadow deleted
-    first, then the served ones in the namespace and the addresses served none, as
-    `_bulk_delete` deletes them. An address whose namespace document the caller is not
-    served, with none served, is read, checked and counted as a missing one is, and the
-    figures dropped: no statement the call sends depends on that document."""
+    of the target, reads it, split by that scope; at each address served a document, that
+    one and the one `_removed_with` it (`acted`). The ones in the shadow are deleted
+    first, then the ones in the namespace and the addresses served none, as `_bulk_delete`
+    deletes them. At an address served none, a namespace head the caller is not served,
+    live or deleted (`_seen_all`), is read, checked and counted as a missing address is,
+    and the figures dropped: no statement the call sends depends on that head."""
     # not served: a write's prior rows; the write serves no text
     org, ns = input.org, input.namespace
     target = naming.target_of(ns)
@@ -5862,25 +5845,30 @@ async def _bulk_delete_served(
         if d.superseded_at is None:
             groups.setdefault(d.source_uri, []).append(d)
     pairs = await write_labels.document_pairs(org, groups, scope)
-    served = {uri: head for uri, p in pairs.items() if (head := p.served) is not None}
-    # Each address served none whose namespace document the caller is not served, at that
-    # document's version: it is left as it is, and its chunks are no orphans.
-    hidden = {
-        uri: d.version
+    acted = {
+        uri: (head, *_removed_with(p, head))
         for uri, p in pairs.items()
-        if uri not in served
-        for d in p.hidden
-        if d.namespace == ns
+        if (head := p.served) is not None
     }
-    apart = [served[u] for u in uris if u in served and served[u].namespace != ns]
-    here = [u for u in uris if u not in hidden and (u not in served or served[u].namespace == ns)]
+    # Each address served none whose namespace head the caller is not served, at that
+    # head's version: every live head there, since the caller is served one it reads, and
+    # each deleted head `_seen_all` leaves out. It is left as it is, and its chunks are no
+    # orphans.
+    served_none = [d for d in latest if d.source_uri not in acted]
+    seen = await _seen_all(org, {d.source_uri: d for d in served_none if d.superseded_at}, scope)
+    hidden = {d.source_uri: d.version for d in served_none if d.source_uri not in seen}
+    apart = [d for u in uris for d in acted.get(u, ()) if d.namespace != ns]
+    here = [
+        u
+        for u in uris
+        if u not in hidden and (u not in acted or any(d.namespace == ns for d in acted[u]))
+    ]
     if apart:  # the check before the claims read the namespace's heads alone
         names = {d.source_uri: frozenset(source_names_of(d.tags)) for d in apart}
         await legal_holds.assert_not_held(
             org, ns, list(names), verb="delete", named=len(uris), prior_names=names, scope=scope
         )
-    acted = set(here)
-    rows = [d for d in latest if d.source_uri in acted]
+    rows = [d for d in latest if d.source_uri in set(here)]
     # Every address the namespace's pass deletes, live ones too, as `_bulk_delete` reads,
     # and each hidden one at the version read.
     read = dict.fromkeys(here, 0) | hidden | {d.source_uri: d.version for d in rows}
@@ -5895,10 +5883,11 @@ async def _bulk_delete_served(
         "knowledge.bulk_delete",
         org=org,
         namespace=target,
-        targets=[(u, served[u]) for u in uris if u in served],
+        targets=[(u, d) for u in uris for d in acted.get(u, ())],
         actor=document_rules.review_actor(),
     )
     counts: dict[str, int] = {}
+    counts_apart: dict[str, int] = {}
     # The shadow's commit, committed with its publication owed: the namespace's pass still
     # runs, then it is raised.
     pending: PublicationPending | None = None
@@ -5910,13 +5899,17 @@ async def _bulk_delete_served(
         if apart:
             uris_apart = [d.source_uri for d in apart]
             try:
-                counts |= await _delete_stored(org, stored_apart, uris_apart, apart)
+                counts_apart = await _delete_stored(org, stored_apart, uris_apart, apart)
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
         if here or hidden:
-            counts |= await _delete_stored(org, ns, here, rows, counted=list(hidden))
+            counts = await _delete_stored(org, ns, here, rows, counted=list(hidden))
     if pending is not None:
         raise pending
+    # An address counts the chunks of the document its caller is served, where it is stored.
+    for uri, (head, *_) in acted.items():
+        if head.namespace != ns:
+            counts[uri] = counts_apart.get(uri, 0)
     return _bulk_delete_answer(input, counts)
 
 

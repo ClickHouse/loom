@@ -1,8 +1,9 @@
 """A document address has one current document across a namespace and its derived shadow:
 a delete acts on the document its caller is served, judged by the target's rules wherever
 it is stored, and removes the one under the other name once a document the caller is
-served there is judged too; it answers a caller served none as for a missing document, and
-keeps a document a legal hold covers without saying so. A write stored apart from a
+served there is judged too; it leaves a document its caller is not served as it is,
+answers a caller served none as for a missing document, and keeps a document a legal hold
+covers without saying so. A write stored apart from a
 document it replaces is judged as a write over it, and a published write removes an older
 document under the other name and keeps a newer one. A read is served the newest document
 its scope admits under either name, a capped shadow's included. A duplicate resolution
@@ -230,17 +231,18 @@ async def test_a_delete_served_the_target_document_removes_an_older_shadow_one(
     assert world.checked == [(NS, None), (NS, {URI: frozenset()})]
 
 
-async def test_a_delete_served_no_document_removes_the_hidden_one_as_for_a_missing_one(
+async def test_a_delete_served_no_document_leaves_the_hidden_one_as_for_a_missing_one(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the answer to a caller served no document tells a hidden one from none:
-    both answers go through `knowledge.delete`'s own steps and must match byte for byte."""
+    """Fails when the answer to a caller served no document tells a hidden one from none,
+    or when the delete removes the hidden one: both answers go through `knowledge.delete`'s
+    own steps and must match byte for byte."""
     _scope(monkeypatch, served=False)
     missing = await _delete()
     world.put(_doc(SHADOW, 2))
     hidden = await _delete()
     assert hidden.model_dump_json() == missing.model_dump_json() and not hidden.deleted
-    assert (world.acted, world.live) == ([SHADOW], {})
+    assert (world.acted, world.live) == ([], {SHADOW: _doc(SHADOW, 2)})
 
 
 @pytest.mark.parametrize("orphans", [0, 3], ids=["no chunks", "orphan chunks"])
@@ -260,21 +262,22 @@ async def test_a_delete_served_no_document_retires_the_orphans_a_missing_one_wou
     assert hidden.model_dump_json() == missing.model_dump_json()
     assert (hidden.deleted, hidden.chunks_tombstoned) == (orphans > 0, orphans)
     retired = [f"orphans of {NS}"] if orphans else []
-    assert (world.acted, world.live) == ([SHADOW, *retired], {})
+    assert (world.acted, world.live) == (retired, {SHADOW: _doc(SHADOW, 2)})
 
 
 async def test_a_hidden_document_under_the_target_holds_its_chunks(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the chunks of a target document the caller is not served are counted as
-    the address's orphans: the answer would count a document the caller cannot read."""
+    the address's orphans, or the document is removed: the answer would count a document
+    the caller cannot read."""
     _scope(monkeypatch, served=False, unheld="r9")
     missing = await _delete()
     world.put(_doc(NS, 2, removed="r9"))
     world.chunks[NS] = 3
     hidden = await _delete()
     assert hidden.model_dump_json() == missing.model_dump_json()
-    assert (world.acted, world.live) == ([NS], {})
+    assert (world.acted, world.live) == ([], {NS: _doc(NS, 2, removed="r9")})
 
 
 OTHER, KEPT, PER_ITEM = LABELLED + 1, LABELLED + 2, LABELLED + 3  # the shadow's other sets
@@ -382,21 +385,6 @@ async def _failing_count(org: str, namespace: str, uri: str) -> int:
     return 0
 
 
-async def test_a_failure_removing_a_hidden_document_answers_as_for_a_missing_one(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a backend error while a delete served no document removes a hidden one
-    reaches the caller: the error tells the caller the address holds a document it cannot
-    read. The document stays for the next delete or write of the address."""
-    _scope(monkeypatch, served=False)
-    missing = await _delete()
-    world.put(_doc(SHADOW, 2))
-    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _failing_count)
-    hidden = await _delete()
-    assert hidden.model_dump_json() == missing.model_dump_json()
-    assert (world.acted, sorted(world.live)) == ([], [SHADOW])
-
-
 async def _unreadable_holds(org: str, namespace: str) -> Any:
     raise HoldsUnreadable("store unavailable")
 
@@ -420,11 +408,11 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
     refusal: type[Exception],
 ) -> None:
     """Fails when the other name's document that stays after the served one was deleted is
-    answered wrongly: one the caller is not served must leave the delete's answer as it
-    is, and one it is served must fail the call, since that document would still be
-    served. It stays on a backend error, holds that cannot be read, a hold of the target
-    its removal reads, one placed after that read (the store's refusal of its tombstone),
-    or a head that moved since its read."""
+    answered wrongly: one the caller is served must fail the call, since that document
+    would still be served, and one it is not served is left as it is, whatever its removal
+    would have met. It stays on a backend error, holds that cannot be read, a hold of the
+    target its removal reads, one placed after that read (the store's refusal of its
+    tombstone), or a head that moved since its read."""
     world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
@@ -462,8 +450,8 @@ async def test_a_document_left_over_a_head_clickhouse_does_not_hold_names_the_re
     hold is answered wrongly once the served one was deleted. The store refuses its
     tombstone at the commit, and its removal as written (`_delete_found`) reads the head's
     version around a read of the row to choose the refusal: one the caller is served fails
-    the call with 409 `reason: "head_unpublished"`, the served document deleted, and one
-    it is not served leaves the delete's answer as it is."""
+    the call with 409 `reason: "head_unpublished"`, the served document deleted. One it is
+    not served is no part of the delete, which reads nothing of its head."""
     world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
@@ -507,7 +495,7 @@ async def test_a_document_left_over_a_head_clickhouse_does_not_hold_names_the_re
         assert refused.value.source_uri == URI
     else:
         assert (await _delete()).deleted
-    assert head_reads == ["version", "row", "version"]
+    assert head_reads == (["version", "row", "version"] if served else [])
     # The served document is deleted and the other name's stays, whoever is served it.
     assert (world.acted, sorted(world.live)) == ([NS], [SHADOW])
 
@@ -568,7 +556,7 @@ async def test_a_source_hold_on_a_hidden_target_head_does_not_refuse(
     world.put(_doc(NS, 1, "source:wiki", removed="r9"))
     world.put(_doc(SHADOW, 2))
     out = await _delete()
-    # The hidden head stays, as the hold on its source keeps it, and is not named.
+    # The hidden head stays, as every document the caller is not served does, unnamed.
     assert (out.deleted, world.acted, list(world.live)) == (True, [SHADOW], [NS])
 
     world.put(_doc(SHADOW, 3, "source:wiki"))
