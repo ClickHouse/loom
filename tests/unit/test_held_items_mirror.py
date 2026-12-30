@@ -2,11 +2,13 @@
 namespace's live mirror, which the registry row does not name and the handler looks up,
 and the list, a release and a purge admit only the documents the caller may read now. An
 item of a document it may not read is left out with no count, and named by id it answers
-as an unknown id does; a check that cannot run refuses and writes nothing. The list
-retains one proof of the copies it lists, once every page was read, and a release or a
-purge refused naming the copy (an unconfirmed one, and a purge of a document on legal
-hold) retains the copy's proof, so each is checked again before it is sent; a release or
-a purge that is not refused and a list that lists no copy retain none."""
+as an unknown id does; a check that cannot run refuses, and where it stands before the
+call's writes nothing is written. The list retains one proof of the copies it lists,
+once every page was read, and a release or a purge refused naming the copy (an
+unconfirmed one, and a purge of a document on legal hold) retains the copy's proof, so
+each is checked again before it is sent. A purge a hold refuses after its rewrite admits
+the copy again for that proof, and names no copy it cannot admit. A release or a purge
+that is not refused and a list that lists no copy retain none."""
 
 from __future__ import annotations
 
