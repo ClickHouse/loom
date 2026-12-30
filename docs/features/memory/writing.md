@@ -591,20 +591,20 @@ revision cannot stay where the row is:
   the new version is stored apart from the namespace's shared rows under the row's memory
   id, the shared row is deleted, and the audit row names the revision's op. The fields
   keep a revision's meaning: `char_limit` as sent (none drops the cap), the row's expiry
-  kept unless `revive` clears it, the row's tags, concepts, entities, files, grade,
-  source class and reinforcement count unless the revision changes them, and a text another row already
-  holds stored as that row's duplicate. A row another request changed or deleted since the
-  revision read it, up to the version's commit, answers 503 `ADMISSION_CONTENDED` with
-  nothing written; send the revision again. Another version of the key stored apart under the row's identity refuses
-  it as it refuses `memory.set`: 422 `kept_beside_shared`, or `row_key_held` when you do
-  not read that version. A resend with the same `Idempotency-Key` answers the stored
-  version. Under a review rule the text is refused as a revision's is, not held as a
-  proposal.
+  kept unless `revive` clears it, the row's tags, concepts, entities, files, grade, source
+  class and reinforcement count unless the revision changes them, and a text another row
+  already holds stored as that row's duplicate. A row another request changed or deleted
+  since the revision read it, up to the version's commit, answers 503
+  `ADMISSION_CONTENDED` with nothing written; send the revision again. Another version of
+  the key stored apart under the row's identity refuses it as it refuses `memory.set`: 422
+  `kept_beside_shared`, or `row_key_held` when you do not read that version. A resend with
+  the same `Idempotency-Key` answers the stored version. Under a review rule the text is
+  refused as a revision's is, not held as a proposal.
 - `memory.amend` refuses it, 422 `amend_stored_apart`: a corrected past span apart from
   the current text means nothing. Revise the memory with `memory.update`.
 - A decision, requirement, hypothesis or experiment is refused, 422 `label_too_wide` with
-  `cause: record`, naming the restricted documents it draws on when its label names no
-  namespace.
+  `cause: record`. When its label names no namespace or person, the message says the
+  revision draws on restricted documents and names none of them.
 
 A revision that sends no content, such as a new `char_limit` or a revival, keeps the row's
 label. See [revisions](../../architecture/labels.md#revisions).

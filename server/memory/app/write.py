@@ -868,10 +868,10 @@ def _refuse_kind_apart(row: Any, stored: LabelSet) -> None:
     """Refuse `stored`, the label a revision of `row` would store, when `row` is a kind row
     (`KIND_TYPES`) of the namespace itself and only a row of the derived shadow carries
     `stored`: its record is kept only beside a row of that namespace, so it is refused in a
-    kind row's words, 422 `label_too_wide` with limit 0 and cause `record`, as a typed
-    record's label is: naming the namespaces and people the label names, or, for a label
-    that names none, the restricted documents it draws on (counted as a refused write
-    drawn from a mirror)."""
+    kind row's words, 422 `label_too_wide` with limit 0 and cause `record`: naming the
+    namespaces and people the label names, or, for a label that names none and rests on
+    per-item reads alone, saying the revision draws on restricted documents, which it does
+    not name (counted as a refused write drawn from a mirror)."""
     if not stored.stored_apart or naming.is_shadow(str(row.namespace)):
         return
     if str(row.memory_type) not in KIND_TYPES:
@@ -1197,11 +1197,13 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     """
     input = w.input
     existing = w.existing if w.asked is None else w.asked.served
-    sha = input.if_match_sha256
-    if sha and not (sha == "absent" and _absent(existing)):
-        current_sha = served_sha256(existing)
-        if current_sha != sha:
-            raise stale_hash_refusal(existing, current_sha)
+    if not input.if_match_sha256:
+        return
+    if input.if_match_sha256 == "absent" and _absent(existing):
+        return
+    current_sha = served_sha256(existing)
+    if current_sha != input.if_match_sha256:
+        raise stale_hash_refusal(existing, current_sha)
 
 
 def _refuse_moved_revision(input: MemorySetInput, served: Any) -> None:
@@ -1212,7 +1214,9 @@ def _refuse_moved_revision(input: MemorySetInput, served: Any) -> None:
     the version it is `served`, when that version is not the one the revision read and
     drew its unsent fields from, since a write over another would retire a change it never
     saw, and one over none would store a new memory."""
-    if input._revises is None or _version_of(served) == input._revises:
+    if input._revises is None:
+        return
+    if served is not None and (str(served.memory_id), int(served.version)) == input._revises:
         return
     raise ContendedBeforeCommitError(f"{input.memory_key!r} changed while it was revised")
 
@@ -1221,11 +1225,6 @@ def _holds_key_lock(input: MemorySetInput) -> bool:
     """Whether memory.set holds the key's write lock from its read to its insert: a write
     held to the version it read (`MemorySetInput.held_to_read`) and a pin."""
     return input.held_to_read or bool(input.pinned)
-
-
-def _version_of(row: Any) -> tuple[str, int] | None:
-    """The (memory id, version) of `row`, None for no row."""
-    return None if row is None else (str(row.memory_id), int(row.version))
 
 
 async def _set_read_notes(w: _SetWrite) -> write_notes.Noted:

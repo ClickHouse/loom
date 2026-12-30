@@ -2902,6 +2902,53 @@ async def test_a_revision_memory_set_writes_is_refused_over_a_head_changed_befor
     assert _live(store, OLD) == ({} if change == "delete" else {NS: moved})
 
 
+def _passes(monkeypatch: pytest.MonkeyPatch) -> list[MemorySetInput]:
+    """Each pass of memory.set's phases from here on (`write._memory_set_once`)."""
+    passes: list[MemorySetInput] = []
+    once = write._memory_set_once
+
+    async def counted(input: MemorySetInput, **kw: Any) -> Any:
+        passes.append(input)
+        return await once(input, **kw)
+
+    monkeypatch.setattr(write, "_memory_set_once", counted)
+    return passes
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_revision_memory_set_writes_lands_over_a_shadow_delete_before_its_commit(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, authority: str
+) -> None:
+    """Fails when memory.set's write of a revision of a target row drawn from another
+    namespace is refused, or sent back until its rounds run out, after another request
+    deleted a version of the key in the derived shadow between memory.set's read and its
+    insert or commit: the target row is as the revision read it, so the write, held to the
+    heads it read under both names, starts over once from its read and lands above the
+    delete."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (head,) = _live(store, OLD).values()
+    deleted = {
+        **head,
+        "namespace": SHADOW,
+        "version": int(head["version"]) + 1,
+        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None),
+    }
+    (_before_insert if authority == "clickhouse" else _before_commit)(monkeypatch, store, deleted)
+    passes = _passes(monkeypatch)
+    out = await _revise(op, memory_id, value=REWRITTEN)
+    assert out.updated is True
+    assert len(passes) == 2
+    (row,) = _live(store, OLD).values()
+    assert (row["namespace"], row["memory_id"]) == (SHADOW, memory_id)
+    assert (json.loads(row["value"]), int(row["version"]) > int(deleted["version"])) == (
+        REWRITTEN,
+        True,
+    )
+
+
 def _pinned(head: dict[str, Any]) -> dict[str, Any]:
     """A memory.pin's version of `head`: the same text, pinned."""
     return {**head, "version": int(head["version"]) + 1, "pinned": 1, "pinned_by": "agent"}
@@ -3650,7 +3697,7 @@ async def test_a_bots_revision_for_one_person_of_another_users_row_is_refused(
     assert set_detail["reason"] == "person_entry_user"
 
 
-@pytest.mark.parametrize("read", ["namespace", "item"])
+@pytest.mark.parametrize("read", ["namespace", "item", "both"])
 @pytest.mark.parametrize("op", IN_PLACE)
 async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str, read: str
@@ -3658,16 +3705,21 @@ async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
     """Fails when a revision of a requirement of the namespace itself, a row of a kind
     whose record is kept only beside a row of that namespace, is refused as any revision
     of a target row is, or stored, or refused with another code, under a label that names
-    a namespace its readers do not all read, or that a mirrored document's read
-    attributes: it is refused in a kind row's words, 422 `label_too_wide` with cause
-    `record` and limit 0, as memory.record.write refuses a label stored apart, naming the
-    namespace or, for items alone, the restricted documents, with nothing stored."""
+    a namespace its readers do not all read, that a mirrored document's read attributes,
+    or both: it is refused in a kind row's words, 422 `label_too_wide` with cause `record`
+    and limit 0, with nothing stored. The message names the namespace where the label
+    names one; for items alone it names none and says the revision draws on restricted
+    documents. A label resting on per-item reads is counted as a refused write drawn from
+    a mirror."""
     if read == "namespace":
         _signed_in(monkeypatch, BOT)
         _run_read(monkeypatch, READ_S)
-    else:
+    elif read == "item":
         _signed_in(monkeypatch, MOVER)
         _run_read(monkeypatch, items=(ITEM,), reader=MOVER.subject)
+    else:
+        _signed_in(monkeypatch, BOT)
+        _run_read(monkeypatch, READ_S, items=(ITEM,))
     memory_id = await _set(
         "Deploys freeze on Friday.", key=OLD, label=None, memory_type="requirement"
     )
@@ -3677,13 +3729,15 @@ async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
         await _revise(op, memory_id, value=REWRITTEN)
     detail = refused.value.to_detail()
     assert isinstance(refused.value, LabelTooWideError)
-    named = ["s"] if read == "namespace" else []
+    named = [] if read == "item" else ["s"]
     assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, named)
-    if read == "namespace":
-        assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
-    else:
+    if read == "item":
         assert refused.value.message == write.REVISION_KIND_FROM_ITEMS_TEXT
+    else:
+        assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
     assert (store.versions, recorded.labels) == (before, [])
+    kind = {"namespace": None, "item": "person", "both": "service_account"}[read]
+    assert recorded.counted == ([] if kind is None else [("refused", kind)])
 
 
 @pytest.mark.parametrize("op", IN_PLACE)

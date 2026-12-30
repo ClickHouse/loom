@@ -2565,13 +2565,14 @@ part, so the row and its claim are those of a call through the same parties.
 | `committed`, an erasure removed a revision  | 404 `RESOURCE_NOT_FOUND`, for the whole request                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `running`, lease over                       | it runs, under the next token                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
-The commit of `memory.set`, `memory.bulk_set`, `memory.append_batch`, `memory.update`
-and `memory.update_by_id` marks the key `committed` in the same transaction as the
-revisions, and only under the token its request holds: a request a retry took over can no
-longer commit under the key, and answers 503 `IDEMPOTENT_TAKEN_OVER`. A revision of the
-two update ops that `memory.set` stores apart ([revisions](labels.md#revisions)) commits
-the key in `memory.set`'s commit, under the update's op. A request that answers without
-committing deletes its claim, so a retry runs at once. Keys are kept for 24 hours; a retry after that is a new request.
+The commit of `memory.set`, `memory.bulk_set`, `memory.append_batch`, `memory.update` and
+`memory.update_by_id` marks the key `committed` in the same transaction as the revisions,
+and only under the token its request holds: a request a retry took over can no longer
+commit under the key, and answers 503 `IDEMPOTENT_TAKEN_OVER`. A revision of the two
+update ops that `memory.set` stores apart ([revisions](labels.md#revisions)) commits the
+key in `memory.set`'s commit, under the update's op. A request that answers without
+committing deletes its claim, so a retry runs at once. Keys are kept for 24 hours; a retry
+after that is a new request.
 
 ## Erasure
 

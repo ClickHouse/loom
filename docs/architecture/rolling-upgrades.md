@@ -11149,32 +11149,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      read. Under the ClickHouse authority a keyed `memory.update` or
      `memory.update_by_id` stamps its revision with `client_op_id`, the scoped key and
      the body hash, and a resend whose stored answer is missing answers that revision;
-     under Postgres the revision's commit marks the key `committed`. While both builds
-     serve:
-     - N-1 ignores the key on an op that is not idempotent, stores no answer of it, and
-       reads a store that cannot answer as a miss, so a keyed write that an N-1 replica
-       answers once may apply again on the next send. A client that needs a write to
-       apply once waits for the rollout to end.
-     - N-1 writes no `client_op_id`. A revision it writes over a keyed one carries the
-       column (rule 2), and the lookup answers the earliest version that names the key,
-       the keyed revision itself.
+     under Postgres the revision's commit marks the key `committed`, and N answers a
+     committed update key in the update's shape (`idempotency._committed_hit`). No build
+     without migration 286 serves beside N: a 1.4 build upgrades only by the full stop.
+     So nothing waits for the fleet where a build before migration 286 differs:
+     - A build before migration 286 ignores the key on an op that is not idempotent,
+       stores no answer of it, and reads a store that cannot answer as a miss.
+     - It writes no `client_op_id`, so a version it stored names no key, and the lookup
+       answers the earliest version that names one.
      - The hash of a head that a delete's check stores for its recovery leaves
-       `client_op_id` out, as N-1's head holds no such field, so a delete checked on one
-       build is recovered on the other.
-     - Under Postgres, N-1 reads the key of `memory.update_by_id`, which it declares
+       `client_op_id` out, as such a build's head holds no such field, so a delete it
+       checked is recovered on N.
+     - Under Postgres it reads the key of `memory.update_by_id`, which it declares
        idempotent, and answers a `committed` key in `memory.set`'s shape, with no
-       `updated` or `new_version`. N commits an update's key with its revision and
-       answers a committed one in the update's shape (`idempotency._committed_hit`), with
-       no gate on the fleet: N is the first release after 1.4, whose upgrade is a full
-       stop, so no N-1 process serves beside it, and every build after it runs migration 286.
+       `updated` or `new_version`. N commits an update's key with its revision, with no
+       gate on the fleet.
 
-     A rollback leaves the column, which N-1 carries and never reads; a rollback to 1.4
-     is the full stop's restore.
+     A rollback to a build before migration 286 is the full stop's restore to 1.4, which
+     leaves the column unread.
      `tests/unit/test_memory_update_replay.py`,
      `tests/unit/test_memory_update_by_key.py` and
      `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
-     gate checks that a keyed `memory.update` N wrote, revised by N-1 and resent to N
-     after its stored answer is gone, answers N's revision as a committed replay.
+     gate checks that a keyed `memory.update` N wrote, revised by the build before it and
+     resent to N after its stored answer is gone, answers N's revision as a committed
+     replay.
 
 518. **A native source's kind options** (`287_native_kind_options_gate.sql`, no
      statement; `kind_options` on `knowledge.source.add` and `knowledge.source.update`,

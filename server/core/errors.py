@@ -528,8 +528,7 @@ class DerivationUnknownError(ValidationError):
 class DerivedFromMirrorError(ValidationError):
     """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
-    entries, which it cannot carry, and decision or review text per-item reads attribute,
-    and the label of a revision of a kind row stored in its namespace.
+    entries, which it cannot carry, and decision or review text per-item reads attribute.
     A write that stores content takes such reads into its per-item entries instead
     (`PerItemLabelOverLimitError` past the most one row carries). `items` holds the
     documents review text of a decision stored in a mirror drew on beside the decision's
@@ -639,8 +638,9 @@ class LabelTooWideError(ValidationError):
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
     removes a namespace its writer's memory row does not, or a revision or move of a kind
-    row (a decision, requirement, hypothesis or experiment) of the namespace names one
-    (`limit` 0). Not retryable."""
+    row (a decision, requirement, hypothesis or experiment) of the namespace names one, or
+    a revision's label of such a row rests on per-item reads alone, with no namespace
+    named (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
