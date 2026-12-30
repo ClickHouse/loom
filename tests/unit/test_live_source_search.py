@@ -1137,7 +1137,9 @@ def budget_clock(idle_clock, indexed, monkeypatch):
     """`search.query`'s latency budget on `idle_clock`: the clock a request's start, its
     budget and its provider waits are read on (`time.perf_counter`), and the instant the
     sections' deadline is made. Only a wait spends the budget then, and a wait the budget
-    leaves out spends none of it, whatever the host's load."""
+    leaves out spends none of it, whatever the host's load. A case that asserts an answer
+    with no source or section cut off takes this fixture: on the host's clocks a stalled
+    process cuts one."""
     real = indexed.BudgetDeadline
     monkeypatch.setattr(time, "perf_counter", idle_clock.monotonic)
     monkeypatch.setattr(indexed, "BudgetDeadline", lambda: real(made=idle_clock.monotonic()))
@@ -1371,8 +1373,9 @@ async def test_sources_past_the_limit_read_source_limit_and_are_not_asked(named,
     assert {asked[2] for asked in named.asked} == {3}
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_complete(
-    named, indexed
+    named, indexed, budget_clock
 ):
     """Fails when a source that answered reads `cut_off` once the sources before it
     filled the budget: its quota only shares out `top_k`, so the answer stays complete."""
@@ -1604,7 +1607,10 @@ async def test_a_leg_waiting_for_a_slot_past_the_search_budget_reads_budget(
     assert named.asked == []
 
 
-async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(named, indexed):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(
+    named, indexed, budget_clock
+):
     """Fails when the default coverage view lists each searched source's leg, which at
     `knowledge_live_search_max_sources` sources keeps the block above its bound; the full
     view lists them all."""
