@@ -1614,6 +1614,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_memory_get_served_row.py::test_a_labelled_rows_breakdown_counts_only_the_reads_its_labels_admit
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
           tests/integration/test_label_ingest.py

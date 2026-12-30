@@ -10,8 +10,9 @@ neither listed nor counted, and a key whose heads in the namespace and a shadow 
 reads are both readable is listed, counted and judged once, by the head a read by key
 serves. A wildcard read widens to an identity whose version at the bound the reader may
 read. The upstream rule's ladder ends
-an identity's list above a hidden version and reads it as cut there. None of them lets a
-hidden version give its time to the version below it (docs/architecture/labels.md).
+an identity's list above a hidden version and reads it as cut there, and a target's ladder
+lists the versions of its shadow the reader may read. None of them lets a hidden version
+give its time to the version below it (docs/architecture/labels.md).
 """
 
 from __future__ import annotations
@@ -350,6 +351,35 @@ async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
     assert [(c.key, c.kind) for c in page.keys] == ([(key, "revised")] if listed else [])
     counts = await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch)
     assert counts == ({"revised": 1} if listed else {})
+
+
+async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
+    shadow_read: None,
+) -> None:
+    """A key holds a version in the namespace, one in its shadow of the label set the reader
+    reads, and one there of a set it does not. The upstream notes and the marks of a
+    replaced decision read a served shadow row under the shadow's target
+    (`upstream.RowRef.under_target`). Fails when the target's ladder leaves out the readable
+    shadow version, or lists the hidden one rather than reading its identity as cut."""
+
+    def held(agent: str, namespace: str, label_set: int, version: int, value: str) -> str:
+        return (
+            f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{KEY}',"
+            f" '00000000-0000-0000-0000-00000000000{agent}', 'semantic', '{value}',"
+            f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', NULL, [],"
+            f" {label_set}, NULL)"
+        )
+
+    rows = (
+        held("a", NS, 0, V1, "A"),
+        held("b", SHADOW, SHADOW_SET, V2, "B"),
+        held("c", SHADOW, SHADOW_SET + 1, V3, "C"),
+    )
+    versions, cut = await upstream_reads.ladder_versions(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=_shadowed(rows, rows)
+    )
+    assert sorted((v.agent, v.version) for v in versions[KEY]) == [("a", V1), ("b", V2)]
+    assert cut == {("c", "-", "-", KEY)}
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
