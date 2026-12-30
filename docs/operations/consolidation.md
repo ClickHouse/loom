@@ -458,7 +458,12 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   hashed under the source's own entity hash key. A record comes back when its catalogue or
   identity stream next writes its key here.
 - **The audit trail.** Each copied audit row keeps its time and hash; this deployment's
-  audit verifier reports the windows they land in as late inserts, not as tampering.
+  audit verifier reports the windows they land in as late inserts, not as tampering. A
+  row that names a document by a keyed hash of its address (`address_hmac`, [audit rows
+  and pass ids](../architecture/source-governance.md#audit-rows-and-pass-ids)) keeps the
+  value the team's root secret made, so no document check here (`audit.list` with
+  `document`, the Audit log's **Check a document**, `loom audit document`) matches it.
+  Run the document checks the team needs on its own deployment before the absorb.
 
 A team on Loom Lite moves its directory onto a ClickHouse first with
 `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), into an empty
