@@ -15,6 +15,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import sys
 import time
@@ -33,6 +34,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from tests.integration._resources import (  # noqa: E402
     decides_as_single_user,
+    past_pending_publication_sync,
     past_rate_limit,
     unique_org,
 )
@@ -84,7 +86,11 @@ def grant_owner(base: str, org: str, subject: str, source: str, destination: str
     admin = person(org, ["*"], "boss", "org_admin")
     for namespace, role in ((source, "viewer"), (destination, "writer")):
         scope = {"org": org, "namespace": namespace}
-        ok(base, admin, "namespace.register", {**scope, "owner_email": "boss"})
+        registered = {**scope, "owner_email": "boss"}
+        r = past_pending_publication_sync(
+            functools.partial(post, base, admin, "namespace.register", registered)
+        )
+        assert r.status_code == 200, f"namespace.register: {r.status_code} {r.text[:300]}"
         ok(base, admin, "grants.create", {**scope, "subject": subject, "role": role})
 
 
