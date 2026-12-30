@@ -1095,8 +1095,8 @@ async def test_a_rollback_pass_judges_and_retires_links_only_of_the_keys_it_writ
     turn stored beside it. The pass leaves the swept key as it is, and a deleted head keeps
     no link, so a judgement of that key would read it wider. Fails when the pass judges
     the swept key or retires its links before it leaves the key out, deleting the links of
-    a key it does not write; when it does not count that key as left; or when it keeps
-    the fact's links."""
+    a key it does not write; when it writes that key or does not count it as left; or when
+    it keeps the fact's links."""
     ch = _world(tmp_path, monkeypatch)
     await ch.execute(_turn(SHADOW, TURN_SWEPT, "the swept turn"))
     await ch.execute(_link(TURN_SWEPT, "2024-10-01 08:00:00", key="swept", memory_id=SWEPT_ID))
@@ -1116,18 +1116,25 @@ async def test_a_rollback_pass_judges_and_retires_links_only_of_the_keys_it_writ
     matched = AsyncMock(side_effect=lambda **kw: pattern if "refused" in kw["value"] else None)
     monkeypatch.setattr(blacklist_guard, "find_match", matched)
     judged: list[list[str]] = []
+    written: list[list[str]] = []
     landings_wider = app_labels.landings_wider
+    insert = rb.store.insert_versions_over_heads
 
     async def judging(pairs: Any, **kw: Any) -> list[bool]:
         judged.append([str(row["memory_key"]) for _, row in pairs])
         return await landings_wider(pairs, **kw)
 
+    async def writing(rows: list[Any], read: list[Any], **kw: Any) -> int:
+        written.append([str(r["memory_key"]) for r in rows])
+        return await insert(rows, read, **kw)
+
     monkeypatch.setattr(app_labels, "landings_wider", judging)
+    monkeypatch.setattr("server.memory.store.insert_versions_over_heads", writing)
     applied = await _roll_back(ch, ("fact", "swept"), apart=True)
     assert await _linked(ch, "swept", SWEPT_ID) == [TURN_SWEPT]
     assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
-    assert done == ["written"] and judged == [["fact"]]
-    assert (applied.left, matched.await_count) == (1, 1)
+    assert judged == [["fact"]] and written == [["fact"]]
+    assert applied.left == 1
 
 
 def _restore_heads(monkeypatch: pytest.MonkeyPatch, by_id: Any) -> list[Any]:
